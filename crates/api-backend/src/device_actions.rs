@@ -18,19 +18,8 @@ pub struct ActionCapabilities {
     pub supervised: Option<bool>,
 }
 
-pub fn state_to_wire(state: mttx_depot::DeviceState) -> DeviceState {
-    match state {
-        mttx_depot::DeviceState::Enrolling => DeviceState::Enrolling,
-        mttx_depot::DeviceState::Enrolled => DeviceState::Enrolled,
-        mttx_depot::DeviceState::Unenrolling => DeviceState::Unenrolling,
-        mttx_depot::DeviceState::Unenrolled => DeviceState::Unenrolled,
-        mttx_depot::DeviceState::UnenrollUnconfirmed => DeviceState::UnenrollUnconfirmed,
-        mttx_depot::DeviceState::Revoked => DeviceState::Revoked,
-    }
-}
-
 pub fn capabilities(device: &Device) -> ActionCapabilities {
-    let state = state_to_wire(device.state);
+    let state = device.state;
     match &device.platform {
         Platform::Android(android) => ActionCapabilities {
             platform: DevicePlatform::Android,
@@ -149,7 +138,7 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
     if !state_ok {
         return format!(
             "device is in state '{}' and cannot accept actions",
-            status_str(caps.state)
+            caps.state.as_str()
         );
     }
     match caps.platform {
@@ -237,38 +226,19 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
     }
 }
 
-fn status_str(state: DeviceState) -> &'static str {
-    match state {
-        DeviceState::Enrolling => "enrolling",
-        DeviceState::Enrolled => "enrolled",
-        DeviceState::Unenrolling => "unenrolling",
-        DeviceState::Unenrolled => "unenrolled",
-        DeviceState::UnenrollUnconfirmed => "unenroll_unconfirmed",
-        DeviceState::Revoked => "revoked",
-    }
+/// The JSON an action's parameters are stored as: the whole action, tag included.
+pub fn action_parameters(action_type: &DeviceActionType) -> Result<String, serde_json::Error> {
+    serde_json::to_string(action_type)
 }
 
-/// Canonical JSON object of an action's per-action parameters.
-pub fn action_parameters(action_type: &DeviceActionType) -> String {
-    let mut value = serde_json::to_value(action_type).unwrap_or_default();
-    if let Some(object) = value.as_object_mut() {
-        object.remove("type");
-    }
-    value.to_string()
-}
-
-/// Rebuild the API action type from a stored depot record.
+/// Rebuild the API action type from a stored depot record's parameters.
 pub fn action_from_record(record: &DeviceActionRecord) -> Result<DeviceActionType, String> {
-    let mut value: serde_json::Value =
-        serde_json::from_str(&record.parameters).unwrap_or_else(|_| serde_json::json!({}));
-    let Some(object) = value.as_object_mut() else {
-        return Err("device action parameters must be a JSON object".to_owned());
-    };
-    object.insert(
-        "type".to_owned(),
-        serde_json::Value::String(record.action_type.clone()),
-    );
-    serde_json::from_value(value).map_err(|error| error.to_string())
+    serde_json::from_str(&record.parameters).map_err(|error| {
+        format!(
+            "device action {} has unreadable parameters: {error}",
+            record.id
+        )
+    })
 }
 
 pub fn record_to_api(
@@ -278,7 +248,7 @@ pub fn record_to_api(
     Ok(DeviceAction {
         id: record.id.clone(),
         action_type: action_from_record(record)?,
-        state: action_state_to_wire(record.state),
+        state: action_state(record.state),
         requested_at: record.requested_at,
         requested_by: record
             .requested_by
@@ -294,7 +264,8 @@ pub fn record_to_api(
     })
 }
 
-pub fn action_state_to_wire(state: CommandState) -> DeviceActionState {
+/// The state an action is shown in. A deferred Apple command is still delivered.
+pub fn action_state(state: CommandState) -> DeviceActionState {
     match state {
         CommandState::Queued => DeviceActionState::Queued,
         CommandState::Delivered | CommandState::Deferred => DeviceActionState::Delivered,
@@ -302,17 +273,6 @@ pub fn action_state_to_wire(state: CommandState) -> DeviceActionState {
         CommandState::Completed => DeviceActionState::Completed,
         CommandState::Failed => DeviceActionState::Failed,
         CommandState::Cancelled => DeviceActionState::Cancelled,
-    }
-}
-
-pub fn action_state_from_wire(state: DeviceActionState) -> CommandState {
-    match state {
-        DeviceActionState::Queued => CommandState::Queued,
-        DeviceActionState::Delivered => CommandState::Delivered,
-        DeviceActionState::Acknowledged => CommandState::Acknowledged,
-        DeviceActionState::Completed => CommandState::Completed,
-        DeviceActionState::Failed => CommandState::Failed,
-        DeviceActionState::Cancelled => CommandState::Cancelled,
     }
 }
 

@@ -5,7 +5,8 @@
 use mttx_sql::{Encode, Error, FromValue, Value};
 
 use crate::{
-    DeploymentVersion, Email, ParseError, SecretName, SessionId, Sha256, TenantId, Timestamp,
+    DeploymentVersion, DevicePlatform, DeviceState, Email, ParseError, SecretName, SessionId,
+    Sha256, TenantId, Timestamp,
 };
 
 fn decode_error(error: ParseError) -> Error {
@@ -30,6 +31,26 @@ macro_rules! sql_text {
 }
 
 sql_text!(TenantId, SessionId, Email, SecretName);
+
+macro_rules! sql_stored {
+    ($($ty:ty),*) => {$(
+        impl Encode for $ty {
+            fn encode(self) -> Result<Value, Error> {
+                Ok(Value::Text(self.as_str().to_owned()))
+            }
+        }
+
+        impl FromValue for $ty {
+            fn from_value(value: Value) -> Result<Self, Error> {
+                let text = String::from_value(value)?;
+                <$ty>::parse(&text)
+                    .ok_or_else(|| Error::decode(format!("invalid {} '{text}'", stringify!($ty))))
+            }
+        }
+    )*};
+}
+
+sql_stored!(DevicePlatform, DeviceState);
 
 macro_rules! sql_by_ref {
     ($($ty:ty),*) => {$(

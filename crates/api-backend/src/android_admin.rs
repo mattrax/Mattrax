@@ -9,15 +9,14 @@ use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 use mttx_api::{
     CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, Compliance, DELETE_DEVICE, DeclarationReport,
     DeclarationState, DeviceAction, DeviceActionKind, DeviceActionList, DeviceActionType,
-    DeviceDetail, DeviceFacts, DeviceList, DeviceMode, DevicePlatform, DevicePlatformDetails,
-    DeviceState, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE, GET_DEVICE_ACTION, Issue,
-    LIST_DEVICE_ACTIONS, LIST_DEVICES,
+    DeviceCertificateInfo, DeviceDetail, DeviceFacts, DeviceList, DeviceMode, DevicePlatform,
+    DevicePlatformDetails, DeviceState, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE,
+    GET_DEVICE_ACTION, Issue, LIST_DEVICE_ACTIONS, LIST_DEVICES,
 };
 use mttx_depot::{
-    Android, Apple, CommandState, Device, DeviceActionCancelOutcome, DeviceActionCreateOutcome,
+    Android, CommandState, Device, DeviceActionCancelOutcome, DeviceActionCreateOutcome,
     DeviceActionCursor, DeviceActionListFilter, DeviceActionRecord, DeviceDeleteOutcome,
-    DeviceListFilter, DevicePlatform as DepotDevicePlatform, DeviceState as StoredDeviceState,
-    NewDeviceAction, Platform,
+    DeviceListFilter, NewDeviceAction, Platform,
 };
 use mttx_domain::TenantId;
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -26,8 +25,8 @@ use ruse_openapi::OpenAPI;
 use crate::apple_device::ensure_device_information_queued;
 use crate::auth::{TenantPermissionLayer, problem};
 use crate::device_actions::{
-    action_parameters, action_state_from_wire, available_actions, capabilities, pin_purpose,
-    record_to_api, state_to_wire, unsupported_message,
+    action_parameters, available_actions, capabilities, pin_purpose, record_to_api,
+    unsupported_message,
 };
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
@@ -59,17 +58,6 @@ pub fn mode_from_wire(mode: DeviceMode) -> ManagementMode {
     match mode {
         DeviceMode::DeviceOwner => ManagementMode::DeviceOwner,
         DeviceMode::WorkProfile => ManagementMode::WorkProfile,
-    }
-}
-
-fn state_from_wire(state: DeviceState) -> StoredDeviceState {
-    match state {
-        DeviceState::Enrolling => StoredDeviceState::Enrolling,
-        DeviceState::Enrolled => StoredDeviceState::Enrolled,
-        DeviceState::Unenrolling => StoredDeviceState::Unenrolling,
-        DeviceState::Unenrolled => StoredDeviceState::Unenrolled,
-        DeviceState::UnenrollUnconfirmed => StoredDeviceState::UnenrollUnconfirmed,
-        DeviceState::Revoked => StoredDeviceState::Revoked,
     }
 }
 
@@ -113,37 +101,48 @@ fn pending_of(counts: &BTreeMap<String, u32>, device_id: &str) -> u32 {
     counts.get(device_id).copied().unwrap_or(0)
 }
 
-fn compliance(
-    device: &Device,
-    android: &Android,
-    desired_manifest: Option<&mttx_domain::Sha256>,
-) -> Compliance {
+/// Whether the device has what Mattrax expects of it, and what is missing.
+fn compliance(device: &Device, desired_manifest: Option<&mttx_domain::Sha256>) -> Compliance {
     let mut issues = Vec::new();
-    let manifest_ok = match (desired_manifest, device.manifest_token.as_ref()) {
-        (Some(desired), Some(reported)) => desired == reported,
-        (None, _) => true,
-        (Some(_), None) => false,
-    };
-    if !manifest_ok {
-        issues.push(Issue {
-            code: "manifest-outdated".to_owned(),
-            pointer: "/platform_details/manifest_token".to_owned(),
-            message: "the device has not reported the active deployment's manifest".to_owned(),
-        });
-    }
-    for (index, status) in android.statuses.iter().enumerate() {
-        match &status.state {
-            EngineDeclarationState::Failed { code } => issues.push(Issue {
-                code: "declaration-failed".to_owned(),
-                pointer: format!("/declarations/{index}"),
-                message: code.clone(),
-            }),
-            EngineDeclarationState::Unsupported { reason } => issues.push(Issue {
-                code: "declaration-unsupported".to_owned(),
-                pointer: format!("/declarations/{index}"),
-                message: reason.clone(),
-            }),
-            _ => {}
+    match &device.platform {
+        Platform::Android(android) => {
+            let manifest_ok = match (desired_manifest, device.manifest_token.as_ref()) {
+                (Some(desired), Some(reported)) => desired == reported,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if !manifest_ok {
+                issues.push(Issue {
+                    code: "manifest-outdated".to_owned(),
+                    pointer: "/platform_details/manifest_token".to_owned(),
+                    message: "the device has not reported the active deployment's manifest"
+                        .to_owned(),
+                });
+            }
+            for (index, status) in android.statuses.iter().enumerate() {
+                match &status.state {
+                    EngineDeclarationState::Failed { code } => issues.push(Issue {
+                        code: "declaration-failed".to_owned(),
+                        pointer: format!("/declarations/{index}"),
+                        message: code.clone(),
+                    }),
+                    EngineDeclarationState::Unsupported { reason } => issues.push(Issue {
+                        code: "declaration-unsupported".to_owned(),
+                        pointer: format!("/declarations/{index}"),
+                        message: reason.clone(),
+                    }),
+                    _ => {}
+                }
+            }
+        }
+        Platform::Apple(_) => {
+            if device.manifest_token.is_none() {
+                issues.push(Issue {
+                    code: "manifest-missing".to_owned(),
+                    pointer: String::new(),
+                    message: "the device has not reported a manifest yet".to_owned(),
+                });
+            }
         }
     }
     Compliance {
@@ -152,22 +151,65 @@ fn compliance(
     }
 }
 
-fn summary(
+/// The admin view of a device. Lists use its summary.
+fn device_view(
     device: &Device,
-    android: &Android,
     desired_manifest: Option<&mttx_domain::Sha256>,
     pending_actions: u32,
-) -> DeviceSummary {
-    DeviceSummary {
-        id: device.id.to_string(),
-        platform: DevicePlatform::Android,
-        state: state_to_wire(device.state),
-        enrolled_at: device.enrolled_at,
-        last_check_in_at: device.last_check_in_at,
-        compliance: compliance(device, android, desired_manifest),
-        pending_actions,
-        last_error: android.last_error.clone(),
-        name: None,
+    certificate: Option<DeviceCertificateInfo>,
+) -> DeviceDetail {
+    let (platform, facts, platform_details, declarations, last_error, name) = match &device.platform
+    {
+        Platform::Android(android) => (
+            DevicePlatform::Android,
+            DeviceFacts {
+                os: Some("android".to_owned()),
+                os_version: android.facts.os_version.clone(),
+                model: None,
+                serial_number: None,
+            },
+            DevicePlatformDetails::Android {
+                mode: mode_to_wire(android.mode),
+                sdk_int: android.facts.sdk_int,
+                management_mode: android
+                    .facts
+                    .management_mode
+                    .map(|mode| mode.as_str().to_owned()),
+                capabilities: android.facts.capabilities.iter().cloned().collect(),
+                manifest_token: device.manifest_token.clone(),
+                desired_manifest_token: desired_manifest.cloned(),
+            },
+            declaration_reports(android),
+            android.last_error.clone(),
+            None,
+        ),
+        Platform::Apple(apple) => (
+            DevicePlatform::Apple,
+            crate::apple_deploy::device_facts(apple),
+            crate::apple_deploy::device_platform_details(apple),
+            Vec::new(),
+            None,
+            apple.facts.device_name.clone(),
+        ),
+    };
+    DeviceDetail {
+        summary: DeviceSummary {
+            id: device.id.to_string(),
+            platform,
+            state: device.state,
+            enrolled_at: device.enrolled_at,
+            last_check_in_at: device.last_check_in_at,
+            compliance: compliance(device, desired_manifest),
+            pending_actions,
+            last_error,
+            name,
+        },
+        facts,
+        platform_details,
+        declarations,
+        certificate,
+        user: device_user_view(device.enrolled_user.as_ref()),
+        available_actions: available_actions(&capabilities(device)),
     }
 }
 
@@ -185,40 +227,6 @@ pub(crate) fn device_user_view(
     })
 }
 
-fn detail(
-    device: &Device,
-    android: &Android,
-    desired_manifest: Option<&mttx_domain::Sha256>,
-    pending_actions: u32,
-) -> DeviceDetail {
-    let facts = DeviceFacts {
-        os: Some("android".to_owned()),
-        os_version: android.facts.os_version.clone(),
-        model: None,
-        serial_number: None,
-    };
-    let platform_details = DevicePlatformDetails::Android {
-        mode: mode_to_wire(android.mode),
-        sdk_int: android.facts.sdk_int,
-        management_mode: android
-            .facts
-            .management_mode
-            .map(|mode| mode.as_str().to_owned()),
-        capabilities: android.facts.capabilities.iter().cloned().collect(),
-        manifest_token: device.manifest_token.clone(),
-        desired_manifest_token: desired_manifest.cloned(),
-    };
-    DeviceDetail {
-        summary: summary(device, android, desired_manifest, pending_actions),
-        facts,
-        platform_details,
-        declarations: declaration_reports(android),
-        certificate: None,
-        user: device_user_view(device.enrolled_user.as_ref()),
-        available_actions: available_actions(&capabilities(device)),
-    }
-}
-
 async fn desired_manifest_token<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
@@ -234,92 +242,40 @@ async fn desired_manifest_token<L: ruse::ResponseSet>(
         .or_internal()
 }
 
+/// The admin view of a device, with the deployment and certificate it is compared against.
 async fn load_detail<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
     device: &Device,
-    android: &Android,
-) -> Result<DeviceDetail, ruse::Errors<L>> {
-    let desired = desired_manifest_token(state, tenant).await?;
-    let counts = state
-        .depot
-        .device_action_pending_counts(tenant, &[device.id.to_string()])
-        .await
-        .or_internal()?;
-    Ok(detail(
-        device,
-        android,
-        desired.as_ref(),
-        pending_of(&counts, &device.id.to_string()),
-    ))
-}
-
-fn apple_compliance(device: &Device) -> Compliance {
-    let issues = if device.manifest_token.is_some() {
-        Vec::new()
-    } else {
-        vec![Issue {
-            code: "manifest-missing".to_owned(),
-            pointer: String::new(),
-            message: "the device has not reported a manifest yet".to_owned(),
-        }]
-    };
-    Compliance {
-        converged: issues.is_empty(),
-        issues,
-    }
-}
-
-fn apple_summary(device: &Device, apple: &Apple, pending_actions: u32) -> DeviceSummary {
-    DeviceSummary {
-        id: device.id.to_string(),
-        platform: DevicePlatform::Apple,
-        state: state_to_wire(device.state),
-        enrolled_at: device.enrolled_at,
-        last_check_in_at: device.last_check_in_at,
-        compliance: apple_compliance(device),
-        pending_actions,
-        last_error: None,
-        name: apple.facts.device_name.clone(),
-    }
-}
-
-async fn load_apple_detail<L: ruse::ResponseSet>(
-    state: &ApiState,
-    tenant: &TenantId,
-    device: &Device,
-    apple: &Apple,
 ) -> Result<DeviceDetail, ruse::Errors<L>> {
     let counts = state
         .depot
         .device_action_pending_counts(tenant, &[device.id.to_string()])
         .await
         .or_internal()?;
-    let summary = apple_summary(device, apple, pending_of(&counts, &device.id.to_string()));
-    let certificate = match &apple.certificate_id {
-        Some(id) => state
-            .depot
-            .apple_certificate_get(tenant, id)
-            .await
-            .or_internal()?
-            .map(|cert| mttx_api::DeviceCertificateInfo {
-                certificate_id: cert.id,
-                serial: cert.serial,
-                issued_at: cert.issued_at,
-                expires_at: cert.expires_at,
-                revoked_at: cert.revoked_at,
-            }),
-        None => None,
+    let pending = pending_of(&counts, &device.id.to_string());
+    let (desired, certificate) = match &device.platform {
+        Platform::Android(_) => (desired_manifest_token(state, tenant).await?, None),
+        Platform::Apple(apple) => match &apple.certificate_id {
+            Some(id) => (
+                None,
+                state
+                    .depot
+                    .apple_certificate_get(tenant, id)
+                    .await
+                    .or_internal()?
+                    .map(|cert| DeviceCertificateInfo {
+                        certificate_id: cert.id,
+                        serial: cert.serial,
+                        issued_at: cert.issued_at,
+                        expires_at: cert.expires_at,
+                        revoked_at: cert.revoked_at,
+                    }),
+            ),
+            None => (None, None),
+        },
     };
-    Ok(DeviceDetail {
-        summary,
-        facts: crate::apple_deploy::device_facts(apple),
-        platform_details: crate::apple_deploy::device_platform_details(apple),
-        declarations: Vec::new(),
-        certificate,
-        user: device_user_view(device.enrolled_user.as_ref()),
-        available_actions: available_actions(&capabilities(device)),
-    })
+    Ok(device_view(device, desired.as_ref(), pending, certificate))
 }
 
 fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
@@ -338,12 +294,9 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                     None => None,
                 };
             let filter = DeviceListFilter {
-                platform: query.platform.map(|platform| match platform {
-                    DevicePlatform::Android => DepotDevicePlatform::Android,
-                    DevicePlatform::Apple => DepotDevicePlatform::Apple,
-                }),
+                platform: query.platform,
                 mode: query.mode.map(mode_from_wire),
-                state: query.state.map(state_from_wire),
+                state: query.state,
                 search: query.search.clone(),
                 limit,
                 cursor,
@@ -367,16 +320,14 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
             let items = page
                 .items
                 .iter()
-                .map(|device| match &device.platform {
-                    Platform::Android(android) => summary(
+                .map(|device| {
+                    device_view(
                         device,
-                        android,
                         desired.as_ref(),
                         pending_of(&counts, &device.id.to_string()),
-                    ),
-                    Platform::Apple(apple) => {
-                        apple_summary(device, apple, pending_of(&counts, &device.id.to_string()))
-                    }
+                        None,
+                    )
+                    .summary
                 })
                 .collect();
             Ok(Responses::new(DeviceList {
@@ -425,7 +376,7 @@ fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
                     &tenant,
                     &device_id,
                     DeviceActionListFilter {
-                        state: query.state.map(action_state_from_wire),
+                        state: query.state,
                         limit: query.limit.unwrap_or(20).clamp(1, 100),
                         cursor,
                     },
@@ -454,14 +405,7 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
                     "device not found",
                 ));
             };
-            match &device.platform {
-                Platform::Android(android) => Ok(Responses::new(
-                    load_detail(&state, &tenant, &device, android).await?,
-                )),
-                Platform::Apple(apple) => Ok(Responses::new(
-                    load_apple_detail(&state, &tenant, &device, apple).await?,
-                )),
-            }
+            Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
         }
     })
 }
@@ -518,7 +462,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             let action_type = req.payload;
             let kind = action_type.kind();
             let now = state.now();
-            let parameters = action_parameters(&action_type);
+            let parameters = action_parameters(&action_type).or_internal()?;
 
             let Some(entry) = state
                 .depot
@@ -587,7 +531,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                 Platform::Apple(_) => {
                     let apple = entry;
                     let mut refresh_queued = false;
-                    if apple.state == StoredDeviceState::Enrolled
+                    if apple.state == DeviceState::Enrolled
                         && apple
                             .apple()
                             .is_some_and(|apple| apple.facts.supervised.is_none())

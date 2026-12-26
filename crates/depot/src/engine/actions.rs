@@ -1,4 +1,5 @@
 use android_dm_protocol::CommandOutcome;
+use mttx_domain::DeviceActionState;
 
 use super::*;
 use crate::AppleStatus;
@@ -338,8 +339,8 @@ impl Depot {
             .bind(device_id);
             if let Some(state) = filter.state {
                 query = match state {
-                    CommandState::Delivered => query.push(" AND state IN ('delivered', 'deferred')"),
-                    _ => query.push(" AND state = ?").bind(state),
+                    DeviceActionState::Delivered => query.push(" AND state IN ('delivered', 'deferred')"),
+                    _ => query.push(" AND state = ?").bind(state.as_str()),
                 };
             }
             if let Some(cursor) = &filter.cursor {

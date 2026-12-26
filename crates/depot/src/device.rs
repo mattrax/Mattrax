@@ -10,23 +10,7 @@ use android_dm_protocol::DeviceId;
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
-/// Lifecycle state of a device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, mttx_machine::StoredState)]
-pub enum DeviceState {
-    Enrolling,
-    Enrolled,
-    Unenrolling,
-    UnenrollUnconfirmed,
-    Unenrolled,
-    Revoked,
-}
-
-impl DeviceState {
-    /// Devices in these states count as managed and may be unenrolled.
-    pub fn is_active(self) -> bool {
-        matches!(self, Self::Enrolling | Self::Enrolled)
-    }
-}
+pub use mttx_domain::DeviceState;
 
 /// The state an unenroll reverts to. Set exactly while the device is `Unenrolling`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

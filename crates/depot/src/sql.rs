@@ -9,8 +9,7 @@ use mttx_domain::{DeploymentVersion, Issue, Sha256, Timestamp};
 use mttx_sql::{Encode, FromValue, Value};
 
 use crate::Error;
-use crate::actions::DevicePlatform;
-use crate::device::{DeviceState, Resume};
+use crate::device::Resume;
 use crate::lifecycle::CommandState;
 
 /// Runs a depot method's body as one unit, naming `operation` on any error it returns.
@@ -41,7 +40,7 @@ macro_rules! sql_text_enum {
     )*};
 }
 
-sql_text_enum!(CommandState, DeviceState, DevicePlatform);
+sql_text_enum!(CommandState);
 
 /// A type from another crate that is stored as text.
 pub trait TextCode: Sized {

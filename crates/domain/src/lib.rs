@@ -11,6 +11,10 @@ pub mod permissions;
 pub use permissions::{Permission, PermissionSet, built_in_role, is_administrator};
 mod fixed_hash;
 pub use fixed_hash::{FixedHashMap, FixedHashSet, FixedHasher};
+mod device;
+pub use device::{
+    DeviceActionKind, DeviceActionState, DeviceActionType, DevicePlatform, DeviceState,
+};
 mod seams;
 pub use seams::{Entropy, EntropyRng, Identifier, SystemEntropy, new_ulid};
 mod percent;

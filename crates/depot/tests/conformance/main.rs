@@ -2275,7 +2275,7 @@ async fn test_device_action_pages(depot: &Depot) {
         .device_action_page(
             &tenant,
             &device_id,
-            page_filter(Some(CommandState::Completed), None),
+            page_filter(Some(mttx_domain::DeviceActionState::Completed), None),
         )
         .await);
     assert_eq!(

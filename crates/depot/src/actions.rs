@@ -1,34 +1,10 @@
 //! Platform-neutral device actions.
 
-use mttx_domain::{Actor, TenantId, Timestamp};
-use serde::{Deserialize, Serialize};
+use mttx_domain::{Actor, DeviceActionState, TenantId, Timestamp};
 
 use crate::lifecycle::CommandState;
 
-/// The platform a device belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DevicePlatform {
-    Android,
-    Apple,
-}
-
-impl DevicePlatform {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Android => "android",
-            Self::Apple => "apple",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "android" => Some(Self::Android),
-            "apple" => Some(Self::Apple),
-            _ => None,
-        }
-    }
-}
+pub use mttx_domain::DevicePlatform;
 
 /// The status an Apple device reports for a command it was sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +77,7 @@ pub struct DeviceActionCursor {
 /// Filters and paging for one device's actions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceActionListFilter {
-    pub state: Option<CommandState>,
+    pub state: Option<DeviceActionState>,
     pub limit: u32,
     pub cursor: Option<DeviceActionCursor>,
 }
