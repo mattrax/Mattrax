@@ -811,9 +811,8 @@ pub struct SecretVersionDetail {
     pub version: u32,
     /// When the version was created.
     pub created_at: Timestamp,
-    /// Who created the version. Absent for versions created before Mattrax recorded it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<Actor>,
+    /// Who created the version.
+    pub created_by: Actor,
     /// When the secret was soft-deleted. Present only for deleted secrets.
     pub deleted_at: Option<Timestamp>,
     /// The deployments that reference this version, oldest first.

@@ -115,6 +115,15 @@ pub async fn create(
     Ok(secret)
 }
 
+/// Deletes revoked sessions and sessions whose claims were last checked more
+/// than `PURGE_AFTER_SECONDS` before `now`. Returns how many were deleted.
+pub async fn purge_stale(state: &ApiState, now: Timestamp) -> Result<u64, mttx_depot::Error> {
+    state
+        .depot
+        .session_purge(now.add_seconds(-PURGE_AFTER_SECONDS))
+        .await
+}
+
 /// Revokes a session by id. Returns whether it was live.
 pub async fn revoke(state: &ApiState, id: &SessionId) -> Result<bool, Errors<()>> {
     state

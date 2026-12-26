@@ -155,6 +155,22 @@ fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
     }
 }
 
+/// Splits the configuration's validation results into errors, which refuse
+/// the deployment, and warnings, which the deployment records for approval.
+pub(crate) fn split_validation(
+    config: &ResolvedConfig,
+    server: &mttx_config_schema::ServerContext,
+) -> (Vec<Issue>, Vec<Issue>) {
+    let (warnings, errors): (Vec<_>, Vec<_>) = config
+        .validate(server)
+        .into_iter()
+        .partition(|issue| issue.warning);
+    (
+        errors.into_iter().map(Issue::from).collect(),
+        warnings.into_iter().map(Issue::from).collect(),
+    )
+}
+
 fn validate_tenant_id(config: &ResolvedConfig, tenant: &TenantId) -> Option<Issue> {
     config.tenant.id.as_ref().and_then(|id| {
         (id != tenant).then(|| Issue {
@@ -211,13 +227,13 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             if let Some(issue) = validate_tenant_id(&config, &tenant) {
                 issues.push(issue);
             }
-            issues.extend(config.validate(&state.server_context()).into_iter().filter(|issue| !issue.warning).map(Issue::from));
+            let (errors, warnings) = split_validation(&config, &state.server_context());
+            issues.extend(errors);
             let collected = collect_config(&config);
             issues.extend(collected.issues);
             if !issues.is_empty() {
                 return Err(invalid_config(issues));
             }
-
 
             // Check secrets: every reference must point at the latest live version.
             let existing_secrets = state
@@ -358,7 +374,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         message,
                         secrets,
                         files,
-                        warnings: Vec::new(),
+                        warnings,
                     },
                     &actor,
                 )

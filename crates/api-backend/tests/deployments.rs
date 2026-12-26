@@ -294,6 +294,45 @@ async fn approve_requires_force_when_the_active_deployment_changed_since_creatio
 }
 
 #[tokio::test]
+async fn a_warning_is_recorded_and_approval_needs_force_to_acknowledge_it() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let before = active_deployment(&server, &tenant).await;
+    let mut config = base_config(&tenant);
+    config["tenant"]["roles"] = json!({ "helpdesk": ["devices:read"] });
+    let created = server.create_deployment(&tenant, &config).await;
+    assert_eq!(
+        created
+            .warnings
+            .iter()
+            .map(|issue| issue.code.as_str())
+            .collect::<Vec<_>>(),
+        ["unused-role"]
+    );
+    assert_eq!(
+        get_detail(&server, &tenant, created.version.get())
+            .await
+            .deployment
+            .warnings,
+        created.warnings
+    );
+
+    let problem = try_approve(&server, &tenant, created.version.get(), false)
+        .await
+        .assert_error(StatusCode::CONFLICT, "unacknowledged-warnings")
+        .json_value();
+    assert_eq!(problem["issues"][0]["code"], "unused-role");
+    assert_eq!(active_deployment(&server, &tenant).await, before);
+
+    let forced = server.approve_deployment(&tenant, &created, true).await;
+    assert_eq!(forced.state, DeploymentState::Active);
+    assert_eq!(
+        active_deployment(&server, &tenant).await,
+        Some(created.version.get())
+    );
+}
+
+#[tokio::test]
 async fn promoting_an_earlier_deployment_rolls_back_to_it() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;

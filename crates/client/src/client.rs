@@ -729,17 +729,6 @@ impl Client {
         })
     }
 
-    /// The deployment's configuration as YAML.
-    pub async fn get_deployment_config_yaml(
-        &self,
-        tenant: &TenantId,
-        version: DeploymentVersion,
-    ) -> Result<String, Error> {
-        self.get_deployment_config_yaml_typed(tenant, version)
-            .await
-            .map_err(CallError::into_error)
-    }
-
     /// Approves a deployment, returning the endpoint's typed error.
     pub async fn approve_deployment_typed(
         &self,

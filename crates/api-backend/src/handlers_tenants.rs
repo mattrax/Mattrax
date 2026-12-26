@@ -22,7 +22,7 @@ use crate::auth::{
     TenantPermissionLayer, internal, invalid_config, problem, problem_with, tenant_not_found,
 };
 use crate::creation::{self, Creator, GrantError, VerifiedGrant};
-use crate::handlers_deployments::collect_config;
+use crate::handlers_deployments::{collect_config, split_validation};
 use crate::http_util::OrInternal as _;
 use crate::services;
 use crate::state::{ApiState, config_key};
@@ -284,13 +284,8 @@ pub(crate) async fn create_genesis(
         Some(_) => {}
         None => config.tenant.id = Some(id.clone()),
     }
-    issues.extend(
-        config
-            .validate(&state.server_context())
-            .into_iter()
-            .filter(|issue| !issue.warning)
-            .map(Issue::from),
-    );
+    let (errors, warnings) = split_validation(&config, &state.server_context());
+    issues.extend(errors);
     let collected = collect_config(&config);
     issues.extend(collected.issues);
     issues.extend(collected.secrets.iter().map(|(reference, pointer)| Issue {
@@ -355,7 +350,7 @@ pub(crate) async fn create_genesis(
                 message: Some("genesis".to_owned()),
                 secrets: Vec::new(),
                 files: Vec::new(),
-                warnings: Vec::new(),
+                warnings,
             },
             &grant.actor(&state.mattrax_identity().unwrap_or_default()),
             &access.index_rows(),
