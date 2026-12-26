@@ -629,7 +629,13 @@ async fn enrollment_url_is_shown_only_to_callers_who_manage_devices() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert!(view["enrollment_url"].is_null());
-    assert_eq!(view["actor"]["email"], viewer.as_str());
+    let session = server
+        .get_as("/auth/session", &viewer_credential)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(session["actor"]["email"], viewer.as_str());
 }
 
 #[tokio::test]

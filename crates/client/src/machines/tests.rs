@@ -81,9 +81,11 @@ fn key_created() -> SignInEvent {
 fn identity(target: &Target) -> Identity {
     match target {
         Target::Server { .. } => Identity::Session(SessionInfo {
-            provider: "server".to_owned(),
-            subject: "subject-1".to_owned(),
-            email: None,
+            actor: mttx_domain::Actor {
+                provider: "server".to_owned(),
+                subject: "subject-1".to_owned(),
+                email: None,
+            },
             claims_checked_at: timestamp(1),
         }),
         Target::Account => Identity::Account {

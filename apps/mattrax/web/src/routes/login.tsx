@@ -43,7 +43,7 @@ export default function LoginPage() {
           <div class="space-y-4 text-center">
             <p class="text-sm text-muted-foreground">
               You are signed in as{" "}
-              <strong class="text-foreground">{session()?.email ?? session()?.subject}</strong>.
+              <strong class="text-foreground">{session()?.actor.email ?? session()?.actor.subject}</strong>.
             </p>
             <Button size="lg" class="w-full" onClick={() => navigate("/")}>
               Continue

@@ -297,8 +297,11 @@ async fn a_typed_code_approves_and_the_terminal_gets_one_dpop_session() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(session["email"], json!(owner.as_str()));
-    assert_eq!(session["provider"], json!(server.mattrax_identity()));
+    assert_eq!(session["actor"]["email"], json!(owner.as_str()));
+    assert_eq!(
+        session["actor"]["provider"],
+        json!(server.mattrax_identity())
+    );
 
     let reused = poll(&server, &device_code, &credential.key).await;
     assert_eq!(reused.status, StatusCode::BAD_REQUEST);
@@ -427,8 +430,11 @@ async fn a_bound_mattrax_id_token_signs_in_through_mattrax_until_it_expires() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(session["provider"], json!(server.mattrax_identity()));
-    assert_eq!(session["email"], json!(owner));
+    assert_eq!(
+        session["actor"]["provider"],
+        json!(server.mattrax_identity())
+    );
+    assert_eq!(session["actor"]["email"], json!(owner));
     server
         .get_as(format!("/api/v1/tenants/{}", tenant.id), &credential)
         .send()

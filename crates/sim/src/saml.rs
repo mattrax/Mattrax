@@ -673,7 +673,7 @@ impl World {
                 "/auth/sso/start",
                 &[("origin", PUBLIC_URL.to_owned())],
                 Some(json!({
-                    "provider": format!("{id}/{PROVIDER_ID}"),
+                    "provider": PROVIDER_ID,
                     "tenant": id,
                     "return_to": "/",
                 })),

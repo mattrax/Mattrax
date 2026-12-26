@@ -277,13 +277,9 @@ async fn sign_in_to_tenant(server: &str, tenant: &TenantId) -> Result<(), Error>
         .await
         .map_err(crate::error::client)?;
     if view.permissions.is_empty() {
-        return Err(crate::error::msg(format!(
-            "signed in as {}, who has no permissions in the tenant",
-            view.actor
-                .email
-                .as_ref()
-                .map_or(view.actor.subject.clone(), ToString::to_string)
-        )));
+        return Err(crate::error::msg(
+            "signed in, but the sign-in has no permissions in the tenant".to_owned(),
+        ));
     }
     println!("Signed in to the tenant: {}", view.permissions.join(", "));
     Ok(())

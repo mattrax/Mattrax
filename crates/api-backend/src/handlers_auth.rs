@@ -155,19 +155,18 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Auth> {
                     bad_request("tenant-required", "a tenant provider needs the tenant")
                 })?;
                 let context = state.tenant_context(&tenant, false).await?;
-                let id = body
-                    .provider
-                    .split_once('/')
-                    .map(|(_, id)| id.to_owned())
-                    .unwrap_or_else(|| body.provider.clone());
-                let provider = sso::tenant_provider(&context, &id).ok_or_else(|| {
+                let provider = sso::tenant_provider(&context, &body.provider).ok_or_else(|| {
                     problem(
                         StatusCode::NOT_FOUND,
                         "provider-not-found",
                         "the tenant has no such provider",
                     )
                 })?;
-                (provider, Origin::Tenant(tenant.clone(), id), Some(tenant))
+                (
+                    provider,
+                    Origin::Tenant(tenant.clone(), body.provider.clone()),
+                    Some(tenant),
+                )
             };
             let started = sso::start(
                 &state,
@@ -297,13 +296,7 @@ fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
                 unauthorized_code("session-required", "this endpoint needs a session")
             })?;
             Ok(Responses::new(SessionInfo {
-                provider: who.identity.provider,
-                subject: who.identity.subject,
-                email: who
-                    .identity
-                    .email
-                    .as_deref()
-                    .and_then(|email| mttx_domain::Email::parse(email).ok()),
+                actor: who.identity.actor(),
                 claims_checked_at: session.claims_checked_at,
             }))
         }

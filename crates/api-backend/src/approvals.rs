@@ -6,8 +6,8 @@
 
 use android_dm_policy::ManagementMode;
 use mttx_api::{
-    ApprovalChoice, ApprovalContext, ApprovalIdentity, ApprovalKind,
-    ApprovalState as DecisionState, ApprovalTenant, DeviceAuthorization, DeviceUser,
+    ApprovalChoice, ApprovalContext, ApprovalKind, ApprovalState as DecisionState, ApprovalTenant,
+    DeviceAuthorization, DeviceUser,
 };
 use mttx_depot::EnrolledUser;
 use mttx_domain::{Permission, Sha256, TenantId, Timestamp};
@@ -245,7 +245,7 @@ pub async fn context(
         (ApprovalState::SignedIn(signed), Some(secret))
             if signed.binding == hex::encode(crypto::hash_secret(secret)) =>
         {
-            Some(ApprovalIdentity {
+            Some(mttx_domain::Actor {
                 provider: signed.identity.provider.clone(),
                 subject: signed.identity.subject.clone(),
                 email: signed

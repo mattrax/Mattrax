@@ -154,7 +154,7 @@ export default function EnrollPage() {
                           <p class="text-sm text-muted-foreground">
                             Signed in as{" "}
                             <strong class="text-foreground">
-                              {identity().email ?? identity().subject}
+                              {identity().actor.email ?? identity().actor.subject}
                             </strong>
                             .
                           </p>

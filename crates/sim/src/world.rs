@@ -747,7 +747,7 @@ impl World {
             tenant.or(self.home.as_ref().map(TenantId::as_str)),
         ) {
             (Provider::Tenant, Some(tenant)) => json!({
-                "provider": format!("{tenant}/{}", idp::PROVIDER_ID),
+                "provider": idp::PROVIDER_ID,
                 "tenant": tenant,
                 "return_to": "/",
             }),

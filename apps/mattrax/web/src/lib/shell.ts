@@ -40,7 +40,7 @@ export async function loadShell(): Promise<Shell | null> {
       mattrax,
       servicesUrl: servicesUrl(mattrax),
     };
-    installTheme(session.subject);
+    installTheme(session.actor.subject);
     setShell(next);
     return next;
   } catch (error) {

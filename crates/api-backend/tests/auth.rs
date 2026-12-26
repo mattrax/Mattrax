@@ -76,9 +76,9 @@ async fn session_reports_its_identity() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(body["provider"], json!(server.mattrax_identity()));
-    assert_eq!(body["subject"], json!(alice.as_str()));
-    assert_eq!(body["email"], json!(alice.as_str()));
+    assert_eq!(body["actor"]["provider"], json!(server.mattrax_identity()));
+    assert_eq!(body["actor"]["subject"], json!(alice.as_str()));
+    assert_eq!(body["actor"]["email"], json!(alice.as_str()));
 }
 
 #[tokio::test]
@@ -257,7 +257,7 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "session-expired")
         .json_value();
-    assert_eq!(expired.get("provider"), Some(&json!(origin)));
+    assert_eq!(expired.get("provider"), Some(&json!("entra")));
     assert_eq!(expired.get("tenant"), Some(&json!(tenant.id.as_str())));
 
     let owner = cookie_session_through(
@@ -311,10 +311,7 @@ async fn a_tenant_names_its_own_matching_provider_when_its_session_age_runs_out(
         .assert_error(StatusCode::UNAUTHORIZED, "session-expired")
         .json_value();
     assert_eq!(expired.get("tenant"), Some(&json!(other.id.as_str())));
-    assert_eq!(
-        expired.get("provider"),
-        Some(&json!(format!("{}/entra", other.id)))
-    );
+    assert_eq!(expired.get("provider"), Some(&json!("entra")));
 }
 
 #[tokio::test]

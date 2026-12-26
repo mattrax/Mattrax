@@ -6,7 +6,7 @@ import { EmptyState, ErrorText, Page, PageHeader, Panel } from "~/components/lay
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import CopyValue from "~/components/ui/copy-value";
 import { api, isStatus } from "~/lib/api";
-import type { ServicesState, TenantDetail, TenantServices } from "~/lib/api";
+import type { ServicesState, Session, TenantDetail, TenantServices } from "~/lib/api";
 import { servicesTenantUrl } from "~/lib/creation";
 import { shell } from "~/lib/shell";
 
@@ -91,6 +91,7 @@ export default function TenantOverviewPage() {
   const params = useParams<{ tenant: string }>();
   const navigate = useNavigate();
   const [detail, setDetail] = createSignal<TenantDetail | undefined>(undefined);
+  const [session, setSession] = createSignal<Session | undefined>(undefined);
   const [error, setError] = createSignal<unknown>(null);
   const [rotateOpen, setRotateOpen] = createSignal(false);
   const [rotating, setRotating] = createSignal(false);
@@ -103,6 +104,7 @@ export default function TenantOverviewPage() {
       if (isStatus(error_, 401)) navigate(`/login/${encodeURIComponent(id)}`, { replace: true });
       else setError(error_);
     });
+    api.session().then(setSession, setError);
   };
 
   createEffect(
@@ -166,11 +168,11 @@ export default function TenantOverviewPage() {
                   <dl class="grid gap-3 text-sm sm:grid-cols-2">
                     <div>
                       <dt class="text-xs text-muted-foreground">Signed in with</dt>
-                      <dd class="break-all font-mono text-xs">{current().actor.provider}</dd>
+                      <dd class="break-all font-mono text-xs">{session()?.actor.provider}</dd>
                     </div>
                     <div>
                       <dt class="text-xs text-muted-foreground">Account</dt>
-                      <dd>{current().actor.email ?? current().actor.subject}</dd>
+                      <dd>{session()?.actor.email ?? session()?.actor.subject}</dd>
                     </div>
                     <div class="sm:col-span-2">
                       <dt class="text-xs text-muted-foreground">Permissions</dt>

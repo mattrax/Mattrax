@@ -217,7 +217,7 @@ function CreateWithSecret(props: { session: Session; mattrax: ProviderOption | n
   const [secret, setSecret] = createSignal("");
   const [error, setError] = createSignal<unknown>(null);
   const [busy, setBusy] = createSignal(false);
-  const mattraxAccount = () => props.mattrax?.identity === props.session.provider;
+  const mattraxAccount = () => props.mattrax?.identity === props.session.actor.provider;
 
   const create = async (trimmed: string) => {
     const tenantId = newTenantId();
@@ -227,7 +227,7 @@ function CreateWithSecret(props: { session: Session; mattrax: ProviderOption | n
         tenant_id: tenantId,
         name: trimmed,
         setup_secret: secret().trim(),
-        config: accountGenesis(tenantId, trimmed, props.session.subject),
+        config: accountGenesis(tenantId, trimmed, props.session.actor.subject),
       });
       rememberTenant(tenant.id);
       await loadShell();

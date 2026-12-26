@@ -10,9 +10,8 @@ use std::collections::BTreeMap;
 
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{
-    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email, FileInfo,
-    PartUpload, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
-    UploadTarget,
+    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, FileInfo, PartUpload,
+    SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, UploadTarget,
 };
 use ruse::{
     Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, Text,
@@ -73,7 +72,7 @@ pub struct Problem {
     /// On `401 session-expired`, the tenant to send with `POST /auth/sso/start` to sign in again. Absent for `mattrax` outside a tenant.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tenant: Option<TenantId>,
-    /// On `401 session-expired`, the provider to send with `POST /auth/sso/start` to sign in again: `mattrax` or `<tenant_id>/<provider_id>`. Absent when no provider can renew the session.
+    /// On `401 session-expired`, the provider `id` to send with `POST /auth/sso/start` to sign in again: `mattrax` or a tenant provider's `id`. Absent when no provider can renew the session.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub provider: Option<String>,
 }
@@ -99,6 +98,7 @@ impl Problem {
         self
     }
 
+    /// Names the tenant and the provider `id` the browser signs in again through.
     pub fn with_sign_in(mut self, tenant: Option<TenantId>, provider: Option<String>) -> Self {
         self.tenant = tenant;
         self.provider = provider;
@@ -349,8 +349,6 @@ pub struct CreateTenantResponse {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantView {
     pub tenant: Tenant,
-    /// The identity making the request.
-    pub actor: Actor,
     /// The permission names the caller holds in this tenant.
     pub permissions: Vec<String>,
     /// Problems with the tenant's current state.
@@ -387,7 +385,7 @@ pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (Tena
     described(
         Endpoint::get("getTenant", "/tenants/:tenant"),
         "Get a tenant",
-        "Returns the tenant, the caller's identity and permissions in it, its warnings, and the enrollment URL when the caller can manage devices.",
+        "Returns the tenant, the caller's permissions in it, its warnings, and the enrollment URL when the caller can manage devices.",
         "The tenant.",
     );
 
@@ -984,17 +982,9 @@ pub struct DeviceDetail {
     pub declarations: Vec<DeclarationReport>,
     pub certificate: Option<DeviceCertificateInfo>,
     /// The person the device is recorded against. Absent for shared devices.
-    pub user: Option<DeviceUserView>,
+    pub user: Option<Actor>,
     /// Actions this device currently supports.
     pub available_actions: Vec<DeviceActionKind>,
-}
-
-/// The person a device is recorded against.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct DeviceUserView {
-    pub provider: String,
-    pub subject: String,
-    pub email: Option<Email>,
 }
 
 /// Facts a device reported about itself. Shown for information only and never trusted for authorisation.
@@ -1204,7 +1194,7 @@ pub enum SignInProtocol {
 /// One way to sign in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SignInProvider {
-    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`. Used in `POST /auth/sso/start`.
+    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`. Sent as `provider` in `POST /auth/sso/start`.
     pub id: String,
     /// Name shown on the sign-in screen.
     pub name: String,
@@ -1222,9 +1212,9 @@ pub struct SignInProvidersResponse {
 /// Starts a sign-in through one provider.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SsoStartRequest {
-    /// `mattrax`, or `<tenant_id>/<provider_id>` (the tenant's provider).
+    /// `mattrax`, or a tenant provider's `id` from `GET /auth/providers`.
     pub provider: String,
-    /// The tenant whose start URL the sign-in began at. Required for every provider except `mattrax`.
+    /// The tenant. Required for a tenant provider. For `mattrax`, the tenant whose login page the sign-in began at, if any.
     pub tenant: Option<TenantId>,
     /// Path on this server to return to after signing in. Must be on the same origin.
     pub return_to: String,
@@ -1246,11 +1236,8 @@ pub struct SsoCallbackQuery {
 /// The signed-in browser or CLI session.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SessionInfo {
-    /// The identity key of the provider the session came through.
-    pub provider: String,
-    pub subject: String,
-    /// The verified email address, if the provider asserted one.
-    pub email: Option<Email>,
+    /// The identity the session signed in as.
+    pub actor: Actor,
     /// When the claims were last checked with the provider.
     pub claims_checked_at: Timestamp,
 }
@@ -1272,14 +1259,6 @@ pub struct ApprovalTenant {
     pub name: String,
 }
 
-/// The identity the approver signed in as, shown before they approve.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalIdentity {
-    pub provider: String,
-    pub subject: String,
-    pub email: Option<Email>,
-}
-
 /// What an approval page shows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct ApprovalContext {
@@ -1293,7 +1272,7 @@ pub struct ApprovalContext {
     /// Sign-in options for this approval.
     pub providers: Vec<SignInProvider>,
     /// The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
-    pub signed_in: Option<ApprovalIdentity>,
+    pub signed_in: Option<Actor>,
     /// When the approval request started.
     pub started_at: Timestamp,
     /// When the approval stops working.
@@ -1412,7 +1391,7 @@ pub const GET_SSO_METADATA: OkRoute<Input, Body, With<Auth, (Public,)>> = descri
 pub const GET_SESSION: OkRoute<Input, SessionInfo, With<Auth, (Session,)>> = described(
     Endpoint::get("getSession", "/auth/session"),
     "Get the current session",
-    "Returns the identity the session signed in as: its provider, subject, verified email if the provider asserted one, and when its claims were last checked with the provider.",
+    "Returns the identity the session signed in as, and when its claims were last checked with the provider.",
     "The session.",
 );
 

@@ -163,8 +163,8 @@ fn summary(
 /// The person a device is recorded against, for the API.
 pub(crate) fn device_user_view(
     user: Option<&mttx_depot::EnrolledUser>,
-) -> Option<mttx_api::DeviceUserView> {
-    user.map(|user| mttx_api::DeviceUserView {
+) -> Option<mttx_domain::Actor> {
+    user.map(|user| mttx_domain::Actor {
         provider: user.provider.clone(),
         subject: user.subject.clone(),
         email: user

@@ -1,11 +1,11 @@
-import type { Identity, ProviderOption, Session } from "~/lib/api";
+import type { Actor, ProviderOption } from "~/lib/api";
 
-export function displayName(identity: Identity): string {
-  return identity.email || identity.subject;
+export function displayName(actor: Actor): string {
+  return actor.email || actor.subject;
 }
 
-export function signInLabel(session: Session, mattrax: ProviderOption | null): string {
-  return mattrax && session.provider === mattrax.identity
+export function signInLabel(actor: Actor, mattrax: ProviderOption | null): string {
+  return mattrax && actor.provider === mattrax.identity
     ? "Mattrax SSO"
     : "Your organisation's sign-in";
 }

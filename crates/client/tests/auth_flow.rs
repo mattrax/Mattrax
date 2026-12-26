@@ -128,7 +128,7 @@ fn stored_credentials(files: &MemoryFiles) -> Credentials {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-const SESSION: &str = r#"{"provider":"oidc:https://idp.example#mdm","subject":"subject-1","email":"ada@example.com","claims_checked_at":"2026-12-23T00:00:00Z"}"#;
+const SESSION: &str = r#"{"actor":{"provider":"oidc:https://idp.example#mdm","subject":"subject-1","email":"ada@example.com"},"claims_checked_at":"2026-12-23T00:00:00Z"}"#;
 
 const SESSION_EXPIRED: &str = r#"{"type":"about:blank#session-expired","title":"Unauthorized","status":401,"detail":"expired","code":"session-expired"}"#;
 

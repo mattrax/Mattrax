@@ -34,7 +34,7 @@ export default function UserMenu(props: {
 
   const avatar = () => (
     <Avatar size="sm" class="size-6">
-      <span aria-hidden="true">{initials(displayName(props.shell.session))}</span>
+      <span aria-hidden="true">{initials(displayName(props.shell.session.actor))}</span>
     </Avatar>
   );
 
@@ -54,7 +54,7 @@ export default function UserMenu(props: {
               : "group flex h-10 w-full items-center rounded-md px-2 text-left transition-colors hover:bg-hover"
             : "flex size-7 items-center justify-center overflow-hidden",
         )}
-        title={displayName(props.shell.session)}
+        title={displayName(props.shell.session.actor)}
       >
         <span class="sr-only">Account menu</span>
         <Show when={!props.collapsed || !sidebar()} fallback={avatar()}>
@@ -62,7 +62,7 @@ export default function UserMenu(props: {
             class="w-full"
             aria-hidden="true"
             media={avatar()}
-            label={displayName(props.shell.session)}
+            label={displayName(props.shell.session.actor)}
             trailing={<ChevronsUpDown class="size-3.5 shrink-0" />}
           />
         </Show>
@@ -72,8 +72,8 @@ export default function UserMenu(props: {
           <div class="px-2 py-2">
             <IdentityRow
               media={avatar()}
-              label={displayName(props.shell.session)}
-              subtitle={signInLabel(props.shell.session, props.shell.mattrax)}
+              label={displayName(props.shell.session.actor)}
+              subtitle={signInLabel(props.shell.session.actor, props.shell.mattrax)}
             />
           </div>
         </DropdownMenuGroup>

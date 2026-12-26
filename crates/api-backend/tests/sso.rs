@@ -44,7 +44,7 @@ async fn begin(
     server
         .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
-        .json(json!({ "provider": format!("{tenant}/{provider}"), "tenant": tenant, "return_to": return_to }))
+        .json(json!({ "provider": provider, "tenant": tenant, "return_to": return_to }))
         .send()
         .await
 }
@@ -111,7 +111,7 @@ async fn form_posted_sign_ins_are_checked_like_json_ones() {
     form("mattrax".into(), "https://evil.example/")
         .await
         .assert_error(StatusCode::BAD_REQUEST, "invalid-return-to");
-    form(format!("{}/undeclared", tenant.id), "/")
+    form("undeclared".into(), "/")
         .await
         .assert_error(StatusCode::NOT_FOUND, "provider-not-found");
     server

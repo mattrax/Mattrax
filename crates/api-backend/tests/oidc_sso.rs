@@ -210,8 +210,8 @@ async fn signing_in_through_mattrax_creates_a_cookie_session_and_returns_to_the_
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(body["email"], json!(owner.as_str()));
-    assert_eq!(body["provider"], json!(server.mattrax_identity()));
+    assert_eq!(body["actor"]["email"], json!(owner.as_str()));
+    assert_eq!(body["actor"]["provider"], json!(server.mattrax_identity()));
 }
 
 #[tokio::test]
@@ -229,8 +229,8 @@ async fn any_mattrax_account_signs_in_without_a_tenant_and_an_unverified_email_d
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(body["subject"], json!(outsider.as_str()));
-    assert_eq!(body["email"], json!(null));
+    assert_eq!(body["actor"]["subject"], json!(outsider.as_str()));
+    assert_eq!(body["actor"]["email"], json!(null));
 }
 
 #[tokio::test]
@@ -605,7 +605,7 @@ async fn a_refresh_without_an_id_token_reads_userinfo_and_counts_only_a_verified
         .json_value();
     assert_eq!(fake.requests_to("/userinfo"), 1);
     assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
-    assert_eq!(body["email"], json!(owner.as_str()));
+    assert_eq!(body["actor"]["email"], json!(owner.as_str()));
 
     fake.set_userinfo(
         200,
@@ -620,7 +620,7 @@ async fn a_refresh_without_an_id_token_reads_userinfo_and_counts_only_a_verified
     assert_eq!(fake.requests_to("/userinfo"), 2);
     assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
     assert_eq!(
-        body["email"],
+        body["actor"]["email"],
         json!(null),
         "an unverified email doesn't count"
     );

@@ -1058,6 +1058,19 @@ fn provider_ids_must_be_unique_and_non_empty() {
 }
 
 #[test]
+fn a_tenant_provider_cannot_take_the_mattrax_id() {
+    let dir = TempDir::new();
+    let reserved = dir.write(
+        "reserved.yaml",
+        providers_config(&format!("      - id: mattrax\n{OIDC}")),
+    );
+    assert_eq!(
+        codes(&resolve(&reserved, &DiskFiles).expect_err("reserved id")),
+        ["provider-invalid-id"]
+    );
+}
+
+#[test]
 fn providers_need_settings_for_their_protocol() {
     let dir = TempDir::new();
     let path = dir.write("bare.yaml", providers_config("      - id: okta\n"));

@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn a_session_expired_problem_decodes_with_where_to_sign_in_again() {
         let tenant = TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id");
-        let provider = format!("{tenant}/entra");
+        let provider = "entra".to_owned();
         let problem = Problem::new(StatusCode::UNAUTHORIZED, "session-expired", "expired")
             .with_sign_in(Some(tenant.clone()), Some(provider.clone()));
         let body = serde_json::to_vec(&problem).expect("problem");

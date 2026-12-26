@@ -436,7 +436,6 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             };
             Ok(Responses::new(TenantView {
                 tenant: record,
-                actor: caller.actor().clone(),
                 permissions: permission_names(caller.permissions().iter().copied()),
                 warnings,
                 enrollment_url,

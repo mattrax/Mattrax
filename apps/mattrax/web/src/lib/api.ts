@@ -24,13 +24,15 @@ export type TenantCreation = {
   secret: boolean;
 };
 
-export type Identity = {
+/** The identity a session or token came from: its provider's identity key, subject and verified email. */
+export type Actor = {
   provider: string;
   subject: string;
   email?: string | null;
 };
 
-export type Session = Identity & {
+export type Session = {
+  actor: Actor;
   claims_checked_at: string;
 };
 
@@ -74,7 +76,6 @@ export type TenantServices = {
 
 export type TenantDetail = {
   tenant: Tenant;
-  actor: Identity;
   permissions: string[];
   warnings: Issue[];
   enrollment_url: string | null;
@@ -89,7 +90,7 @@ export type Approval = {
   device_model: string | null;
   device_os: string | null;
   providers: ProviderOption[];
-  signed_in: Identity | null;
+  signed_in: Actor | null;
   started_at: string;
   expires_at: string;
 };
