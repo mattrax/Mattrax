@@ -174,7 +174,7 @@ claim a trusted domain without proof.
 Caddy gets and renews certificates itself. With one organisation and fixed
 hostnames, list them in the site:
 
-```caddy
+```text
 mdm.example.com, enterpriseenrollment.example.com {
 	reverse_proxy mattrax:9005
 }
@@ -183,7 +183,7 @@ mdm.example.com, enterpriseenrollment.example.com {
 For many tenants, each with its own hostnames, use on-demand TLS. Caddy then
 asks Mattrax before it issues each certificate:
 
-```caddy
+```text
 {
 	on_demand_tls {
 		ask http://mattrax:9005/.well-known/mattrax-tls
