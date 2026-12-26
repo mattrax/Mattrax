@@ -87,6 +87,36 @@ export type Enrollment = {
   apple: boolean;
 };
 
+export type DnsRecordStatus = {
+  name: string;
+  record_type: "TXT" | "CNAME";
+  value: string;
+  purpose: "verification" | "windows-discovery" | "management";
+  status: "ok" | "missing" | "mismatch" | "unknown";
+  found: string[];
+};
+
+export type DomainConnect = {
+  provider_name: string;
+  apply_url: string;
+};
+
+export type DomainStatus = {
+  domain: string;
+  verified: boolean;
+  trusted: boolean;
+  records: DnsRecordStatus[];
+  domain_connect: DomainConnect | null;
+};
+
+/** The tenant's management URL and the DNS records its active configuration needs. */
+export type DomainsView = {
+  management_url: string;
+  default_management_url: string;
+  target: string;
+  domain: DomainStatus | null;
+};
+
 export type ApprovalSubject =
   | { kind: "cli" }
   | { kind: "android"; model: string; os: string };
@@ -259,6 +289,13 @@ export const api = {
   genesisYaml: (id: string) =>
     request<string>(`${tenantPath(id)}/deployments/1/config`, { accept: "application/yaml" }),
   enrollmentSettings: (id: string) => request<Enrollment>(`${tenantPath(id)}/enrollment`),
+  domains: (id: string) => request<DomainsView>(`${tenantPath(id)}/domains`),
+  domainStatus: (id: string, domain: string, managementHost?: string) =>
+    request<DomainStatus>(
+      `${tenantPath(id)}/domains/${encodeURIComponent(domain)}${
+        managementHost ? `?management_host=${encodeURIComponent(managementHost)}` : ""
+      }`,
+    ),
   rotateEnrollment: (id: string) =>
     request<Enrollment>(`${tenantPath(id)}/enrollment/rotate`, { method: "POST" }),
   approval: (id: string) => request<Approval>(`/api/v1/auth/approvals/${encodeURIComponent(id)}`),

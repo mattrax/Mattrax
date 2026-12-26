@@ -1,4 +1,15 @@
-import { Button, Alert } from "@mattrax/ui";
+import {
+  Alert,
+  Badge,
+  Button,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@mattrax/ui";
+import type { BadgeProps } from "@mattrax/ui";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { useNavigate, useParams } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
@@ -7,6 +18,9 @@ import ConfirmDialog from "~/components/ui/confirm-dialog";
 import CopyValue from "~/components/ui/copy-value";
 import { api, isStatus } from "~/lib/api";
 import type {
+  DnsRecordStatus,
+  DomainsView,
+  DomainStatus,
   Enrollment,
   ServicesState,
   Session,
@@ -88,6 +102,153 @@ function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
             </div>
           </Show>
         </dl>
+      </div>
+    </Panel>
+  );
+}
+
+const DNS_STATUS: Record<
+  DnsRecordStatus["status"],
+  { label: string; variant: BadgeProps["variant"]; dot: BadgeProps["dot"] }
+> = {
+  ok: { label: "Found", variant: "success", dot: "success" },
+  missing: { label: "Missing", variant: "destructive", dot: "destructive" },
+  mismatch: { label: "Different value", variant: "warning", dot: "warning" },
+  unknown: { label: "Couldn't check", variant: "subtle", dot: "neutral" },
+};
+
+const DNS_PURPOSE: Record<DnsRecordStatus["purpose"], string> = {
+  verification: "Proves ownership",
+  "windows-discovery": "Windows enrollment",
+  management: "Device management",
+};
+
+function DomainRecords(props: { domain: DomainStatus }) {
+  return (
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center gap-2 text-sm">
+        <span class="font-mono text-xs">{props.domain.domain}</span>
+        <Badge variant={props.domain.verified ? "success" : "outline"}>
+          {props.domain.verified ? "Verified" : "Not verified"}
+        </Badge>
+        <Show when={props.domain.trusted}>
+          <Badge variant="info">Trusted by this server</Badge>
+        </Show>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Type</TableHead>
+            <TableHead>Name</TableHead>
+            <TableHead>Value</TableHead>
+            <TableHead>Status</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <For each={props.domain.records}>
+            {(record) => (
+              <TableRow>
+                <TableCell>
+                  <span class="font-mono text-xs">{record.record_type}</span>
+                  <p class="text-xs text-muted-foreground">{DNS_PURPOSE[record.purpose]}</p>
+                </TableCell>
+                <TableCell class="font-mono text-xs">{record.name}</TableCell>
+                <TableCell class="whitespace-normal">
+                  <CopyValue value={record.value} label="DNS value" />
+                  <Show when={record.status === "mismatch" && record.found.length > 0}>
+                    <p class="mt-1 text-xs text-muted-foreground">
+                      Found <span class="font-mono">{record.found.join(", ")}</span>
+                    </p>
+                  </Show>
+                </TableCell>
+                <TableCell>
+                  <Badge variant={DNS_STATUS[record.status].variant} dot={DNS_STATUS[record.status].dot}>
+                    {DNS_STATUS[record.status].label}
+                  </Badge>
+                </TableCell>
+              </TableRow>
+            )}
+          </For>
+        </TableBody>
+      </Table>
+      <Show when={props.domain.domain_connect}>
+        {(connect) => (
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
+            <p class="text-sm text-muted-foreground">Add these records in one step with your DNS provider.</p>
+            <Button as="a" href={connect().apply_url} target="_blank" rel="noopener">
+              Set up with {connect().provider_name}
+            </Button>
+          </div>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function DomainsPanel(props: { tenantId: string }) {
+  const [view, setView] = createSignal<DomainsView | undefined>(undefined);
+  const [error, setError] = createSignal<unknown>(null);
+  const [checking, setChecking] = createSignal(false);
+
+  const load = (id: string) => {
+    setError(null);
+    setChecking(true);
+    api
+      .domains(id)
+      .then(setView, setError)
+      .finally(() => setChecking(false));
+  };
+
+  createEffect(
+    () => props.tenantId,
+    (id) => {
+      if (id) load(id);
+    },
+  );
+
+  return (
+    <Panel
+      title="Domains"
+      description="Addresses devices use to reach Mattrax, and the DNS records that point your domain at it."
+      actions={
+        <Button size="sm" variant="outline" disabled={checking()} onClick={() => load(props.tenantId)}>
+          Check again
+        </Button>
+      }
+    >
+      <div class="space-y-4">
+        <ErrorText error={error()} />
+        <Show
+          when={view()}
+          fallback={
+            <Show when={!error()}>
+              <p class="text-sm text-muted-foreground">Loading…</p>
+            </Show>
+          }
+        >
+          {(current) => (
+            <>
+              <div class="space-y-1.5">
+                <p class="text-xs text-muted-foreground">Management URL</p>
+                <CopyValue value={current().management_url} label="management URL" />
+                <p class="text-xs leading-5 text-muted-foreground">
+                  Devices use this address to reach Mattrax. Apple devices keep it for as long as they're enrolled.
+                </p>
+              </div>
+              <Show
+                when={current().domain}
+                fallback={
+                  <EmptyState
+                    title="No domain set"
+                    description="Set tenant.domain in mattrax.yaml to enable Windows and Android discovery from your organisation's own domain."
+                  />
+                }
+              >
+                {(domain) => <DomainRecords domain={domain()} />}
+              </Show>
+            </>
+          )}
+        </Show>
       </div>
     </Panel>
   );
@@ -199,6 +360,10 @@ export default function TenantOverviewPage() {
                 </Panel>
 
                 <ServicesPanel tenantId={current().id} services={current().services} />
+
+                <Show when={has(current(), "deployments:read")}>
+                  <DomainsPanel tenantId={current().id} />
+                </Show>
 
                 <Show when={has(current(), "devices:manage") && enrollment()}>
                   {(value) => (
