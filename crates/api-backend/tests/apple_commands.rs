@@ -9,7 +9,10 @@
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_api::{DeviceAction, DeviceActionKind, DeviceActionList, DeviceActionState, DeviceDetail};
+use mttx_api::{
+    DeviceAction, DeviceActionKind, DeviceActionList, DeviceActionState, DeviceDetail,
+    DevicePlatformDetails,
+};
 use mttx_depot::AppleDeviceState;
 use mttx_testkit::{
     AppleCommand, AppleDevice, AppleTenant, FakeHttp, StatusCode, TestResponseExt, TestServer,
@@ -651,7 +654,13 @@ async fn iphone_actions_follow_reported_supervision() {
     .await;
     device.answer_device_information(false).await;
     let facts = detail(&server, &apple, &device).await;
-    assert_eq!(facts.facts.supervised, Some(false));
+    assert!(matches!(
+        facts.platform_details,
+        DevicePlatformDetails::Apple {
+            supervised: Some(false),
+            ..
+        }
+    ));
     assert!(!facts.available_actions.contains(&DeviceActionKind::Restart));
     assert!(
         !facts

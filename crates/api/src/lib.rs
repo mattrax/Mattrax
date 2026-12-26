@@ -980,19 +980,12 @@ pub struct DeclarationReport {
 pub struct DeviceSummary {
     pub id: String,
     pub platform: DevicePlatform,
-    /// How an Android device is managed. Absent for Apple devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<DeviceMode>,
     /// Where the device is in its management lifecycle.
     pub state: DeviceState,
     pub enrolled_at: Timestamp,
     pub last_check_in_at: Option<Timestamp>,
-    /// Manifest token the device reported on its last sync.
-    pub manifest_token: Option<Sha256>,
-    /// Manifest token of the active deployment. Absent when it has no Android policies.
-    pub desired_manifest_token: Option<Sha256>,
-    /// Whether the device has applied the active deployment. True when its manifest token matches and no declaration failed or is unsupported.
-    pub converged: bool,
+    /// Whether the device has applied the active deployment, and why it has not.
+    pub compliance: Compliance,
     /// Actions for the device that have not completed, failed or been cancelled.
     pub pending_actions: u32,
     /// The most recent error the device reported.
@@ -1000,6 +993,15 @@ pub struct DeviceSummary {
     /// Display name. Absent when the device has not reported a name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+/// Whether a device has applied the active deployment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Compliance {
+    /// True when the device has applied the active deployment. Equivalent to `issues` being empty.
+    pub converged: bool,
+    /// Why the device has not converged. Empty when `converged` is true.
+    pub issues: Vec<Issue>,
 }
 
 /// The certificate a device uses to authenticate.
@@ -1010,6 +1012,11 @@ pub struct DeviceCertificateInfo {
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
     pub revoked_at: Option<Timestamp>,
+}
+
+/// A device certificate that is being replaced.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CertificateRenewal {
     /// When the certificate was replaced by a renewed one.
     pub retired_at: Option<Timestamp>,
     /// Identifier of a renewed certificate the device has not started using yet.
@@ -1021,8 +1028,10 @@ pub struct DeviceCertificateInfo {
 pub struct DeviceDetail {
     #[serde(flatten)]
     pub summary: DeviceSummary,
-    /// Facts the device reported about itself.
-    pub facts: DeviceFactsReport,
+    /// Facts the device reported about itself. Shown for information only and never trusted for authorisation.
+    pub facts: DeviceFacts,
+    /// Details specific to the device's platform.
+    pub platform_details: DevicePlatformDetails,
     pub declarations: Vec<DeclarationReport>,
     pub certificate: Option<DeviceCertificateInfo>,
     /// The person the device is recorded against. Absent for shared devices.
@@ -1031,37 +1040,47 @@ pub struct DeviceDetail {
     pub available_actions: Vec<DeviceActionKind>,
 }
 
-/// Facts a device reported about itself. Shown for information only and never trusted for authorisation.
+/// Facts a device reported about itself, common to every platform.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct DeviceFactsReport {
-    /// The device name, when reported.
-    #[serde(default)]
-    pub name: Option<String>,
+pub struct DeviceFacts {
     /// The operating system family, such as `android`, `ios` or `macos`.
     #[serde(default)]
     pub os: Option<String>,
     /// The operating system version, such as `15` or `18.1`.
     #[serde(default)]
     pub os_version: Option<String>,
-    /// The Android API level.
-    #[serde(default)]
-    pub sdk_int: Option<u32>,
-    /// The management mode the device reported.
-    #[serde(default)]
-    pub management_mode: Option<String>,
-    /// Management features the device supports.
-    #[serde(default)]
-    pub capabilities: Vec<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub serial_number: Option<String>,
-    /// Apple device UDID.
-    #[serde(default)]
-    pub udid: Option<String>,
-    /// Whether an Apple device is supervised, when reported.
-    #[serde(default)]
-    pub supervised: Option<bool>,
+}
+
+/// Details specific to one platform.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DevicePlatformDetails {
+    Android {
+        /// How Mattrax manages the device.
+        mode: DeviceMode,
+        /// The Android API level the device reported.
+        sdk_int: Option<u32>,
+        /// The management mode the device reported.
+        management_mode: Option<String>,
+        /// Management features the device supports.
+        capabilities: Vec<String>,
+        /// Manifest token the device reported on its last sync.
+        manifest_token: Option<Sha256>,
+        /// Manifest token of the active deployment. Absent when it has no Android policies.
+        desired_manifest_token: Option<Sha256>,
+    },
+    Apple {
+        /// Apple device UDID.
+        udid: String,
+        /// Whether the device is supervised, when reported.
+        supervised: Option<bool>,
+        /// Certificate renewal in progress. Absent when the device's certificate is not being replaced.
+        certificate_renewal: Option<CertificateRenewal>,
+    },
 }
 
 /// Filters and paging for listing devices.

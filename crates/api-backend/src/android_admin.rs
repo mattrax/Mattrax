@@ -7,10 +7,11 @@ use android_dm_declarations::DeclarationState as EngineDeclarationState;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 use mttx_api::{
-    CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, DELETE_DEVICE, DeclarationReport, DeclarationState,
-    DeviceAction, DeviceActionKind, DeviceActionList, DeviceActionType, DeviceDetail,
-    DeviceFactsReport, DeviceList, DeviceMode, DevicePlatform, DeviceState, DeviceSummary,
-    DevicesManage, DevicesRead, GET_DEVICE, GET_DEVICE_ACTION, LIST_DEVICE_ACTIONS, LIST_DEVICES,
+    CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, Compliance, DELETE_DEVICE, DeclarationReport,
+    DeclarationState, DeviceAction, DeviceActionKind, DeviceActionList, DeviceActionType,
+    DeviceDetail, DeviceFacts, DeviceList, DeviceMode, DevicePlatform, DevicePlatformDetails,
+    DeviceState, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE, GET_DEVICE_ACTION, Issue,
+    LIST_DEVICE_ACTIONS, LIST_DEVICES,
 };
 use mttx_depot::{
     AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, DeviceActionCancelOutcome,
@@ -123,19 +124,39 @@ fn pending_of(counts: &BTreeMap<String, u32>, device_id: &str) -> u32 {
     counts.get(device_id).copied().unwrap_or(0)
 }
 
-fn converged(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha256>) -> bool {
+fn compliance(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha256>) -> Compliance {
+    let mut issues = Vec::new();
     let manifest_ok = match (desired_manifest, device.manifest_token.as_ref()) {
         (Some(desired), Some(reported)) => desired == reported,
         (None, _) => true,
         (Some(_), None) => false,
     };
-    let statuses_ok = device.statuses.iter().all(|status| {
-        !matches!(
-            status.state,
-            EngineDeclarationState::Failed { .. } | EngineDeclarationState::Unsupported { .. }
-        )
-    });
-    manifest_ok && statuses_ok
+    if !manifest_ok {
+        issues.push(Issue {
+            code: "manifest-outdated".to_owned(),
+            pointer: "/platform_details/manifest_token".to_owned(),
+            message: "the device has not reported the active deployment's manifest".to_owned(),
+        });
+    }
+    for (index, status) in device.statuses.iter().enumerate() {
+        match &status.state {
+            EngineDeclarationState::Failed { code } => issues.push(Issue {
+                code: "declaration-failed".to_owned(),
+                pointer: format!("/declarations/{index}"),
+                message: code.clone(),
+            }),
+            EngineDeclarationState::Unsupported { reason } => issues.push(Issue {
+                code: "declaration-unsupported".to_owned(),
+                pointer: format!("/declarations/{index}"),
+                message: reason.clone(),
+            }),
+            _ => {}
+        }
+    }
+    Compliance {
+        converged: issues.is_empty(),
+        issues,
+    }
 }
 
 fn summary(
@@ -146,13 +167,10 @@ fn summary(
     DeviceSummary {
         id: device.id.to_string(),
         platform: DevicePlatform::Android,
-        mode: Some(mode_to_wire(device.mode)),
         state: state_to_wire(device.state),
         enrolled_at: device.enrolled_at,
         last_check_in_at: device.last_check_in_at,
-        manifest_token: device.manifest_token.clone(),
-        desired_manifest_token: desired_manifest.cloned(),
-        converged: converged(device, desired_manifest),
+        compliance: compliance(device, desired_manifest),
         pending_actions,
         last_error: device.last_error.clone(),
         name: None,
@@ -178,24 +196,27 @@ fn detail(
     desired_manifest: Option<&mttx_domain::Sha256>,
     pending_actions: u32,
 ) -> DeviceDetail {
-    let facts = DeviceFactsReport {
-        name: None,
+    let facts = DeviceFacts {
         os: Some("android".to_owned()),
         os_version: device.facts.os_version.clone(),
+        model: None,
+        serial_number: None,
+    };
+    let platform_details = DevicePlatformDetails::Android {
+        mode: mode_to_wire(device.mode),
         sdk_int: device.facts.sdk_int,
         management_mode: device
             .facts
             .management_mode
             .map(|mode| mode.as_str().to_owned()),
         capabilities: device.facts.capabilities.iter().cloned().collect(),
-        model: None,
-        serial_number: None,
-        udid: None,
-        supervised: None,
+        manifest_token: device.manifest_token.clone(),
+        desired_manifest_token: desired_manifest.cloned(),
     };
     DeviceDetail {
         summary: summary(device, desired_manifest, pending_actions),
         facts,
+        platform_details,
         declarations: declaration_reports(device),
         certificate: None,
         user: device_user_view(device.enrolled_user.as_ref()),
@@ -248,17 +269,30 @@ fn apple_state_to_wire(state: AppleDeviceState) -> DeviceState {
     }
 }
 
+fn apple_compliance(device: &AppleDeviceRecord) -> Compliance {
+    let issues = if device.manifest_token.is_some() {
+        Vec::new()
+    } else {
+        vec![Issue {
+            code: "manifest-missing".to_owned(),
+            pointer: String::new(),
+            message: "the device has not reported a manifest yet".to_owned(),
+        }]
+    };
+    Compliance {
+        converged: issues.is_empty(),
+        issues,
+    }
+}
+
 fn apple_summary(device: &AppleDeviceRecord, pending_actions: u32) -> DeviceSummary {
     DeviceSummary {
         id: device.id.clone(),
         platform: DevicePlatform::Apple,
-        mode: None,
         state: apple_state_to_wire(device.state),
         enrolled_at: device.enrolled_at.unwrap_or(device.created_at),
         last_check_in_at: device.last_check_in_at,
-        manifest_token: device.manifest_token.clone(),
-        desired_manifest_token: None,
-        converged: device.manifest_token.is_some(),
+        compliance: apple_compliance(device),
         pending_actions,
         last_error: None,
         name: device.device_name.clone(),
@@ -288,14 +322,13 @@ async fn load_apple_detail<L: ruse::ResponseSet>(
                 issued_at: cert.issued_at,
                 expires_at: cert.expires_at,
                 revoked_at: cert.revoked_at,
-                retired_at: None,
-                pending_certificate_id: None,
             }),
         None => None,
     };
     Ok(DeviceDetail {
         summary,
-        facts: crate::apple_deploy::device_facts_report(device),
+        facts: crate::apple_deploy::device_facts(device),
+        platform_details: crate::apple_deploy::device_platform_details(device),
         declarations: Vec::new(),
         certificate,
         user: device_user_view(device.enrolled_user.as_ref()),
