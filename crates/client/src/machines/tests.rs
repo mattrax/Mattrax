@@ -607,7 +607,7 @@ fn unknown_codes_decode_as_unrecognised() {
         other => panic!("expected warnings, got {other:?}"),
     }
 
-    let error: mttx_api::CreateTenantError = serde_json::from_str(
+    let error: mttx_api::GetTenantError = serde_json::from_str(
         r#"{"type":"about:blank#session-expired","title":"Unauthorized","status":401,"detail":"expired","code":"session-expired"}"#,
     )
     .expect("common error decodes");

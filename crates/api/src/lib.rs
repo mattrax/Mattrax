@@ -70,9 +70,6 @@ pub struct Problem {
     /// Problems with individual fields, or warnings that must be acknowledged. Present on `422` responses and on approval conflicts.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub issues: Option<Vec<Issue>>,
-    /// Attempts left after a wrong sign-in code.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub attempts_left: Option<u8>,
     /// On `401 session-expired`, the tenant to send with `POST /auth/sso/start` to sign in again. Absent for `mattrax` outside a tenant.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tenant: Option<TenantId>,
@@ -92,7 +89,6 @@ impl Problem {
             detail: detail.into(),
             code,
             issues: None,
-            attempts_left: None,
             tenant: None,
             provider: None,
         }
@@ -100,11 +96,6 @@ impl Problem {
 
     pub fn with_issues(mut self, issues: Vec<Issue>) -> Self {
         self.issues = Some(issues);
-        self
-    }
-
-    pub fn with_attempts_left(mut self, attempts_left: u8) -> Self {
-        self.attempts_left = Some(attempts_left);
         self
     }
 
@@ -1421,7 +1412,7 @@ pub const GET_SSO_METADATA: OkRoute<Input, Body, With<Auth, (Public,)>> = descri
 pub const GET_SESSION: OkRoute<Input, SessionInfo, With<Auth, (Session,)>> = described(
     Endpoint::get("getSession", "/auth/session"),
     "Get the current session",
-    "Returns the identity of the session and whether it can create tenants.",
+    "Returns the identity the session signed in as: its provider, subject, verified email if the provider asserted one, and when its claims were last checked with the provider.",
     "The session.",
 );
 
@@ -1626,6 +1617,6 @@ pub const GET_APPLE_APNS: OkRoute<
 > = described(
     Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns"),
     "Get Apple APNs status",
-    "Returns the active APNs certificate, any pending signing request and every imported certificate. Polls the signing service on demand for the pending request and includes its signed plist once available.",
+    "Returns the active APNs certificate, the latest signed request that hasn't been imported (with its signed plist), every imported certificate and warnings about the active certificate. Reads stored state only; nothing is sent to Mattrax Cloud Services.",
     "The APNs status.",
 );

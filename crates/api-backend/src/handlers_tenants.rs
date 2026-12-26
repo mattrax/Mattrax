@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::android_deploy::{prepare_android_compilation, store_android_compilation};
 use crate::auth::{
     PublicLayer, SessionLayer, TenantAdminLayer, TenantPermissionIncludingDeletedLayer,
-    TenantPermissionLayer, invalid_config, problem, problem_with, tenant_not_found,
+    TenantPermissionLayer, internal, invalid_config, problem, problem_with, tenant_not_found,
 };
 use crate::creation::{self, Creator, GrantError, VerifiedGrant};
 use crate::handlers_deployments::collect_config;
@@ -123,11 +123,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     "services-unavailable",
                     error.to_string(),
                 ),
-                GrantError::Internal(_) => problem(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal",
-                    error.to_string(),
-                ),
+                GrantError::Internal(_) => internal(error),
                 GrantError::NotAllowed => problem(
                     StatusCode::FORBIDDEN,
                     "creator-not-allowed",

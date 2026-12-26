@@ -59,7 +59,7 @@ async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
         .get("/auth/enrollments/mtenr_unknown")
         .send()
         .await
-        .assert_status(StatusCode::NOT_FOUND);
+        .assert_error(StatusCode::NOT_FOUND, "enrollment-not-found");
 }
 
 async fn discover(server: &TestServer, query: &str) -> mttx_testkit::MdmResponse {

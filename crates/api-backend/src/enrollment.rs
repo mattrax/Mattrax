@@ -11,7 +11,7 @@ use mttx_api::{
 use ruse::{Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{PublicLayer, TenantPermissionLayer, tenant_not_found};
+use crate::auth::{PublicLayer, TenantPermissionLayer, not_found, tenant_not_found};
 use crate::handlers_tenants::enrollment_token;
 use crate::http_util::OrInternal as _;
 use crate::sso;
@@ -61,7 +61,9 @@ pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Auth> {
                 .tenant_get_by_enrollment_token(&token)
                 .await
                 .or_internal()?
-                .ok_or_else(tenant_not_found)?;
+                .ok_or_else(|| {
+                    not_found("enrollment-not-found", "no tenant enrolls with this token")
+                })?;
             let context = state.tenant_context(&record.id, false).await?;
             let providers = sso::sign_in_providers(&state, Some(&context)).providers;
             let (android, apple) = match state

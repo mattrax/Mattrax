@@ -34,10 +34,6 @@ pub fn unauthorized_code<L: ruse::ResponseSet>(code: &str, detail: impl Into<Str
     problem(StatusCode::UNAUTHORIZED, code, detail)
 }
 
-pub fn internal_code<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::INTERNAL_SERVER_ERROR, code, detail)
-}
-
 pub fn forbidden<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::FORBIDDEN, code, detail)
 }
@@ -334,10 +330,10 @@ impl ApiState {
         {
             Some((config, _)) => {
                 let access = self.cached_access(&config).await.map_err(|issues| {
-                    internal_code(
-                        "invalid-config",
-                        format!("{} issue(s) in the active configuration", issues.len()),
-                    )
+                    internal(format!(
+                        "{} issue(s) in the active configuration",
+                        issues.len()
+                    ))
                 })?;
                 (access, Some(config))
             }
@@ -459,12 +455,11 @@ impl ruse::Layer for ApprovalLayer {
             .await
             .map_err(internal)?
             .ok_or_else(|| not_found("deployment-not-found", "deployment not found"))?;
-        let target_access = self.state.cached_access(&target).await.map_err(|_| {
-            internal_code(
-                "invalid-config",
-                "the deployment's configuration does not compile",
-            )
-        })?;
+        let target_access = self
+            .state
+            .cached_access(&target)
+            .await
+            .map_err(|_| internal("the deployment's configuration does not compile"))?;
         if !target_access.accepts(who, now)
             || !target_access
                 .permissions(who)

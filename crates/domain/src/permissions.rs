@@ -48,7 +48,7 @@ define_permissions! {
     DeploymentsApprove => "deployments:approve", "Approve a deployment, which activates it; approving an earlier one is a rollback";
     SecretsRead => "secrets:read", "List secret names and versions";
     SecretsWrite => "secrets:write", "Put and delete secrets";
-    DevicesRead => "devices:read", "List and get devices and device actions";
+    DevicesRead => "devices:read", "List and get devices";
     DevicesManage => "devices:manage", "Device actions, deleting devices, enrolling shared devices and rotating the enrollment token";
     DevicesSelfEnroll => "devices:self-enroll", "Enroll a device as its user";
     ApnsRead => "apns:read", "Read the APNs certificate state";
