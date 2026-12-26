@@ -1014,15 +1014,6 @@ pub struct DeviceCertificateInfo {
     pub revoked_at: Option<Timestamp>,
 }
 
-/// A device certificate that is being replaced.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct CertificateRenewal {
-    /// When the certificate was replaced by a renewed one.
-    pub retired_at: Option<Timestamp>,
-    /// Identifier of a renewed certificate the device has not started using yet.
-    pub pending_certificate_id: Option<String>,
-}
-
 /// Everything about one device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceDetail {
@@ -1078,8 +1069,6 @@ pub enum DevicePlatformDetails {
         udid: String,
         /// Whether the device is supervised, when reported.
         supervised: Option<bool>,
-        /// Certificate renewal in progress. Absent when the device's certificate is not being replaced.
-        certificate_renewal: Option<CertificateRenewal>,
     },
 }
 

@@ -649,6 +649,5 @@ pub fn device_platform_details(record: &AppleDeviceRecord) -> mttx_api::DevicePl
     mttx_api::DevicePlatformDetails::Apple {
         udid: record.udid.clone(),
         supervised: record.supervised,
-        certificate_renewal: None,
     }
 }

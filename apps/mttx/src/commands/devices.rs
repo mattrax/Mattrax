@@ -582,11 +582,7 @@ fn print_detail(device: &DeviceDetail, actions: &[DeviceAction]) {
                     .unwrap_or_else(|| "none".to_owned())
             );
         }
-        DevicePlatformDetails::Apple {
-            udid,
-            supervised,
-            certificate_renewal,
-        } => {
+        DevicePlatformDetails::Apple { udid, supervised } => {
             println!("UDID: {udid}");
             println!(
                 "Supervised: {}",
@@ -596,16 +592,6 @@ fn print_detail(device: &DeviceDetail, actions: &[DeviceAction]) {
                     None => "unknown",
                 }
             );
-            if let Some(renewal) = certificate_renewal {
-                println!(
-                    "Certificate renewal: pending {}, retired {}",
-                    renewal.pending_certificate_id.as_deref().unwrap_or("none"),
-                    renewal
-                        .retired_at
-                        .map(|at| at.to_string())
-                        .unwrap_or_else(|| "-".to_owned())
-                );
-            }
         }
     }
     if let Some(cert) = &device.certificate {
