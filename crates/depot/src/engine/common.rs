@@ -1,13 +1,5 @@
 use super::*;
 
-pub(super) fn row_text(row: &mttx_sql::Row, index: usize) -> Result<&str, Error> {
-    Ok(row.get(index)?)
-}
-
-pub(super) fn row_opt_text(row: &mttx_sql::Row, index: usize) -> Result<Option<&str>, Error> {
-    Ok(row.get(index)?)
-}
-
 pub(super) fn set_json_str(
     object: &mut serde_json::Map<String, serde_json::Value>,
     key: &str,

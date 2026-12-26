@@ -10,6 +10,7 @@ use mttx_domain::{
     Actor, Deployment, DeploymentVersion, Email, Issue, SecretRef, SessionId, Sha256, Tenant,
     TenantId, Timestamp,
 };
+use mttx_sql::sql_row;
 
 pub mod actions;
 mod admission;
@@ -105,20 +106,22 @@ pub struct NewSession {
     pub created_at: Timestamp,
 }
 
-/// A session as stored.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionRecord {
-    pub id: SessionId,
-    pub jkt: Option<String>,
-    pub provider: String,
-    pub origin: String,
-    pub subject: String,
-    pub email: Option<Email>,
-    pub claims: String,
-    pub claims_checked_at: Timestamp,
-    pub idp_refresh_token: Option<Vec<u8>>,
-    pub created_at: Timestamp,
-    pub revoked_at: Option<Timestamp>,
+sql_row! {
+    /// A session as stored.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SessionRecord {
+        pub id: SessionId,
+        pub jkt: Option<String>,
+        pub provider: String,
+        pub origin: String,
+        pub subject: String,
+        pub email: Option<Email>,
+        pub claims: String,
+        pub claims_checked_at: Timestamp,
+        pub idp_refresh_token: Option<Vec<u8>>,
+        pub created_at: Timestamp,
+        pub revoked_at: Option<Timestamp>,
+    }
 }
 
 /// New claims after a successful refresh with the IdP.

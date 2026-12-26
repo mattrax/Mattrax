@@ -175,13 +175,13 @@ where
          WHERE tenant_id = ? AND id = ? AND version = ?",
     )
     .bind(status)
-    .bind(state_data.as_str())
-    .bind(delivered.map(Timestamp::to_sql_text))
-    .bind(acknowledged.map(Timestamp::to_sql_text))
+    .bind(state_data)
+    .bind(delivered)
+    .bind(acknowledged)
     .bind(result)
-    .bind(record.tenant_id.as_str())
-    .bind(record.id.as_str())
-    .bind(record.version as i64)
+    .bind(&record.tenant_id)
+    .bind(&record.id)
+    .bind(record.version)
     .execute(executor)
     .await?;
     if updated.rows_affected() == 0 {
@@ -191,13 +191,6 @@ where
         )));
     }
     Ok(())
-}
-
-pub(super) fn apple_device_from_row(row: &mttx_sql::Row) -> Result<AppleDeviceRecord, Error> {
-    match stored_device_from_row(row)? {
-        StoredDevice::Apple(device) => Ok(*device),
-        StoredDevice::Android(_) => Err(Error::data("expected an Apple device row")),
-    }
 }
 
 pub(super) async fn write_apple_device_cas<E>(
@@ -210,7 +203,6 @@ where
 {
     let facts = apple_facts_with_metadata(record)?;
     let platform_state = encode_apple_platform_state(record)?;
-    let enrolled_user = encode_enrolled_user(record.enrolled_user.as_ref())?;
     let result = mttx_sql::query(
         "UPDATE devices SET
             state = ?, version = version + 1, manifest_token = ?, hardware_id = ?,
@@ -218,26 +210,21 @@ where
             enrolled_at = ?, last_check_in_at = ?, facts = ?, platform_state = ?
          WHERE tenant_id = ? AND id = ? AND platform = 'apple' AND version = ?",
     )
-    .bind(record.state.as_str())
-    .bind(record.manifest_token.as_ref().map(|token| token.as_hex()))
-    .bind(record.udid.as_str())
+    .bind(record.state)
+    .bind(record.manifest_token.clone())
+    .bind(&record.udid)
     .bind(record.serial_number.as_deref())
     .bind(record.device_name.as_deref())
     .bind(record.model.as_deref())
     .bind(record.certificate_id.as_deref())
-    .bind(enrolled_user.as_deref())
-    .bind(
-        record
-            .enrolled_at
-            .unwrap_or(record.created_at)
-            .to_sql_text(),
-    )
-    .bind(record.last_check_in_at.map(Timestamp::to_sql_text))
-    .bind(facts.as_str())
-    .bind(platform_state.as_str())
-    .bind(record.tenant_id.as_str())
-    .bind(record.id.as_str())
-    .bind(expected_version as i64)
+    .bind(record.enrolled_user.clone().map(Json))
+    .bind(record.enrolled_at.unwrap_or(record.created_at))
+    .bind(record.last_check_in_at)
+    .bind(facts)
+    .bind(platform_state)
+    .bind(&record.tenant_id)
+    .bind(&record.id)
+    .bind(expected_version)
     .execute(executor)
     .await?
     .rows_affected();
@@ -255,7 +242,6 @@ where
 {
     let facts = apple_facts_with_metadata(record)?;
     let platform_state = encode_apple_platform_state(record)?;
-    let enrolled_user = encode_enrolled_user(record.enrolled_user.as_ref())?;
     let bump = if bump_version { 1i64 } else { 0i64 };
     let sql = match expected_state {
         Some(_) => {
@@ -274,26 +260,21 @@ where
         }
     };
     let mut query = mttx_sql::query(sql)
-        .bind(record.state.as_str())
+        .bind(record.state)
         .bind(bump)
-        .bind(record.manifest_token.as_ref().map(|token| token.as_hex()))
-        .bind(record.udid.as_str())
+        .bind(record.manifest_token.clone())
+        .bind(&record.udid)
         .bind(record.serial_number.as_deref())
         .bind(record.device_name.as_deref())
         .bind(record.model.as_deref())
         .bind(record.certificate_id.as_deref())
-        .bind(enrolled_user.as_deref())
-        .bind(
-            record
-                .enrolled_at
-                .unwrap_or(record.created_at)
-                .to_sql_text(),
-        )
-        .bind(record.last_check_in_at.map(Timestamp::to_sql_text))
-        .bind(facts.as_str())
-        .bind(platform_state.as_str())
-        .bind(record.tenant_id.as_str())
-        .bind(record.id.as_str());
+        .bind(record.enrolled_user.clone().map(Json))
+        .bind(record.enrolled_at.unwrap_or(record.created_at))
+        .bind(record.last_check_in_at)
+        .bind(facts)
+        .bind(platform_state)
+        .bind(&record.tenant_id)
+        .bind(&record.id);
     if let Some(expected_state) = expected_state {
         query = query.bind(expected_state);
     }
@@ -309,7 +290,6 @@ where
 {
     let facts = apple_facts_with_metadata(record)?;
     let platform_state = encode_apple_platform_state(record)?;
-    let enrolled_user = encode_enrolled_user(record.enrolled_user.as_ref())?;
     mttx_sql::query(
         "INSERT INTO devices
             (tenant_id, id, platform, state, version, request_sequence, manifest_token,
@@ -317,176 +297,107 @@ where
              certificate_id, enrolled_user, enrolled_at, last_check_in_at, facts, platform_state)
          VALUES (?, ?, 'apple', ?, 0, NULL, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(record.tenant_id.as_str())
-    .bind(record.id.as_str())
-    .bind(record.state.as_str())
-    .bind(record.manifest_token.as_ref().map(|token| token.as_hex()))
-    .bind(record.udid.as_str())
+    .bind(&record.tenant_id)
+    .bind(&record.id)
+    .bind(record.state)
+    .bind(record.manifest_token.clone())
+    .bind(&record.udid)
     .bind(record.serial_number.as_deref())
     .bind(record.device_name.as_deref())
     .bind(record.model.as_deref())
     .bind(record.certificate_id.as_deref())
-    .bind(enrolled_user.as_deref())
-    .bind(
-        record
-            .enrolled_at
-            .unwrap_or(record.created_at)
-            .to_sql_text(),
-    )
-    .bind(record.last_check_in_at.map(Timestamp::to_sql_text))
-    .bind(facts.as_str())
-    .bind(platform_state.as_str())
+    .bind(record.enrolled_user.clone().map(Json))
+    .bind(record.enrolled_at.unwrap_or(record.created_at))
+    .bind(record.last_check_in_at)
+    .bind(facts)
+    .bind(platform_state)
     .execute(executor)
     .await?;
     Ok(())
 }
 
-pub(super) fn apple_user_channel_from_row(
-    row: &mttx_sql::Row,
-) -> Result<AppleUserChannelRecord, Error> {
-    let tenant_id = row_text(row, 0)?;
-    let device_id = row_text(row, 1)?;
-    let user_id = row_text(row, 2)?;
-    let user_short_name = row_opt_text(row, 3)?;
-    let user_long_name = row_opt_text(row, 4)?;
-    let topic = row_opt_text(row, 5)?;
-    let push_token: Option<Vec<u8>> = row.get(6)?;
-    let push_magic = row_opt_text(row, 7)?;
-    let configured: i64 = row.get(8)?;
-    let updated_at = row_text(row, 9)?;
-    let created_at = row_text(row, 10)?;
-    Ok(AppleUserChannelRecord {
-        tenant_id: TenantId::parse(tenant_id)?,
-        device_id: device_id.to_owned(),
-        user_id: user_id.to_owned(),
-        user_short_name: user_short_name.map(str::to_owned),
-        user_long_name: user_long_name.map(str::to_owned),
-        topic: topic.map(str::to_owned),
-        push_token,
-        push_magic: push_magic.map(str::to_owned),
-        configured: configured != 0,
-        updated_at: decode_ts(updated_at)?,
-        created_at: decode_ts(created_at)?,
-    })
+sql_row! {
+    struct AppleCertificateRow {
+        id: String,
+        tenant_id: TenantId,
+        device_id: Option<String>,
+        serial: String,
+        issuer_id: String,
+        certificate_chain_pem: String,
+        issued_at: Timestamp,
+        expires_at: Timestamp,
+        revoked_at: Option<Timestamp>,
+        udid: String,
+        serial_number: String,
+        enrolled_user: Option<Json<EnrolledUser>>,
+    }
 }
 
-pub(super) fn apple_ca_from_row(row: &mttx_sql::Row) -> Result<AppleCaRecord, Error> {
-    let tenant_id = row_text(row, 0)?;
-    let issuer_id = row_text(row, 1)?;
-    let generation: i64 = row.get(2)?;
-    let cert_pem = row_text(row, 3)?;
-    let key_storage_key = row_text(row, 4)?;
-    let created_at = row_text(row, 5)?;
-    let not_after = row_text(row, 6)?;
-    let retired_at = row_opt_text(row, 7)?;
-    let is_current: i64 = row.get(8)?;
-    Ok(AppleCaRecord {
-        tenant_id: TenantId::parse(tenant_id)?,
-        issuer_id: issuer_id.to_owned(),
-        generation: decode_u32(generation)?,
-        cert_pem: cert_pem.to_owned(),
-        key_storage_key: key_storage_key.to_owned(),
-        created_at: decode_ts(created_at)?,
-        not_after: decode_ts(not_after)?,
-        retired_at: opt_ts(retired_at)?,
-        is_current: is_current != 0,
-    })
+impl From<AppleCertificateRow> for AppleIssuedCertificateRecord {
+    fn from(row: AppleCertificateRow) -> Self {
+        Self {
+            id: row.id,
+            tenant_id: row.tenant_id,
+            device_id: row.device_id,
+            serial: row.serial,
+            issuer_id: row.issuer_id,
+            certificate_chain_pem: row.certificate_chain_pem,
+            issued_at: row.issued_at,
+            expires_at: row.expires_at,
+            revoked_at: row.revoked_at,
+            binding: AppleCertificateBinding {
+                enrolled_user: row.enrolled_user.map(|Json(user)| user),
+                udid: row.udid,
+                serial_number: row.serial_number,
+            },
+        }
+    }
 }
 
-pub(super) fn apple_certificate_from_row(
-    row: &mttx_sql::Row,
-) -> Result<AppleIssuedCertificateRecord, Error> {
-    let id = row_text(row, 0)?;
-    let tenant_id = row_text(row, 1)?;
-    let device_id = row_opt_text(row, 2)?;
-    let serial = row_text(row, 3)?;
-    let issuer_id = row_text(row, 4)?;
-    let certificate_chain_pem = row_text(row, 5)?;
-    let issued_at = row_text(row, 6)?;
-    let expires_at = row_text(row, 7)?;
-    let revoked_at = row_opt_text(row, 8)?;
-    let binding = AppleCertificateBinding {
-        enrolled_user: decode_enrolled_user(row_opt_text(row, 11)?)?,
-        udid: row_text(row, 9)?.to_owned(),
-        serial_number: row_text(row, 10)?.to_owned(),
-    };
-    Ok(AppleIssuedCertificateRecord {
-        id: id.to_owned(),
-        tenant_id: TenantId::parse(tenant_id)?,
-        device_id: device_id.map(str::to_owned),
-        serial: serial.to_owned(),
-        issuer_id: issuer_id.to_owned(),
-        certificate_chain_pem: certificate_chain_pem.to_owned(),
-        issued_at: decode_ts(issued_at)?,
-        expires_at: decode_ts(expires_at)?,
-        revoked_at: opt_ts(revoked_at)?,
-        binding,
-    })
+sql_row! {
+    struct AppleApnsRequestRow {
+        id: String,
+        tenant_id: TenantId,
+        apple_id: String,
+        encrypted_key: String,
+        csr_der: Option<Vec<u8>>,
+        state: String,
+        plist: Option<Vec<u8>>,
+        certificate_pem: Option<String>,
+        topic: Option<String>,
+        fingerprint: Option<String>,
+        not_before: Option<Timestamp>,
+        not_after: Option<Timestamp>,
+        created_by: Json<Actor>,
+        imported_by: Option<Json<Actor>>,
+        created_at: Timestamp,
+        updated_at: Timestamp,
+        completed_at: Option<Timestamp>,
+    }
 }
 
-pub(super) fn apple_command_from_row(row: &mttx_sql::Row) -> Result<AppleCommandRecord, Error> {
-    let id = row_text(row, 0)?;
-    let tenant_id = row_text(row, 1)?;
-    let device_id = row_text(row, 2)?;
-    let user_id = row_opt_text(row, 3)?;
-    let command_type = row_text(row, 4)?;
-    let payload = row_text(row, 5)?;
-    let state_text = row_text(row, 6)?;
-    let state = crate::AppleCommandStatus::parse(state_text)
-        .ok_or_else(|| Error::data(format!("invalid Apple command state '{state_text}'")))?;
-    let state_data = row_text(row, 7)?;
-    let version: i64 = row.get(8)?;
-    let device_action_id = row_opt_text(row, 9)?;
-    let created_at = row_text(row, 10)?;
-    let delivered_at = row_opt_text(row, 11)?;
-    let acknowledged_at = row_opt_text(row, 12)?;
-    let result = row_opt_text(row, 13)?;
-    Ok(AppleCommandRecord {
-        id: id.to_owned(),
-        tenant_id: TenantId::parse(tenant_id)?,
-        device_id: device_id.to_owned(),
-        user_id: user_id.map(str::to_owned),
-        command_type: command_type.to_owned(),
-        payload: payload.to_owned(),
-        state,
-        state_data: state_data.to_owned(),
-        version: u64::try_from(version)
-            .map_err(|_| Error::data(format!("invalid Apple command version {version}")))?,
-        device_action_id: device_action_id.map(str::to_owned),
-        created_at: decode_ts(created_at)?,
-        delivered_at: opt_ts(delivered_at)?,
-        acknowledged_at: opt_ts(acknowledged_at)?,
-        result: result.map(str::to_owned),
-    })
-}
-
-pub(super) fn apple_apns_request_from_row(
-    row: &mttx_sql::Row,
-) -> Result<AppleApnsRequestRecord, Error> {
-    let opt_text = |index| -> Result<Option<String>, Error> {
-        Ok(row_opt_text(row, index)?.map(str::to_owned))
-    };
-    let csr_der: Option<Vec<u8>> = row.get(4)?;
-    let plist: Option<Vec<u8>> = row.get(6)?;
-    Ok(AppleApnsRequestRecord {
-        id: row_text(row, 0)?.to_owned(),
-        tenant_id: TenantId::parse(row_text(row, 1)?)?,
-        apple_id: row_text(row, 2)?.to_owned(),
-        encrypted_key: row_text(row, 3)?.to_owned(),
-        csr_der,
-        state: row_text(row, 5)?.to_owned(),
-        plist,
-        certificate_pem: opt_text(7)?,
-        topic: opt_text(8)?,
-        fingerprint: opt_text(9)?,
-        not_before: opt_ts(row_opt_text(row, 10)?)?,
-        not_after: opt_ts(row_opt_text(row, 11)?)?,
-        created_by: decode_actor(row_text(row, 12)?)?,
-        imported_by: row_opt_text(row, 13)?.map(decode_actor).transpose()?,
-        created_at: decode_ts(row_text(row, 14)?)?,
-        updated_at: decode_ts(row_text(row, 15)?)?,
-        completed_at: opt_ts(row_opt_text(row, 16)?)?,
-    })
+impl From<AppleApnsRequestRow> for AppleApnsRequestRecord {
+    fn from(row: AppleApnsRequestRow) -> Self {
+        Self {
+            id: row.id,
+            tenant_id: row.tenant_id,
+            apple_id: row.apple_id,
+            encrypted_key: row.encrypted_key,
+            csr_der: row.csr_der,
+            state: row.state,
+            plist: row.plist,
+            certificate_pem: row.certificate_pem,
+            topic: row.topic,
+            fingerprint: row.fingerprint,
+            not_before: row.not_before,
+            not_after: row.not_after,
+            created_by: row.created_by.0,
+            imported_by: row.imported_by.map(|Json(actor)| actor),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            completed_at: row.completed_at,
+        }
+    }
 }
 
 pub(super) async fn load_apple_device<E>(
@@ -497,16 +408,16 @@ pub(super) async fn load_apple_device<E>(
 where
     E: mttx_sql::Executor,
 {
-    let sql = format!(
-        "SELECT {APPLE_DEVICE_COLUMNS} FROM devices
-         WHERE tenant_id = ? AND id = ? AND platform = 'apple'"
-    );
-    let row = mttx_sql::query(sql.as_str())
-        .bind(tenant.as_str())
-        .bind(id)
-        .fetch_optional(executor)
-        .await?;
-    row.as_ref().map(apple_device_from_row).transpose()
+    mttx_sql::query_as::<DeviceRow>(format!(
+        "SELECT {} FROM devices WHERE tenant_id = ? AND id = ? AND platform = 'apple'",
+        DeviceRow::COLUMNS
+    ))
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(executor)
+    .await?
+    .map(AppleDeviceRecord::try_from)
+    .transpose()
 }
 
 pub(super) async fn load_apple_device_by_udid<E>(
@@ -517,16 +428,16 @@ pub(super) async fn load_apple_device_by_udid<E>(
 where
     E: mttx_sql::Executor,
 {
-    let sql = format!(
-        "SELECT {APPLE_DEVICE_COLUMNS} FROM devices
-         WHERE tenant_id = ? AND hardware_id = ? AND platform = 'apple'"
-    );
-    let row = mttx_sql::query(sql.as_str())
-        .bind(tenant.as_str())
-        .bind(udid)
-        .fetch_optional(executor)
-        .await?;
-    row.as_ref().map(apple_device_from_row).transpose()
+    mttx_sql::query_as::<DeviceRow>(format!(
+        "SELECT {} FROM devices WHERE tenant_id = ? AND hardware_id = ? AND platform = 'apple'",
+        DeviceRow::COLUMNS
+    ))
+    .bind(tenant)
+    .bind(udid)
+    .fetch_optional(executor)
+    .await?
+    .map(AppleDeviceRecord::try_from)
+    .transpose()
 }
 
 pub(super) async fn load_apple_user_channel<E>(
@@ -538,17 +449,16 @@ pub(super) async fn load_apple_user_channel<E>(
 where
     E: mttx_sql::Executor,
 {
-    let sql = format!(
-        "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
-         WHERE tenant_id = ? AND device_id = ? AND user_id = ?"
-    );
-    let row = mttx_sql::query(sql.as_str())
-        .bind(tenant.as_str())
-        .bind(device_id)
-        .bind(user_id)
-        .fetch_optional(executor)
-        .await?;
-    row.as_ref().map(apple_user_channel_from_row).transpose()
+    mttx_sql::query_as(format!(
+        "SELECT {} FROM apple_user_channels WHERE tenant_id = ? AND device_id = ? AND user_id = ?",
+        AppleUserChannelRecord::COLUMNS
+    ))
+    .bind(tenant)
+    .bind(device_id)
+    .bind(user_id)
+    .fetch_optional(executor)
+    .await
+    .map_err(Error::from)
 }
 
 pub(super) async fn load_apple_certificate<E>(
@@ -559,16 +469,15 @@ pub(super) async fn load_apple_certificate<E>(
 where
     E: mttx_sql::Executor,
 {
-    let sql = format!(
-        "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates
-         WHERE tenant_id = ? AND id = ?"
-    );
-    let row = mttx_sql::query(sql.as_str())
-        .bind(tenant.as_str())
-        .bind(id)
-        .fetch_optional(executor)
-        .await?;
-    row.as_ref().map(apple_certificate_from_row).transpose()
+    let row = mttx_sql::query_as::<AppleCertificateRow>(format!(
+        "SELECT {} FROM apple_issued_certificates WHERE tenant_id = ? AND id = ?",
+        AppleCertificateRow::COLUMNS
+    ))
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(AppleIssuedCertificateRecord::from))
 }
 
 pub(super) async fn load_apple_command<E>(
@@ -579,15 +488,15 @@ pub(super) async fn load_apple_command<E>(
 where
     E: mttx_sql::Executor,
 {
-    let sql = format!(
-        "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands WHERE tenant_id = ? AND id = ?"
-    );
-    let row = mttx_sql::query(sql.as_str())
-        .bind(tenant.as_str())
-        .bind(id)
-        .fetch_optional(executor)
-        .await?;
-    row.as_ref().map(apple_command_from_row).transpose()
+    mttx_sql::query_as(format!(
+        "SELECT {} FROM apple_commands WHERE tenant_id = ? AND id = ?",
+        AppleCommandRecord::COLUMNS
+    ))
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(executor)
+    .await
+    .map_err(Error::from)
 }
 
 pub(super) async fn load_apple_apns_request<E>(
@@ -598,15 +507,15 @@ pub(super) async fn load_apple_apns_request<E>(
 where
     E: mttx_sql::Executor,
 {
-    let sql = format!(
-        "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests WHERE tenant_id = ? AND id = ?"
-    );
-    let row = mttx_sql::query(sql.as_str())
-        .bind(tenant.as_str())
-        .bind(id)
-        .fetch_optional(executor)
-        .await?;
-    row.as_ref().map(apple_apns_request_from_row).transpose()
+    let row = mttx_sql::query_as::<AppleApnsRequestRow>(format!(
+        "SELECT {} FROM apple_apns_requests WHERE tenant_id = ? AND id = ?",
+        AppleApnsRequestRow::COLUMNS
+    ))
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(AppleApnsRequestRecord::from))
 }
 
 impl Depot {
@@ -643,14 +552,15 @@ impl Depot {
     ) -> Result<Option<AppleDeviceRecord>, Error> {
         op("get Apple device by certificate", async {
             let sql = format!(
-                "SELECT {APPLE_DEVICE_COLUMNS} FROM devices
-         WHERE platform = 'apple' AND certificate_id = ? LIMIT 1"
+                "SELECT {columns} FROM devices
+         WHERE platform = 'apple' AND certificate_id = ? LIMIT 1",
+                columns = DeviceRow::COLUMNS
             );
-            let row = mttx_sql::query(sql.as_str())
+            let row = mttx_sql::query_as::<DeviceRow>(sql.as_str())
                 .bind(certificate_id)
                 .fetch_optional(&self.pool)
                 .await?;
-            row.as_ref().map(apple_device_from_row).transpose()
+            row.map(AppleDeviceRecord::try_from).transpose()
         })
         .await
     }
@@ -664,7 +574,7 @@ impl Depot {
             let mut tx = begin_tx(&self.pool).await?;
             let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{lock}");
             mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
-                .bind(input.tenant_id.as_str())
+                .bind(&input.tenant_id)
                 .fetch_optional(&mut tx)
                 .await?;
             let certificate =
@@ -689,11 +599,7 @@ impl Depot {
                 .is_some_and(|device| device.state.is_active());
             if input.tenant_max_devices.is_some() {
                 let counted = count_tenant_devices(&mut tx, &input.tenant_id).await?;
-                if !crate::admit(
-                    already_active,
-                    decode_u32(counted)?,
-                    input.tenant_max_devices,
-                ) {
+                if !crate::admit(already_active, counted, input.tenant_max_devices) {
                     return Ok(AppleAuthenticateOutcome::DeviceLimitReached);
                 }
             }
@@ -788,8 +694,8 @@ impl Depot {
          WHERE tenant_id = ? AND id = ?",
             )
             .bind(&device_id)
-            .bind(input.tenant_id.as_str())
-            .bind(input.certificate_id.as_str())
+            .bind(&input.tenant_id)
+            .bind(input.certificate_id)
             .execute(&mut tx)
             .await?;
             let record = load_apple_device(&mut tx, &input.tenant_id, &device_id)
@@ -1178,7 +1084,7 @@ impl Depot {
         op("list due Apple pushes", async {
             let _ = now;
             let sql = format!(
-                "SELECT {DEVICE_COLUMNS} FROM devices d
+                "SELECT {columns} FROM devices d
              WHERE d.platform = 'apple'
                AND d.state IN ('enrolling', 'enrolled', 'unenrolling')
                AND (
@@ -1189,12 +1095,15 @@ impl Depot {
                      AND a.state IN ('queued', 'delivered')
                  )
                )
-             ORDER BY d.tenant_id, d.id"
+             ORDER BY d.tenant_id, d.id",
+                columns = DeviceRow::COLUMNS
             );
-            let rows = mttx_sql::query(sql.as_str()).fetch_all(&self.pool).await?;
+            let rows = mttx_sql::query_as::<DeviceRow>(sql.as_str())
+                .fetch_all(&self.pool)
+                .await?;
             let mut due = Vec::new();
-            for row in &rows {
-                let device = apple_device_from_row(row)?;
+            for row in rows {
+                let device = AppleDeviceRecord::try_from(row)?;
                 if device.push_token.is_none() || device.push_magic.is_none() {
                     continue;
                 }
@@ -1218,15 +1127,16 @@ impl Depot {
     ) -> Result<Vec<AppleUserChannelRecord>, Error> {
         op("list Apple user channels", async {
             let sql = format!(
-                "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
-         WHERE tenant_id = ? AND device_id = ? ORDER BY user_id ASC"
+                "SELECT {columns} FROM apple_user_channels
+         WHERE tenant_id = ? AND device_id = ? ORDER BY user_id ASC",
+                columns = AppleUserChannelRecord::COLUMNS
             );
-            let rows = mttx_sql::query(sql.as_str())
-                .bind(tenant.as_str())
+            let rows = mttx_sql::query_as::<AppleUserChannelRecord>(sql.as_str())
+                .bind(tenant)
                 .bind(device_id)
                 .fetch_all(&self.pool)
                 .await?;
-            rows.iter().map(apple_user_channel_from_row).collect()
+            Ok(rows)
         })
         .await
     }
@@ -1242,7 +1152,7 @@ impl Depot {
                 "UPDATE apple_user_channels SET topic = NULL, push_token = NULL, push_magic = NULL
          WHERE tenant_id = ? AND device_id = ? AND user_id = ?",
             )
-            .bind(tenant.as_str())
+            .bind(tenant)
             .bind(device_id)
             .bind(user_id)
             .execute(&self.pool)
@@ -1258,15 +1168,16 @@ impl Depot {
     ) -> Result<Option<AppleCaRecord>, Error> {
         op("get current Apple CA", async {
             let sql = format!(
-                "SELECT {APPLE_CA_COLUMNS} FROM apple_ca
+                "SELECT {columns} FROM apple_ca
          WHERE tenant_id = ? AND is_current = 1
-         ORDER BY generation DESC LIMIT 1"
+         ORDER BY generation DESC LIMIT 1",
+                columns = AppleCaRecord::COLUMNS
             );
-            let row = mttx_sql::query(sql.as_str())
-                .bind(tenant.as_str())
+            let row = mttx_sql::query_as::<AppleCaRecord>(sql.as_str())
+                .bind(tenant)
                 .fetch_optional(&self.pool)
                 .await?;
-            row.as_ref().map(apple_ca_from_row).transpose()
+            Ok(row)
         })
         .await
     }
@@ -1274,14 +1185,15 @@ impl Depot {
     pub async fn apple_ca_history(&self, tenant: &TenantId) -> Result<Vec<AppleCaRecord>, Error> {
         op("list Apple CA history", async {
             let sql = format!(
-                "SELECT {APPLE_CA_COLUMNS} FROM apple_ca
-         WHERE tenant_id = ? ORDER BY generation DESC, issuer_id ASC"
+                "SELECT {columns} FROM apple_ca
+         WHERE tenant_id = ? ORDER BY generation DESC, issuer_id ASC",
+                columns = AppleCaRecord::COLUMNS
             );
-            let rows = mttx_sql::query(sql.as_str())
-                .bind(tenant.as_str())
+            let rows = mttx_sql::query_as::<AppleCaRecord>(sql.as_str())
+                .bind(tenant)
                 .fetch_all(&self.pool)
                 .await?;
-            rows.iter().map(apple_ca_from_row).collect()
+            Ok(rows)
         })
         .await
     }
@@ -1293,8 +1205,8 @@ impl Depot {
                 "UPDATE apple_ca SET is_current = 0, retired_at = COALESCE(retired_at, ?)
          WHERE tenant_id = ? AND is_current = 1",
             )
-            .bind(ca.created_at.to_sql_text())
-            .bind(ca.tenant_id.as_str())
+            .bind(ca.created_at)
+            .bind(&ca.tenant_id)
             .execute(&mut tx)
             .await?;
             mttx_sql::query(
@@ -1303,13 +1215,13 @@ impl Depot {
              not_after, retired_at, is_current)
          VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1)",
             )
-            .bind(ca.tenant_id.as_str())
-            .bind(ca.issuer_id.as_str())
-            .bind(i64::from(ca.generation))
-            .bind(ca.cert_pem.as_str())
-            .bind(ca.key_storage_key.as_str())
-            .bind(ca.created_at.to_sql_text())
-            .bind(ca.not_after.to_sql_text())
+            .bind(&ca.tenant_id)
+            .bind(&ca.issuer_id)
+            .bind(ca.generation)
+            .bind(&ca.cert_pem)
+            .bind(&ca.key_storage_key)
+            .bind(ca.created_at)
+            .bind(ca.not_after)
             .execute(&mut tx)
             .await?;
             tx.commit().await?;
@@ -1351,17 +1263,17 @@ impl Depot {
              issued_at, expires_at, revoked_at, udid, serial_number, enrolled_user)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
             )
-            .bind(record.id.as_str())
-            .bind(record.tenant_id.as_str())
+            .bind(&record.id)
+            .bind(&record.tenant_id)
             .bind(record.device_id.as_deref())
-            .bind(record.serial.as_str())
-            .bind(record.issuer_id.as_str())
-            .bind(record.certificate_chain_pem.as_str())
-            .bind(record.issued_at.to_sql_text())
-            .bind(record.expires_at.to_sql_text())
-            .bind(record.binding.udid.as_str())
-            .bind(record.binding.serial_number.as_str())
-            .bind(encode_enrolled_user(record.binding.enrolled_user.as_ref())?.as_deref())
+            .bind(&record.serial)
+            .bind(&record.issuer_id)
+            .bind(&record.certificate_chain_pem)
+            .bind(record.issued_at)
+            .bind(record.expires_at)
+            .bind(&record.binding.udid)
+            .bind(&record.binding.serial_number)
+            .bind(record.binding.enrolled_user.clone().map(Json))
             .execute(&self.pool)
             .await?;
             Ok(record)
@@ -1375,13 +1287,14 @@ impl Depot {
     ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
         op("find Apple certificate by serial", async {
             let sql = format!(
-                "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates WHERE serial = ?"
+                "SELECT {columns} FROM apple_issued_certificates WHERE serial = ?",
+                columns = AppleCertificateRow::COLUMNS
             );
-            let row = mttx_sql::query(sql.as_str())
+            let row = mttx_sql::query_as::<AppleCertificateRow>(sql.as_str())
                 .bind(serial)
                 .fetch_optional(&self.pool)
                 .await?;
-            row.as_ref().map(apple_certificate_from_row).transpose()
+            Ok(row.map(AppleIssuedCertificateRecord::from))
         })
         .await
     }
@@ -1408,12 +1321,12 @@ impl Depot {
                 "UPDATE apple_issued_certificates SET revoked_at = ?
          WHERE tenant_id = ? AND device_id = ? AND revoked_at IS NULL",
             )
-            .bind(now.to_sql_text())
-            .bind(tenant.as_str())
+            .bind(now)
+            .bind(tenant)
             .bind(device_id)
             .execute(&self.pool)
             .await?;
-            decode_u32(result.rows_affected() as i64)
+            u32::try_from(result.rows_affected()).map_err(|_| Error::data("too many rows changed"))
         })
         .await
     }
@@ -1426,9 +1339,9 @@ impl Depot {
             let linked: Option<(i64,)> = mttx_sql::query_as(
                 "SELECT 1 FROM device_actions WHERE tenant_id = ? AND device_id = ? AND id = ?",
             )
-            .bind(command.tenant_id.as_str())
-            .bind(command.device_id.as_str())
-            .bind(command.id.as_str())
+            .bind(&command.tenant_id)
+            .bind(&command.device_id)
+            .bind(&command.id)
             .fetch_optional(&self.pool)
             .await?;
             let device_action_id = linked.map(|_| command.id.clone());
@@ -1462,17 +1375,17 @@ impl Depot {
              version, device_action_id, created_at, delivered_at, acknowledged_at, result)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)",
             )
-            .bind(record.id.as_str())
-            .bind(record.tenant_id.as_str())
+            .bind(&record.id)
+            .bind(&record.tenant_id)
             .bind(record.device_id.as_str())
             .bind(record.user_id.as_deref())
             .bind(record.command_type.as_str())
             .bind(record.payload.as_str())
-            .bind(record.state.as_str())
+            .bind(record.state)
             .bind(record.state_data.as_str())
-            .bind(record.version as i64)
+            .bind(record.version)
             .bind(record.device_action_id.as_deref())
-            .bind(record.created_at.to_sql_text())
+            .bind(record.created_at)
             .execute(&self.pool)
             .await?;
             Ok(record)
@@ -1565,16 +1478,17 @@ impl Depot {
     ) -> Result<Vec<AppleCommandRecord>, Error> {
         op("list Apple commands", async {
             let sql = format!(
-                "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
+                "SELECT {columns} FROM apple_commands
          WHERE tenant_id = ? AND device_id = ?
-         ORDER BY created_at ASC, id ASC"
+         ORDER BY created_at ASC, id ASC",
+                columns = AppleCommandRecord::COLUMNS
             );
-            let rows = mttx_sql::query(sql.as_str())
-                .bind(tenant.as_str())
+            let rows = mttx_sql::query_as::<AppleCommandRecord>(sql.as_str())
+                .bind(tenant)
                 .bind(device_id)
                 .fetch_all(&self.pool)
                 .await?;
-            rows.iter().map(apple_command_from_row).collect()
+            Ok(rows)
         })
         .await
     }
@@ -1603,22 +1517,21 @@ impl Depot {
             updated_at: request.created_at,
             completed_at: None,
         };
-        let created_by = serde_json::to_string(&record.created_by)?;
         mttx_sql::query(
         "INSERT INTO apple_apns_requests
             (id, tenant_id, apple_id, encrypted_key, csr_der, state, plist, created_by, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(record.id.as_str())
-    .bind(record.tenant_id.as_str())
+    .bind(&record.id)
+    .bind(&record.tenant_id)
     .bind(record.apple_id.as_str())
     .bind(record.encrypted_key.as_str())
     .bind(record.csr_der.as_deref())
     .bind(record.state.as_str())
     .bind(record.plist.as_deref())
-    .bind(created_by)
-    .bind(record.created_at.to_sql_text())
-    .bind(record.updated_at.to_sql_text())
+    .bind(Json(&record.created_by))
+    .bind(record.created_at)
+    .bind(record.updated_at)
     .execute(&self.pool)
     .await
     ?;
@@ -1643,14 +1556,15 @@ impl Depot {
     ) -> Result<Vec<AppleApnsRequestRecord>, Error> {
         op("list Apple APNs requests", async {
             let sql = format!(
-                "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests
-         WHERE tenant_id = ? ORDER BY created_at DESC, id DESC"
+                "SELECT {columns} FROM apple_apns_requests
+         WHERE tenant_id = ? ORDER BY created_at DESC, id DESC",
+                columns = AppleApnsRequestRow::COLUMNS
             );
-            let rows = mttx_sql::query(sql.as_str())
-                .bind(tenant.as_str())
+            let rows = mttx_sql::query_as::<AppleApnsRequestRow>(sql.as_str())
+                .bind(tenant)
                 .fetch_all(&self.pool)
                 .await?;
-            rows.iter().map(apple_apns_request_from_row).collect()
+            Ok(rows.into_iter().map(AppleApnsRequestRecord::from).collect())
         })
         .await
     }
@@ -1663,23 +1577,21 @@ impl Depot {
         import: AppleApnsImport,
     ) -> Result<bool, Error> {
         op("complete Apple APNs request", async {
-            let imported_by = serde_json::to_string(&import.imported_by)?;
-            let now_text = import.imported_at.to_sql_text();
             let result = mttx_sql::query(
                 "UPDATE apple_apns_requests SET
             state = 'imported', certificate_pem = ?, topic = ?, fingerprint = ?,
             not_before = ?, not_after = ?, imported_by = ?, completed_at = ?, updated_at = ?
          WHERE tenant_id = ? AND id = ?",
             )
-            .bind(import.certificate_pem.as_str())
-            .bind(import.topic.as_str())
-            .bind(import.fingerprint.as_str())
-            .bind(import.not_before.to_sql_text())
-            .bind(import.not_after.to_sql_text())
-            .bind(imported_by)
-            .bind(&now_text)
-            .bind(&now_text)
-            .bind(tenant.as_str())
+            .bind(import.certificate_pem)
+            .bind(import.topic)
+            .bind(import.fingerprint)
+            .bind(import.not_before)
+            .bind(import.not_after)
+            .bind(Json(&import.imported_by))
+            .bind(import.imported_at)
+            .bind(import.imported_at)
+            .bind(tenant)
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -1698,17 +1610,18 @@ pub(super) async fn backend_apple_command_next(
     op("take next Apple command", async {
         let mut tx = pool.begin().await?;
         let sql = format!(
-            "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
+            "SELECT {columns} FROM apple_commands
          WHERE tenant_id = ? AND device_id = ? AND user_id IS NULL AND state = 'queued'
          ORDER BY created_at ASC, id ASC LIMIT 1{}",
-            pool.dialect().lock()
+            pool.dialect().lock(),
+            columns = AppleCommandRecord::COLUMNS
         );
-        let row = mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
+        let row = mttx_sql::query_as::<AppleCommandRecord>(sql.as_str())
+            .bind(tenant)
             .bind(device_id)
             .fetch_optional(&mut tx)
             .await?;
-        let Some(command) = row.as_ref().map(apple_command_from_row).transpose()? else {
+        let Some(command) = row else {
             return Ok(None);
         };
         let state = apple_command_machine_state(&command)?;
@@ -1779,17 +1692,17 @@ pub(super) async fn backend_apple_user_channel_upsert(
         );
         let mut tx = pool.begin().await?;
         mttx_sql::query(sql.as_str())
-            .bind(channel.tenant_id.as_str())
-            .bind(channel.device_id.as_str())
-            .bind(channel.user_id.as_str())
+            .bind(&channel.tenant_id)
+            .bind(&channel.device_id)
+            .bind(&channel.user_id)
             .bind(channel.user_short_name.as_deref())
             .bind(channel.user_long_name.as_deref())
             .bind(channel.topic.as_deref())
             .bind(channel.push_token.as_deref())
             .bind(channel.push_magic.as_deref())
-            .bind(bool_int(channel.configured))
-            .bind(channel.now.to_sql_text())
-            .bind(channel.now.to_sql_text())
+            .bind(channel.configured)
+            .bind(channel.now)
+            .bind(channel.now)
             .execute(&mut tx)
             .await?;
         let record = load_apple_user_channel(

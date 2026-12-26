@@ -22,12 +22,13 @@ use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::Clock;
+use mttx_domain::Issue;
 use mttx_domain::{
-    Activation, Actor, Deployment, DeploymentDetail, DeploymentState, DeploymentVersion, Email,
-    Envelope, FileInfo, SecretDetail, SecretInfo, SecretName, SecretRef, SecretVersionDetail,
+    Activation, Actor, Deployment, DeploymentDetail, DeploymentState, DeploymentVersion, Envelope,
+    FileInfo, SecretDetail, SecretInfo, SecretName, SecretRef, SecretVersionDetail,
     SecretVersionInfo, SessionId, Sha256, Tenant, TenantId, Timestamp,
 };
-use mttx_sql::{ConnectOptions, Dialect, Pool, Transaction};
+use mttx_sql::{ConnectOptions, Dialect, Json, Pool, Transaction, sql_row};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -197,7 +198,7 @@ impl Depot {
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                 )
                 .bind(*version)
-                .bind(self.clock.now().to_sql_text())
+                .bind(self.clock.now())
                 .execute(&mut tx)
                 .await?;
                 tx.commit().await?;

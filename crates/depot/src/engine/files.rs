@@ -20,9 +20,9 @@ impl Depot {
                 "SELECT sha256 FROM files WHERE tenant_id = ? AND sha256 IN ({})",
                 placeholders(hashes.len())
             );
-            let mut query = mttx_sql::query_scalar::<String>(sql.as_str()).bind(tenant.as_str());
+            let mut query = mttx_sql::query_scalar::<String>(sql.as_str()).bind(tenant);
             for hash in hashes {
-                query = query.bind(hash.as_hex());
+                query = query.bind(hash);
             }
             let present: Vec<String> = query.fetch_all(&self.pool).await?;
             let present: BTreeSet<String> = present.into_iter().collect();
@@ -51,10 +51,10 @@ pub(super) async fn backend_file_record(
             pool.dialect().insert_ignore("tenant_id, sha256", "sha256")
         );
         mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
-            .bind(file.sha256.as_hex())
+            .bind(tenant)
+            .bind(&file.sha256)
             .bind(size)
-            .bind(clock.now().to_sql_text())
+            .bind(clock.now())
             .execute(pool)
             .await?;
         Ok(())

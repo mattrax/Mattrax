@@ -1,4 +1,27 @@
 use super::*;
+use crate::sql::Text;
+
+sql_row! {
+    struct WakeRecord {
+        id: i64,
+        tenant_id: TenantId,
+        device_id: Text<DeviceId>,
+        reason: Text<WakeReason>,
+        created_at: Timestamp,
+    }
+}
+
+impl From<WakeRecord> for WakeRow {
+    fn from(record: WakeRecord) -> Self {
+        Self {
+            id: record.id,
+            tenant_id: record.tenant_id,
+            device_id: record.device_id.0,
+            reason: record.reason.0,
+            created_at: record.created_at,
+        }
+    }
+}
 
 pub(super) fn encode_android_platform_state(device: &DeviceRecord) -> Result<String, Error> {
     AndroidPlatformState {
@@ -99,10 +122,10 @@ where
     mttx_sql::query(
         "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at) VALUES (?, ?, ?, ?)",
     )
-    .bind(tenant.as_str())
-    .bind(device.as_str())
-    .bind(wake_reason_str(reason))
-    .bind(now.to_sql_text())
+    .bind(tenant)
+    .bind(Text(device.clone()))
+    .bind(Text(reason))
+    .bind(now)
     .execute(executor)
     .await?;
     Ok(())
@@ -111,16 +134,16 @@ where
 pub(super) async fn wake_devices_for_new_version(
     tx: &mut Transaction,
     tenant: &TenantId,
-    now_text: &str,
+    now: Timestamp,
 ) -> Result<(), Error> {
     mttx_sql::query(
         "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
          SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ? AND platform = 'android'",
     )
-    .bind(tenant.as_str())
-    .bind(wake_reason_str(WakeReason::DesiredStateChanged))
-    .bind(now_text)
-    .bind(tenant.as_str())
+    .bind(tenant)
+    .bind(Text(WakeReason::DesiredStateChanged))
+    .bind(now)
+    .bind(tenant)
     .execute(&mut *tx)
     .await?;
     Ok(())
@@ -135,29 +158,16 @@ impl Depot {
     ) -> Result<Vec<WakeRow>, Error> {
         op("list wake rows", async {
             let limit = i64::from(limit.clamp(1, 200));
-            let rows: Vec<(i64, String, String, String, String)> = mttx_sql::query_as(
-                "SELECT id, tenant_id, device_id, reason, created_at
-         FROM wake_rows WHERE device_id = ? AND id > ?
-         ORDER BY id ASC LIMIT ?",
-            )
-            .bind(device.as_str())
+            let rows = mttx_sql::query_as::<WakeRecord>(format!(
+                "SELECT {} FROM wake_rows WHERE device_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+                WakeRecord::COLUMNS
+            ))
+            .bind(Text(device.clone()))
             .bind(after_id)
             .bind(limit)
             .fetch_all(&self.pool)
             .await?;
-            rows.into_iter()
-                .map(
-                    |(id, tenant_id, device_id, reason, created_at)| -> Result<WakeRow, Error> {
-                        Ok(WakeRow {
-                            id,
-                            tenant_id: TenantId::parse(&tenant_id)?,
-                            device_id: DeviceId::new(device_id),
-                            reason: decode_wake_reason(&reason)?,
-                            created_at: decode_ts(&created_at)?,
-                        })
-                    },
-                )
-                .collect()
+            Ok(rows.into_iter().map(WakeRow::from).collect())
         })
         .await
     }
@@ -183,8 +193,6 @@ impl Depot {
         unenroll_window_cutoff: Timestamp,
     ) -> Result<CleanupCounts, Error> {
         op("Android cleanup", async {
-            let manifest_cutoff_text = manifest_cutoff.to_sql_text();
-            let window_cutoff = unenroll_window_cutoff.to_sql_text();
             let mut tx = begin_tx(&self.pool).await?;
             let manifests = mttx_sql::query(
                 "DELETE FROM android_manifests
@@ -200,12 +208,12 @@ impl Depot {
                  AND d.manifest_token = android_manifests.token
            )",
             )
-            .bind(&manifest_cutoff_text)
+            .bind(manifest_cutoff)
             .execute(&mut tx)
             .await?
             .rows_affected();
 
-            let due: Vec<(String, String)> = mttx_sql::query_as(
+            let due: Vec<(TenantId, String)> = mttx_sql::query_as(
                 "SELECT tenant_id, id FROM devices
          WHERE platform = 'android' AND state = 'unenrolling'
            AND EXISTS (
@@ -217,12 +225,11 @@ impl Depot {
                  AND COALESCE(a.acknowledged_at, a.delivered_at, a.requested_at) < ?
            )",
             )
-            .bind(&window_cutoff)
+            .bind(unenroll_window_cutoff)
             .fetch_all(&mut tx)
             .await?;
-            for (tenant_text, device_text) in due {
-                let tenant = TenantId::parse(&tenant_text)?;
-                let device_id = DeviceId::new(device_text);
+            for (tenant, device_id) in due {
+                let device_id = DeviceId::new(device_id);
                 let Some(mut device) = load_device(&mut tx, &tenant, &device_id).await? else {
                     continue;
                 };
@@ -258,7 +265,7 @@ pub(super) async fn backend_policy_mapping_put(
                 .upsert("tenant_id, source_key", &["policy_id", "revision"])
         );
         mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
+            .bind(tenant)
             .bind(source_key)
             .bind(policy_id.as_str())
             .bind(revision)
@@ -285,11 +292,11 @@ pub(super) async fn backend_declaration_put(
                 .insert_ignore("tenant_id, declaration_id, token", "declaration_id")
         );
         mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
+            .bind(tenant)
             .bind(declaration.id().as_str())
-            .bind(declaration.token().as_hex())
-            .bind(content.as_str())
-            .bind(clock.now().to_sql_text())
+            .bind(declaration.token().clone())
+            .bind(content)
+            .bind(clock.now())
             .execute(pool)
             .await?;
         Ok(())
@@ -311,10 +318,10 @@ pub(super) async fn backend_manifest_put(
             pool.dialect().insert_ignore("tenant_id, token", "token")
         );
         mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
-            .bind(manifest.token.as_hex())
-            .bind(content.as_str())
-            .bind(clock.now().to_sql_text())
+            .bind(tenant)
+            .bind(manifest.token.clone())
+            .bind(content)
+            .bind(clock.now())
             .execute(pool)
             .await?;
         Ok(())
@@ -336,9 +343,9 @@ pub(super) async fn backend_deployment_manifest_set(
                 .upsert("tenant_id, version", &["manifest_token"])
         );
         mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
-            .bind(i64::from(version.get()))
-            .bind(manifest_token.as_hex())
+            .bind(tenant)
+            .bind(version)
+            .bind(manifest_token.clone())
             .execute(pool)
             .await?;
         Ok(())

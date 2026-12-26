@@ -18,8 +18,8 @@ impl Depot {
                 "SELECT deleted_at FROM tenants WHERE id = ?{}",
                 self.pool.dialect().lock()
             );
-            let row: Option<(Option<String>,)> = mttx_sql::query_as(sql.as_str())
-                .bind(id.as_str())
+            let row: Option<(Option<Timestamp>,)> = mttx_sql::query_as(sql.as_str())
+                .bind(id)
                 .fetch_optional(&mut tx)
                 .await?;
             let Some((deleted_at,)) = row else {
@@ -29,7 +29,7 @@ impl Depot {
                 return Ok(false);
             };
             let state = crate::machines::tenant::TenantState::Deleted {
-                at: decode_ts(&deleted_at_value)?,
+                at: deleted_at_value,
             };
             let cx = crate::machines::machine_cx(self.clock.now());
             match crate::machines::machine_run::<crate::machines::tenant::Tenant>(
@@ -65,14 +65,11 @@ impl Depot {
                 "DELETE FROM files WHERE tenant_id = ?",
             ];
             for sql in PURGE_STATEMENTS {
-                mttx_sql::query(*sql)
-                    .bind(id.as_str())
-                    .execute(&mut tx)
-                    .await?;
+                mttx_sql::query(*sql).bind(id).execute(&mut tx).await?;
             }
             let result = mttx_sql::query("DELETE FROM tenants WHERE id = ? AND deleted_at = ?")
-                .bind(id.as_str())
-                .bind(&deleted_at_value)
+                .bind(id)
+                .bind(deleted_at_value)
                 .execute(&mut tx)
                 .await?;
             if result.rows_affected() == 0 {
@@ -90,7 +87,7 @@ impl Depot {
             let result = mttx_sql::query(
                 "DELETE FROM sessions WHERE revoked_at IS NOT NULL OR claims_checked_at < ?",
             )
-            .bind(claims_checked_before.to_sql_text())
+            .bind(claims_checked_before)
             .execute(&self.pool)
             .await?;
             Ok(result.rows_affected())
@@ -103,7 +100,7 @@ impl Depot {
     pub async fn ephemeral_purge(&self, now: Timestamp) -> Result<u64, Error> {
         op("purge ephemeral values", async {
             let result = mttx_sql::query("DELETE FROM ephemeral_values WHERE expires_at <= ?")
-                .bind(now.to_sql_text())
+                .bind(now)
                 .execute(&self.pool)
                 .await?;
             Ok(result.rows_affected())
@@ -118,9 +115,8 @@ pub(super) async fn backend_tenant_claim_purge(
     limit: u32,
 ) -> Result<Vec<TenantId>, Error> {
     op("claim tenant purge", async {
-        let due_before = now.add_days(-30).to_sql_text();
-        let stale_before = now.add_seconds(-3600).to_sql_text();
-        let now_text = now.to_sql_text();
+        let due_before = now.add_days(-30);
+        let stale_before = now.add_seconds(-3600);
         let sql = format!(
             "SELECT id FROM tenants
          WHERE deleted_at IS NOT NULL
@@ -132,8 +128,8 @@ pub(super) async fn backend_tenant_claim_purge(
         );
         let mut tx = pool.begin().await?;
         let rows: Vec<(String,)> = mttx_sql::query_as(sql.as_str())
-            .bind(&due_before)
-            .bind(&stale_before)
+            .bind(due_before)
+            .bind(stale_before)
             .bind(i64::from(limit))
             .fetch_all(&mut tx)
             .await?;
@@ -142,9 +138,9 @@ pub(super) async fn backend_tenant_claim_purge(
                 "UPDATE tenants SET purge_started_at = ? WHERE id IN ({})",
                 placeholders(rows.len())
             );
-            let mut query = mttx_sql::query(sql.as_str()).bind(&now_text);
+            let mut query = mttx_sql::query(sql.as_str()).bind(now);
             for (id,) in &rows {
-                query = query.bind(id.as_str());
+                query = query.bind(id);
             }
             query.execute(&mut tx).await?;
         }

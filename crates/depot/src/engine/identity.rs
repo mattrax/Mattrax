@@ -1,32 +1,12 @@
 use super::*;
 
-pub(super) const SESSION_RECORD_COLUMNS: &str = "id, jkt, provider, origin, subject, email, claims, claims_checked_at, idp_refresh_token, created_at, revoked_at";
-
-pub(super) fn session_record_from_row(row: &mttx_sql::Row) -> Result<SessionRecord, Error> {
-    let id: &str = row_text(row, 0)?;
-    let email: Option<&str> = row_opt_text(row, 5)?;
-    Ok(SessionRecord {
-        id: SessionId::parse(id)?,
-        jkt: row.get::<Option<String>>(1)?,
-        provider: row_text(row, 2)?.to_owned(),
-        origin: row_text(row, 3)?.to_owned(),
-        subject: row_text(row, 4)?.to_owned(),
-        email: email.map(Email::parse).transpose()?,
-        claims: row_text(row, 6)?.to_owned(),
-        claims_checked_at: decode_ts(row_text(row, 7)?)?,
-        idp_refresh_token: row.get::<Option<Vec<u8>>>(8)?,
-        created_at: decode_ts(row_text(row, 9)?)?,
-        revoked_at: opt_ts(row_opt_text(row, 10)?)?,
-    })
-}
-
 pub(super) async fn replace_grant_rows(
     tx: &mut Transaction,
     tenant: &TenantId,
     grants: &[[u8; 32]],
 ) -> Result<(), Error> {
     mttx_sql::query("DELETE FROM tenant_grants WHERE tenant_id = ?")
-        .bind(tenant.as_str())
+        .bind(tenant)
         .execute(&mut *tx)
         .await?;
     let unique: BTreeSet<[u8; 32]> = grants.iter().copied().collect();
@@ -39,7 +19,7 @@ pub(super) async fn replace_grant_rows(
     );
     let mut query = mttx_sql::query(sql.as_str());
     for hash in &unique {
-        query = query.bind(tenant.as_str()).bind(hash.to_vec());
+        query = query.bind(tenant).bind(hash.to_vec());
     }
     query.execute(&mut *tx).await?;
     Ok(())
@@ -60,13 +40,11 @@ impl Depot {
     pub async fn session_create(&self, session: NewSession) -> Result<(), Error> {
         op("create session", async {
         let secret = session.secret_sha256.to_vec();
-        let created_at = session.created_at.to_sql_text();
-        let checked_at = session.claims_checked_at.to_sql_text();
         mttx_sql::query(
             "INSERT INTO sessions (id, secret_sha256, jkt, provider, origin, subject, email, claims, claims_checked_at, idp_refresh_token, created_at, revoked_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
         )
-        .bind(session.id.as_str())
+        .bind(session.id)
         .bind(secret)
         .bind(session.jkt)
         .bind(session.provider)
@@ -74,9 +52,9 @@ impl Depot {
         .bind(session.subject)
         .bind(session.email.map(|email| email.as_str().to_owned()))
         .bind(session.claims)
-        .bind(checked_at)
+        .bind(session.claims_checked_at)
         .bind(session.idp_refresh_token)
-        .bind(created_at)
+        .bind(session.created_at)
         .execute(&self.pool)
         .await
         ?;
@@ -90,26 +68,28 @@ impl Depot {
         secret_sha256: &[u8; 32],
     ) -> Result<Option<SessionRecord>, Error> {
         op("find session by secret", async {
-            let row = mttx_sql::query(format!(
-                "SELECT {SESSION_RECORD_COLUMNS} FROM sessions WHERE secret_sha256 = ?"
+            mttx_sql::query_as(format!(
+                "SELECT {} FROM sessions WHERE secret_sha256 = ?",
+                SessionRecord::COLUMNS
             ))
             .bind(secret_sha256.to_vec())
             .fetch_optional(&self.pool)
-            .await?;
-            row.as_ref().map(session_record_from_row).transpose()
+            .await
+            .map_err(Error::from)
         })
         .await
     }
 
     pub async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error> {
         op("get session", async {
-            let row = mttx_sql::query(format!(
-                "SELECT {SESSION_RECORD_COLUMNS} FROM sessions WHERE id = ?"
+            mttx_sql::query_as(format!(
+                "SELECT {} FROM sessions WHERE id = ?",
+                SessionRecord::COLUMNS
             ))
-            .bind(id.as_str())
+            .bind(id)
             .fetch_optional(&self.pool)
-            .await?;
-            row.as_ref().map(session_record_from_row).transpose()
+            .await
+            .map_err(Error::from)
         })
         .await
     }
@@ -128,10 +108,10 @@ impl Depot {
         )
         .bind(update.claims)
         .bind(update.email.map(|email| email.as_str().to_owned()))
-        .bind(update.claims_checked_at.to_sql_text())
+        .bind(update.claims_checked_at)
         .bind(update.idp_refresh_token)
-        .bind(id.as_str())
-        .bind(expected.to_sql_text())
+        .bind(id)
+        .bind(expected)
         .execute(&self.pool)
         .await
         ?;
@@ -145,8 +125,8 @@ impl Depot {
             let result = mttx_sql::query(
                 "UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
             )
-            .bind(now.to_sql_text())
-            .bind(id.as_str())
+            .bind(now)
+            .bind(id)
             .execute(&self.pool)
             .await?;
             Ok(result.rows_affected() == 1)
@@ -189,7 +169,6 @@ impl Depot {
     ) -> Result<bool, Error> {
         op("insert ephemeral value", async {
         let now_text = now.to_sql_text();
-        let expires_text = expires_at.to_sql_text();
         let sql = format!(
             "SELECT expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?{}",
             self.pool.dialect().lock()
@@ -208,7 +187,7 @@ impl Depot {
                     "UPDATE ephemeral_values SET value = ?, expires_at = ? WHERE kind = ? AND `key` = ?",
                 )
                 .bind(value)
-                .bind(&expires_text)
+                .bind(expires_at)
                 .bind(kind)
                 .bind(key)
                 .execute(&mut tx)
@@ -223,7 +202,7 @@ impl Depot {
                 .bind(kind)
                 .bind(key)
                 .bind(value)
-                .bind(&expires_text)
+                .bind(expires_at)
                 .execute(&mut tx)
                 .await
                 ?;
@@ -389,8 +368,6 @@ pub(super) async fn backend_lease_acquire(
     expires_at: Timestamp,
 ) -> Result<bool, Error> {
     op("acquire depot lease", async {
-        let now_text = now.to_sql_text();
-        let expires_text = expires_at.to_sql_text();
         let insert = format!(
             "INSERT INTO depot_leases (name, holder, expires_at) VALUES (?, ?, ?){}",
             pool.dialect().insert_ignore("name", "name")
@@ -399,7 +376,7 @@ pub(super) async fn backend_lease_acquire(
         let inserted = mttx_sql::query(insert.as_str())
             .bind(name)
             .bind(holder)
-            .bind(&expires_text)
+            .bind(expires_at)
             .execute(&mut tx)
             .await?
             .rows_affected();
@@ -411,10 +388,10 @@ pub(super) async fn backend_lease_acquire(
              WHERE name = ? AND (holder = ? OR expires_at <= ?)",
             )
             .bind(holder)
-            .bind(&expires_text)
+            .bind(expires_at)
             .bind(name)
             .bind(holder)
-            .bind(&now_text)
+            .bind(now)
             .execute(&mut tx)
             .await?
             .rows_affected();

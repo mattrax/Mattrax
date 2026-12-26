@@ -1,6 +1,7 @@
 //! Apple MDM depot records and operations.
 
 use mttx_domain::{Actor, Sha256, TenantId, Timestamp};
+use mttx_sql::sql_row;
 
 use crate::android::EnrolledUser;
 use serde::{Deserialize, Serialize};
@@ -109,20 +110,22 @@ pub struct AppleTokenUpdateInput {
     pub now: Timestamp,
 }
 
-/// A per-user APNs push channel on an Apple device.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleUserChannelRecord {
-    pub tenant_id: TenantId,
-    pub device_id: String,
-    pub user_id: String,
-    pub user_short_name: Option<String>,
-    pub user_long_name: Option<String>,
-    pub topic: Option<String>,
-    pub push_token: Option<Vec<u8>>,
-    pub push_magic: Option<String>,
-    pub configured: bool,
-    pub updated_at: Timestamp,
-    pub created_at: Timestamp,
+sql_row! {
+    /// A per-user APNs push channel on an Apple device.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct AppleUserChannelRecord {
+        pub tenant_id: TenantId,
+        pub device_id: String,
+        pub user_id: String,
+        pub user_short_name: Option<String>,
+        pub user_long_name: Option<String>,
+        pub topic: Option<String>,
+        pub push_token: Option<Vec<u8>>,
+        pub push_magic: Option<String>,
+        pub configured: bool,
+        pub updated_at: Timestamp,
+        pub created_at: Timestamp,
+    }
 }
 
 /// Details for creating or updating an Apple user channel.
@@ -140,18 +143,20 @@ pub struct NewAppleUserChannel {
     pub now: Timestamp,
 }
 
-/// A tenant's Apple MDM CA generation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleCaRecord {
-    pub tenant_id: TenantId,
-    pub issuer_id: String,
-    pub generation: u32,
-    pub cert_pem: String,
-    pub key_storage_key: String,
-    pub created_at: Timestamp,
-    pub not_after: Timestamp,
-    pub retired_at: Option<Timestamp>,
-    pub is_current: bool,
+sql_row! {
+    /// A tenant's Apple MDM CA generation.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct AppleCaRecord {
+        pub tenant_id: TenantId,
+        pub issuer_id: String,
+        pub generation: u32,
+        pub cert_pem: String,
+        pub key_storage_key: String,
+        pub created_at: Timestamp,
+        pub not_after: Timestamp,
+        pub retired_at: Option<Timestamp>,
+        pub is_current: bool,
+    }
 }
 
 /// Details for adding a CA generation.
@@ -206,23 +211,25 @@ pub struct NewAppleIssuedCertificate {
     pub binding: AppleCertificateBinding,
 }
 
-/// A queued Apple MDM command.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleCommandRecord {
-    pub id: String,
-    pub tenant_id: TenantId,
-    pub device_id: String,
-    pub user_id: Option<String>,
-    pub command_type: String,
-    pub payload: String,
-    pub state: crate::AppleCommandStatus,
-    pub state_data: String,
-    pub version: u64,
-    pub device_action_id: Option<String>,
-    pub created_at: Timestamp,
-    pub delivered_at: Option<Timestamp>,
-    pub acknowledged_at: Option<Timestamp>,
-    pub result: Option<String>,
+sql_row! {
+    /// A queued Apple MDM command.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct AppleCommandRecord {
+        pub id: String,
+        pub tenant_id: TenantId,
+        pub device_id: String,
+        pub user_id: Option<String>,
+        pub command_type: String,
+        pub payload: String,
+        pub state: crate::AppleCommandStatus,
+        pub state_data: String,
+        pub version: u64,
+        pub device_action_id: Option<String>,
+        pub created_at: Timestamp,
+        pub delivered_at: Option<Timestamp>,
+        pub acknowledged_at: Option<Timestamp>,
+        pub result: Option<String>,
+    }
 }
 
 /// Details for queueing an Apple MDM command.

@@ -1,4 +1,4 @@
-use crate::Error;
+use crate::{Error, ErrorKind};
 
 /// A value bound to a statement or read from a row.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +59,14 @@ macro_rules! encode_int {
 }
 
 encode_int!(i64, i32, i16, i8, u32, u16, u8, bool);
+
+impl Encode for u64 {
+    fn encode(self) -> Result<Value, Error> {
+        i64::try_from(self)
+            .map(Value::Int)
+            .map_err(|_| Error::new(ErrorKind::Other, format!("{self} does not fit in i64")))
+    }
+}
 
 impl Encode for f64 {
     fn encode(self) -> Result<Value, Error> {
@@ -154,6 +162,32 @@ impl Decode<'_> for i64 {
     }
 }
 
+impl FromValue for u32 {
+    fn from_value(value: Value) -> Result<Self, Error> {
+        u32::decode(&value)
+    }
+}
+
+impl Decode<'_> for u32 {
+    fn decode(value: &Value) -> Result<Self, Error> {
+        let value = i64::decode(value)?;
+        u32::try_from(value).map_err(|_| Error::decode(format!("{value} does not fit in u32")))
+    }
+}
+
+impl FromValue for u64 {
+    fn from_value(value: Value) -> Result<Self, Error> {
+        u64::decode(&value)
+    }
+}
+
+impl Decode<'_> for u64 {
+    fn decode(value: &Value) -> Result<Self, Error> {
+        let value = i64::decode(value)?;
+        u64::try_from(value).map_err(|_| Error::decode(format!("{value} does not fit in u64")))
+    }
+}
+
 impl FromValue for i32 {
     fn from_value(value: Value) -> Result<Self, Error> {
         i32::decode(&value)
@@ -203,8 +237,9 @@ impl FromValue for String {
     fn from_value(value: Value) -> Result<Self, Error> {
         match value {
             Value::Text(value) => Ok(value),
-            Value::Blob(value) => String::from_utf8(value)
-                .map_err(|error| Error::new(crate::ErrorKind::Decode, error)),
+            Value::Blob(value) => {
+                String::from_utf8(value).map_err(|error| Error::new(ErrorKind::Decode, error))
+            }
             other => other.mismatch("text"),
         }
     }
@@ -220,8 +255,9 @@ impl<'r> Decode<'r> for &'r str {
     fn decode(value: &'r Value) -> Result<Self, Error> {
         match value {
             Value::Text(value) => Ok(value),
-            Value::Blob(value) => std::str::from_utf8(value)
-                .map_err(|error| Error::new(crate::ErrorKind::Decode, error)),
+            Value::Blob(value) => {
+                std::str::from_utf8(value).map_err(|error| Error::new(ErrorKind::Decode, error))
+            }
             other => other.mismatch("text"),
         }
     }

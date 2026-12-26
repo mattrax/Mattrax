@@ -31,6 +31,26 @@ macro_rules! sql_text {
 
 sql_text!(TenantId, SessionId, Email, SecretName);
 
+macro_rules! sql_by_ref {
+    ($($ty:ty),*) => {$(
+        impl Encode for &$ty {
+            fn encode(self) -> Result<Value, Error> {
+                self.clone().encode()
+            }
+        }
+    )*};
+}
+
+sql_by_ref!(
+    TenantId,
+    SessionId,
+    Email,
+    SecretName,
+    Sha256,
+    Timestamp,
+    DeploymentVersion
+);
+
 impl Encode for Sha256 {
     fn encode(self) -> Result<Value, Error> {
         Ok(Value::Text(self.as_hex().to_owned()))

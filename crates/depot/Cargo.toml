@@ -17,7 +17,7 @@ mysql = ["mttx-sql/mysql"]
 android-dm-declarations = { path = "../android-dm-declarations" }
 android-dm-policy = { path = "../android-dm-policy", default-features = false }
 android-dm-protocol = { path = "../android-dm-protocol" }
-mttx-domain.workspace = true
+mttx-domain = { workspace = true, features = ["sql"] }
 mttx-machine.workspace = true
 mttx-sql = { workspace = true, features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

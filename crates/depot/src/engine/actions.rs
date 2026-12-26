@@ -1,47 +1,52 @@
 use super::*;
 
-pub(super) fn device_action_from_row(row: &mttx_sql::Row) -> Result<DeviceActionRecord, Error> {
-    let id = row_text(row, 0)?.to_owned();
-    let tenant_id = row_text(row, 1)?;
-    let device_id = row_text(row, 2)?.to_owned();
-    let platform = decode_device_platform(row_text(row, 3)?)?;
-    let action_type = row_text(row, 4)?.to_owned();
-    let parameters = row_text(row, 5)?.to_owned();
-    let encrypted_secret = row_opt_text(row, 6)?.map(str::to_owned);
-    let requested_at = row_text(row, 7)?;
-    let requested_by = decode_actor(row_text(row, 8)?)?;
-    let delivered_at = row_opt_text(row, 9)?;
-    let acknowledged_at = row_opt_text(row, 10)?;
-    let completed_at = row_opt_text(row, 11)?;
-    let cancelled_at = row_opt_text(row, 12)?;
-    let failed_at = row_opt_text(row, 13)?;
-    let error = row_opt_text(row, 14)?.map(str::to_owned);
-    let state_text = row_text(row, 15)?;
-    let state = CommandState::parse(state_text)
-        .ok_or_else(|| Error::data(format!("invalid device action state '{state_text}'")))?;
-    let state_data = row_text(row, 16)?.to_owned();
-    let version: i64 = row.get(17)?;
-    Ok(DeviceActionRecord {
-        id,
-        tenant_id: TenantId::parse(tenant_id)?,
-        device_id,
-        platform,
-        action_type,
-        parameters,
-        encrypted_secret,
-        requested_at: decode_ts(requested_at)?,
-        requested_by,
-        delivered_at: opt_ts(delivered_at)?,
-        acknowledged_at: opt_ts(acknowledged_at)?,
-        completed_at: opt_ts(completed_at)?,
-        cancelled_at: opt_ts(cancelled_at)?,
-        failed_at: opt_ts(failed_at)?,
-        error,
-        state,
-        state_data,
-        version: u64::try_from(version)
-            .map_err(|_| Error::data(format!("invalid device action version {version}")))?,
-    })
+sql_row! {
+    pub(super) struct DeviceActionRow {
+        id: String,
+        tenant_id: TenantId,
+        device_id: String,
+        #[sql = "(SELECT d.platform FROM devices d WHERE d.tenant_id = device_actions.tenant_id AND d.id = device_actions.device_id)"]
+        platform: DevicePlatform,
+        action_type: String,
+        parameters: String,
+        encrypted_secret: Option<String>,
+        requested_at: Timestamp,
+        requested_by: Json<Actor>,
+        delivered_at: Option<Timestamp>,
+        acknowledged_at: Option<Timestamp>,
+        completed_at: Option<Timestamp>,
+        cancelled_at: Option<Timestamp>,
+        failed_at: Option<Timestamp>,
+        error: Option<String>,
+        state: CommandState,
+        state_data: String,
+        version: u64,
+    }
+}
+
+impl From<DeviceActionRow> for DeviceActionRecord {
+    fn from(row: DeviceActionRow) -> Self {
+        Self {
+            id: row.id,
+            tenant_id: row.tenant_id,
+            device_id: row.device_id,
+            platform: row.platform,
+            action_type: row.action_type,
+            parameters: row.parameters,
+            encrypted_secret: row.encrypted_secret,
+            requested_at: row.requested_at,
+            requested_by: row.requested_by.0,
+            delivered_at: row.delivered_at,
+            acknowledged_at: row.acknowledged_at,
+            completed_at: row.completed_at,
+            cancelled_at: row.cancelled_at,
+            failed_at: row.failed_at,
+            error: row.error,
+            state: row.state,
+            state_data: row.state_data,
+            version: row.version,
+        }
+    }
 }
 
 pub(super) async fn load_device_action<E>(
@@ -53,17 +58,16 @@ pub(super) async fn load_device_action<E>(
 where
     E: mttx_sql::Executor,
 {
-    let sql = format!(
-        "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
-         WHERE tenant_id = ? AND device_id = ? AND id = ?"
-    );
-    let row = mttx_sql::query(sql.as_str())
-        .bind(tenant.as_str())
-        .bind(device_id)
-        .bind(id)
-        .fetch_optional(executor)
-        .await?;
-    row.as_ref().map(device_action_from_row).transpose()
+    let row = mttx_sql::query_as::<DeviceActionRow>(format!(
+        "SELECT {} FROM device_actions WHERE tenant_id = ? AND device_id = ? AND id = ?",
+        DeviceActionRow::COLUMNS
+    ))
+    .bind(tenant)
+    .bind(device_id)
+    .bind(id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(DeviceActionRecord::from))
 }
 
 pub(super) fn device_action_machine_state(
@@ -165,16 +169,16 @@ where
     )
     .bind(status)
     .bind(state_data.as_str())
-    .bind(delivered.map(Timestamp::to_sql_text))
-    .bind(acknowledged.map(Timestamp::to_sql_text))
-    .bind(completed.map(Timestamp::to_sql_text))
-    .bind(cancelled.map(Timestamp::to_sql_text))
-    .bind(failed.map(Timestamp::to_sql_text))
+    .bind(delivered)
+    .bind(acknowledged)
+    .bind(completed)
+    .bind(cancelled)
+    .bind(failed)
     .bind(error)
-    .bind(record.tenant_id.as_str())
+    .bind(&record.tenant_id)
     .bind(record.device_id.as_str())
     .bind(record.id.as_str())
-    .bind(record.version as i64)
+    .bind(record.version)
     .execute(executor)
     .await?;
     if result.rows_affected() == 0 {
@@ -187,6 +191,7 @@ where
 }
 
 impl Depot {
+    /// Create a device action, or return the pending one of the same type.
     pub async fn device_action_create(
         &self,
         action: NewDeviceAction,
@@ -206,32 +211,30 @@ impl Depot {
             let lock = self.pool.dialect().lock();
             let exists_sql =
                 format!("SELECT platform FROM devices WHERE tenant_id = ? AND id = ?{lock}");
-            let exists: Option<(String,)> = mttx_sql::query_as(exists_sql.as_str())
-                .bind(tenant_id.as_str())
-                .bind(device_id.as_str())
-                .fetch_optional(&mut tx)
-                .await?;
-            let Some((device_platform,)) = exists else {
+            let device_platform: Option<DevicePlatform> =
+                mttx_sql::query_scalar(exists_sql.as_str())
+                    .bind(&tenant_id)
+                    .bind(device_id.as_str())
+                    .fetch_optional(&mut tx)
+                    .await?;
+            let Some(device_platform) = device_platform else {
                 return Ok(DeviceActionCreateOutcome::DeviceNotFound);
             };
-            let device_platform = decode_device_platform(device_platform.as_str())?;
-            let pending_sql = format!(
-                "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
+            let pending = mttx_sql::query_as::<DeviceActionRow>(format!(
+                "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ? AND action_type = ?
            AND state NOT IN ('completed', 'failed', 'cancelled')
-         ORDER BY requested_at, id LIMIT 1"
-            );
-            let pending = mttx_sql::query(pending_sql.as_str())
-                .bind(tenant_id.as_str())
-                .bind(device_id.as_str())
-                .bind(action_type.as_str())
-                .fetch_optional(&mut tx)
-                .await?;
+         ORDER BY requested_at, id LIMIT 1",
+                DeviceActionRow::COLUMNS
+            ))
+            .bind(&tenant_id)
+            .bind(device_id.as_str())
+            .bind(action_type.as_str())
+            .fetch_optional(&mut tx)
+            .await?;
             if let Some(row) = pending {
-                let record = device_action_from_row(&row)?;
-                return Ok(DeviceActionCreateOutcome::AlreadyPending(record));
+                return Ok(DeviceActionCreateOutcome::AlreadyPending(row.into()));
             }
-            let requested_by = serde_json::to_string(&requested_by)?;
             let cx = crate::machines::machine_cx(requested_at);
             let created = crate::machines::machine_run::<
                 crate::machines::device_action::DeviceAction,
@@ -250,13 +253,13 @@ impl Depot {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, 0)",
             )
             .bind(id.as_str())
-            .bind(tenant_id.as_str())
+            .bind(&tenant_id)
             .bind(device_id.as_str())
             .bind(action_type.as_str())
             .bind(parameters.as_str())
             .bind(encrypted_secret.as_deref())
-            .bind(requested_at.to_sql_text())
-            .bind(requested_by.as_str())
+            .bind(requested_at)
+            .bind(Json(&requested_by))
             .bind(created_status)
             .bind(created_data.as_str())
             .execute(&mut tx)
@@ -265,7 +268,7 @@ impl Depot {
                 insert_wake_row(
                     &mut tx,
                     &tenant_id,
-                    &DeviceId::new(device_id.clone()),
+                    &DeviceId::new(device_id.as_str()),
                     WakeReason::CommandQueued,
                     requested_at,
                 )
@@ -298,17 +301,17 @@ impl Depot {
         device_id: &str,
     ) -> Result<Vec<DeviceActionRecord>, Error> {
         op("list device actions", async {
-            let sql = format!(
-                "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
+            let rows = mttx_sql::query_as::<DeviceActionRow>(format!(
+                "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
-         ORDER BY requested_at ASC, id ASC"
-            );
-            let rows = mttx_sql::query(sql.as_str())
-                .bind(tenant.as_str())
-                .bind(device_id)
-                .fetch_all(&self.pool)
-                .await?;
-            rows.iter().map(device_action_from_row).collect()
+         ORDER BY requested_at ASC, id ASC",
+                DeviceActionRow::COLUMNS
+            ))
+            .bind(tenant)
+            .bind(device_id)
+            .fetch_all(&self.pool)
+            .await?;
+            Ok(rows.into_iter().map(DeviceActionRecord::from).collect())
         })
         .await
     }
@@ -320,50 +323,48 @@ impl Depot {
         filter: DeviceActionListFilter,
     ) -> Result<DeviceActionPage, Error> {
         op("list device action page", async {
-        let limit = i64::from(filter.limit.clamp(1, 100));
-        let mut sql = format!(
-            "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions WHERE tenant_id = ? AND device_id = ?"
-        );
-        if filter.state.is_some() {
-            sql.push_str(" AND state = ?");
-        }
-        if filter.cursor.is_some() {
-            sql.push_str(" AND (requested_at < ? OR (requested_at = ? AND id < ?))");
-        }
-        sql.push_str(" ORDER BY requested_at DESC, id DESC LIMIT ?");
-        let mut query = mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
-            .bind(device_id);
-        if let Some(state) = filter.state {
-            query = query.bind(state.as_str());
-        }
-        if let Some(cursor) = &filter.cursor {
-            let requested_at = cursor.requested_at.to_sql_text();
-            query = query
-                .bind(requested_at.clone())
-                .bind(requested_at)
-                .bind(cursor.id.as_str());
-        }
-        query = query.bind(limit + 1);
-        let rows = query.fetch_all(&self.pool).await?;
-        let mut items = Vec::new();
-        let mut has_more = false;
-        for row in &rows {
-            if items.len() == limit as usize {
-                has_more = true;
-                break;
+            let limit = i64::from(filter.limit.clamp(1, 100));
+            let mut sql = format!(
+                "SELECT {} FROM device_actions WHERE tenant_id = ? AND device_id = ?",
+                DeviceActionRow::COLUMNS
+            );
+            if filter.state.is_some() {
+                sql.push_str(" AND state = ?");
             }
-            items.push(device_action_from_row(row)?);
-        }
-        let next_cursor = if has_more {
-            items
-                .last()
-                .map(|record: &DeviceActionRecord| record.id.clone())
-        } else {
-            None
-        };
-        Ok(DeviceActionPage { items, next_cursor })
-    }).await
+            if filter.cursor.is_some() {
+                sql.push_str(" AND (requested_at < ? OR (requested_at = ? AND id < ?))");
+            }
+            sql.push_str(" ORDER BY requested_at DESC, id DESC LIMIT ?");
+            let mut query = mttx_sql::query_as::<DeviceActionRow>(sql.as_str())
+                .bind(tenant)
+                .bind(device_id);
+            if let Some(state) = filter.state {
+                query = query.bind(state);
+            }
+            if let Some(cursor) = &filter.cursor {
+                query = query
+                    .bind(cursor.requested_at)
+                    .bind(cursor.requested_at)
+                    .bind(cursor.id.as_str());
+            }
+            let rows = query.bind(limit + 1).fetch_all(&self.pool).await?;
+            let mut items: Vec<DeviceActionRecord> = Vec::new();
+            let mut has_more = false;
+            for row in rows {
+                if items.len() == limit as usize {
+                    has_more = true;
+                    break;
+                }
+                items.push(row.into());
+            }
+            let next_cursor = if has_more {
+                items.last().map(|record| record.id.clone())
+            } else {
+                None
+            };
+            Ok(DeviceActionPage { items, next_cursor })
+        })
+        .await
     }
 
     /// Count the actions of each device that have not reached a final state. Devices with none are absent.
@@ -376,22 +377,19 @@ impl Depot {
             if device_ids.is_empty() {
                 return Ok(std::collections::BTreeMap::new());
             }
-            let placeholders = vec!["?"; device_ids.len()].join(", ");
             let sql = format!(
                 "SELECT device_id, COUNT(*) FROM device_actions
-         WHERE tenant_id = ? AND device_id IN ({placeholders})
+         WHERE tenant_id = ? AND device_id IN ({})
            AND state IN ('queued', 'delivered', 'acknowledged')
-         GROUP BY device_id"
+         GROUP BY device_id",
+                placeholders(device_ids.len())
             );
-            let mut query = mttx_sql::query(sql.as_str()).bind(tenant.as_str());
+            let mut query = mttx_sql::query_as::<(String, i64)>(sql.as_str()).bind(tenant);
             for device_id in device_ids {
                 query = query.bind(device_id.as_str());
             }
-            let rows = query.fetch_all(&self.pool).await?;
             let mut counts = std::collections::BTreeMap::new();
-            for row in &rows {
-                let device_id = row_text(row, 0)?.to_owned();
-                let count: i64 = row.get(1)?;
+            for (device_id, count) in query.fetch_all(&self.pool).await? {
                 let count = u32::try_from(count)
                     .map_err(|_| Error::data(format!("invalid pending action count {count}")))?;
                 counts.insert(device_id, count);
@@ -409,69 +407,63 @@ impl Depot {
         now: Timestamp,
     ) -> Result<DeviceActionCancelOutcome, Error> {
         op("cancel device action", async {
-        let mut tx = begin_tx(&self.pool).await?;
-        let Some(record) = load_device_action(&mut tx, tenant, device_id, id).await? else {
-            return Ok(DeviceActionCancelOutcome::NotFound);
-        };
-        let event = crate::machines::device_action::Event::Cancel { at: now };
-        let Some(transition) = step_device_action(&record, event, now)? else {
-            return Ok(DeviceActionCancelOutcome::InvalidState(record));
-        };
-        let next = transition
-            .to()
-            .ok_or_else(|| Error::data("cancel produced no state"))?
-            .clone();
-        write_device_action_state(&mut tx, &record, &next).await?;
-        if record.platform == DevicePlatform::Apple {
-            let sql = format!(
-                "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
+            let mut tx = begin_tx(&self.pool).await?;
+            let Some(record) = load_device_action(&mut tx, tenant, device_id, id).await? else {
+                return Ok(DeviceActionCancelOutcome::NotFound);
+            };
+            let event = crate::machines::device_action::Event::Cancel { at: now };
+            let Some(transition) = step_device_action(&record, event, now)? else {
+                return Ok(DeviceActionCancelOutcome::InvalidState(record));
+            };
+            let next = transition
+                .to()
+                .ok_or_else(|| Error::data("cancel produced no state"))?
+                .clone();
+            write_device_action_state(&mut tx, &record, &next).await?;
+            if record.platform == DevicePlatform::Apple {
+                let commands = mttx_sql::query_as::<AppleCommandRecord>(format!(
+                    "SELECT {} FROM apple_commands
              WHERE tenant_id = ? AND state = 'queued'
-               AND (device_action_id = ? OR id = ?)"
-            );
-            let rows = mttx_sql::query(sql.as_str())
-                .bind(tenant.as_str())
+               AND (device_action_id = ? OR id = ?)",
+                    AppleCommandRecord::COLUMNS
+                ))
+                .bind(tenant)
                 .bind(id)
                 .bind(id)
                 .fetch_all(&mut tx)
-                .await
-                ?;
-            let commands = rows
-                .iter()
-                .map(apple_command_from_row)
-                .collect::<Result<Vec<_>, _>>()?;
-            for command in commands {
-                let state = apple_command_machine_state(&command)?;
-                let cx = crate::machines::machine_cx(now);
-                match crate::machines::machine_run::<crate::machines::apple_command::AppleCommand>(
-                    Some(&state),
-                    crate::machines::apple_command::Event::Cancel,
-                    &cx,
-                ) {
-                    Ok(transition) if transition.to().is_none() => {
-                        let deleted = mttx_sql::query(
-                        "DELETE FROM apple_commands WHERE tenant_id = ? AND id = ? AND version = ?",
-                    )
-                    .bind(tenant.as_str())
-                    .bind(command.id.as_str())
-                    .bind(command.version as i64)
-                    .execute(&mut tx)
-                    .await
-                    ?;
-                        if deleted.rows_affected() == 0 {
-                            return Err(Error::data("Apple command changed concurrently".to_owned(),
-                            ));
+                .await?;
+                for command in commands {
+                    let state = apple_command_machine_state(&command)?;
+                    let cx = crate::machines::machine_cx(now);
+                    match crate::machines::machine_run::<crate::machines::apple_command::AppleCommand>(
+                        Some(&state),
+                        crate::machines::apple_command::Event::Cancel,
+                        &cx,
+                    ) {
+                        Ok(transition) if transition.to().is_none() => {
+                            let deleted = mttx_sql::query(
+                                "DELETE FROM apple_commands WHERE tenant_id = ? AND id = ? AND version = ?",
+                            )
+                            .bind(tenant)
+                            .bind(command.id.as_str())
+                            .bind(command.version)
+                            .execute(&mut tx)
+                            .await?;
+                            if deleted.rows_affected() == 0 {
+                                return Err(Error::data("Apple command changed concurrently"));
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
-        }
-        let updated = load_device_action(&mut tx, tenant, device_id, id)
-            .await?
-            .ok_or_else(|| Error::data("cancelled device action disappeared"))?;
-        tx.commit().await?;
-        Ok(DeviceActionCancelOutcome::Cancelled(updated))
-    }).await
+            let updated = load_device_action(&mut tx, tenant, device_id, id)
+                .await?
+                .ok_or_else(|| Error::data("cancelled device action disappeared"))?;
+            tx.commit().await?;
+            Ok(DeviceActionCancelOutcome::Cancelled(updated))
+        })
+        .await
     }
 
     /// Complete pending actions of one type when the device checks in.
@@ -484,23 +476,22 @@ impl Depot {
     ) -> Result<Vec<DeviceActionRecord>, Error> {
         op("complete pending device actions", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let sql = format!(
-                "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
+            let records: Vec<DeviceActionRecord> = mttx_sql::query_as::<DeviceActionRow>(format!(
+                "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ? AND action_type = ?
            AND state NOT IN ('completed', 'failed', 'cancelled')
          ORDER BY requested_at ASC, id ASC{}",
+                DeviceActionRow::COLUMNS,
                 self.pool.dialect().lock()
-            );
-            let rows = mttx_sql::query(sql.as_str())
-                .bind(tenant.as_str())
-                .bind(device_id)
-                .bind(action_type)
-                .fetch_all(&mut tx)
-                .await?;
-            let records = rows
-                .iter()
-                .map(device_action_from_row)
-                .collect::<Result<Vec<_>, _>>()?;
+            ))
+            .bind(tenant)
+            .bind(device_id)
+            .bind(action_type)
+            .fetch_all(&mut tx)
+            .await?
+            .into_iter()
+            .map(DeviceActionRecord::from)
+            .collect();
             let mut ids = Vec::with_capacity(records.len());
             for record in &records {
                 let event = crate::machines::device_action::Event::CheckedIn { at: now };

@@ -28,17 +28,17 @@ impl Depot {
         include_deleted: bool,
     ) -> Result<Vec<SecretInfo>, Error> {
         op("list secrets", async {
-            let rows: Vec<(String, i64, String, Option<String>)> = mttx_sql::query_as(
+            let rows: Vec<(SecretName, u32, Timestamp, Option<Timestamp>)> = mttx_sql::query_as(
                 "SELECT name, version, created_at, deleted_at
          FROM secret_versions WHERE tenant_id = ?
          ORDER BY name, version",
             )
-            .bind(tenant.as_str())
+            .bind(tenant)
             .fetch_all(&self.pool)
             .await?;
 
             struct Group {
-                name: String,
+                name: SecretName,
                 live_latest: Option<u32>,
                 any_latest: u32,
                 created_at: Timestamp,
@@ -47,11 +47,11 @@ impl Depot {
             }
             let mut out: Vec<SecretInfo> = Vec::new();
             let mut group: Option<Group> = None;
-            let flush = |out: &mut Vec<SecretInfo>, group: Group| -> Result<(), Error> {
+            let flush = |out: &mut Vec<SecretInfo>, group: Group| {
                 if include_deleted || group.live_latest.is_some() {
                     let latest_version = group.live_latest.unwrap_or(group.any_latest);
                     out.push(SecretInfo {
-                        name: decode_secret_name(&group.name)?,
+                        name: group.name,
                         latest_version,
                         created_at: group.created_at,
                         updated_at: group.updated_at,
@@ -62,12 +62,11 @@ impl Depot {
                         },
                     });
                 }
-                Ok(())
             };
             for (raw_name, version, created_at, deleted) in rows {
                 if group.as_ref().is_none_or(|g| g.name != raw_name) {
                     if let Some(finished) = group.take() {
-                        flush(&mut out, finished)?;
+                        flush(&mut out, finished);
                     }
                     group = Some(Group {
                         name: raw_name,
@@ -78,10 +77,6 @@ impl Depot {
                         deleted_at: None,
                     });
                 }
-                let version = u32::try_from(version)
-                    .map_err(|_| Error::data(format!("invalid secret version {version}")))?;
-                let created_at = decode_ts(&created_at)?;
-                let deleted = opt_ts(deleted)?;
                 let group = group.as_mut().expect("group is set");
                 if group.any_latest == 0 {
                     group.created_at = created_at;
@@ -95,7 +90,7 @@ impl Depot {
                 }
             }
             if let Some(finished) = group.take() {
-                flush(&mut out, finished)?;
+                flush(&mut out, finished);
             }
             Ok(out)
         })
@@ -105,15 +100,15 @@ impl Depot {
     /// Soft-delete a secret. Versions still referenced by a deployment are kept.
     pub async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error> {
         op("delete secret", async {
-            let now = self.clock.now().to_sql_text();
+            let now = self.clock.now();
             let mut tx = begin_tx(&self.pool).await?;
             let result = mttx_sql::query(
                 "UPDATE secret_versions SET deleted_at = ?
          WHERE tenant_id = ? AND name = ? AND deleted_at IS NULL",
             )
-            .bind(&now)
-            .bind(tenant.as_str())
-            .bind(name.as_str())
+            .bind(now)
+            .bind(tenant)
+            .bind(name)
             .execute(&mut tx)
             .await?;
             if result.rows_affected() == 0 {
@@ -129,8 +124,8 @@ impl Depot {
                AND r.version = secret_versions.version
            )",
             )
-            .bind(tenant.as_str())
-            .bind(name.as_str())
+            .bind(tenant)
+            .bind(name)
             .execute(&mut tx)
             .await?;
             tx.commit().await?;
@@ -155,46 +150,38 @@ impl Depot {
             else {
                 return Ok(None);
             };
-            let rows: Vec<(i64, String, String, Option<String>)> = mttx_sql::query_as(
+            let rows: Vec<(u32, Timestamp, Json<Actor>, Option<Timestamp>)> = mttx_sql::query_as(
                 "SELECT version, created_at, created_by, deleted_at FROM secret_versions
          WHERE tenant_id = ? AND name = ?
          ORDER BY version",
             )
-            .bind(tenant.as_str())
-            .bind(name.as_str())
+            .bind(tenant)
+            .bind(name)
             .fetch_all(&self.pool)
             .await?;
-            let references: Vec<(i64, i64)> = mttx_sql::query_as(
+            let references: Vec<(u32, u32)> = mttx_sql::query_as(
                 "SELECT version, deployment FROM deployment_secret_refs
          WHERE tenant_id = ? AND name = ?
          ORDER BY version, deployment",
             )
-            .bind(tenant.as_str())
-            .bind(name.as_str())
+            .bind(tenant)
+            .bind(name)
             .fetch_all(&self.pool)
             .await?;
             let mut versions = Vec::with_capacity(rows.len());
-            for (version, created_at, created_by, deleted_at) in rows {
-                let number = u32::try_from(version)
-                    .map_err(|_| Error::data(format!("invalid secret version {version}")))?;
+            for (version, created_at, Json(created_by), deleted_at) in rows {
                 let mut deployments = Vec::new();
                 for (_, deployment) in references
                     .iter()
                     .filter(|(referenced, _)| *referenced == version)
                 {
-                    let deployment = u32::try_from(*deployment).map_err(|_| {
-                        Error::data(format!("invalid deployment version {deployment}"))
-                    })?;
-                    deployments.push(
-                        DeploymentVersion::new(deployment)
-                            .map_err(|error| Error::data(error.to_string()))?,
-                    );
+                    deployments.push(DeploymentVersion::new(*deployment)?);
                 }
                 versions.push(SecretVersionDetail {
-                    version: number,
-                    created_at: decode_ts(&created_at)?,
-                    created_by: decode_actor(&created_by)?,
-                    deleted_at: opt_ts(deleted_at)?,
+                    version,
+                    created_at,
+                    created_by,
+                    deleted_at,
                     deployments,
                 });
             }
@@ -216,8 +203,8 @@ impl Depot {
                 "SELECT envelope FROM secret_versions
          WHERE tenant_id = ? AND name = ? AND version = ?",
             )
-            .bind(tenant.as_str())
-            .bind(name.as_str())
+            .bind(tenant)
+            .bind(name)
             .bind(i64::from(version))
             .fetch_optional(&self.pool)
             .await?;
@@ -235,7 +222,7 @@ impl Depot {
         version: DeploymentVersion,
     ) -> Result<Vec<(SecretRef, Envelope)>, Error> {
         op("list deployment secrets", async {
-            let rows: Vec<(String, i64, Vec<u8>)> = mttx_sql::query_as(
+            let rows: Vec<(SecretName, u32, Vec<u8>)> = mttx_sql::query_as(
                 "SELECT r.name, r.version, sv.envelope
          FROM deployment_secret_refs r
          JOIN secret_versions sv
@@ -243,15 +230,12 @@ impl Depot {
          WHERE r.tenant_id = ? AND r.deployment = ?
          ORDER BY r.name",
             )
-            .bind(tenant.as_str())
+            .bind(tenant)
             .bind(i64::from(version.get()))
             .fetch_all(&self.pool)
             .await?;
             rows.into_iter()
                 .map(|(name, version, envelope)| {
-                    let name = decode_secret_name(&name)?;
-                    let version = u32::try_from(version)
-                        .map_err(|_| Error::data(format!("invalid secret version {version}")))?;
                     let reference = SecretRef::new(name, version)
                         .map_err(|error| Error::data(error.to_string()))?;
                     Ok((reference, serde_json::from_slice(&envelope)?))
@@ -273,7 +257,6 @@ pub(super) async fn backend_secret_create(
     op("create secret", async {
     let now = clock.now();
     let envelope_bytes = serde_json::to_vec(envelope)?;
-    let created_by_json = serde_json::to_string(created_by)?;
     let dialect = pool.dialect();
     let bump = match dialect {
         Dialect::Sqlite => {
@@ -290,21 +273,21 @@ pub(super) async fn backend_secret_create(
         "SELECT id FROM tenants WHERE id = ?{}",
         dialect.lock()
     ))
-    .bind(tenant.as_str())
+    .bind(tenant)
     .fetch_optional(&mut tx)
     .await
     ?;
     mttx_sql::query(bump)
-        .bind(tenant.as_str())
-        .bind(name.as_str())
+        .bind(tenant)
+        .bind(name)
         .execute(&mut tx)
         .await
         ?;
     let version: i64 = mttx_sql::query_scalar(
         "SELECT last_version FROM secret_names WHERE tenant_id = ? AND name = ?",
     )
-    .bind(tenant.as_str())
-    .bind(name.as_str())
+    .bind(tenant)
+    .bind(name)
     .fetch_one(&mut tx)
     .await
     ?;
@@ -314,12 +297,12 @@ pub(super) async fn backend_secret_create(
         "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, created_by, deleted_at)
          VALUES (?, ?, ?, ?, ?, ?, NULL)",
     )
-    .bind(tenant.as_str())
-    .bind(name.as_str())
+    .bind(tenant)
+    .bind(name)
     .bind(version)
     .bind(envelope_bytes)
-    .bind(now.to_sql_text())
-    .bind(&created_by_json)
+    .bind(now)
+    .bind(Json(created_by))
     .execute(&mut tx)
     .await
     ?;
