@@ -14,7 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
 use mttx_api::{SignInProtocol, SignInProvider, SignInProvidersResponse};
 use mttx_config_schema::{
-    MATTRAX_PROVIDER, OidcConfig, Provider, Text, mattrax_identity, parse_max_session_age,
+    MATTRAX_PROVIDER, OidcConfig, Provider, Text, mattrax_identity, oidc_identity,
 };
 use mttx_depot::SessionRecord;
 use mttx_domain::{SecretRef, TenantId, Timestamp};
@@ -36,7 +36,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
-use crate::access::{CompiledAccess, DEFAULT_MAX_SESSION_AGE, Identity, Origin, Who};
+use crate::access::{
+    CompiledAccess, DEFAULT_MAX_SESSION_AGE, Identity, Origin, Who, max_session_age,
+};
 use crate::auth::{TenantContext, bad_request, internal, problem, unauthorized_code};
 use crate::crypto;
 use crate::fetch_cache::FetchCache;
@@ -52,13 +54,22 @@ const SIGN_IN_KIND: &str = "sso-sign-in";
 const SAML_TRACKER_PURPOSE: &[u8] = b"mattrax saml login tracker v1";
 
 /// The protocol a provider speaks, with what it needs to sign in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Protocol {
     Oidc(OidcRuntime),
     Saml(SamlRuntime),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Protocol {
+    pub fn oidc(&self) -> Option<&OidcRuntime> {
+        match self {
+            Self::Oidc(runtime) => Some(runtime),
+            Self::Saml(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct OidcRuntime {
     pub issuer: String,
     pub client_id: String,
@@ -66,16 +77,16 @@ pub struct OidcRuntime {
     pub authorization_params: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum SamlRuntime {
     /// Fetched when needed. Its identity is the URL.
     MetadataUrl(String),
-    /// The XML itself. Its identity includes the certificates.
-    Inline(String),
+    /// Parsed once. Its identity includes the certificates.
+    Inline(Arc<IdpDescriptor>),
 }
 
 /// A sign-in provider, ready to start or finish a sign-in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ProviderRuntime {
     /// `mattrax` for Mattrax SSO, or the tenant provider's `id`.
     pub id: String,
@@ -86,20 +97,9 @@ pub struct ProviderRuntime {
     /// Fetch policy: `Trusted` for Mattrax SSO, `Safe` for tenants.
     pub policy: Policy,
     pub protocol: Protocol,
-    /// The tenant whose provider this is. `None` for Mattrax SSO.
-    pub tenant: Option<TenantId>,
-    /// The OIDC settings, for refresh.
-    pub oidc: Option<OidcRuntime>,
 }
 
 impl ProviderRuntime {
-    pub fn origin(&self) -> Origin {
-        match &self.tenant {
-            Some(tenant) => Origin::Tenant(tenant.clone(), self.id.clone()),
-            None => Origin::Mattrax,
-        }
-    }
-
     pub fn sign_in_protocol(&self) -> SignInProtocol {
         match self.protocol {
             Protocol::Oidc(_) => SignInProtocol::Oidc,
@@ -112,21 +112,18 @@ impl ProviderRuntime {
 /// client ID the server key's ID. Its client secret comes from Cloud Services'
 /// `hello` reply, so it isn't part of the runtime.
 pub fn mattrax_runtime(services_url: &str, key_id: &str) -> ProviderRuntime {
-    let runtime = OidcRuntime {
-        issuer: services_url.to_owned(),
-        client_id: key_id.to_owned(),
-        client_secret: None,
-        authorization_params: BTreeMap::new(),
-    };
     ProviderRuntime {
         id: MATTRAX_PROVIDER.to_owned(),
         name: "Mattrax SSO".to_owned(),
         identity: mattrax_identity(services_url, key_id),
         max_session_age: DEFAULT_MAX_SESSION_AGE,
         policy: Policy::Trusted,
-        protocol: Protocol::Oidc(runtime.clone()),
-        tenant: None,
-        oidc: Some(runtime),
+        protocol: Protocol::Oidc(OidcRuntime {
+            issuer: services_url.to_owned(),
+            client_id: key_id.to_owned(),
+            client_secret: None,
+            authorization_params: BTreeMap::new(),
+        }),
     }
 }
 
@@ -197,40 +194,6 @@ pub fn saml_inline(xml: &str, now: SystemTime) -> Result<InlineSaml, String> {
     })
 }
 
-/// The compiled access' provider identity for a tenant provider. Inline SAML
-/// is parsed here because its identity needs its certificates.
-pub fn tenant_identity(
-    provider: &Provider,
-    public_url: &str,
-    secrets: &BTreeMap<SecretRef, String>,
-    now: SystemTime,
-) -> Result<String, String> {
-    tenant_identity_until(provider, public_url, secrets, now).map(|(identity, _)| identity)
-}
-
-/// A tenant provider's identity, and the `validUntil` of its inline SAML
-/// metadata, after which the identity no longer compiles.
-pub fn tenant_identity_until(
-    provider: &Provider,
-    public_url: &str,
-    secrets: &BTreeMap<SecretRef, String>,
-    now: SystemTime,
-) -> Result<(String, Option<SystemTime>), String> {
-    if let Some(saml) = &provider.saml {
-        if let Some(url) = &saml.metadata_url {
-            return Ok((format!("saml:{}", resolve_text(url, secrets)?), None));
-        }
-        let xml = resolve_opt(&saml.metadata, secrets)?
-            .ok_or_else(|| "the SAML provider needs metadata or metadata_url".to_owned())?;
-        let inline = saml_inline(&xml, now)?;
-        return Ok((inline.identity, inline.descriptor.valid_until));
-    }
-    provider
-        .identity_key(Some(public_url))
-        .map(|identity| (identity, None))
-        .ok_or_else(|| "the provider's settings are incomplete".to_owned())
-}
-
 fn resolve_text(text: &Text, secrets: &BTreeMap<SecretRef, String>) -> Result<String, String> {
     match text {
         Text::Plain(value) => Ok(value.clone()),
@@ -256,59 +219,51 @@ fn resolve_opt(
         .transpose()
 }
 
-/// The runtime for one of a tenant's sign-in providers (token providers excluded).
+/// A tenant's sign-in provider, ready to sign in with, and the `validUntil` of
+/// its inline SAML metadata. Token providers have none.
 pub fn tenant_runtime(
     provider: &Provider,
-    context: &TenantContext,
-    public_url: &str,
-    max_session_age: u64,
+    secrets: &BTreeMap<SecretRef, String>,
     now: SystemTime,
-) -> Result<Option<ProviderRuntime>, String> {
-    let empty = BTreeMap::new();
-    let secrets = context
-        .config
-        .as_ref()
-        .map(|config| &config.secrets)
-        .unwrap_or(&empty);
-    if provider.is_token_provider() {
-        return Ok(None);
-    }
-    let identity = tenant_identity(provider, public_url, secrets, now)?;
-    let protocol = if let Some(saml) = &provider.saml {
-        let runtime = match (&saml.metadata_url, &saml.metadata) {
-            (Some(url), None) => SamlRuntime::MetadataUrl(resolve_text(url, secrets)?),
-            (None, Some(_)) => {
-                SamlRuntime::Inline(resolve_opt(&saml.metadata, secrets)?.unwrap_or_default())
+) -> Result<(ProviderRuntime, Option<Timestamp>), String> {
+    let (protocol, identity, valid_until) = if let Some(saml) = &provider.saml {
+        match (&saml.metadata_url, &saml.metadata) {
+            (Some(url), None) => {
+                let url = resolve_text(url, secrets)?;
+                (
+                    Protocol::Saml(SamlRuntime::MetadataUrl(url.clone())),
+                    format!("saml:{url}"),
+                    None,
+                )
+            }
+            (None, Some(xml)) => {
+                let inline = saml_inline(&resolve_text(xml, secrets)?, now)?;
+                let valid_until = inline.descriptor.valid_until.and_then(timestamp);
+                (
+                    Protocol::Saml(SamlRuntime::Inline(Arc::new(inline.descriptor))),
+                    inline.identity,
+                    valid_until,
+                )
             }
             _ => return Err("SAML needs exactly one of metadata and metadata_url".to_owned()),
-        };
-        Protocol::Saml(runtime)
+        }
     } else if let Some(oidc_config) = &provider.oidc {
-        Protocol::Oidc(oidc_runtime(oidc_config, secrets)?)
+        let runtime = oidc_runtime(oidc_config, secrets)?;
+        let identity = oidc_identity(&runtime.issuer, &runtime.client_id);
+        (Protocol::Oidc(runtime), identity, None)
     } else {
         return Err("the provider has neither saml nor oidc".to_owned());
     };
-    let oidc = match &protocol {
-        Protocol::Oidc(runtime) => Some(runtime.clone()),
-        Protocol::Saml(_) => None,
-    };
-    let max_session_age = provider
-        .max_session_age
-        .as_deref()
-        .and_then(parse_max_session_age)
-        .unwrap_or(max_session_age);
-    Ok(Some(ProviderRuntime {
+    let runtime = ProviderRuntime {
         id: provider.id.clone(),
         name: resolve_opt(&provider.name, secrets)?.unwrap_or_else(|| provider.id.clone()),
         identity,
-        max_session_age,
+        max_session_age: max_session_age(provider),
         policy: Policy::Safe,
         protocol,
-        tenant: context.tenant.id.clone().into(),
-        oidc,
-    }))
+    };
+    Ok((runtime, valid_until))
 }
-
 fn oidc_runtime(
     config: &OidcConfig,
     secrets: &BTreeMap<SecretRef, String>,
@@ -327,34 +282,15 @@ fn oidc_runtime(
     })
 }
 
-/// A tenant's sign-in provider by `id`.
-pub fn tenant_provider(
-    state: &ApiState,
-    context: &TenantContext,
-    id: &str,
-) -> Result<Option<ProviderRuntime>, Errors<()>> {
-    let Some(config) = &context.config else {
-        return Ok(None);
-    };
-    let Some(provider) = config
-        .config
-        .tenant
+/// A tenant's sign-in provider by `id`, from the tenant's compiled access rules.
+pub fn tenant_provider(context: &TenantContext, id: &str) -> Option<ProviderRuntime> {
+    context
+        .access
         .providers
         .iter()
         .find(|provider| provider.id == id)
-    else {
-        return Ok(None);
-    };
-    tenant_runtime(
-        provider,
-        context,
-        &state.settings.public_url,
-        DEFAULT_MAX_SESSION_AGE,
-        system_time(state.now()),
-    )
-    .map_err(internal)
+        .and_then(|provider| provider.runtime.clone())
 }
-
 /// The token providers of a tenant whose issuer matches, as `(audience, identity)`.
 pub fn token_providers(
     state: &ApiState,
@@ -394,36 +330,27 @@ pub fn token_providers(
 pub fn sign_in_providers(
     state: &ApiState,
     tenant: Option<&TenantContext>,
-) -> Result<SignInProvidersResponse, Errors<()>> {
-    let mut providers = Vec::new();
-    match tenant {
-        None => providers.extend(state.mattrax.as_ref().map(sign_in_option)),
+) -> SignInProvidersResponse {
+    let providers = match tenant {
+        None => state.mattrax.iter().map(sign_in_option).collect(),
         Some(context) => {
-            if let Some(config) = &context.config {
-                for provider in &config.config.tenant.providers {
-                    if let Some(runtime) = tenant_runtime(
-                        provider,
-                        context,
-                        &state.settings.public_url,
-                        DEFAULT_MAX_SESSION_AGE,
-                        system_time(state.now()),
-                    )
-                    .map_err(internal)?
-                    {
-                        providers.push(sign_in_option(&runtime));
-                    }
-                }
-            }
+            let mut providers: Vec<SignInProvider> = context
+                .access
+                .providers
+                .iter()
+                .filter_map(|provider| provider.runtime.as_ref())
+                .map(sign_in_option)
+                .collect();
             if context.access.offers_mattrax()
                 && let Some(mattrax) = &state.mattrax
             {
                 providers.push(sign_in_option(mattrax));
             }
+            providers
         }
-    }
-    Ok(SignInProvidersResponse { providers })
+    };
+    SignInProvidersResponse { providers }
 }
-
 fn sign_in_option(runtime: &ProviderRuntime) -> SignInProvider {
     SignInProvider {
         id: runtime.id.clone(),
@@ -453,6 +380,8 @@ pub struct SignInState {
 pub struct SignedIn {
     pub identity: Identity,
     pub provider: ProviderRuntime,
+    /// Where the session is recorded: `mattrax`, or the tenant provider.
+    pub origin: Origin,
     pub tenant: Option<TenantId>,
     pub approval: Option<String>,
     pub return_to: String,
@@ -537,6 +466,7 @@ fn random_text(state: &ApiState, bytes: usize) -> String {
 pub async fn start(
     state: &ApiState,
     provider: &ProviderRuntime,
+    origin: Origin,
     tenant: Option<&TenantId>,
     return_to: &str,
     approval: Option<String>,
@@ -547,7 +477,7 @@ pub async fn start(
     let verifier = random_text(state, 32);
     let binding_secret = crypto::generate_secret(&*state.entropy);
     let mut sign_in = SignInState {
-        provider: provider.origin(),
+        provider: origin,
         tenant: tenant.map(ToString::to_string),
         return_to,
         approval,
@@ -729,9 +659,7 @@ async fn saml_descriptor(
     runtime: &SamlRuntime,
 ) -> Result<IdpDescriptor, Errors<()>> {
     match runtime {
-        SamlRuntime::Inline(xml) => saml_inline(xml, system_time(state.now()))
-            .map(|inline| inline.descriptor)
-            .map_err(|message| bad_request("invalid-provider", message)),
+        SamlRuntime::Inline(descriptor) => Ok((**descriptor).clone()),
         SamlRuntime::MetadataUrl(url) => metadata_descriptor(
             &state.saml_metadata,
             &*state.egress,
@@ -922,6 +850,7 @@ pub async fn acs(
     Ok(SignedIn {
         identity,
         provider,
+        origin: sign_in.provider,
         tenant,
         approval: sign_in.approval,
         return_to: sign_in.return_to,
@@ -994,7 +923,7 @@ async fn resolve_sign_in(
         }
         Origin::Tenant(tenant, provider_id) => {
             let context = state.tenant_context(tenant, false).await?;
-            let provider = tenant_provider(state, &context, provider_id)?.ok_or_else(|| {
+            let provider = tenant_provider(&context, provider_id).ok_or_else(|| {
                 unauthorized_code("provider-removed", "this sign-in provider was removed")
             })?;
             Ok((provider, Some(tenant.clone())))
@@ -1079,6 +1008,7 @@ pub async fn callback(
     Ok(SignedIn {
         identity,
         provider,
+        origin: sign_in.provider,
         tenant,
         approval: sign_in.approval,
         return_to: sign_in.return_to,
@@ -1118,7 +1048,7 @@ fn client_credentials(
     provider: &ProviderRuntime,
     runtime: &OidcRuntime,
 ) -> Result<OidcRuntime, String> {
-    if provider.tenant.is_some() {
+    if provider.id != MATTRAX_PROVIDER {
         return Ok(runtime.clone());
     }
     let secret = state.services.client_secret().ok_or_else(|| {
@@ -1249,7 +1179,7 @@ pub async fn refresh_claims(
     record: &SessionRecord,
     token: &str,
 ) -> Result<RefreshOutcome, RefreshError> {
-    let Some(runtime) = &provider.oidc else {
+    let Some(runtime) = provider.protocol.oidc() else {
         return Err(RefreshError::Refused);
     };
     let runtime =

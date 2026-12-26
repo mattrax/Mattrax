@@ -15,6 +15,7 @@ use mttx_config_schema::MATTRAX_PROVIDER;
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
+use crate::access::Origin;
 use crate::approvals::{self, APPROVAL_COOKIE, PollError};
 use crate::auth::{
     PublicLayer, SESSION_COOKIE, SessionLayer, bad_request, cookie, forbidden, internal, problem,
@@ -112,9 +113,9 @@ fn get_providers(state: Arc<ApiState>) -> Handled<Auth> {
             let response: SignInProvidersResponse = match query.tenant {
                 Some(tenant) => {
                     let context = state.tenant_context(&tenant, false).await?;
-                    sso::sign_in_providers(&state, Some(&context))?
+                    sso::sign_in_providers(&state, Some(&context))
                 }
-                None => sso::sign_in_providers(&state, None)?,
+                None => sso::sign_in_providers(&state, None),
             };
             Ok(Responses::new(response))
         }
@@ -127,7 +128,7 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Auth> {
         async move {
             require_origin(&state, &req.raw().headers)?;
             let body: SsoStartRequest = req.payload;
-            let (provider, tenant) = if body.provider == MATTRAX_PROVIDER {
+            let (provider, origin, tenant) = if body.provider == MATTRAX_PROVIDER {
                 let mattrax = state.mattrax.clone().ok_or_else(|| {
                     problem(
                         StatusCode::NOT_FOUND,
@@ -148,7 +149,7 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Auth> {
                     }
                     None => None,
                 };
-                (mattrax, tenant)
+                (mattrax, Origin::Mattrax, tenant)
             } else {
                 let tenant = body.tenant.ok_or_else(|| {
                     bad_request("tenant-required", "a tenant provider needs the tenant")
@@ -159,18 +160,19 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Auth> {
                     .split_once('/')
                     .map(|(_, id)| id.to_owned())
                     .unwrap_or_else(|| body.provider.clone());
-                let provider = sso::tenant_provider(&state, &context, &id)?.ok_or_else(|| {
+                let provider = sso::tenant_provider(&context, &id).ok_or_else(|| {
                     problem(
                         StatusCode::NOT_FOUND,
                         "provider-not-found",
                         "the tenant has no such provider",
                     )
                 })?;
-                (provider, Some(tenant))
+                (provider, Origin::Tenant(tenant.clone(), id), Some(tenant))
             };
             let started = sso::start(
                 &state,
                 &provider,
+                origin,
                 tenant.as_ref(),
                 &body.return_to,
                 body.approval,
@@ -256,7 +258,7 @@ async fn finish(state: &ApiState, signed: SignedIn) -> Result<http::Response<Bod
             ));
         }
     }
-    let origin = signed.provider.origin();
+    let origin = signed.origin.clone();
     let secret = sessions::create(
         state,
         &signed.identity,

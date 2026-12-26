@@ -174,7 +174,7 @@ pub async fn origin_provider(
             .ok_or_else(|| expired("this session's origin is unknown", None, None)),
         Origin::Tenant(tenant, provider_id) => {
             let context = state.tenant_context(tenant, false).await?;
-            sso::tenant_provider(state, &context, provider_id)?.ok_or_else(|| {
+            sso::tenant_provider(&context, provider_id).ok_or_else(|| {
                 expired(
                     "this session's provider was removed; sign in again",
                     Some(tenant.clone()),
@@ -212,7 +212,7 @@ async fn check_origin(
     if age < 0 || age > i64::try_from(provider.max_session_age).unwrap_or(i64::MAX) {
         return Err(session_expired(&origin));
     }
-    if age > REFRESH_AFTER_SECONDS && provider.oidc.is_some() {
+    if age > REFRESH_AFTER_SECONDS && provider.protocol.oidc().is_some() {
         if record.idp_refresh_token.is_none() {
             return Err(session_expired(&origin));
         }
@@ -424,7 +424,7 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<W
         )
     };
     let mattrax = state.mattrax.as_ref().ok_or_else(rejected)?;
-    let oidc = mattrax.oidc.as_ref().ok_or_else(rejected)?;
+    let oidc = mattrax.protocol.oidc().ok_or_else(rejected)?;
     let claims = oidc::verify_token(
         &state.issuers,
         &*state.egress,

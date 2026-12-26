@@ -230,7 +230,7 @@ pub async fn context(
         Some(raw) => {
             let tenant = TenantId::parse(raw).map_err(internal)?;
             let context = state.tenant_context(&tenant, false).await?;
-            let providers = sso::sign_in_providers(state, Some(&context))?.providers;
+            let providers = sso::sign_in_providers(state, Some(&context)).providers;
             (
                 Some(ApprovalTenant {
                     id: tenant,
@@ -239,7 +239,7 @@ pub async fn context(
                 providers,
             )
         }
-        None => (None, sso::sign_in_providers(state, None)?.providers),
+        None => (None, sso::sign_in_providers(state, None).providers),
     };
     let signed_in = match (&approval, binding) {
         (ApprovalState::SignedIn(signed), Some(secret))
@@ -291,7 +291,7 @@ pub async fn signed_in(
             "this approval has already been decided",
         ));
     }
-    let origin = signed.provider.origin();
+    let origin = signed.origin.clone();
     if let Some(raw_tenant) = &approval.base().tenant {
         let tenant = TenantId::parse(raw_tenant).map_err(internal)?;
         let context = state.tenant_context(&tenant, false).await?;

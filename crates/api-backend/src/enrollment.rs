@@ -63,7 +63,7 @@ pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Auth> {
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             let context = state.tenant_context(&record.id, false).await?;
-            let providers = sso::sign_in_providers(&state, Some(&context))?.providers;
+            let providers = sso::sign_in_providers(&state, Some(&context)).providers;
             let (android, apple) = match state
                 .active_config_and_version(&record.id)
                 .await
