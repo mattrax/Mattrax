@@ -532,9 +532,9 @@ pub struct World {
     pub(crate) seed: u64,
     /// The secret hashes of sessions the server will refresh on their next
     /// request whose refresh another request has claimed.
-    pub(crate) refresh_claims: BTreeSet<Vec<u8>>,
+    pub(crate) refresh_claims: BTreeSet<String>,
     /// The secret hashes of sessions whose stored claims are due a refresh.
-    pub(crate) due: BTreeSet<Vec<u8>>,
+    pub(crate) due: BTreeSet<String>,
     /// Steps applied so far. Rotates the replica that answers denied probes.
     pub(crate) steps: usize,
     /// Whether the step being run injected an outage, so a 503 is expected.
@@ -867,8 +867,8 @@ impl World {
         self.age(session) > REFRESH_AFTER || self.due.contains(&Self::secret_hash(session))
     }
 
-    fn secret_hash(session: &Session) -> Vec<u8> {
-        mttx_api_backend::crypto::hash_secret(&session.credential.secret).to_vec()
+    fn secret_hash(session: &Session) -> String {
+        sessions::session_key(&session.credential.secret)
     }
 
     /// Whether another request holds the claim to refresh this session's
@@ -882,20 +882,28 @@ impl World {
     /// and which of those another request has claimed to refresh.
     pub(crate) async fn load_refresh_claims(&mut self) -> Result<(), Failure> {
         let now = self.shared.clock.now();
-        let due: Vec<(Vec<u8>, Option<String>)> = mttx_sql::query(
-            "SELECT s.secret_sha256, e.expires_at FROM sessions s LEFT JOIN ephemeral_values e ON e.`key` = s.id AND e.kind = 'session-refresh' WHERE s.claims_checked_at < ?",
+        let rows: Vec<(String, Vec<u8>)> = mttx_sql::query(
+            "SELECT `key`, value FROM ephemeral_values WHERE kind = 'session' AND expires_at > ?",
         )
-        .bind(now.add_seconds(-REFRESH_AFTER).to_sql_text())
+        .bind(now.to_sql_text())
         .fetch_all(self.sqlite.pool())
         .await
         .map_err(|error| Failure::new("setup", error.to_string()))?;
-        let now = now.to_sql_text();
-        self.refresh_claims = due
-            .iter()
-            .filter(|(_, expires)| expires.as_ref().is_some_and(|expires| *expires > now))
-            .map(|(hash, _)| hash.clone())
-            .collect();
-        self.due = due.into_iter().map(|(hash, _)| hash).collect();
+        let stale_before = now.add_seconds(-REFRESH_AFTER);
+        let mut due = BTreeSet::new();
+        let mut refreshing = BTreeSet::new();
+        for (key, value) in rows {
+            let session: sessions::StoredSession = serde_json::from_slice(&value)
+                .map_err(|error| Failure::new("setup", error.to_string()))?;
+            if session.claims_checked_at < stale_before {
+                if session.refreshing_until.is_some_and(|until| until > now) {
+                    refreshing.insert(key.clone());
+                }
+                due.insert(key);
+            }
+        }
+        self.refresh_claims = refreshing;
+        self.due = due;
         Ok(())
     }
 

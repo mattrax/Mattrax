@@ -29,7 +29,6 @@ use crate::sessions;
 use crate::sso::{self, BINDING_COOKIE, SignedIn};
 use crate::state::ApiState;
 use mttx_api::access::Caller;
-use mttx_domain::SessionId;
 
 pub fn sso_protocol(state: Arc<ApiState>) -> Group<Auth> {
     Group::<Auth>::new()
@@ -310,8 +309,7 @@ fn delete_session(state: Arc<ApiState>) -> Handled<Auth> {
         async move {
             let caller: &Caller = req.provided.get();
             if let Some(key) = caller.session().and_then(|session| session.key.as_ref()) {
-                let id = SessionId::parse(&key.0).map_err(internal)?;
-                sessions::revoke(&state, &id).await?;
+                sessions::revoke(&state, &key.0).await?;
             }
             Ok(Responses::new(()))
         }

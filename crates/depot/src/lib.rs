@@ -7,10 +7,8 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use mttx_domain::{
-    Actor, Deployment, DeploymentVersion, Email, Issue, SecretRef, SessionId, Sha256, Tenant,
-    TenantId, Timestamp,
+    Actor, Deployment, DeploymentVersion, Issue, SecretRef, Sha256, Tenant, TenantId, Timestamp,
 };
-use mttx_sql::sql_row;
 
 pub mod actions;
 mod admission;
@@ -93,57 +91,6 @@ pub enum TenantRestore {
     NotDeleted,
     /// Past the 30-day window or a purge has begun.
     Expired,
-}
-
-/// A new session. Lifetime comes from `claims_checked_at`, not an expiry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewSession {
-    pub id: SessionId,
-    /// SHA-256 of the session's secret: a browser cookie or a DPoP-bound token.
-    pub secret_sha256: [u8; 32],
-    /// The DPoP key thumbprint. `None` for a browser cookie.
-    pub jkt: Option<String>,
-    /// The identity key of the provider the session came through.
-    pub provider: String,
-    /// `mattrax` or `<tenant_id>/<provider_id>`.
-    pub origin: String,
-    pub subject: String,
-    pub email: Option<Email>,
-    /// JSON snapshot of the verified claims.
-    pub claims: String,
-    pub claims_checked_at: Timestamp,
-    /// The IdP's refresh token, encrypted. OIDC only.
-    pub idp_refresh_token: Option<Vec<u8>>,
-    pub created_at: Timestamp,
-}
-
-sql_row! {
-    /// A session as stored.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct SessionRecord {
-        pub id: SessionId,
-        pub jkt: Option<String>,
-        pub provider: String,
-        pub origin: String,
-        pub subject: String,
-        pub email: Option<Email>,
-        pub claims: String,
-        pub claims_checked_at: Timestamp,
-        pub idp_refresh_token: Option<Vec<u8>>,
-        pub created_at: Timestamp,
-        pub revoked_at: Option<Timestamp>,
-    }
-}
-
-/// New claims after a successful refresh with the IdP.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionClaimsUpdate {
-    pub claims: String,
-    /// The verified email in the refreshed claims, or none.
-    pub email: Option<Email>,
-    pub claims_checked_at: Timestamp,
-    /// The rotated refresh token, encrypted, if the IdP issued one.
-    pub idp_refresh_token: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

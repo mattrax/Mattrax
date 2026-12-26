@@ -18,7 +18,6 @@ macro_rules! expect {
     };
 }
 
-mod auth;
 #[path = "../common/mod.rs"]
 mod common;
 mod concurrency;
@@ -40,8 +39,8 @@ use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::{
     Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, FileInfo,
-    Identifier, Issue, SecretName, SecretRef, SessionId, Sha256, SystemClock, SystemEntropy,
-    TenantId, Timestamp,
+    Identifier, Issue, SecretName, SecretRef, Sha256, SystemClock, SystemEntropy, TenantId,
+    Timestamp,
 };
 
 use mttx_depot::android::{EnrolledUser, StoredDevice};
@@ -56,7 +55,7 @@ use mttx_depot::{
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceListFilter,
     DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, Expect, NewDeployment,
-    NewDeviceAction, NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate, TenantDelete,
+    NewDeviceAction, NewDeviceEnrollment, NewTenant, Page, TenantCreate, TenantDelete,
     TenantRestore,
 };
 
@@ -148,7 +147,6 @@ pub async fn run(depot: &Depot) {
     test_apple(depot).await;
     test_server_key_state(depot).await;
     test_ephemeral_values(depot).await;
-    auth::run(depot).await;
     concurrency::run(depot).await;
 }
 
@@ -746,19 +744,6 @@ async fn ephemeral_model_run(depot: &Depot, seed: u64) {
         }
     }
 }
-fn unique_bytes() -> [u8; 32] {
-    let digest = Sha256::from_bytes(new_id::<TenantId>().as_str().as_bytes());
-    let mut out = [0u8; 32];
-    for (index, byte) in out.iter_mut().enumerate() {
-        let pair = &digest.as_hex()[index * 2..index * 2 + 2];
-        match u8::from_str_radix(pair, 16) {
-            Ok(value) => *byte = value,
-            Err(error) => panic!("invalid hex digest byte: {error}"),
-        }
-    }
-    out
-}
-
 fn declaration_id(tag: &str) -> DeclarationId {
     match DeclarationId::new(format!("{tag}-{}", new_id::<TenantId>())) {
         Ok(id) => id,

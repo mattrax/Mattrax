@@ -686,10 +686,12 @@ impl World {
                 .fetch_all(self.sqlite.pool())
                 .await
                 .map_err(|error| fail(error.to_string()))?;
-        let sessions: Vec<(String,)> = mttx_sql::query("SELECT id FROM sessions ORDER BY id")
-            .fetch_all(self.sqlite.pool())
-            .await
-            .map_err(|error| fail(error.to_string()))?;
+        let sessions: Vec<(String,)> = mttx_sql::query(
+            "SELECT `key` FROM ephemeral_values WHERE kind = 'session' ORDER BY `key`",
+        )
+        .fetch_all(self.sqlite.pool())
+        .await
+        .map_err(|error| fail(error.to_string()))?;
         Ok(json!({ "tenants": rows, "sessions": sessions }))
     }
 

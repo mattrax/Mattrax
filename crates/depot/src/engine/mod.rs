@@ -1,3 +1,4 @@
+use crate::Expect;
 use crate::android::{
     CleanupCounts, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord,
     DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
@@ -14,10 +15,9 @@ use crate::lifecycle::{CommandState, apply_sync_metadata};
 use crate::{
     ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, DeviceActionCancelOutcome,
     DeviceActionCreateOutcome, DeviceActionListFilter, DeviceActionPage, DeviceActionRecord,
-    DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession,
-    NewTenant, Page, SessionRecord, TenantCreate, TenantDelete, TenantRestore,
+    DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction, NewTenant, Page,
+    TenantCreate, TenantDelete, TenantRestore,
 };
-use crate::{Expect, SessionClaimsUpdate};
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
@@ -26,7 +26,7 @@ use mttx_domain::Issue;
 use mttx_domain::{
     Activation, Actor, Deployment, DeploymentDetail, DeploymentState, DeploymentVersion, Envelope,
     FileInfo, SecretDetail, SecretInfo, SecretName, SecretRef, SecretVersionDetail,
-    SecretVersionInfo, SessionId, Sha256, Tenant, TenantId, Timestamp,
+    SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
 };
 use mttx_sql::{ConnectOptions, Dialect, Json, Pool, Transaction, sql_row};
 use std::collections::BTreeSet;

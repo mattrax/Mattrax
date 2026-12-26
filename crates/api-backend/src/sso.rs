@@ -16,7 +16,7 @@ use mttx_api::{SignInProtocol, SignInProvider, SignInProvidersResponse};
 use mttx_config_schema::{
     MATTRAX_PROVIDER, OidcConfig, Provider, Text, mattrax_identity, oidc_identity,
 };
-use mttx_depot::{Expect, SessionRecord};
+use mttx_depot::Expect;
 use mttx_domain::{SecretRef, TenantId, Timestamp};
 use mttx_egress::{Egress, Policy, Request};
 use openidconnect::core::{CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata};
@@ -1077,7 +1077,7 @@ pub enum RefreshError {
 pub async fn refresh_claims(
     state: &ApiState,
     provider: &ProviderRuntime,
-    record: &SessionRecord,
+    subject: &str,
     token: &str,
 ) -> Result<RefreshOutcome, RefreshError> {
     let Some(runtime) = provider.protocol.oidc() else {
@@ -1119,7 +1119,7 @@ pub async fn refresh_claims(
             provider.policy,
             url,
             response.access_token().secret(),
-            &record.subject,
+            subject,
         )
         .await?;
         return Ok(RefreshOutcome {
@@ -1133,7 +1133,7 @@ pub async fn refresh_claims(
             BearerError::Unreachable(message) => RefreshError::Unreachable(message),
             _ => RefreshError::Refused,
         })?;
-    if claims.get("sub").and_then(Value::as_str) != Some(record.subject.as_str()) {
+    if claims.get("sub").and_then(Value::as_str) != Some(subject) {
         return Err(RefreshError::Refused);
     }
     Ok(RefreshOutcome {

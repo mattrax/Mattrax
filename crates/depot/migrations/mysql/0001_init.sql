@@ -17,25 +17,6 @@ CREATE TABLE tenants (
   CONSTRAINT uq_tenants_domain UNIQUE (domain)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- Sessions and the tenant access index
-CREATE TABLE sessions (
-  id                VARCHAR(64) NOT NULL,
-  secret_sha256     BINARY(32) NOT NULL,
-  jkt               VARCHAR(128) NULL,
-  provider          VARCHAR(1024) NOT NULL,
-  origin            VARCHAR(1024) NOT NULL,
-  subject           VARCHAR(1024) NOT NULL,
-  email             VARCHAR(320) NULL,
-  claims            LONGTEXT NOT NULL,
-  claims_checked_at VARCHAR(40) NOT NULL,
-  idp_refresh_token VARBINARY(4096) NULL,
-  created_at        VARCHAR(40) NOT NULL,
-  revoked_at        VARCHAR(40) NULL,
-  PRIMARY KEY (id),
-  UNIQUE KEY sessions_secret (secret_sha256),
-  INDEX sessions_claims_checked (claims_checked_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
 -- Deployments, secrets and files
 CREATE TABLE deployments (
   tenant_id     VARCHAR(64) NOT NULL,

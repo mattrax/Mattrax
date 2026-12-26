@@ -15,23 +15,6 @@ CREATE TABLE tenants (
   services_allowance TEXT NULL
 );
 
--- Sessions and the tenant access index
-CREATE TABLE sessions (
-  id                TEXT PRIMARY KEY,
-  secret_sha256     BLOB NOT NULL UNIQUE,
-  jkt               TEXT NULL,
-  provider          TEXT NOT NULL,
-  origin            TEXT NOT NULL,
-  subject           TEXT NOT NULL,
-  email             TEXT NULL,
-  claims            TEXT NOT NULL,
-  claims_checked_at TEXT NOT NULL,
-  idp_refresh_token BLOB NULL,
-  created_at        TEXT NOT NULL,
-  revoked_at        TEXT NULL
-);
-CREATE INDEX sessions_claims_checked ON sessions (claims_checked_at);
-
 -- Deployments, secrets and files
 CREATE TABLE deployments (
   tenant_id     TEXT NOT NULL REFERENCES tenants(id),

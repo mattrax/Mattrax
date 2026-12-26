@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use mttx_domain::Timestamp;
 
-use crate::sessions;
 use crate::state::ApiState;
 
 const CLAIM_LIMIT: u32 = 10;
@@ -19,15 +18,12 @@ pub async fn run(state: Arc<ApiState>) {
     }
 }
 
-/// Deletes expired ephemeral values and stale sessions, then purges the
+/// Deletes expired ephemeral values (sessions included), then purges the
 /// tenants whose restore window has passed.
 pub async fn run_once(state: &ApiState) {
     let now = state.now();
     if let Err(error) = state.depot.ephemeral_purge(now).await {
         tracing::error!(%error, "purge: could not delete expired ephemeral values");
-    }
-    if let Err(error) = sessions::purge_stale(state, now).await {
-        tracing::error!(%error, "purge: could not delete stale sessions");
     }
     purge_due(state, now).await;
 }
