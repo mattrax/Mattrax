@@ -296,9 +296,10 @@ impl ApiState {
     ) -> Result<Option<(Arc<CachedConfig>, DeploymentVersion)>, String> {
         let Some(record) = self
             .depot
-            .tenant_get_any(tenant)
+            .tenant_record(tenant)
             .await
             .map_err(|error| error.to_string())?
+            .map(|record| record.tenant)
         else {
             return Ok(None);
         };

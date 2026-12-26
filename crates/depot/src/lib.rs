@@ -64,24 +64,16 @@ pub enum TenantCreate {
     },
 }
 
-/// The outcome of deleting a tenant.
+/// A tenant as stored, including a soft-deleted one that purge hasn't removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TenantDelete {
-    Deleted(Tenant),
-    /// Missing or already deleted.
-    NotFound,
-}
-
-/// The outcome of restoring a deleted tenant.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TenantRestore {
-    Restored(Tenant),
-    /// Missing or purged.
-    NotFound,
-    /// The tenant is active already.
-    NotDeleted,
-    /// Past the 30-day window or a purge has begun.
-    Expired,
+pub struct TenantRecord {
+    pub tenant: Tenant,
+    /// Who created the tenant.
+    pub created_by: Actor,
+    /// The device allowance Cloud Services last answered, as JSON. `None` until it answers.
+    pub services_allowance: Option<String>,
+    /// Whether a purge has begun. A purging tenant can no longer be restored.
+    pub purging: bool,
 }
 
 /// A new session. Lifetime comes from `claims_checked_at`, not an expiry.

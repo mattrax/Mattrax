@@ -56,8 +56,10 @@ use mttx_depot::{
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceListFilter,
     DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
-    NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate, TenantDelete, TenantRestore,
+    NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate,
 };
+
+use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
 
 fn test_now() -> Timestamp {
     SystemClock.now()
@@ -239,7 +241,12 @@ async fn test_tenant_list_active(depot: &Depot) {
     create_tenant(depot, &id, "Active List", &owner, &[]).await;
     let listed = ok(depot.tenant_list_active().await);
     assert!(listed.iter().any(|tenant| tenant.id == id));
-    ok(depot.tenant_delete(&id).await);
+    assert!(
+        ok(depot
+            .tenant_transition(&id, LifecycleEvent::Delete, test_now())
+            .await)
+        .is_ok()
+    );
     let listed = ok(depot.tenant_list_active().await);
     assert!(!listed.iter().any(|tenant| tenant.id == id));
 }
@@ -248,27 +255,58 @@ async fn test_tenant_lifecycle(depot: &Depot) {
     let owner = email("lifecycle-owner");
     let id = new_id::<TenantId>();
     create_tenant(depot, &id, "Lifecycle", &owner, &[]).await;
+    let now = test_now();
+    let late = now.add_days(31);
 
-    let deleted = expect!(depot.tenant_delete(&id), TenantDelete::Deleted(tenant) => tenant);
+    let deleted = ok(depot
+        .tenant_transition(&id, LifecycleEvent::Delete, now)
+        .await);
+    let deleted = some(ok(deleted), "deleted tenant");
     let deleted_at = some(deleted.deleted_at, "deleted_at");
     assert_eq!(deleted.restore_by, Some(deleted_at.add_days(30)));
     assert_eq!(ok(depot.tenant_get(&id).await), None);
-    assert_eq!(ok(depot.tenant_get_any(&id).await), Some(deleted.clone()));
-    assert_eq!(ok(depot.tenant_delete(&id).await), TenantDelete::NotFound);
-
-    let restored = expect!(depot.tenant_restore(&id), TenantRestore::Restored(tenant) => tenant);
-    assert_eq!(restored.deleted_at, None);
-    assert_eq!(restored.active_deployment, Some(version(1)));
-    assert_eq!(ok(depot.tenant_get(&id).await), Some(restored));
     assert_eq!(
-        ok(depot.tenant_restore(&id).await),
-        TenantRestore::NotDeleted
+        ok(depot.tenant_record(&id).await).map(|record| record.tenant),
+        Some(deleted.clone())
     );
 
-    ok(depot.tenant_delete(&id).await);
-    assert!(ok(depot.tenant_purge_finish(&id).await));
-    assert_eq!(ok(depot.tenant_get_any(&id).await), None);
-    assert_eq!(ok(depot.tenant_restore(&id).await), TenantRestore::NotFound);
+    let steps = [
+        (LifecycleEvent::Delete, now, Err(LifecycleError::NotFound)),
+        (LifecycleEvent::Restore, now, Ok(true)),
+        (
+            LifecycleEvent::Restore,
+            now,
+            Err(LifecycleError::NotDeleted),
+        ),
+        (
+            LifecycleEvent::BeginPurge,
+            now,
+            Err(LifecycleError::NotDeleted),
+        ),
+        (LifecycleEvent::Delete, now, Ok(true)),
+        (LifecycleEvent::BeginPurge, now, Err(LifecycleError::NotDue)),
+        (
+            LifecycleEvent::FinishPurge,
+            now,
+            Err(LifecycleError::NotDue),
+        ),
+        (LifecycleEvent::Restore, late, Err(LifecycleError::Expired)),
+        (LifecycleEvent::BeginPurge, late, Ok(true)),
+        (LifecycleEvent::Restore, late, Err(LifecycleError::Expired)),
+        (LifecycleEvent::FinishPurge, late, Ok(false)),
+        (
+            LifecycleEvent::FinishPurge,
+            late,
+            Err(LifecycleError::NotFound),
+        ),
+        (LifecycleEvent::Restore, late, Err(LifecycleError::NotFound)),
+    ];
+    for (event, at, expected) in steps {
+        let outcome = ok(depot.tenant_transition(&id, event.clone(), at).await)
+            .map(|tenant| tenant.is_some());
+        assert_eq!(outcome, expected, "{event:?} at {at:?}");
+    }
+    assert_eq!(ok(depot.tenant_record(&id).await), None);
 }
 
 async fn test_deployments(depot: &Depot) {
@@ -2676,20 +2714,25 @@ async fn test_apple_certificate_stays_with_its_device(depot: &Depot) {
 
 async fn test_tenant_services_allowance(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Services Allowance").await;
-    assert_eq!(ok(depot.tenant_services_allowance(&tenant).await), None);
+    assert_eq!(
+        ok(depot.tenant_record(&tenant).await).and_then(|record| record.services_allowance),
+        None
+    );
     let allowance = r#"{"allowed_devices":5,"free_devices":5,"valid_until":10}"#;
     assert!(ok(depot
         .tenant_services_allowance_set(&tenant, allowance)
         .await));
     assert_eq!(
-        ok(depot.tenant_services_allowance(&tenant).await).as_deref(),
+        ok(depot.tenant_record(&tenant).await)
+            .and_then(|record| record.services_allowance)
+            .as_deref(),
         Some(allowance)
     );
     let missing = new_id::<TenantId>();
     assert!(!ok(depot
         .tenant_services_allowance_set(&missing, "{}")
         .await));
-    assert_eq!(ok(depot.tenant_services_allowance(&missing).await), None);
+    assert_eq!(ok(depot.tenant_record(&missing).await), None);
 }
 
 async fn test_apple_device_limits(depot: &Depot) {
@@ -3813,14 +3856,25 @@ async fn test_apple_purge(depot: &Depot) {
         })
         .await);
 
-    assert!(matches!(
-        ok(depot.tenant_delete(&tenant).await),
-        TenantDelete::Deleted(_)
-    ));
-    let future = test_now().add_days(31);
-    let claimed = ok(depot.tenant_claim_purge(future, 10_000).await);
-    assert!(claimed.contains(&tenant));
-    assert!(ok(depot.tenant_purge_finish(&tenant).await));
+    let now = test_now();
+    let later = now.add_days(31);
+    let deleted = ok(depot
+        .tenant_transition(&tenant, LifecycleEvent::Delete, now)
+        .await);
+    assert!(deleted.is_ok_and(|deleted| deleted.is_some()));
+    assert!(
+        ok(depot
+            .tenant_transition(&tenant, LifecycleEvent::BeginPurge, later)
+            .await)
+        .is_ok()
+    );
+    assert!(ok(depot.tenant_purge_due(later, 10_000).await).contains(&tenant));
+    assert_eq!(
+        ok(depot
+            .tenant_transition(&tenant, LifecycleEvent::FinishPurge, later)
+            .await),
+        Ok(None)
+    );
 
     assert_eq!(
         ok(depot.apple_device_get(&tenant, "apple-purge-device").await),
@@ -3927,15 +3981,27 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     assert!(!tenants.is_empty());
     for (id,) in tenants {
         let id = TenantId::parse(&id).expect("tenant id");
-        if depot
-            .tenant_get_any(&id)
-            .await
-            .expect("read tenant")
-            .is_some_and(|tenant| tenant.deleted_at.is_none())
-        {
-            depot.tenant_delete(&id).await.expect("delete tenant");
+        let now = test_now();
+        if depot.tenant_get(&id).await.expect("read tenant").is_some() {
+            depot
+                .tenant_transition(&id, LifecycleEvent::Delete, now)
+                .await
+                .expect("delete tenant")
+                .expect("delete tenant");
         }
-        assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
+        let later = now.add_days(31);
+        depot
+            .tenant_transition(&id, LifecycleEvent::BeginPurge, later)
+            .await
+            .expect("begin purge")
+            .expect("begin purge");
+        assert_eq!(
+            depot
+                .tenant_transition(&id, LifecycleEvent::FinishPurge, later)
+                .await
+                .expect("purge tenant"),
+            Ok(None)
+        );
     }
     let dialect = depot.pool().dialect();
     let tables: Vec<(String,)> = match dialect {

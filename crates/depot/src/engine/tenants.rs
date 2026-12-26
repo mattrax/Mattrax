@@ -1,4 +1,7 @@
 use super::*;
+use crate::TenantRecord;
+use crate::machines::tenant::{self as machine, TenantState};
+use crate::machines::{machine_cx, machine_run};
 
 sql_row! {
     struct TenantRow {
@@ -9,22 +12,59 @@ sql_row! {
         deleted_at: Option<Timestamp>,
         domain: Option<String>,
         purge_started_at: Option<Timestamp>,
+        created_by: Json<Actor>,
+        services_allowance: Option<String>,
+    }
+}
+
+impl From<TenantRow> for TenantRecord {
+    fn from(row: TenantRow) -> Self {
+        Self {
+            purging: row.purge_started_at.is_some(),
+            created_by: row.created_by.0,
+            services_allowance: row.services_allowance,
+            tenant: Tenant {
+                id: row.id,
+                name: row.name,
+                domain: row.domain,
+                created_at: row.created_at,
+                active_deployment: row.active_version,
+                restore_by: row
+                    .deleted_at
+                    .map(|at| at.add_days(machine::RESTORE_WINDOW_DAYS)),
+                deleted_at: row.deleted_at,
+            },
+        }
     }
 }
 
 impl From<TenantRow> for Tenant {
     fn from(row: TenantRow) -> Self {
-        Self {
-            id: row.id,
-            name: row.name,
-            domain: row.domain,
-            created_at: row.created_at,
-            active_deployment: row.active_version,
-            restore_by: row.deleted_at.map(|deleted_at| deleted_at.add_days(30)),
-            deleted_at: row.deleted_at,
-        }
+        TenantRecord::from(row).tenant
     }
 }
+
+/// Every depot row for a tenant, in the order a purge deletes them.
+const PURGE_STATEMENTS: &[&str] = &[
+    "DELETE FROM apple_apns_requests WHERE tenant_id = ?",
+    "DELETE FROM apple_commands WHERE tenant_id = ?",
+    "DELETE FROM apple_issued_certificates WHERE tenant_id = ?",
+    "DELETE FROM apple_ca WHERE tenant_id = ?",
+    "DELETE FROM apple_user_channels WHERE tenant_id = ?",
+    "DELETE FROM deployment_activations WHERE tenant_id = ?",
+    "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
+    "DELETE FROM deployment_android WHERE tenant_id = ?",
+    "DELETE FROM device_actions WHERE tenant_id = ?",
+    "DELETE FROM wake_rows WHERE tenant_id = ?",
+    "DELETE FROM devices WHERE tenant_id = ?",
+    "DELETE FROM tenant_grants WHERE tenant_id = ?",
+    "DELETE FROM android_manifests WHERE tenant_id = ?",
+    "DELETE FROM android_declarations WHERE tenant_id = ?",
+    "DELETE FROM android_policies WHERE tenant_id = ?",
+    "DELETE FROM deployments WHERE tenant_id = ?",
+    "DELETE FROM secret_versions WHERE tenant_id = ?",
+    "DELETE FROM secret_names WHERE tenant_id = ?",
+];
 
 pub(super) async fn tenant_creator_of<E>(executor: E, id: &TenantId) -> Result<Option<Actor>, Error>
 where
@@ -138,55 +178,6 @@ impl Depot {
         .await
     }
 
-    /// Active tenant by id. A soft-deleted tenant returns `None`.
-    pub async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
-        op("get tenant", async {
-            let row = mttx_sql::query(format!(
-                "SELECT {} FROM tenants WHERE id = ? AND deleted_at IS NULL",
-                TenantRow::COLUMNS
-            ))
-            .bind(id)
-            .fetch_optional::<TenantRow>(&self.pool)
-            .await?;
-            Ok(row.map(Tenant::from))
-        })
-        .await
-    }
-
-    /// Any tenant by id, including soft-deleted ones that purge hasn't removed.
-    pub async fn tenant_get_any(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
-        op("get tenant", async {
-            let row = mttx_sql::query(format!(
-                "SELECT {} FROM tenants WHERE id = ?",
-                TenantRow::COLUMNS
-            ))
-            .bind(id)
-            .fetch_optional::<TenantRow>(&self.pool)
-            .await?;
-            Ok(row.map(Tenant::from))
-        })
-        .await
-    }
-
-    /// Who created a tenant, including soft-deleted ones.
-    pub async fn tenant_created_by(&self, id: &TenantId) -> Result<Option<Actor>, Error> {
-        tenant_creator_of(&self.pool, id).await
-    }
-
-    /// The device allowance Cloud Services last answered for a tenant, as JSON. `None`
-    /// until Cloud Services answers, or for a tenant that doesn't exist.
-    pub async fn tenant_services_allowance(&self, id: &TenantId) -> Result<Option<String>, Error> {
-        op("get tenant services allowance", async {
-            let row: Option<(Option<String>,)> =
-                mttx_sql::query("SELECT services_allowance FROM tenants WHERE id = ?")
-                    .bind(id)
-                    .fetch_optional(&self.pool)
-                    .await?;
-            Ok(row.and_then(|(allowance,)| allowance))
-        })
-        .await
-    }
-
     /// Replaces a tenant's Cloud Services allowance. Returns false if the tenant doesn't exist.
     pub async fn tenant_services_allowance_set(
         &self,
@@ -204,122 +195,140 @@ impl Depot {
         .await
     }
 
-    /// Soft-delete a tenant. Its grants are kept until purge.
-    pub async fn tenant_delete(&self, id: &TenantId) -> Result<TenantDelete, Error> {
-        op("delete tenant", async {
-            let now = self.clock.now();
-            let mut tx = begin_tx(&self.pool).await?;
+    /// The stored tenant, including a soft-deleted one that purge hasn't removed.
+    pub async fn tenant_record(&self, id: &TenantId) -> Result<Option<TenantRecord>, Error> {
+        op("get tenant", async {
             let row = mttx_sql::query(format!(
-                "SELECT {} FROM tenants WHERE id = ?{}",
-                TenantRow::COLUMNS,
-                self.pool.dialect().lock()
+                "SELECT {} FROM tenants WHERE id = ?",
+                TenantRow::COLUMNS
             ))
             .bind(id)
-            .fetch_optional::<TenantRow>(&mut tx)
+            .fetch_optional::<TenantRow>(&self.pool)
             .await?;
-            let Some(row) = row else {
-                return Ok(TenantDelete::NotFound);
-            };
-            if row.purge_started_at.is_some() {
-                return Ok(TenantDelete::NotFound);
-            }
-            let state = match row.deleted_at {
-                None => crate::machines::tenant::TenantState::Active,
-                Some(at) => crate::machines::tenant::TenantState::Deleted { at },
-            };
-            let cx = crate::machines::machine_cx(now);
-            let transition = match crate::machines::machine_run::<crate::machines::tenant::Tenant>(
-                Some(&state),
-                crate::machines::tenant::Event::Delete,
-                &cx,
-            ) {
-                Ok(transition) => transition,
-                Err(_) => {
-                    return Ok(TenantDelete::NotFound);
-                }
-            };
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("tenant delete produced no state"))?;
-            let next_deleted_at = match next {
-                crate::machines::tenant::TenantState::Deleted { at } => *at,
-                crate::machines::tenant::TenantState::Active => {
-                    return Ok(TenantDelete::NotFound);
-                }
-            };
-            let result = mttx_sql::query(
-                "UPDATE tenants SET deleted_at = ?
-             WHERE id = ? AND deleted_at IS NULL AND purge_started_at IS NULL",
-            )
-            .bind(next_deleted_at)
-            .bind(id)
-            .execute(&mut tx)
-            .await?;
-            if result.rows_affected() == 0 {
-                return Ok(TenantDelete::NotFound);
-            }
-            let tenant = Tenant::from(TenantRow {
-                deleted_at: Some(next_deleted_at),
-                ..row
-            });
-            tx.commit().await?;
-            Ok(TenantDelete::Deleted(tenant))
+            Ok(row.map(TenantRecord::from))
         })
         .await
     }
 
-    /// Restore a soft-deleted tenant within its 30-day window.
-    pub async fn tenant_restore(&self, id: &TenantId) -> Result<TenantRestore, Error> {
-        op("restore tenant", async {
-            let now = self.clock.now();
+    /// Active tenant by id. A soft-deleted tenant returns `None`.
+    pub async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
+        Ok(self
+            .tenant_record(id)
+            .await?
+            .map(|record| record.tenant)
+            .filter(|tenant| tenant.deleted_at.is_none()))
+    }
+
+    /// Applies a lifecycle event to a tenant at `now` in one transaction. The inner result
+    /// is the machine's verdict, and a refused event changes nothing. `Ok(None)` means the
+    /// tenant's rows are gone, which a finished purge leaves behind.
+    pub async fn tenant_transition(
+        &self,
+        id: &TenantId,
+        event: machine::Event,
+        now: Timestamp,
+    ) -> Result<Result<Option<Tenant>, machine::Error>, Error> {
+        op("transition tenant", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let row = mttx_sql::query(format!(
-                "SELECT {} FROM tenants WHERE id = ?{}",
-                TenantRow::COLUMNS,
-                self.pool.dialect().lock()
-            ))
-            .bind(id)
-            .fetch_optional::<TenantRow>(&mut tx)
-            .await?;
-            let Some(row) = row else {
-                return Ok(TenantRestore::NotFound);
-            };
-            let Some(deleted_at) = row.deleted_at else {
-                return Ok(TenantRestore::NotDeleted);
-            };
-            if row.purge_started_at.is_some() {
-                return Ok(TenantRestore::Expired);
+            let outcome = self.tenant_step(&mut tx, id, event, now).await?;
+            if outcome.is_ok() {
+                tx.commit().await?;
             }
-            let state = crate::machines::tenant::TenantState::Deleted { at: deleted_at };
-            let cx = crate::machines::machine_cx(now);
-            match crate::machines::machine_run::<crate::machines::tenant::Tenant>(
-                Some(&state),
-                crate::machines::tenant::Event::Restore,
-                &cx,
-            ) {
-                Ok(_) => {}
-                Err(crate::machines::tenant::Error::Expired) => {
-                    return Ok(TenantRestore::Expired);
-                }
-                Err(_) => {
-                    return Ok(TenantRestore::NotFound);
-                }
+            Ok(outcome)
+        })
+        .await
+    }
+
+    async fn tenant_step(
+        &self,
+        tx: &mut Transaction,
+        id: &TenantId,
+        event: machine::Event,
+        now: Timestamp,
+    ) -> Result<Result<Option<Tenant>, machine::Error>, Error> {
+        let row = mttx_sql::query(format!(
+            "SELECT {} FROM tenants WHERE id = ?{}",
+            TenantRow::COLUMNS,
+            self.pool.dialect().lock()
+        ))
+        .bind(id)
+        .fetch_optional::<TenantRow>(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            return Ok(Err(machine::Error::NotFound));
+        };
+        let state = match row.deleted_at {
+            None => TenantState::Active,
+            Some(at) if row.purge_started_at.is_some() => TenantState::Purging { at },
+            Some(at) => TenantState::Deleted { at },
+        };
+        let transition = match machine_run::<machine::Tenant>(Some(&state), event, &machine_cx(now))
+        {
+            Ok(transition) => transition,
+            Err(error) => return Ok(Err(error)),
+        };
+        let Some(next) = transition.to() else {
+            for sql in PURGE_STATEMENTS {
+                mttx_sql::query(*sql).bind(id).execute(&mut *tx).await?;
             }
-            let result = mttx_sql::query(
-                "UPDATE tenants SET deleted_at = NULL WHERE id = ? AND deleted_at = ?",
+            mttx_sql::query("DELETE FROM tenants WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            return Ok(Ok(None));
+        };
+        let deleted_at = match next {
+            TenantState::Active => None,
+            TenantState::Deleted { at } | TenantState::Purging { at } => Some(*at),
+        };
+        match next {
+            TenantState::Active => {
+                mttx_sql::query("UPDATE tenants SET deleted_at = NULL WHERE id = ?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            TenantState::Deleted { at } => {
+                mttx_sql::query("UPDATE tenants SET deleted_at = ? WHERE id = ?")
+                    .bind(*at)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            TenantState::Purging { .. } => {
+                mttx_sql::query(
+                    "UPDATE tenants SET purge_started_at = COALESCE(purge_started_at, ?) WHERE id = ?",
+                )
+                .bind(now)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        Ok(Ok(Some(Tenant::from(TenantRow { deleted_at, ..row }))))
+    }
+
+    /// Up to `limit` tenants whose restore window has passed at `now`, oldest first.
+    /// Includes a purge that began and was not finished.
+    pub async fn tenant_purge_due(
+        &self,
+        now: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<TenantId>, Error> {
+        op("list tenants due for purge", async {
+            let rows: Vec<(String,)> = mttx_sql::query(
+                "SELECT id FROM tenants
+             WHERE deleted_at IS NOT NULL AND deleted_at <= ?
+             ORDER BY deleted_at, id
+             LIMIT ?",
             )
-            .bind(id)
-            .bind(deleted_at)
-            .execute(&mut tx)
+            .bind(now.add_days(-machine::RESTORE_WINDOW_DAYS))
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
             .await?;
-            if result.rows_affected() == 0 {
-                return Ok(TenantRestore::Expired);
-            }
-            tx.commit().await?;
-            Ok(TenantRestore::Restored(Tenant::from(TenantRow {
-                deleted_at: None,
-                ..row
-            })))
+            rows.into_iter()
+                .map(|(id,)| TenantId::parse(id.as_str()).map_err(Error::from))
+                .collect()
         })
         .await
     }

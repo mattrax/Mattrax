@@ -309,9 +309,10 @@ impl ApiState {
     ) -> Result<TenantContext, Errors<()>> {
         let record = self
             .depot
-            .tenant_get_any(tenant)
+            .tenant_record(tenant)
             .await
             .map_err(internal)?
+            .map(|record| record.tenant)
             .ok_or_else(tenant_not_found)?;
         if record.deleted_at.is_some() && !include_deleted {
             return Err(tenant_not_found());

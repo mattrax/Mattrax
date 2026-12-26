@@ -1185,9 +1185,10 @@ impl World {
         Ok(self
             .shared
             .depot
-            .tenant_get_any(&id)
+            .tenant_record(&id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
+            .map(|record| record.tenant)
             .is_some())
     }
 

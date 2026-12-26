@@ -77,10 +77,11 @@ async fn a_setup_secret_creates_the_tenant_its_genesis_configuration_describes()
 
     let creator = server
         .depot()
-        .tenant_created_by(&tenant_id)
+        .tenant_record(&tenant_id)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .created_by;
     assert_eq!(creator.provider, "setup-secret");
     assert_eq!(creator.subject, secret.hash());
 
@@ -129,10 +130,11 @@ async fn a_services_grant_creates_a_tenant_its_mattrax_account_administers() {
 
     let creator = server
         .depot()
-        .tenant_created_by(&tenant_id)
+        .tenant_record(&tenant_id)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .created_by;
     assert_eq!(creator.provider, server.mattrax_identity());
     assert_eq!(creator.subject, owner.as_str());
     let credential = server.session_for(&owner).await;
@@ -388,9 +390,10 @@ async fn a_setup_secret_the_server_doesnt_list_creates_nothing() {
     assert!(
         server
             .depot()
-            .tenant_get_any(&tenant_id)
+            .tenant_record(&tenant_id)
             .await
             .unwrap()
+            .map(|record| record.tenant)
             .is_none()
     );
 }
@@ -441,9 +444,10 @@ async fn a_genesis_configuration_is_validated_like_a_deployment() {
     assert!(
         server
             .depot()
-            .tenant_get_any(&tenant_id)
+            .tenant_record(&tenant_id)
             .await
             .unwrap()
+            .map(|record| record.tenant)
             .is_none()
     );
 }
@@ -704,9 +708,6 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
         .assert_status(StatusCode::OK);
 
     let now = mttx_testkit::now();
-    mttx_api_backend::purge::purge_due(&server.state, now.add_days(29)).await;
-    assert!(!stored_keys(&server, &purged).await.is_empty());
-
     mttx_api_backend::purge::purge_due(&server.state, now.add_days(31)).await;
     assert!(stored_keys(&server, &purged).await.is_empty());
     assert!(

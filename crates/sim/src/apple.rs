@@ -1303,9 +1303,10 @@ impl World {
         if self
             .shared
             .depot
-            .tenant_get_any(&tenant_id)
+            .tenant_record(&tenant_id)
             .await
             .map_err(|error| failure("setup", error.to_string()))?
+            .map(|record| record.tenant)
             .is_none()
         {
             return Ok(Outcome::Skipped);

@@ -16,7 +16,7 @@ use crate::{
     ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentRecord,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionListFilter, DeviceActionPage,
     DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
-    NewSession, NewTenant, Page, SessionRecord, TenantCreate, TenantDelete, TenantRestore,
+    NewSession, NewTenant, Page, SessionRecord, TenantCreate,
 };
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_policy::{DeviceFacts, ManagementMode};

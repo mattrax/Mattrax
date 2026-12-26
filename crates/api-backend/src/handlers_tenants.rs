@@ -9,7 +9,8 @@ use mttx_api::{
     Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView, Tenants,
 };
 use mttx_config_schema::{MATTRAX_PROVIDER, PolicyEntry, ResolvedConfig};
-use mttx_depot::{NewDeployment, NewTenant, TenantCreate, TenantDelete, TenantRestore};
+use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
+use mttx_depot::{NewDeployment, NewTenant, TenantCreate};
 use mttx_domain::{Actor, DeploymentVersion, Permission, Sha256, Tenant, TenantId, Timestamp};
 use ruse::response::Created;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
@@ -130,13 +131,8 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             };
             let creator = grant.actor(&state.mattrax_identity().unwrap_or_default());
 
-            if let Some(created_by) = state
-                .depot
-                .tenant_created_by(&tenant_id)
-                .await
-                .or_internal()?
-            {
-                return existing_tenant(&state, &tenant_id, &created_by, &creator).await;
+            if let Some(record) = state.depot.tenant_record(&tenant_id).await.or_internal()? {
+                return existing_tenant(&state, &tenant_id, &record.created_by, &creator).await;
             }
 
             let config = match (config, grant.creator()) {
@@ -200,9 +196,10 @@ async fn existing_tenant(
     store_missing_genesis_compilation(state, tenant).await?;
     let tenant = state
         .depot
-        .tenant_get_any(tenant)
+        .tenant_record(tenant)
         .await
         .or_internal()?
+        .map(|record| record.tenant)
         .ok_or_else(tenant_not_found)?;
     Ok(Responses::new(tenant))
 }
@@ -429,20 +426,47 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     })
 }
 
+/// The response to a lifecycle transition: the tenant after it, or why it was refused.
+async fn lifecycle_transition(
+    state: &ApiState,
+    tenant: &TenantId,
+    event: LifecycleEvent,
+) -> Result<Tenant, Errors<()>> {
+    match state
+        .depot
+        .tenant_transition(tenant, event, state.now())
+        .await
+        .or_internal()?
+    {
+        Ok(Some(tenant)) => Ok(tenant),
+        Ok(None) => Err(tenant_not_found()),
+        Err(LifecycleError::NotFound) => Err(tenant_not_found()),
+        Err(LifecycleError::NotDeleted) => Err(problem(
+            StatusCode::CONFLICT,
+            "not-deleted",
+            "the tenant is already active",
+        )),
+        Err(LifecycleError::NotDue) => Err(problem(
+            StatusCode::CONFLICT,
+            "not-due",
+            "the tenant's restore window has not passed",
+        )),
+        Err(LifecycleError::Expired) => Err(problem(
+            StatusCode::GONE,
+            "tenant-expired",
+            "the tenant restore window has passed",
+        )),
+    }
+}
+
 fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     let layer = TenantPermissionLayer::<TenantsWrite>::new(&state);
     DELETE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            match state
-                .depot
-                .tenant_delete(&req.path.tenant)
-                .await
-                .or_internal()?
-            {
-                TenantDelete::Deleted(tenant) => Ok(Responses::new(tenant)),
-                TenantDelete::NotFound => Err(tenant_not_found()),
-            }
+            let tenant =
+                lifecycle_transition(&state, &req.path.tenant, LifecycleEvent::Delete).await?;
+            Ok(Responses::new(tenant))
         }
     })
 }
@@ -452,25 +476,9 @@ fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     RESTORE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            match state
-                .depot
-                .tenant_restore(&req.path.tenant)
-                .await
-                .or_internal()?
-            {
-                TenantRestore::Restored(tenant) => Ok(Responses::new(tenant)),
-                TenantRestore::NotFound => Err(tenant_not_found()),
-                TenantRestore::NotDeleted => Err(problem(
-                    StatusCode::CONFLICT,
-                    "not-deleted",
-                    "the tenant is already active",
-                )),
-                TenantRestore::Expired => Err(problem(
-                    StatusCode::GONE,
-                    "tenant-expired",
-                    "the tenant restore window has passed",
-                )),
-            }
+            let tenant =
+                lifecycle_transition(&state, &req.path.tenant, LifecycleEvent::Restore).await?;
+            Ok(Responses::new(tenant))
         }
     })
 }
