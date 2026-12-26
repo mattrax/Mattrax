@@ -5,6 +5,7 @@ use mttx_api_backend::access::Origin;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
+use mttx_api_backend::tls;
 use mttx_api_backend::{apple_device, install_tls_provider, sessions};
 use mttx_depot::Depot;
 use mttx_depot_sqlite::SqliteDepot;
@@ -40,6 +41,8 @@ pub struct TestServerBuilder {
     tenant_creators: Option<String>,
     fake_oidc: bool,
     listen: bool,
+    management_url: Option<String>,
+    trusted_domains: Vec<String>,
 }
 
 impl TestServerBuilder {
@@ -78,6 +81,19 @@ impl TestServerBuilder {
     /// Unset, tests run with `none`.
     pub fn tenant_creators(mut self, creators: impl Into<String>) -> Self {
         self.tenant_creators = Some(creators.into());
+        self
+    }
+
+    /// Set `MATTRAX_MANAGEMENT_URL`, such as `https://{tenant}.manage.mattrax.test`.
+    pub fn management_url(mut self, template: impl Into<String>) -> Self {
+        self.management_url = Some(template.into());
+        self
+    }
+
+    /// Set `MATTRAX_TRUSTED_DOMAINS`, so approving a deployment with these domains
+    /// skips their DNS check.
+    pub fn trusted_domains(mut self, domains: &[&str]) -> Self {
+        self.trusted_domains = domains.iter().map(|domain| (*domain).to_owned()).collect();
         self
     }
 
@@ -136,6 +152,11 @@ impl TestServerBuilder {
         if let Some(issuer) = &oidc {
             settings.services_url = Some(issuer.issuer().to_owned());
         }
+        settings.management_url = self.management_url.as_deref().map(|template| {
+            mttx_api_backend::settings::parse_management_template(template)
+                .expect("a valid management URL template")
+        });
+        settings.trusted_domains = self.trusted_domains;
         let egress: Arc<dyn Egress> = match &self.cloud {
             Some(cloud) => Arc::new(cloud.clone()),
             None => Arc::new(ReqwestEgress::new("mattrax-test").expect("egress")),
@@ -210,7 +231,7 @@ fn app_router(state: &Arc<ApiState>) -> ruse::Router {
     for endpoint in apple_device::routes(Arc::clone(state)) {
         router = router.with(endpoint);
     }
-    router
+    router.with(tls::ask_endpoint(Arc::clone(state)))
 }
 
 /// An in-process Mattrax server backed by in-memory SQLite and a temporary
@@ -261,6 +282,8 @@ impl TestServer {
             tenant_creators: None,
             fake_oidc: false,
             listen: false,
+            management_url: None,
+            trusted_domains: Vec::new(),
         }
     }
 

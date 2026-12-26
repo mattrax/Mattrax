@@ -10,6 +10,8 @@ use crate::settings::{Settings, TENANT_PLACEHOLDER};
 const TENANT_PREFIX: &str = "tnt_";
 const LABEL_LENGTH: usize = 26;
 const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const DEVICE_PATH_PREFIXES: [&str; 3] = ["/mdm/", "/EnrollmentServer/", "/.well-known/"];
+const HEALTH_PATH: &str = "/api/v1/health";
 
 /// The host a request names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +59,7 @@ impl Hosts {
     /// Which host a request names: the public host, a tenant's default management
     /// host, or any other. Ignores case, a port and a trailing dot.
     pub fn classify(&self, host: &str) -> HostKind {
-        let host = normalise_request_host(host);
+        let host = normalise_host(host);
         if host == self.public_host {
             return HostKind::Public;
         }
@@ -79,9 +81,19 @@ impl Hosts {
     /// The origin devices use for a tenant: its custom management host when it has one,
     /// else its default.
     pub fn management_origin(&self, tenant: &Tenant) -> String {
-        match &tenant.management_host {
+        self.management_origin_for(&tenant.id, tenant.management_host.as_deref())
+    }
+
+    /// The origin a tenant's devices use once `management_host` is its management host:
+    /// that host when set, else the tenant's default.
+    pub fn management_origin_for(
+        &self,
+        tenant: &TenantId,
+        management_host: Option<&str>,
+    ) -> String {
+        match management_host {
             Some(host) => format!("https://{host}"),
-            None => self.default_management_origin(&tenant.id),
+            None => self.default_management_origin(tenant),
         }
     }
 
@@ -100,6 +112,20 @@ impl Hosts {
         let suffix = self.management_suffix.as_deref()?;
         let label = host.strip_suffix(suffix)?.strip_suffix('.')?;
         parse_tenant_label(label)
+    }
+}
+
+/// Whether a host serves a request path. A tenant's own host serves only device
+/// routes and the health check; the public host and any other host serve everything.
+pub fn allows_path(kind: &HostKind, path: &str) -> bool {
+    match kind {
+        HostKind::Tenant(_) => {
+            path == HEALTH_PATH
+                || DEVICE_PATH_PREFIXES
+                    .iter()
+                    .any(|prefix| path.starts_with(prefix))
+        }
+        HostKind::Public | HostKind::Other(_) => true,
     }
 }
 
@@ -128,7 +154,8 @@ fn host_of(origin: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-fn normalise_request_host(value: &str) -> String {
+/// A host as a request names it, lowercase without a port or a trailing dot.
+pub fn normalise_host(value: &str) -> String {
     let value = value.trim().to_ascii_lowercase();
     let host = match value.rsplit_once(':') {
         Some((host, port))
@@ -216,10 +243,38 @@ mod tests {
     }
 
     #[tear_pbt::test]
+    fn a_tenant_host_never_serves_the_api_or_the_web_ui(suffix: String) {
+        let kind = HostKind::Tenant(tenant(0));
+        let api = format!("/api/{suffix}");
+        let ui = format!("/{suffix}");
+        assert!(!allows_path(&kind, &api) || api == HEALTH_PATH);
+        assert!(
+            !allows_path(&kind, &ui)
+                || DEVICE_PATH_PREFIXES
+                    .iter()
+                    .any(|prefix| ui.starts_with(prefix))
+        );
+    }
+
+    #[tear_pbt::test]
+    fn a_tenant_host_serves_its_device_routes(suffix: String) {
+        let kind = HostKind::Tenant(tenant(0));
+        assert!(allows_path(&kind, &format!("/mdm/{suffix}")));
+        assert!(allows_path(&kind, &format!("/EnrollmentServer/{suffix}")));
+        assert!(allows_path(&kind, &format!("/.well-known/{suffix}")));
+    }
+
+    #[tear_pbt::test]
+    fn the_public_and_other_hosts_serve_every_path(path: String, host: String) {
+        assert!(allows_path(&HostKind::Public, &path));
+        assert!(allows_path(&HostKind::Other(normalise_host(&host)), &path));
+    }
+
+    #[tear_pbt::test]
     fn only_a_tenants_own_default_host_classifies_as_that_tenant(host: String) {
         let hosts = hosts(Some(TEMPLATE));
         if let HostKind::Tenant(tenant) = hosts.classify(&host) {
-            assert_eq!(normalise_request_host(&host), default_host(&hosts, &tenant));
+            assert_eq!(normalise_host(&host), default_host(&hosts, &tenant));
         }
     }
 

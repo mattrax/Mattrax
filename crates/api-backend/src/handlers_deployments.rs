@@ -196,6 +196,16 @@ async fn ensure_files_present<L: ruse::ResponseSet>(
     Ok(unresolved)
 }
 
+/// The configuration's plain `tenant.management_host`, normalised.
+fn management_host_of(config: &ResolvedConfig) -> Option<String> {
+    config
+        .tenant
+        .management_host
+        .as_ref()
+        .and_then(|text| text.as_plain())
+        .and_then(normalize_domain)
+}
+
 fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     let layer = TenantPermissionLayer::<DeploymentsWrite>::new(&state);
     CREATE_DEPLOYMENT.handle_with((layer,), move |req| {
@@ -204,8 +214,8 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let caller: &TenantCaller = req.provided.get();
             let actor = caller.actor().clone();
             let tenant = req.path.tenant.clone();
-            let origin = state.base_url();
             let CreateDeploymentRequest { config, message } = req.payload;
+            let origin = state.hosts().management_origin_for(&tenant, management_host_of(&config).as_deref());
 
             let mut issues = Vec::new();
             if let Some(issue) = validate_tenant_id(&config, &tenant) {
@@ -324,7 +334,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 Ok(prepared) => prepared,
                 Err(issues) => return Err(invalid_config(issues)),
             };
-            let prepared_apple = match prepare_apple_compilation(&state, &tenant, &config, origin).await {
+            let prepared_apple = match prepare_apple_compilation(&state, &tenant, &config, &origin).await {
                 Ok(prepared) => prepared,
                 Err(issues) => return Err(invalid_config(issues)),
             };
@@ -625,13 +635,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .as_ref()
                 .and_then(|text| text.as_plain())
                 .and_then(normalize_domain);
-            let management_host = target
-                .config
-                .tenant
-                .management_host
-                .as_ref()
-                .and_then(|text| text.as_plain())
-                .and_then(normalize_domain);
+            let management_host = management_host_of(&target.config);
             if let Some(domain) = &domain
                 && !state.hosts().is_trusted(domain)
                 && current.domain.as_deref() != Some(domain.as_str())

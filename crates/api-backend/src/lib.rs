@@ -51,6 +51,7 @@ pub mod sso;
 pub mod state;
 pub mod sweep;
 pub mod system;
+pub mod tls;
 pub mod warnings;
 pub mod worker;
 
