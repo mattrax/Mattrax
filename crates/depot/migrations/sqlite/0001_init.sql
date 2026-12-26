@@ -49,6 +49,8 @@ CREATE TABLE deployments (
   created_at    TEXT NOT NULL,
   created_by    TEXT NOT NULL,
   warnings      TEXT NOT NULL DEFAULT '[]',
+  android_manifest TEXT NULL,
+  apple_bundle  TEXT NULL,
   PRIMARY KEY (tenant_id, version)
 );
 
@@ -110,38 +112,12 @@ CREATE TABLE deployment_files (
   FOREIGN KEY (tenant_id, sha256) REFERENCES files(tenant_id, sha256)
 );
 
--- Android policies, declarations, enrollment and devices
+-- Android policies, enrollment and devices
 CREATE TABLE android_policies (
   tenant_id  TEXT NOT NULL REFERENCES tenants(id),
   source_key TEXT NOT NULL,
   policy_id  TEXT NOT NULL,
-  revision   TEXT NOT NULL,
   PRIMARY KEY (tenant_id, source_key)
-);
-
-CREATE TABLE android_declarations (
-  tenant_id      TEXT NOT NULL REFERENCES tenants(id),
-  declaration_id TEXT NOT NULL,
-  token          TEXT NOT NULL,
-  content        TEXT NOT NULL,
-  created_at     TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, declaration_id, token)
-);
-
-CREATE TABLE android_manifests (
-  tenant_id  TEXT NOT NULL REFERENCES tenants(id),
-  token      TEXT NOT NULL,
-  manifest   TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, token)
-);
-
-CREATE TABLE deployment_android (
-  tenant_id      TEXT NOT NULL,
-  version        INTEGER NOT NULL,
-  manifest_token TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, version),
-  FOREIGN KEY (tenant_id, version) REFERENCES deployments(tenant_id, version)
 );
 
 

@@ -38,6 +38,7 @@ mod oidc;
 mod response;
 mod saml;
 mod server;
+mod storage;
 mod util;
 
 pub use admin::{config_json, file_ref, secret_ref};
@@ -60,6 +61,7 @@ pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
 pub use saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};
 pub use server::{PUBLIC_URL, TestServer, TestServerBuilder, TestTenant, unique_email};
+pub use storage::RefusingPuts;
 pub use util::{TestClock, TestDir, eventually, minimal_config, new_id, new_ulid, now, test_rng};
 
 pub use http::{Method, StatusCode};

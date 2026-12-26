@@ -101,14 +101,6 @@ pub(super) async fn load_manifest(
     tenant: &mttx_domain::TenantId,
     token: &mttx_domain::Sha256,
 ) -> Result<Option<Manifest>, String> {
-    if let Some(manifest) = state
-        .depot
-        .manifest_get(tenant, token)
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        return Ok(Some(manifest));
-    }
     let key = format!("tenants/{tenant}/android/manifests/{}.json", token.as_hex());
     match state
         .storage
@@ -128,14 +120,6 @@ pub(super) async fn load_declaration(
     tenant: &mttx_domain::TenantId,
     reference: &android_dm_declarations::DeclarationRef,
 ) -> Result<Option<Declaration>, String> {
-    let loaded = state
-        .depot
-        .declarations_get(tenant, std::slice::from_ref(reference))
-        .await
-        .map_err(|error| error.to_string())?;
-    if let Some(declaration) = loaded.into_iter().next() {
-        return Ok(Some(declaration));
-    }
     let key = format!(
         "tenants/{tenant}/android/declarations/{}.json",
         reference.token.as_hex()
@@ -176,11 +160,8 @@ pub(super) async fn desired_manifest(
     let Some(version) = tenant_record.active_deployment else {
         return Ok(Some(Manifest::new(Vec::new())));
     };
-    let Some(token) = state
-        .depot
-        .deployment_manifest_get(tenant, version)
-        .await
-        .map_err(|error| error.to_string())?
+    let Some(token) =
+        crate::android_deploy::deployment_manifest_token(state, tenant, version).await?
     else {
         return Ok(Some(Manifest::new(Vec::new())));
     };

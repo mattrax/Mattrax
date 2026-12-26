@@ -8,6 +8,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use mttx_depot::Page;
 use mttx_domain::{Deployment, DeploymentDetail, DeploymentState, Email};
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, file_ref,
@@ -736,4 +737,37 @@ async fn deployment_config_exports_as_yaml_without_tenant_identity_or_empty_valu
     assert!(yaml.contains("name: Acme"), "{yaml}");
     assert!(!yaml.contains(tenant.id.as_str()), "{yaml}");
     assert!(!yaml.contains("null"), "{yaml}");
+}
+
+#[tokio::test]
+async fn a_deployment_whose_artefacts_cannot_be_stored_is_not_created() {
+    let server = TestServer::builder()
+        .refuse_puts_to("/android/")
+        .build()
+        .await;
+    let tenant = server.tenant().await;
+    let page = Page {
+        limit: 50,
+        cursor: None,
+    };
+    let before = server
+        .depot()
+        .deployment_list(&tenant.id, page)
+        .await
+        .unwrap();
+
+    let refusing = server.refusing_puts.as_ref().unwrap();
+    refusing.arm(true);
+    let response = try_create(&server, &tenant, &base_config(&tenant)).await;
+    refusing.arm(false);
+
+    response.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        server
+            .depot()
+            .deployment_list(&tenant.id, page)
+            .await
+            .unwrap(),
+        before
+    );
 }

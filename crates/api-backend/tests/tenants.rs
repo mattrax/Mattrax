@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used)]
 //! Creating, listing, deleting, restoring and purging tenants.
 
-use mttx_domain::{Actor, DeploymentVersion, Email, Sha256, Tenant, TenantId};
+use mttx_domain::{Email, Tenant, TenantId};
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestSetupSecret, TestTenant,
     minimal_config, new_id, unique_email,
@@ -159,76 +159,6 @@ async fn retrying_a_creation_returns_the_same_tenant() {
         .assert_status(StatusCode::CREATED)
         .json_value();
     assert_eq!(first, retried);
-}
-
-#[tokio::test]
-async fn a_retry_stores_the_genesis_compilation_a_stopped_creation_left_out() {
-    let secret = TestSetupSecret::generate();
-    let server = server_with(&secret.creators_value()).await;
-    let owner = unique_email("owner");
-    let tenant_id = new_id::<TenantId>();
-    let config = minimal_config(&tenant_id, &owner);
-    let access = server
-        .state
-        .compile_access(&config, &Default::default())
-        .unwrap();
-    let bytes = serde_json::to_vec(&config).unwrap();
-    let sha = Sha256::from_bytes(&bytes);
-    server
-        .state
-        .storage
-        .put(
-            &mttx_api_backend::state::config_key(&tenant_id, &sha),
-            &bytes,
-        )
-        .await
-        .unwrap();
-    server
-        .depot()
-        .tenant_create(
-            mttx_depot::NewTenant {
-                id: tenant_id.clone(),
-                name: "Acme".to_owned(),
-                created_at: mttx_testkit::now(),
-            },
-            mttx_depot::NewDeployment {
-                config: sha,
-                message: Some("genesis".to_owned()),
-                secrets: Vec::new(),
-                files: Vec::new(),
-                warnings: Vec::new(),
-            },
-            &Actor {
-                provider: "setup-secret".to_owned(),
-                subject: secret.hash(),
-                email: None,
-            },
-            &access.index_rows(),
-        )
-        .await
-        .unwrap();
-    let genesis = DeploymentVersion::new(1).unwrap();
-    assert_eq!(
-        server
-            .depot()
-            .deployment_manifest_get(&tenant_id, genesis)
-            .await
-            .unwrap(),
-        None
-    );
-
-    create_tenant(&server, secret_body(&secret, &tenant_id, &owner))
-        .await
-        .assert_status(StatusCode::CREATED);
-
-    assert!(
-        server
-            .depot()
-            .deployment_manifest_get(&tenant_id, genesis)
-            .await
-            .unwrap()
-            .is_some()
-    );
 }
 
 #[tokio::test]

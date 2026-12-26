@@ -33,8 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use android_dm_declarations::{
-    Declaration, DeclarationId, DeclarationRef, DeclarationState, DeclarationStatus, Manifest,
-    PolicyId,
+    Declaration, DeclarationId, DeclarationState, DeclarationStatus, Manifest, PolicyId,
 };
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
@@ -142,7 +141,6 @@ pub async fn run(depot: &Depot) {
     test_device_delete(depot).await;
     test_android_pki_state(depot).await;
     test_android_wake_rows(depot).await;
-    test_android_cleanup(depot).await;
     test_android_deployment_wakes(depot).await;
     test_apple(depot).await;
     test_server_key_state(depot).await;
@@ -159,6 +157,9 @@ fn genesis(tag: &str) -> NewDeployment {
         secrets: Vec::new(),
         files: Vec::new(),
         warnings: Vec::new(),
+        android_manifest: None,
+        apple_bundle: None,
+        policies: Vec::new(),
     }
 }
 
@@ -339,6 +340,9 @@ async fn test_deployments(depot: &Depot) {
                     secrets: vec![ref1.clone(), missing_ref.clone()],
                     files: vec![file1.clone()],
                     warnings: vec![],
+                    android_manifest: None,
+                    apple_bundle: None,
+                    policies: Vec::new(),
                 },
                 &actor_owner,
             )
@@ -357,6 +361,9 @@ async fn test_deployments(depot: &Depot) {
                     secrets: vec![ref1.clone()],
                     files: vec![missing_b.clone(), file1.clone(), missing_a.clone()],
                     warnings: vec![],
+                    android_manifest: None,
+                    apple_bundle: None,
+                    policies: Vec::new(),
                 },
                 &actor_owner,
             )
@@ -373,6 +380,9 @@ async fn test_deployments(depot: &Depot) {
                 secrets: vec![ref1.clone()],
                 files: vec![file1.clone()],
                 warnings: vec![],
+                android_manifest: None,
+                apple_bundle: None,
+                policies: Vec::new(),
             },
             &actor_owner,
         ), DeploymentCreate::Created(deployment) => deployment);
@@ -446,6 +456,9 @@ async fn test_deployments(depot: &Depot) {
                 secrets: vec![],
                 files: vec![],
                 warnings: vec![],
+                android_manifest: None,
+                apple_bundle: None,
+                policies: Vec::new(),
             },
             &actor_owner,
         ), DeploymentCreate::Created(deployment) => deployment);
@@ -459,6 +472,9 @@ async fn test_deployments(depot: &Depot) {
                 secrets: vec![],
                 files: vec![],
                 warnings: vec![],
+                android_manifest: None,
+                apple_bundle: None,
+                policies: Vec::new(),
             },
             &actor_owner,
         )
@@ -538,6 +554,9 @@ async fn test_deployments(depot: &Depot) {
                 secrets: vec![],
                 files: vec![],
                 warnings: vec![warned.clone()],
+                android_manifest: None,
+                apple_bundle: None,
+                policies: Vec::new(),
             },
             &actor_owner,
         ), DeploymentCreate::Created(deployment) => deployment);
@@ -571,6 +590,9 @@ async fn test_deployments(depot: &Depot) {
                 secrets: vec![],
                 files: vec![],
                 warnings: vec![],
+                android_manifest: None,
+                apple_bundle: None,
+                policies: Vec::new(),
             },
             &actor_owner,
         ), DeploymentCreate::Created(deployment) => deployment);
@@ -601,6 +623,9 @@ async fn test_deployments(depot: &Depot) {
                 secrets: vec![],
                 files: vec![],
                 warnings: vec![],
+                android_manifest: None,
+                apple_bundle: None,
+                policies: Vec::new(),
             },
             &actor_other,
         ), DeploymentCreate::Created(deployment) => deployment);
@@ -806,6 +831,9 @@ async fn test_secret_detail(depot: &Depot) {
                 }],
                 files: vec![],
                 warnings: vec![],
+                android_manifest: None,
+                apple_bundle: None,
+                policies: Vec::new(),
             },
             &actor,
         ), DeploymentCreate::Created(deployment) => deployment);
@@ -938,6 +966,9 @@ async fn activate_with_domain(
                 secrets: Vec::new(),
                 files: Vec::new(),
                 warnings: Vec::new(),
+                android_manifest: None,
+                apple_bundle: None,
+                policies: Vec::new(),
             },
             &account(owner),
         ), DeploymentCreate::Created(deployment) => deployment);
@@ -958,58 +989,13 @@ async fn test_android_policies_and_domains(depot: &Depot) {
         None
     );
 
-    let policy_id = PolicyId::generate(&SystemClock, &SystemEntropy);
-    ok(depot
-        .policy_mapping_put(&tenant, &source_key, &policy_id, "revision-1")
-        .await);
-    assert_eq!(
-        ok(depot.policy_mapping_get(&tenant, &source_key).await),
-        Some((policy_id.clone(), "revision-1".to_owned()))
-    );
-    ok(depot
-        .policy_mapping_put(&tenant, &source_key, &policy_id, "revision-2")
-        .await);
-    assert_eq!(
-        ok(depot.policy_mapping_get(&tenant, &source_key).await),
-        Some((policy_id.clone(), "revision-2".to_owned()))
-    );
-
-    let config_id = DeclarationId::new(format!("{policy_id}:configuration"))
-        .unwrap_or_else(|error| panic!("invalid declaration id: {error}"));
-    let activation_id = DeclarationId::new(format!("{policy_id}:activation"))
-        .unwrap_or_else(|error| panic!("invalid declaration id: {error}"));
-    let config = Declaration::configuration(config_id, BTreeMap::new());
-    let activation = Declaration::activation(activation_id, None, vec![config.id().clone()]);
-    ok(depot.declaration_put(&tenant, &config).await);
-    ok(depot.declaration_put(&tenant, &config).await);
-    ok(depot.declaration_put(&tenant, &activation).await);
-    let missing_ref = DeclarationRef {
-        id: declaration_id("missing"),
-        token: sha("missing-declaration-token"),
-    };
-    let loaded = ok(depot
-        .declarations_get(
-            &tenant,
-            &[config.reference(), activation.reference(), missing_ref],
-        )
-        .await);
-    assert_eq!(loaded.len(), 2);
-    assert!(loaded.contains(&config));
-    assert!(loaded.contains(&activation));
-
-    let manifest = Manifest::from_declarations(&[config.clone(), activation.clone()]);
-    ok(depot.manifest_put(&tenant, &manifest).await);
-    ok(depot.manifest_put(&tenant, &manifest).await);
-    assert_eq!(
-        ok(depot.manifest_get(&tenant, &manifest.token).await),
-        Some(manifest.clone())
-    );
-    assert_eq!(
-        ok(depot.manifest_get(&tenant, &sha("missing-manifest")).await),
-        None
-    );
-
+    let first = PolicyId::generate(&SystemClock, &SystemEntropy);
     let owner = email("android-policy-actor");
+    let manifest = Manifest::from_declarations(&[Declaration::activation(
+        declaration_id("android-policy"),
+        None,
+        Vec::new(),
+    )]);
     let created = ok(depot
         .deployment_create(
             &tenant,
@@ -1019,6 +1005,9 @@ async fn test_android_policies_and_domains(depot: &Depot) {
                 secrets: Vec::new(),
                 files: Vec::new(),
                 warnings: vec![],
+                android_manifest: Some(manifest.token.clone()),
+                apple_bundle: None,
+                policies: vec![(source_key.clone(), first.clone())],
             },
             &account(&owner),
         )
@@ -1028,19 +1017,59 @@ async fn test_android_policies_and_domains(depot: &Depot) {
         other => panic!("unexpected deployment create outcome: {other:?}"),
     };
     assert_eq!(
-        ok(depot
-            .deployment_manifest_get(&tenant, deployment.version)
-            .await),
-        None
+        ok(depot.policy_mapping_get(&tenant, &source_key).await),
+        Some(first)
     );
-    ok(depot
-        .deployment_manifest_set(&tenant, deployment.version, &manifest.token)
-        .await);
     assert_eq!(
         ok(depot
-            .deployment_manifest_get(&tenant, deployment.version)
+            .deployment_artefacts(&tenant, deployment.version)
             .await),
-        Some(manifest.token.clone())
+        Some((Some(manifest.token.clone()), None))
+    );
+
+    let second = PolicyId::generate(&SystemClock, &SystemEntropy);
+    ok(depot
+        .deployment_create(
+            &tenant,
+            NewDeployment {
+                config: sha("android-policy-config-2"),
+                message: None,
+                secrets: Vec::new(),
+                files: Vec::new(),
+                warnings: vec![],
+                android_manifest: None,
+                apple_bundle: None,
+                policies: vec![(source_key.clone(), second.clone())],
+            },
+            &account(&owner),
+        )
+        .await);
+    assert_eq!(
+        ok(depot.policy_mapping_get(&tenant, &source_key).await),
+        Some(second.clone())
+    );
+
+    let rejected = PolicyId::generate(&SystemClock, &SystemEntropy);
+    let outcome = ok(depot
+        .deployment_create(
+            &tenant,
+            NewDeployment {
+                config: sha("android-policy-config-3"),
+                message: None,
+                secrets: Vec::new(),
+                files: vec![sha("android-policy-missing-file")],
+                warnings: vec![],
+                android_manifest: None,
+                apple_bundle: None,
+                policies: vec![(source_key.clone(), rejected)],
+            },
+            &account(&owner),
+        )
+        .await);
+    assert!(matches!(outcome, DeploymentCreate::MissingFiles(_)));
+    assert_eq!(
+        ok(depot.policy_mapping_get(&tenant, &source_key).await),
+        Some(second)
     );
 
     let domain = format!(
@@ -1973,7 +2002,7 @@ async fn test_device_actions(depot: &Depot) {
         })
         .await);
     ok(depot
-        .android_cleanup(base.add_days(1), base.add_days(1), base.add_seconds(3))
+        .android_cleanup(base.add_days(1), base.add_seconds(3))
         .await);
     let unconfirmed = some(
         ok(depot.device_get(&tenant, &unconfirmed_device.id).await),
@@ -2448,92 +2477,6 @@ async fn test_android_wake_rows(depot: &Depot) {
     );
 }
 
-async fn test_android_cleanup(depot: &Depot) {
-    let tenant = create_test_tenant(depot, "Android Cleanup").await;
-    let now = test_now();
-    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-
-    let unref_manifest = Manifest::from_declarations(&[Declaration::activation(
-        declaration_id("cleanup-unref"),
-        None,
-        Vec::new(),
-    )]);
-    let deployment_manifest = Manifest::from_declarations(&[Declaration::activation(
-        declaration_id("cleanup-deployment"),
-        None,
-        Vec::new(),
-    )]);
-    let device_manifest = Manifest::from_declarations(&[Declaration::activation(
-        declaration_id("cleanup-device"),
-        None,
-        Vec::new(),
-    )]);
-    for manifest in [&unref_manifest, &deployment_manifest, &device_manifest] {
-        ok(depot.manifest_put(&tenant, manifest).await);
-    }
-    let owner = email("android-cleanup-actor");
-    let created = ok(depot
-        .deployment_create(
-            &tenant,
-            NewDeployment {
-                config: sha("android-cleanup-config"),
-                message: None,
-                secrets: Vec::new(),
-                files: Vec::new(),
-                warnings: vec![],
-            },
-            &account(&owner),
-        )
-        .await);
-    let deployment = match created {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected deployment create outcome: {other:?}"),
-    };
-    ok(depot
-        .deployment_manifest_set(&tenant, deployment.version, &deployment_manifest.token)
-        .await);
-    let sync_now = test_now();
-    ok(depot
-        .device_sync(DeviceSyncUpdate {
-            tenant_id: tenant.clone(),
-            device_id: device.id.clone(),
-            manifest_token: Some(device_manifest.token.clone()),
-            status_token: None,
-            statuses: None,
-            facts: DeviceFacts::default(),
-            command_acks: Vec::new(),
-            last_error: None,
-            now: sync_now,
-        })
-        .await);
-
-    let counts = ok(depot
-        .android_cleanup(now, now.add_days(1), now.add_days(-1))
-        .await);
-    assert!(counts.manifests >= 1);
-
-    let device_manifest_token = device_manifest.token.clone();
-    assert_eq!(
-        ok(depot.manifest_get(&tenant, &unref_manifest.token).await),
-        None
-    );
-    assert_eq!(
-        ok(depot
-            .manifest_get(&tenant, &deployment_manifest.token)
-            .await),
-        Some(deployment_manifest)
-    );
-    assert_eq!(
-        ok(depot.manifest_get(&tenant, &device_manifest.token).await),
-        Some(device_manifest)
-    );
-    let cleaned_device = some(
-        ok(depot.device_get(&tenant, &device.id).await),
-        "cleaned device",
-    );
-    assert_eq!(cleaned_device.manifest_token, Some(device_manifest_token));
-}
-
 async fn test_android_deployment_wakes(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Android Deployment Wakes").await;
     let device_a = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
@@ -2546,6 +2489,9 @@ async fn test_android_deployment_wakes(depot: &Depot) {
         secrets: Vec::new(),
         files: Vec::new(),
         warnings: vec![],
+        android_manifest: None,
+        apple_bundle: None,
+        policies: Vec::new(),
     };
     let dep1 = expect!(depot
         .deployment_create(&tenant, make_deployment(sha("android-wake-1")), &actor), DeploymentCreate::Created(deployment) => deployment);
@@ -4005,7 +3951,7 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     .fetch_all(depot.pool())
     .await
     .expect("list tenant tables");
-    assert!(tables.len() >= 20, "found only {tables:?}");
+    assert!(tables.len() >= 17, "found only {tables:?}");
     for (table,) in tables {
         let sql = match dialect {
             Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),

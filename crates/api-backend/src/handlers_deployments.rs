@@ -354,6 +354,12 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .put(&key, &config_bytes)
                 .await
                 .map_err(|error| internal(format!("store configuration: {error}")))?;
+            store_android_compilation(&state, &tenant, &prepared)
+                .await
+                .or_internal()?;
+            let apple_bundle = store_apple_compilation(&state, &tenant, &prepared_apple)
+                .await
+                .or_internal()?;
 
             let secrets: Vec<SecretRef> = collected
                 .secrets
@@ -375,6 +381,9 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         secrets,
                         files,
                         warnings,
+                        android_manifest: Some(prepared.manifest_token().clone()),
+                        apple_bundle,
+                        policies: prepared.policies.clone(),
                     },
                     &actor,
                 )
@@ -382,15 +391,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .or_internal()?;
 
             match result {
-                DeploymentCreate::Created(deployment) => {
-                    store_android_compilation(&state, &tenant, deployment.version, &prepared)
-                        .await
-                        .or_internal()?;
-                    store_apple_compilation(&state, &tenant, deployment.version, &prepared_apple)
-                        .await
-                        .or_internal()?;
-                    Ok(Responses::new(deployment))
-                }
+                DeploymentCreate::Created(deployment) => Ok(Responses::new(deployment)),
                 DeploymentCreate::TenantNotFound => Err(tenant_not_found()),
                 DeploymentCreate::MissingSecrets(missing) => {
                     let issues = missing

@@ -165,6 +165,9 @@ async fn tenant_grants_are_replaced_on_activation(depot: &Depot) {
                 secrets: Vec::new(),
                 files: Vec::new(),
                 warnings: Vec::new(),
+                android_manifest: None,
+                apple_bundle: None,
+                policies: Vec::new(),
             },
             &actor_for(owner.clone()),
         ), DeploymentCreate::Created(deployment) => deployment);

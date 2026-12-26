@@ -6,6 +6,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 
+use android_dm_declarations::PolicyId;
 use mttx_domain::{
     Actor, Deployment, DeploymentVersion, Email, Issue, SecretRef, SessionId, Sha256, Tenant,
     TenantId, Timestamp,
@@ -31,9 +32,9 @@ pub use actions::{
 };
 pub use admission::admit;
 pub use android::{
-    CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord,
-    DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
-    PkiStateRecord, StoredDevice, WakeRow,
+    CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord, DeviceState,
+    DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment, PkiStateRecord,
+    StoredDevice, WakeRow,
 };
 pub use apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
@@ -145,6 +146,14 @@ pub struct NewDeployment {
     pub files: Vec<Sha256>,
     /// Warnings recorded when the deployment was created.
     pub warnings: Vec<Issue>,
+    /// Content hash of the compiled Android manifest, already written to storage;
+    /// none when the configuration has no Android policies.
+    pub android_manifest: Option<Sha256>,
+    /// Content hash of the compiled Apple bundle, already written to storage;
+    /// none when the configuration has no Apple policies.
+    pub apple_bundle: Option<Sha256>,
+    /// Stable Android policy identity of each policy source key.
+    pub policies: Vec<(String, PolicyId)>,
 }
 
 /// A page request for deployments, newest first.

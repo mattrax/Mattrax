@@ -161,9 +161,3 @@ pub struct PkiStateRecord {
     pub value: String,
     pub updated_at: Timestamp,
 }
-
-/// Cleanup counters returned by the background cleanup routine.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CleanupCounts {
-    pub manifests: u64,
-}

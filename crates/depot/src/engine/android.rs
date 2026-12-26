@@ -166,36 +166,15 @@ impl Depot {
         .await
     }
 
-    /// Clean expired enrollment material and old manifests, and move devices
-    /// whose work profile disappeared past the confirmation window to
-    /// `unenroll_unconfirmed`.
+    /// Move devices whose work profile disappeared past the confirmation window
+    /// to `unenroll_unconfirmed`.
     pub async fn android_cleanup(
         &self,
         now: Timestamp,
-        manifest_cutoff: Timestamp,
         unenroll_window_cutoff: Timestamp,
-    ) -> Result<CleanupCounts, Error> {
+    ) -> Result<(), Error> {
         op("Android cleanup", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let manifests = mttx_sql::query(
-                "DELETE FROM android_manifests
-         WHERE created_at < ?
-           AND NOT EXISTS (
-               SELECT 1 FROM deployment_android da
-               WHERE da.tenant_id = android_manifests.tenant_id
-                 AND da.manifest_token = android_manifests.token
-           )
-           AND NOT EXISTS (
-               SELECT 1 FROM devices d
-               WHERE d.tenant_id = android_manifests.tenant_id
-                 AND d.manifest_token = android_manifests.token
-           )",
-            )
-            .bind(manifest_cutoff)
-            .execute(&mut tx)
-            .await?
-            .rows_affected();
-
             let due: Vec<(TenantId, String)> = mttx_sql::query(
                 "SELECT tenant_id, id FROM devices
          WHERE platform = 'android' AND state = 'unenrolling'
@@ -226,111 +205,33 @@ impl Depot {
             }
 
             tx.commit().await?;
-            Ok(CleanupCounts { manifests })
+            Ok(())
         })
         .await
     }
 }
 
-pub(super) async fn backend_policy_mapping_put(
-    pool: &Pool,
+/// Record the stable policy identity of each source key of a deployment. Runs in
+/// the transaction that creates the deployment.
+pub(super) async fn write_policy_mappings(
+    tx: &mut Transaction,
     tenant: &TenantId,
-    source_key: &str,
-    policy_id: &PolicyId,
-    revision: &str,
+    policies: &[(String, PolicyId)],
 ) -> Result<(), Error> {
-    op("put Android policy mapping", async {
-        let sql = format!(
-            "INSERT INTO android_policies (tenant_id, source_key, policy_id, revision)
-         VALUES (?, ?, ?, ?){}",
-            pool.dialect()
-                .upsert("tenant_id, source_key", &["policy_id", "revision"])
-        );
-        mttx_sql::query(sql.as_str())
+    for (source_key, policy_id) in policies {
+        mttx_sql::query("DELETE FROM android_policies WHERE tenant_id = ? AND source_key = ?")
             .bind(tenant)
-            .bind(source_key)
-            .bind(policy_id.as_str())
-            .bind(revision)
-            .execute(pool)
+            .bind(source_key.as_str())
+            .execute(&mut *tx)
             .await?;
-        Ok(())
-    })
-    .await
-}
-
-pub(super) async fn backend_declaration_put(
-    pool: &Pool,
-    clock: &dyn Clock,
-    tenant: &TenantId,
-    declaration: &Declaration,
-) -> Result<(), Error> {
-    op("put Android declaration", async {
-        let content = serde_json::to_string(declaration)?;
-        let sql = format!(
-            "INSERT INTO android_declarations
-            (tenant_id, declaration_id, token, content, created_at)
-         VALUES (?, ?, ?, ?, ?){}",
-            pool.dialect()
-                .insert_ignore("tenant_id, declaration_id, token", "declaration_id")
-        );
-        mttx_sql::query(sql.as_str())
-            .bind(tenant)
-            .bind(declaration.id().as_str())
-            .bind(declaration.token().clone())
-            .bind(content)
-            .bind(clock.now())
-            .execute(pool)
-            .await?;
-        Ok(())
-    })
-    .await
-}
-
-pub(super) async fn backend_manifest_put(
-    pool: &Pool,
-    clock: &dyn Clock,
-    tenant: &TenantId,
-    manifest: &Manifest,
-) -> Result<(), Error> {
-    op("put Android manifest", async {
-        let content = serde_json::to_string(manifest)?;
-        let sql = format!(
-            "INSERT INTO android_manifests (tenant_id, token, manifest, created_at)
-         VALUES (?, ?, ?, ?){}",
-            pool.dialect().insert_ignore("tenant_id, token", "token")
-        );
-        mttx_sql::query(sql.as_str())
-            .bind(tenant)
-            .bind(manifest.token.clone())
-            .bind(content)
-            .bind(clock.now())
-            .execute(pool)
-            .await?;
-        Ok(())
-    })
-    .await
-}
-
-pub(super) async fn backend_deployment_manifest_set(
-    pool: &Pool,
-    tenant: &TenantId,
-    version: DeploymentVersion,
-    manifest_token: &Sha256,
-) -> Result<(), Error> {
-    op("set deployment Android manifest", async {
-        let sql = format!(
-            "INSERT INTO deployment_android (tenant_id, version, manifest_token)
-         VALUES (?, ?, ?){}",
-            pool.dialect()
-                .upsert("tenant_id, version", &["manifest_token"])
-        );
-        mttx_sql::query(sql.as_str())
-            .bind(tenant)
-            .bind(version)
-            .bind(manifest_token.clone())
-            .execute(pool)
-            .await?;
-        Ok(())
-    })
-    .await
+        mttx_sql::query(
+            "INSERT INTO android_policies (tenant_id, source_key, policy_id) VALUES (?, ?, ?)",
+        )
+        .bind(tenant)
+        .bind(source_key.as_str())
+        .bind(policy_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
 }

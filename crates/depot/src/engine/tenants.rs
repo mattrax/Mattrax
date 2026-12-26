@@ -60,6 +60,9 @@ impl Depot {
                 secrets,
                 files,
                 warnings,
+                android_manifest,
+                apple_bundle,
+                policies,
             } = genesis;
             if !secrets.is_empty() || !files.is_empty() {
                 return Err(Error::data("a genesis deployment has no secrets or files"));
@@ -96,8 +99,9 @@ impl Depot {
 
             mttx_sql::query(
                 "INSERT INTO deployments
-            (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings)
-         VALUES (?, 1, NULL, ?, ?, ?, ?, ?)",
+            (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings,
+             android_manifest, apple_bundle)
+         VALUES (?, 1, NULL, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(config)
@@ -105,8 +109,11 @@ impl Depot {
             .bind(created_at)
             .bind(Json(created_by))
             .bind(Json(warnings))
+            .bind(android_manifest)
+            .bind(apple_bundle)
             .execute(&mut tx)
             .await?;
+            write_policy_mappings(&mut tx, &id, &policies).await?;
             append_activation(&mut tx, &id, DeploymentVersion::new(1)?, created_by, created_at)
                 .await?;
             replace_grant_rows(&mut tx, &id, grants).await?;

@@ -11,7 +11,7 @@ use crate::state::ApiState;
 
 /// A validated, compiled deployment ready to persist.
 pub struct PreparedCompilation {
-    policies: Vec<(String, PolicyId, String)>,
+    pub policies: Vec<(String, PolicyId)>,
     compilation: android_dm_declarations::CompiledPolicySet,
 }
 
@@ -78,9 +78,7 @@ pub async fn prepare_android_compilation(
                     message: error.to_string(),
                 }]
             })?;
-        let policy_id = existing
-            .map(|(id, _)| id)
-            .unwrap_or_else(|| state.new_id::<PolicyId>());
+        let policy_id = existing.unwrap_or_else(|| state.new_id::<PolicyId>());
         mappings.insert(source_key.clone(), policy_id.clone());
         validated.push((policy_id, source_key, document));
     }
@@ -104,13 +102,7 @@ pub async fn prepare_android_compilation(
     let policies = compilation
         .policies
         .iter()
-        .map(|policy| {
-            (
-                policy.source_key.clone(),
-                policy.policy_id.clone(),
-                policy.revision.key(),
-            )
-        })
+        .map(|policy| (policy.source_key.clone(), policy.policy_id.clone()))
         .collect();
     Ok(PreparedCompilation {
         policies,
@@ -129,36 +121,23 @@ fn validate_policy_entry(policy: &AndroidPolicy, index: usize) -> Vec<Issue> {
     Vec::new()
 }
 
-/// Persist compiled declarations, the manifest and policy identities after the
-/// deployment row exists.
+/// Write the compiled declarations and manifest to storage before the deployment
+/// that references them is created. They are content-addressed, so a deployment
+/// that fails afterwards leaves only unreferenced objects.
 pub async fn store_android_compilation(
     state: &ApiState,
     tenant: &TenantId,
-    version: mttx_domain::DeploymentVersion,
     prepared: &PreparedCompilation,
 ) -> Result<(), String> {
-    for (source_key, policy_id, revision) in &prepared.policies {
-        state
-            .depot
-            .policy_mapping_put(tenant, source_key, policy_id, revision)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
     for declaration in &prepared.compilation.declarations {
-        let token = declaration.token();
         let key = format!(
             "tenants/{tenant}/android/declarations/{}.json",
-            token.as_hex()
+            declaration.token().as_hex()
         );
         let bytes = serde_json::to_vec(declaration).map_err(|error| error.to_string())?;
         state
             .storage
             .put(&key, &bytes)
-            .await
-            .map_err(|error| error.to_string())?;
-        state
-            .depot
-            .declaration_put(tenant, declaration)
             .await
             .map_err(|error| error.to_string())?;
     }
@@ -172,18 +151,23 @@ pub async fn store_android_compilation(
         .storage
         .put(&manifest_key, &manifest_bytes)
         .await
-        .map_err(|error| error.to_string())?;
-    state
+        .map_err(|error| error.to_string())
+}
+
+/// The Android manifest a deployment compiled to. A deployment always has one,
+/// so a missing deployment is an error.
+pub async fn deployment_manifest_token(
+    state: &ApiState,
+    tenant: &TenantId,
+    version: mttx_domain::DeploymentVersion,
+) -> Result<Option<Sha256>, String> {
+    let (android, _) = state
         .depot
-        .manifest_put(tenant, manifest)
+        .deployment_artefacts(tenant, version)
         .await
-        .map_err(|error| error.to_string())?;
-    state
-        .depot
-        .deployment_manifest_set(tenant, version, &manifest.token)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(())
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("deployment {version} is missing"))?;
+    Ok(android)
 }
 
 /// Normalise a configured domain or URL to a lowercase host name.

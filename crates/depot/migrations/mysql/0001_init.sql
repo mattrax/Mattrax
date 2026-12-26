@@ -54,6 +54,8 @@ CREATE TABLE deployments (
   created_at    VARCHAR(40) NOT NULL,
   created_by    TEXT NOT NULL,
   warnings      LONGTEXT NULL,
+  android_manifest VARCHAR(64) NULL,
+  apple_bundle  VARCHAR(64) NULL,
   PRIMARY KEY (tenant_id, version),
   CONSTRAINT fk_deployments_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -123,42 +125,13 @@ CREATE TABLE deployment_files (
     FOREIGN KEY (tenant_id, sha256) REFERENCES files (tenant_id, sha256)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- Android policies, declarations, enrollment and devices
+-- Android policies, enrollment and devices
 CREATE TABLE android_policies (
   tenant_id  VARCHAR(64) NOT NULL,
   source_key VARCHAR(512) NOT NULL,
   policy_id  VARCHAR(64) NOT NULL,
-  revision   TEXT NOT NULL,
   PRIMARY KEY (tenant_id, source_key),
   CONSTRAINT fk_android_policies_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE android_declarations (
-  tenant_id      VARCHAR(64) NOT NULL,
-  declaration_id VARCHAR(200) NOT NULL,
-  token          VARCHAR(64) NOT NULL,
-  content        LONGTEXT NOT NULL,
-  created_at     VARCHAR(40) NOT NULL,
-  PRIMARY KEY (tenant_id, declaration_id, token),
-  CONSTRAINT fk_android_declarations_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE android_manifests (
-  tenant_id  VARCHAR(64) NOT NULL,
-  token      VARCHAR(64) NOT NULL,
-  manifest   LONGTEXT NOT NULL,
-  created_at VARCHAR(40) NOT NULL,
-  PRIMARY KEY (tenant_id, token),
-  CONSTRAINT fk_android_manifests_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE deployment_android (
-  tenant_id      VARCHAR(64) NOT NULL,
-  version        INT NOT NULL,
-  manifest_token VARCHAR(64) NOT NULL,
-  PRIMARY KEY (tenant_id, version),
-  CONSTRAINT fk_deployment_android_deployment
-    FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE devices (

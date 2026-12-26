@@ -1,8 +1,8 @@
 use crate::SessionClaimsUpdate;
 use crate::android::{
-    CleanupCounts, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord,
-    DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
-    PkiStateRecord, StoredDevice, WakeRow,
+    DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord, DeviceState,
+    DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment, PkiStateRecord,
+    StoredDevice, WakeRow,
 };
 use crate::apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
@@ -18,7 +18,7 @@ use crate::{
     DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession,
     NewTenant, Page, SessionRecord, TenantCreate, TenantDelete, TenantRestore,
 };
-use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
+use android_dm_declarations::PolicyId;
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::Clock;

@@ -9,7 +9,7 @@ use apple_dm_protocol::{
 use mttx_api::Issue;
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::AppleDeviceRecord;
-use mttx_domain::{DeploymentVersion, Sha256, TenantId};
+use mttx_domain::{Sha256, TenantId};
 use serde::{Deserialize, Serialize};
 
 use crate::state::ApiState;
@@ -69,8 +69,8 @@ pub struct PreparedApple {
     assets: Vec<(String, Vec<u8>)>,
 }
 
-pub fn bundle_key(tenant: &TenantId, version: DeploymentVersion) -> String {
-    format!("tenants/{tenant}/apple/deployments/{version}.json")
+pub fn bundle_key(tenant: &TenantId, sha: &Sha256) -> String {
+    format!("tenants/{tenant}/apple/bundles/{}.json", sha.as_hex())
 }
 
 pub fn asset_key(tenant: &TenantId, sha256: &str) -> String {
@@ -197,12 +197,17 @@ pub async fn prepare_apple_compilation(
     Ok(PreparedApple { bundle, assets })
 }
 
+/// Write the Apple assets and bundle before the deployment that references them
+/// is created. Returns the bundle's content hash, or none when the configuration
+/// has no Apple policies.
 pub async fn store_apple_compilation(
     state: &ApiState,
     tenant: &TenantId,
-    version: DeploymentVersion,
     prepared: &PreparedApple,
-) -> Result<(), String> {
+) -> Result<Option<Sha256>, String> {
+    if prepared.bundle.policies.is_empty() {
+        return Ok(None);
+    }
     for (sha256, bytes) in &prepared.assets {
         state
             .storage
@@ -212,26 +217,31 @@ pub async fn store_apple_compilation(
     }
     let bytes = serde_json::to_vec(&prepared.bundle)
         .map_err(|error| format!("encode Apple bundle: {error}"))?;
+    let sha = Sha256::from_bytes(&bytes);
     state
         .storage
-        .put(&bundle_key(tenant, version), &bytes)
+        .put(&bundle_key(tenant, &sha), &bytes)
         .await
-        .map_err(|error| format!("store Apple bundle: {error}"))
+        .map_err(|error| format!("store Apple bundle: {error}"))?;
+    Ok(Some(sha))
 }
 
+/// The bundle of a deployment. A deployment without Apple policies has no bundle
+/// and gets an empty one; a bundle the deployment names must exist in storage.
 pub async fn load_bundle(
     state: &ApiState,
     tenant: &TenantId,
-    version: DeploymentVersion,
+    sha: Option<&Sha256>,
 ) -> Result<AppleDeploymentBundle, String> {
-    let Some(bytes) = state
-        .storage
-        .get(&bundle_key(tenant, version))
-        .await
-        .map_err(|error| error.to_string())?
-    else {
+    let Some(sha) = sha else {
         return Ok(AppleDeploymentBundle::default());
     };
+    let bytes = state
+        .storage
+        .get(&bundle_key(tenant, sha))
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("Apple bundle {} is missing from storage", sha.as_hex()))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("invalid Apple bundle: {error}"))
 }
 
@@ -619,7 +629,13 @@ pub async fn active_manifest_for_device(
     let Some(version) = tenant_record.active_deployment else {
         return Ok(None);
     };
-    let bundle = load_bundle(state, tenant, version).await?;
+    let (_, apple) = state
+        .depot
+        .deployment_artefacts(tenant, version)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("deployment {version} is missing"))?;
+    let bundle = load_bundle(state, tenant, apple.as_ref()).await?;
     if bundle.policies.is_empty() {
         return Ok(None);
     }
