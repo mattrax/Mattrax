@@ -23,15 +23,6 @@ fn builder(fake: &OidcIssuer) -> TestServerBuilder {
     TestServer::builder().services_url(fake.issuer())
 }
 
-fn query(url: &str, key: &str) -> String {
-    url::Url::parse(url)
-        .expect("URL")
-        .query_pairs()
-        .find(|(name, _)| name == key)
-        .map(|(_, value)| value.into_owned())
-        .unwrap_or_else(|| panic!("{key} missing from {url}"))
-}
-
 async fn start(server: &TestServer) -> TestResponse {
     server
         .post("/auth/sso/start")
@@ -124,17 +115,20 @@ async fn a_mattrax_sign_in_starts_at_cloud_services_with_pkce_state_and_nonce() 
         location.starts_with(&format!("{}/authorize?", fake.issuer())),
         "{location}"
     );
-    assert_eq!(query(location, "client_id"), server.server_key_id().await);
-    assert_eq!(query(location, "response_type"), "code");
     assert_eq!(
-        query(location, "redirect_uri"),
+        started.location_param("client_id"),
+        server.server_key_id().await
+    );
+    assert_eq!(started.location_param("response_type"), "code");
+    assert_eq!(
+        started.location_param("redirect_uri"),
         format!("{PUBLIC_URL}/auth/sso/callback")
     );
-    assert_eq!(query(location, "code_challenge_method"), "S256");
-    assert!(!query(location, "code_challenge").is_empty());
-    assert!(!query(location, "nonce").is_empty());
-    assert!(!query(location, "state").is_empty());
-    let scope = query(location, "scope");
+    assert_eq!(started.location_param("code_challenge_method"), "S256");
+    assert!(!started.location_param("code_challenge").is_empty());
+    assert!(!started.location_param("nonce").is_empty());
+    assert!(!started.location_param("state").is_empty());
+    let scope = started.location_param("scope");
     let mut scopes: Vec<&str> = scope.split(' ').collect();
     scopes.sort_unstable();
     assert_eq!(
@@ -154,7 +148,7 @@ async fn offline_access_is_requested_only_when_the_identity_provider_lists_it() 
     fake.set_scopes_supported(&["openid", "email", "profile"]);
     let server = builder(&fake).build().await;
     let started = start(&server).await;
-    let scope = query(started.header("location").unwrap(), "scope");
+    let scope = started.location_param("scope");
     let mut scopes: Vec<&str> = scope.split(' ').collect();
     scopes.sort_unstable();
     assert_eq!(scopes, ["email", "openid", "profile"], "{scope}");

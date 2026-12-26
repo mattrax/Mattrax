@@ -117,32 +117,18 @@ mod tests {
                 let at = Timestamp::from_unix_timestamp(now).unwrap();
                 let key = key % 3;
                 let name = key.to_string();
+                let fetch = || async { Ok::<_, ()>(now) };
                 if refetch {
-                    let found = cache
-                        .refetch(&name, Policy::Safe, at, || async { Ok::<_, ()>(now) })
-                        .await
-                        .unwrap();
-                    match found {
-                        Some(fetched) => {
-                            assert_eq!(fetched, now);
-                            assert!(
-                                last_fetch
-                                    .get(&key)
-                                    .is_none_or(|last| now - last >= REFETCH_SECONDS)
-                            );
-                            last_fetch.insert(key, now);
-                        }
-                        None => assert!(
-                            last_fetch
-                                .get(&key)
-                                .is_some_and(|last| now - last < REFETCH_SECONDS)
-                        ),
+                    let due = last_fetch
+                        .get(&key)
+                        .is_none_or(|last| now - last >= REFETCH_SECONDS);
+                    let found = cache.refetch(&name, Policy::Safe, at, fetch).await.unwrap();
+                    assert_eq!(found.is_some(), due);
+                    if found.is_some() {
+                        last_fetch.insert(key, now);
                     }
                 } else {
-                    let value = cache
-                        .get(&name, Policy::Safe, at, || async { Ok::<_, ()>(now) })
-                        .await
-                        .unwrap();
+                    let value = cache.get(&name, Policy::Safe, at, fetch).await.unwrap();
                     assert!((0..TTL_SECONDS).contains(&(now - value)));
                     if value == now {
                         last_fetch.insert(key, now);

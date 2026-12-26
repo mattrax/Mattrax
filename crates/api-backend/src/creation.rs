@@ -365,37 +365,26 @@ pub fn verify_services_grant(
 ) -> Result<VerifiedGrant, GrantError> {
     let (header, claims) =
         oidc::verify_jws(keys, &CoreJwsSigningAlgorithm::EcdsaP256Sha256, token)?;
+    let text = |name: &str| claims.get(name).and_then(Value::as_str);
     if header.get("typ").and_then(Value::as_str) != Some(GRANT_TYPE) {
         return Err(GrantError::Invalid("not a creation grant"));
     }
     if header.get("alg").and_then(Value::as_str) != Some("ES256") {
         return Err(GrantError::Malformed);
     }
-    if claims
-        .get("iss")
-        .and_then(Value::as_str)
-        .map(mttx_config_schema::normalise_issuer)
+    if text("iss").map(mttx_config_schema::normalise_issuer)
         != Some(mttx_config_schema::normalise_issuer(issuer))
     {
         return Err(GrantError::Invalid("wrong issuer"));
     }
-    if claims.get("aud").and_then(Value::as_str) != Some(check.audience) {
+    if text("aud") != Some(check.audience) {
         return Err(GrantError::Invalid("for a different server key"));
     }
-    grant_from_claims(&claims, check)
-}
-
-fn grant_from_claims(claims: &Value, check: GrantCheck<'_>) -> Result<VerifiedGrant, GrantError> {
-    check_claims(claims, check)?;
-    let subject = claims
-        .get("sub")
-        .and_then(Value::as_str)
+    check_claims(&claims, check)?;
+    let subject = text("sub")
         .filter(|subject| !subject.is_empty())
         .ok_or(GrantError::Invalid("no Mattrax account"))?;
-    let email = claims
-        .get("email")
-        .and_then(Value::as_str)
-        .ok_or(GrantError::Invalid("no email"))?;
+    let email = text("email").ok_or(GrantError::Invalid("no email"))?;
     if claims.get("email_verified").and_then(Value::as_bool) != Some(true) {
         return Err(GrantError::Invalid("the email isn't verified"));
     }

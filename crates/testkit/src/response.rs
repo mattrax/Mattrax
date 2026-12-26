@@ -10,14 +10,11 @@ pub trait TestResponseExt {
     #[track_caller]
     fn assert_error(self, status: StatusCode, code: &str) -> Self;
 
-    /// The query parameter `key` of the redirect's `location`.
     #[track_caller]
     fn location_param(&self, key: &str) -> String;
 
-    /// The `Set-Cookie` header of the `name` cookie this response sets.
     fn set_cookie(&self, name: &str) -> Option<&str>;
 
-    /// The value of the `name` cookie this response sets.
     fn cookie(&self, name: &str) -> Option<String> {
         let (_, value) = self.set_cookie(name)?.split(';').next()?.split_once('=')?;
         Some(value.to_owned())

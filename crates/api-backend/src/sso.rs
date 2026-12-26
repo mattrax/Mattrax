@@ -25,6 +25,7 @@ use openidconnect::{
     EndpointSet, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, Scope,
 };
 use openidconnect::{OAuth2TokenResponse as _, TokenResponse as _};
+use quick_xml::events::Event;
 use ruse::{Errors, StatusCode};
 use saml::{
     Binding, ConsumeResponse, DigestAlgorithm, Dispatch, Endpoint, IdpDescriptor, LoginTracker,
@@ -133,22 +134,13 @@ fn parse_saml_metadata(xml: &[u8]) -> Result<IdpDescriptor, String> {
     let mut reader = quick_xml::Reader::from_reader(xml);
     loop {
         match reader.read_event() {
-            Ok(quick_xml::events::Event::Start(element)) => {
-                let local = element.name().local_name();
-                if local.as_ref() != "EntityDescriptor" {
-                    return Err("SAML metadata must be a single EntityDescriptor".to_owned());
-                }
+            Ok(Event::Start(element))
+                if element.name().local_name().as_ref() == "EntityDescriptor" =>
+            {
                 break;
             }
-            Ok(
-                quick_xml::events::Event::Decl(_)
-                | quick_xml::events::Event::Comment(_)
-                | quick_xml::events::Event::PI(_)
-                | quick_xml::events::Event::Text(_),
-            ) => {}
-            Ok(quick_xml::events::Event::Eof) => {
-                return Err("SAML metadata has no EntityDescriptor".to_owned());
-            }
+            Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_) | Event::Text(_)) => {}
+            Ok(Event::Eof) => return Err("SAML metadata has no EntityDescriptor".to_owned()),
             Ok(_) => return Err("SAML metadata must be a single EntityDescriptor".to_owned()),
             Err(error) => return Err(format!("SAML metadata is not valid XML: {error}")),
         }
@@ -260,11 +252,15 @@ fn oidc_runtime(
     config: &OidcConfig,
     secrets: &BTreeMap<SecretRef, String>,
 ) -> Result<OidcRuntime, String> {
-    let client_id = resolve_opt(&config.client_id, secrets)?
-        .ok_or_else(|| "a sign-in provider needs client_id".to_owned())?;
+    let incomplete = || "the provider's settings are incomplete".to_owned();
     Ok(OidcRuntime {
-        issuer: resolve_text(&config.issuer, secrets)?,
-        client_id,
+        issuer: config.issuer.as_plain().ok_or_else(incomplete)?.to_owned(),
+        client_id: config
+            .client_id
+            .as_ref()
+            .and_then(Text::as_plain)
+            .ok_or_else(incomplete)?
+            .to_owned(),
         client_secret: resolve_opt(&config.client_secret, secrets)?,
         authorization_params: config.authorization_params.clone().into_iter().collect(),
     })

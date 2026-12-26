@@ -39,7 +39,6 @@ pub const BEARER_ALGS: [CoreJwsSigningAlgorithm; 3] = [
 /// An issuer's discovery document and signing keys, as it served them.
 #[derive(Clone, Debug)]
 pub struct Issuer {
-    pub issuer: IssuerUrl,
     pub keys: CoreJsonWebKeySet,
     pub document: Value,
 }
@@ -163,7 +162,7 @@ async fn fetch_issuer(
     issuer: &str,
 ) -> Result<Issuer, BearerError> {
     let document = fetch_json(egress, policy, &discovery_url(issuer)).await?;
-    let named = document
+    document
         .get("issuer")
         .and_then(Value::as_str)
         .filter(|named| {
@@ -180,12 +179,7 @@ async fn fetch_issuer(
     let keys: CoreJsonWebKeySet =
         serde_json::from_value(fetch_json(egress, policy, jwks_uri).await?)
             .map_err(|error| BearerError::Invalid(error.to_string()))?;
-    Ok(Issuer {
-        issuer: IssuerUrl::new(named.to_owned())
-            .map_err(|error| BearerError::Invalid(error.to_string()))?,
-        keys,
-        document,
-    })
+    Ok(Issuer { keys, document })
 }
 
 async fn cached_issuer(
@@ -229,7 +223,7 @@ fn typ_accepted(typ: Option<&str>, required: Option<&str>) -> bool {
 /// nonce when `check` has one. Returns its claims.
 pub fn verify_jwt(
     keys: &CoreJsonWebKeySet,
-    issuer: &IssuerUrl,
+    issuer: &str,
     token: &str,
     check: Check<'_>,
     now: i64,
@@ -240,9 +234,7 @@ pub fn verify_jwt(
         .get("iss")
         .and_then(Value::as_str)
         .ok_or_else(|| BearerError::Invalid("the token has no issuer".to_owned()))?;
-    if mttx_config_schema::normalise_issuer(named)
-        != mttx_config_schema::normalise_issuer(issuer.as_str())
-    {
+    if mttx_config_schema::normalise_issuer(named) != mttx_config_schema::normalise_issuer(issuer) {
         return Err(BearerError::Invalid(
             "the token names another issuer".to_owned(),
         ));
@@ -344,15 +336,7 @@ pub async fn verify_token(
         now,
         policy,
         issuer,
-        |cached| {
-            verify_jwt(
-                &cached.keys,
-                &cached.issuer,
-                token,
-                check,
-                now.unix_timestamp(),
-            )
-        },
+        |cached| verify_jwt(&cached.keys, issuer, token, check, now.unix_timestamp()),
         |error| matches!(error, BearerError::Signature),
     )
     .await
