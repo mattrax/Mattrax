@@ -34,10 +34,6 @@ struct Compiled {
     access: Arc<CompiledAccess>,
 }
 
-/// The output of compiling a configuration's access rules: the rules, and
-/// when they stop being valid.
-pub type CompileOutcome = Result<(CompiledAccess, Option<Timestamp>), Vec<ConfigIssue>>;
-
 impl CachedConfig {
     pub fn new(config: ResolvedConfig, secrets: BTreeMap<SecretRef, String>) -> Self {
         Self {
@@ -55,7 +51,7 @@ impl CachedConfig {
         &self,
         server: &str,
         now: Timestamp,
-        compile: impl FnOnce() -> CompileOutcome,
+        compile: impl FnOnce() -> Result<CompiledAccess, Vec<ConfigIssue>>,
     ) -> Result<Arc<CompiledAccess>, Vec<ConfigIssue>> {
         let mut slot = self.access.lock().await;
         if let Some(found) = slot.as_ref()
@@ -64,11 +60,10 @@ impl CachedConfig {
         {
             return Ok(Arc::clone(&found.access));
         }
-        let (access, until) = compile()?;
-        let access = Arc::new(access);
+        let access = Arc::new(compile()?);
         *slot = Some(Compiled {
             server: server.to_owned(),
-            until,
+            until: access.valid_until,
             access: Arc::clone(&access),
         });
         Ok(access)
@@ -206,7 +201,10 @@ mod tests {
             let compiles = &compiles;
             move || {
                 compiles.set(compiles.get() + 1);
-                Ok((CompiledAccess::empty(), until))
+                Ok(CompiledAccess {
+                    valid_until: until,
+                    ..CompiledAccess::empty()
+                })
             }
         };
 
@@ -246,7 +244,7 @@ mod tests {
         let failed = cached.access("oidc:a", at(0), || Err(Vec::new())).await;
         assert!(failed.is_err());
         let compiled = cached
-            .access("oidc:a", at(0), || Ok((CompiledAccess::empty(), None)))
+            .access("oidc:a", at(0), || Ok(CompiledAccess::empty()))
             .await;
         assert!(compiled.is_ok());
     }

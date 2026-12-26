@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use http::Method;
+use mttx_api_backend::access::Origin;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
@@ -387,7 +388,7 @@ impl TestServer {
             Some(_) => self.session_for(&owner).await,
             None => {
                 self.session_through(
-                    &format!("{id}/{TEST_IDP}"),
+                    &Origin::Tenant(id.clone(), TEST_IDP.to_owned()),
                     &mttx_config_schema::oidc_identity(TEST_IDP_ISSUER, TEST_IDP_CLIENT),
                     &owner,
                 )
@@ -492,13 +493,18 @@ impl TestServer {
     /// A credential for `email` signed in through `mattrax`. The session is
     /// bound to a fresh DPoP key.
     pub async fn session_for(&self, email: &Email) -> Credential {
-        self.session_through("mattrax", &self.mattrax_identity(), email)
+        self.session_through(&Origin::Mattrax, &self.mattrax_identity(), email)
             .await
     }
 
     /// A credential for `email` signed in through the provider with identity
-    /// key `provider`, from `origin` (`mattrax` or `<tenant>/<provider id>`).
-    pub async fn session_through(&self, origin: &str, provider: &str, email: &Email) -> Credential {
+    /// key `provider`, from `origin`.
+    pub async fn session_through(
+        &self,
+        origin: &Origin,
+        provider: &str,
+        email: &Email,
+    ) -> Credential {
         let key = crate::dpop::DpopKey::generate();
         let claims = serde_json::json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity = sessions::identity_from_claims(provider, email.as_str(), &claims);

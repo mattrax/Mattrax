@@ -522,7 +522,7 @@ tenant:
         groups: it-admins
 ```
 
-Mattrax always requests `openid`, `email`, `profile` and `offline_access`. `authorization_params` can add parameters, such as `access_type=offline` for Google, but can't change the scopes or the sign-in checks.
+Mattrax always requests `openid`, `email` and `profile`, and `offline_access` only when the provider lists it in `scopes_supported`. OIDC providers must issue refresh tokens, or the sign-in is refused, because Mattrax rechecks the session's claims with the provider every 5 minutes. Google only issues a refresh token when it shows the consent screen, so set `authorization_params` to `access_type=offline` and `prompt=consent`. `authorization_params` can't change the scopes or the sign-in checks.
 
 ### Mattrax SSO
 

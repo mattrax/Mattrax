@@ -12,6 +12,7 @@ use mttx_domain::{
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
+use saml::IdpDescriptor;
 use std::collections::BTreeMap;
 
 use crate::access::CompiledAccess;
@@ -19,10 +20,11 @@ use crate::apple_pki::ApplePki;
 use crate::config_cache::{CachedConfig, ConfigCache};
 use crate::creation::TenantCreators;
 use crate::crypto::SecretCrypto;
+use crate::fetch_cache::FetchCache;
 use crate::management_key::ManagementKey;
 use crate::oidc::Issuers;
 use crate::settings::Settings;
-use crate::sso::{self, ProviderRuntime, SamlMetadataCache};
+use crate::sso::{self, ProviderRuntime};
 
 /// Runs background work that a response started.
 ///
@@ -85,7 +87,7 @@ pub struct ApiState {
     /// Discovery and JWKS documents, per issuer.
     pub issuers: Issuers,
     /// SAML metadata fetched from `metadata_url`s.
-    pub saml_metadata: SamlMetadataCache,
+    pub saml_metadata: FetchCache<IdpDescriptor>,
     pub management_key: ManagementKey,
     pub apple_pki: ApplePki,
     pub configs: ConfigCache,
@@ -167,7 +169,7 @@ impl ApiState {
             mattrax,
             tenant_creators,
             issuers: Issuers::default(),
-            saml_metadata: SamlMetadataCache::default(),
+            saml_metadata: FetchCache::default(),
             management_key,
             apple_pki,
             configs: ConfigCache::new(),
@@ -219,11 +221,12 @@ impl ApiState {
         config: &ResolvedConfig,
         secrets: &BTreeMap<SecretRef, String>,
     ) -> Result<CompiledAccess, Vec<ConfigIssue>> {
-        let public_url = self.public_url.clone();
-        let now = sso::system_time(self.now());
-        CompiledAccess::compile(config, &self.server_context(), |provider| {
-            sso::tenant_identity(provider, &public_url, secrets, now)
-        })
+        CompiledAccess::compile(
+            config,
+            &self.server_context(),
+            secrets,
+            sso::system_time(self.now()),
+        )
     }
 
     /// A cached configuration's access rules, compiled once per configuration
@@ -235,33 +238,9 @@ impl ApiState {
         let now = self.now();
         cached
             .access(&self.mattrax_identity().unwrap_or_default(), now, || {
-                self.compile_access_until(&cached.config, &cached.secrets)
+                self.compile_access(&cached.config, &cached.secrets)
             })
             .await
-    }
-
-    /// Compiles a tenant's access rules, with the earliest `validUntil` of the
-    /// inline SAML metadata whose identity they use.
-    fn compile_access_until(
-        &self,
-        config: &ResolvedConfig,
-        secrets: &BTreeMap<SecretRef, String>,
-    ) -> crate::config_cache::CompileOutcome {
-        let public_url = self.public_url.clone();
-        let now = sso::system_time(self.now());
-        let until = std::cell::Cell::new(None::<Timestamp>);
-        let access = CompiledAccess::compile(config, &self.server_context(), |provider| {
-            let (identity, valid_until) =
-                sso::tenant_identity_until(provider, &public_url, secrets, now)?;
-            if let Some(valid_until) = valid_until.and_then(sso::timestamp) {
-                until.set(Some(match until.get() {
-                    Some(earlier) if earlier < valid_until => earlier,
-                    _ => valid_until,
-                }));
-            }
-            Ok(identity)
-        })?;
-        Ok((access, until.get()))
     }
 
     /// The server as configuration validation sees it.
@@ -271,7 +250,7 @@ impl ApiState {
             mattrax: self
                 .mattrax
                 .as_ref()
-                .and_then(|runtime| runtime.oidc.as_ref())
+                .and_then(|runtime| runtime.protocol.oidc())
                 .map(|oidc| mttx_config_schema::MattraxSso {
                     services_url: oidc.issuer.clone(),
                     key_id: oidc.client_id.clone(),

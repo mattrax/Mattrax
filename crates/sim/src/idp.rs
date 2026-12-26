@@ -472,6 +472,7 @@ impl SimIdp {
                     "jwks_uri": format!("{}/jwks", self.issuer),
                     "response_types_supported": ["code"],
                     "subject_types_supported": ["public"],
+                    "scopes_supported": ["openid", "email", "profile", "offline_access"],
                     "id_token_signing_alg_values_supported": ["RS256", "ES256"],
                 }),
             ),

@@ -51,6 +51,8 @@ struct Responses {
     /// Claims for the next ID token, merged over the defaults.
     claims: Value,
     refresh_token: Option<String>,
+    /// The scopes discovery lists in `scopes_supported`.
+    scopes_supported: Vec<String>,
     discovery_status: u16,
     token_status: u16,
     /// How many of the next token requests fail at the network level.
@@ -115,7 +117,10 @@ impl OidcIssuer {
                 "sub": "subject-1",
                 "name": "OIDC User",
             }),
-            refresh_token: None,
+            refresh_token: Some("refresh-token".to_owned()),
+            scopes_supported: ["openid", "email", "profile", "offline_access"]
+                .map(str::to_owned)
+                .to_vec(),
             discovery_status: 200,
             token_status: 200,
             token_disconnects: 0,
@@ -148,6 +153,7 @@ impl OidcIssuer {
                             "userinfo_endpoint": format!("{base}/userinfo"),
                             "response_types_supported": ["code"],
                             "subject_types_supported": ["public"],
+                            "scopes_supported": responses.scopes_supported,
                             "id_token_signing_alg_values_supported": ["RS256"]
                         }),
                     )
@@ -295,6 +301,13 @@ impl OidcIssuer {
         object.insert("nonce".to_owned(), json!(nonce.unwrap_or_default()));
         object.insert("email".to_owned(), json!(email));
         object.insert("email_verified".to_owned(), json!(email_verified));
+    }
+
+    /// Lists `scopes` in discovery's `scopes_supported`. Without
+    /// `offline_access` listed, a real IdP doesn't grant refresh tokens.
+    pub fn set_scopes_supported(&self, scopes: &[&str]) {
+        self.responses.lock().expect("issuer lock").scopes_supported =
+            scopes.iter().map(|scope| (*scope).to_owned()).collect();
     }
 
     /// Return this refresh token from the token endpoint, or none.

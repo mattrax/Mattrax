@@ -760,8 +760,8 @@ impl World {
             let again = self
                 .post_acs(replica + 1, &response, &relay_state, &binding)
                 .await?;
-            if again.status != 401
-                || again.body.get("code").and_then(Value::as_str) != Some("saml-rejected")
+            if again.status != 400
+                || again.body.get("code").and_then(Value::as_str) != Some("invalid-state")
             {
                 return fail(
                     "single-use",
@@ -797,7 +797,7 @@ impl World {
         let reply = self
             .post_acs(replica, &last.response, &last.relay_state, &last.binding)
             .await?;
-        if reply.status != 401 && reply.status != 404 {
+        if reply.status != 400 || reply.body["code"] != "invalid-state" {
             return Err(Failure::new(
                 "single-use",
                 format!(

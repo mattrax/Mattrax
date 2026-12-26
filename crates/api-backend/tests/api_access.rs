@@ -6,38 +6,20 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-use std::sync::{Arc, Mutex};
-
 use http::{Method, StatusCode};
+use mttx_api_backend::access::Origin;
 use mttx_api_backend::sessions;
-use mttx_domain::{Clock, TenantId, Timestamp};
+use mttx_domain::{Clock, TenantId};
+use mttx_testkit::TestClock;
 use mttx_testkit::{
     PUBLIC_URL, TestResponseExt, TestServer, TestSetupSecret, minimal_config, new_id, unique_email,
 };
 use serde_json::{Value, json};
 
-struct TestClock(Mutex<i64>);
-
-impl TestClock {
-    fn start() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(mttx_testkit::now().unix_timestamp())))
-    }
-
-    fn advance(&self, seconds: i64) {
-        *self.0.lock().unwrap() += seconds;
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
-    }
-}
-
 async fn cookie_session(server: &TestServer, email: &str) -> String {
     let claims = json!({ "sub": email, "email": email, "email_verified": true });
     let identity = sessions::identity_from_claims(&server.mattrax_identity(), email, &claims);
-    sessions::create(&server.state, &identity, "mattrax", None, None)
+    sessions::create(&server.state, &identity, &Origin::Mattrax, None, None)
         .await
         .expect("session")
 }

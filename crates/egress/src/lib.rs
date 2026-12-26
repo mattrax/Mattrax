@@ -17,7 +17,7 @@ use http::{HeaderMap, Method, StatusCode};
 use url::Url;
 
 /// Which client settings a request uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Policy {
     /// Requests whose URL came from tenant configuration or a device, or that
     /// a user can point elsewhere. No redirects, a short timeout, and only

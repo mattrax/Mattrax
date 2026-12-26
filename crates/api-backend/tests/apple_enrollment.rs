@@ -13,13 +13,9 @@ use mttx_testkit::{
     AppleDevice, AppleDeviceIdentity, ScepClient, StatusCode, TestResponseExt, TestServer,
 };
 
-async fn new_server() -> TestServer {
-    TestServer::builder().fake_oidc().build().await
-}
-
 #[tokio::test]
 async fn the_profile_download_needs_a_signed_in_person() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     server
         .get(apple.profile_path())
@@ -30,7 +26,7 @@ async fn the_profile_download_needs_a_signed_in_person() {
 
 #[tokio::test]
 async fn unknown_enrollment_tokens_are_not_found() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     server
         .get_as("/enroll/mtenr_unknown/apple/profile", &apple.tenant.token)
@@ -41,7 +37,7 @@ async fn unknown_enrollment_tokens_are_not_found() {
 
 #[tokio::test]
 async fn the_profile_service_refuses_attributes_without_its_sealed_challenge() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     let identity = AppleDeviceIdentity::new("UDID-NO-CHALLENGE");
     server
@@ -55,7 +51,7 @@ async fn the_profile_service_refuses_attributes_without_its_sealed_challenge() {
 
 #[tokio::test]
 async fn the_enrollment_profile_names_the_tenants_scep_endpoint() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     let profile = server
         .apple_enrollment_profile_for(&apple, &AppleDeviceIdentity::new("UDID-1"))
@@ -65,7 +61,7 @@ async fn the_enrollment_profile_names_the_tenants_scep_endpoint() {
 
 #[tokio::test]
 async fn an_owner_can_download_a_shared_device_profile() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     server
         .get_as(
@@ -79,7 +75,7 @@ async fn an_owner_can_download_a_shared_device_profile() {
 
 #[tokio::test]
 async fn scep_issues_a_certificate_the_device_can_check_in_with() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     let profile = server
         .apple_enrollment_profile_for(&apple, &AppleDeviceIdentity::new("UDID-1"))
@@ -103,7 +99,7 @@ async fn scep_issues_a_certificate_the_device_can_check_in_with() {
 
 #[tokio::test]
 async fn a_scep_challenge_can_only_be_used_once() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     let profile = server
         .apple_enrollment_profile_for(&apple, &AppleDeviceIdentity::new("UDID-ONCE"))
@@ -130,7 +126,7 @@ async fn a_scep_challenge_can_only_be_used_once() {
 
 #[tokio::test]
 async fn scep_refuses_unknown_challenges() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     let profile = server
         .apple_enrollment_profile_for(&apple, &AppleDeviceIdentity::new("UDID-UNKNOWN"))
@@ -143,7 +139,7 @@ async fn scep_refuses_unknown_challenges() {
 
 #[tokio::test]
 async fn scep_serves_the_tenant_ca_and_capabilities() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     server
         .get(format!("{}?operation=GetCACaps", apple.scep_path()))

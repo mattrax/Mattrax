@@ -9,6 +9,16 @@ pub trait TestResponseExt {
     /// `"code": code`.
     #[track_caller]
     fn assert_error(self, status: StatusCode, code: &str) -> Self;
+
+    #[track_caller]
+    fn location_param(&self, key: &str) -> String;
+
+    fn set_cookie(&self, name: &str) -> Option<&str>;
+
+    fn cookie(&self, name: &str) -> Option<String> {
+        let (_, value) = self.set_cookie(name)?.split(';').next()?.split_once('=')?;
+        Some(value.to_owned())
+    }
 }
 
 impl TestResponseExt for TestResponse {
@@ -24,5 +34,24 @@ impl TestResponseExt for TestResponse {
             response.path()
         );
         response
+    }
+
+    #[track_caller]
+    fn location_param(&self, key: &str) -> String {
+        let location = self.header("location").expect("redirect location");
+        url::Url::parse(location)
+            .expect("redirect URL")
+            .query_pairs()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_else(|| panic!("{key} missing from {location}"))
+    }
+
+    fn set_cookie(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find(|value| value.starts_with(&format!("{name}=")))
     }
 }

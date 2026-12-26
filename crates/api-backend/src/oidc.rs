@@ -1,78 +1,100 @@
-//! OpenID Connect: discovery and JWKS per issuer, bearer tokens from token
-//! providers, and the `openidconnect` client used for sign-in.
+//! OpenID Connect: each issuer's discovery document and keys, and the one
+//! check every token goes through: ID tokens at sign-in and refresh, bearer
+//! tokens from token providers, Mattrax SSO tokens and creation grants.
 //!
 //! Every request goes through `Egress`. Tenant-driven requests use
 //! `Policy::Safe` and the trusted server provider uses `Policy::Trusted`, so
 //! a tenant naming the server's issuer can't reuse its permissive fetches.
 
-use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
-use jsonwebtoken::jwk::{AlgorithmParameters, JwkSet};
-use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use mttx_domain::Timestamp;
 use mttx_egress::{Egress, Policy, Request};
-use openidconnect::AsyncHttpClient;
-use openidconnect::core::{CoreJsonWebKeySet, CoreProviderMetadata};
+use openidconnect::JsonWebKey as _;
+use openidconnect::core::{
+    CoreIdToken, CoreIdTokenVerifier, CoreJsonWebKeySet, CoreJwsSigningAlgorithm,
+    CoreProviderMetadata,
+};
+use openidconnect::{
+    AsyncHttpClient, AuthType, ClaimsVerificationError, ClientId, ClientSecret, IssuerUrl, Nonce,
+};
 use serde_json::Value;
-use tokio::sync::RwLock;
 use url::Url;
 
-/// How long discovery and JWKS documents are reused.
-pub const DOCUMENT_TTL_SECONDS: i64 = 600;
-/// The shortest gap between refetches for an unknown `kid`.
-pub const REFETCH_SECONDS: i64 = 60;
+use crate::fetch_cache::FetchCache;
 
-/// The outcome of checking a bearer token.
+/// The algorithms a bearer token may be signed with.
+pub const BEARER_ALGS: [CoreJwsSigningAlgorithm; 3] = [
+    CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+    CoreJwsSigningAlgorithm::EcdsaP256Sha256,
+    CoreJwsSigningAlgorithm::EcdsaP384Sha384,
+];
+
+/// An issuer's discovery document and signing keys, as it served them.
+#[derive(Clone, Debug)]
+pub struct Issuer {
+    pub keys: CoreJsonWebKeySet,
+    pub document: Value,
+}
+
+/// Issuers' documents and keys, by issuer and fetch policy.
+pub type Issuers = FetchCache<Issuer>;
+
+/// Why a token doesn't verify.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BearerError {
-    /// The token is malformed, or its header names an unsupported algorithm.
+    /// The token isn't a JWT with a readable header and claims.
     Malformed,
-    /// No key in the issuer's JWKS verifies the token.
-    NoKey,
-    /// The token's signature, issuer, audience or times don't verify.
-    Invalid,
+    /// No key the issuer serves verifies the signature, even after a refetch.
+    Signature,
+    /// The claims don't verify: issuer, audience, times, nonce or type.
+    Invalid(String),
     /// The issuer couldn't be reached.
     Unreachable(String),
 }
 
-/// A cached discovery document and JWKS, as the issuer served them.
-#[derive(Clone, Debug)]
-struct Documents {
-    fetched_at: Timestamp,
-    discovery: Value,
-    jwks: Value,
-    last_refetch: Timestamp,
-}
-
-/// The per-issuer cache, keyed by issuer and whether it was fetched with the
-/// trusted policy (the server's own provider) or the safe one (tenants).
-#[derive(Debug, Default)]
-pub struct Issuers {
-    entries: RwLock<BTreeMap<(String, bool), Documents>>,
-}
-
-fn cache_key(issuer: &str, policy: Policy) -> (String, bool) {
-    (
-        mttx_config_schema::normalise_issuer(issuer).to_owned(),
-        policy == Policy::Trusted,
-    )
-}
-
-/// An HTTP error from `Egress`, as `openidconnect` sees it.
-#[derive(Debug)]
-pub struct HttpError(pub String);
-
-impl std::fmt::Display for HttpError {
+impl std::fmt::Display for BearerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            Self::Malformed => f.write_str("the token is malformed"),
+            Self::Signature => f.write_str("the token's signature doesn't verify"),
+            Self::Invalid(message) | Self::Unreachable(message) => f.write_str(message),
+        }
     }
 }
 
-impl std::error::Error for HttpError {}
+/// What a token must verify against.
+#[derive(Clone, Copy, Debug)]
+pub struct Check<'a> {
+    /// The audience, which is the client ID.
+    pub client_id: &'a str,
+    /// The client secret of a confidential client.
+    pub client_secret: Option<&'a str>,
+    pub algs: &'a [CoreJwsSigningAlgorithm],
+    /// The nonce the request sent, when it sent one.
+    pub nonce: Option<&'a str>,
+    /// The `typ` header the token must carry. `None` accepts an absent one or `JWT`.
+    pub typ: Option<&'a str>,
+}
+
+impl<'a> Check<'a> {
+    /// A bearer token for `audience`, verified as a public client.
+    pub fn bearer(audience: &'a str) -> Self {
+        Self {
+            client_id: audience,
+            client_secret: None,
+            algs: &BEARER_ALGS,
+            nonce: None,
+            typ: None,
+        }
+    }
+}
 
 /// The HTTP client `openidconnect` uses, sending every request through `Egress`
 /// with `policy`.
@@ -82,119 +104,34 @@ pub struct SafeHttp {
 }
 
 impl<'c> AsyncHttpClient<'c> for SafeHttp {
-    type Error = HttpError;
-    type Future = std::pin::Pin<
-        Box<dyn Future<Output = Result<http::Response<Vec<u8>>, HttpError>> + Send + 'c>,
-    >;
+    type Error = std::io::Error;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<http::Response<Vec<u8>>, std::io::Error>> + Send + 'c>>;
 
     fn call(&'c self, request: http::Request<Vec<u8>>) -> Self::Future {
-        let egress = Arc::clone(&self.egress);
-        let policy = self.policy;
-        Box::pin(async move { send_http(egress, policy, request).await })
+        Box::pin(send_http(Arc::clone(&self.egress), self.policy, request))
     }
 }
 
-/// Sends an `http` request through `Egress`, for `openidconnect`'s async client.
-pub async fn send_http(
+async fn send_http(
     egress: Arc<dyn Egress>,
     policy: Policy,
     request: http::Request<Vec<u8>>,
-) -> Result<http::Response<Vec<u8>>, HttpError> {
+) -> Result<http::Response<Vec<u8>>, std::io::Error> {
     let (parts, body) = request.into_parts();
-    let url = Url::parse(&parts.uri.to_string()).map_err(|error| HttpError(error.to_string()))?;
+    let url = Url::parse(&parts.uri.to_string())
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
     let mut outgoing = Request::new(parts.method, url);
     outgoing.headers = parts.headers;
     outgoing.body = Bytes::from(body);
     let response = egress
         .send(policy, outgoing)
         .await
-        .map_err(|error| HttpError(error.to_string()))?;
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
     let mut out = http::Response::new(response.body.to_vec());
     *out.status_mut() = response.status;
     *out.headers_mut() = response.headers;
     Ok(out)
-}
-
-impl Issuers {
-    /// The discovery document for `issuer`, cached for `DOCUMENT_TTL_SECONDS`.
-    async fn documents(
-        &self,
-        egress: &dyn Egress,
-        now: Timestamp,
-        issuer: &str,
-        policy: Policy,
-    ) -> Result<Documents, BearerError> {
-        let key = cache_key(issuer, policy);
-        if let Some(found) = self.entries.read().await.get(&key)
-            && now.unix_timestamp() - found.fetched_at.unix_timestamp() < DOCUMENT_TTL_SECONDS
-        {
-            return Ok(found.clone());
-        }
-        let discovery = fetch_json(egress, policy, &discovery_url(issuer))
-            .await
-            .map_err(BearerError::Unreachable)?;
-        let named = discovery
-            .get("issuer")
-            .and_then(Value::as_str)
-            .map(mttx_config_schema::normalise_issuer);
-        if named != Some(mttx_config_schema::normalise_issuer(issuer)) {
-            return Err(BearerError::Invalid);
-        }
-        let jwks_uri = discovery
-            .get("jwks_uri")
-            .and_then(Value::as_str)
-            .ok_or(BearerError::Invalid)?
-            .to_owned();
-        let jwks = fetch_json(egress, policy, &jwks_uri)
-            .await
-            .map_err(BearerError::Unreachable)?;
-        let documents = Documents {
-            fetched_at: now,
-            discovery,
-            jwks,
-            last_refetch: now,
-        };
-        self.entries.write().await.insert(key, documents.clone());
-        Ok(documents)
-    }
-
-    /// Refetches the JWKS for an unknown `kid`, at most once a minute.
-    async fn refresh_jwks(
-        &self,
-        egress: &dyn Egress,
-        now: Timestamp,
-        issuer: &str,
-        policy: Policy,
-    ) -> Result<Option<Value>, BearerError> {
-        let key = cache_key(issuer, policy);
-        let jwks_uri = {
-            let entries = self.entries.read().await;
-            let Some(found) = entries.get(&key) else {
-                return Ok(None);
-            };
-            if now.unix_timestamp() - found.last_refetch.unix_timestamp() < REFETCH_SECONDS {
-                return Ok(None);
-            }
-            found
-                .discovery
-                .get("jwks_uri")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
-        let Some(jwks_uri) = jwks_uri else {
-            return Ok(None);
-        };
-        let jwks = fetch_json(egress, policy, &jwks_uri)
-            .await
-            .map_err(BearerError::Unreachable)?;
-        let mut entries = self.entries.write().await;
-        if let Some(found) = entries.get_mut(&key) {
-            found.jwks = jwks.clone();
-            found.last_refetch = now;
-            found.fetched_at = now;
-        }
-        Ok(Some(jwks))
-    }
 }
 
 fn discovery_url(issuer: &str) -> String {
@@ -204,155 +141,232 @@ fn discovery_url(issuer: &str) -> String {
     )
 }
 
-async fn fetch_json(egress: &dyn Egress, policy: Policy, url: &str) -> Result<Value, String> {
-    let url = Url::parse(url).map_err(|error| error.to_string())?;
+async fn fetch_json(egress: &dyn Egress, policy: Policy, url: &str) -> Result<Value, BearerError> {
+    let url = Url::parse(url).map_err(|error| BearerError::Unreachable(error.to_string()))?;
     let response = egress
         .send(policy, Request::new(http::Method::GET, url))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| BearerError::Unreachable(error.to_string()))?;
     if !response.status.is_success() {
-        return Err(format!("the issuer answered {}", response.status));
+        return Err(BearerError::Unreachable(format!(
+            "the issuer answered {}",
+            response.status
+        )));
     }
-    serde_json::from_slice(&response.body).map_err(|error| error.to_string())
+    serde_json::from_slice(&response.body).map_err(|error| BearerError::Invalid(error.to_string()))
 }
 
-/// Verifies a bearer token against an issuer's keys, for `audience`.
-///
-/// Accepts RS256, ES256 and ES384. The key is chosen by `kid`, and its type
-/// must match the token's algorithm family, so an RSA key can't verify an EC
-/// token or the reverse.
-pub async fn verify_bearer(
+async fn fetch_issuer(
+    egress: &dyn Egress,
+    policy: Policy,
+    issuer: &str,
+) -> Result<Issuer, BearerError> {
+    let document = fetch_json(egress, policy, &discovery_url(issuer)).await?;
+    document
+        .get("issuer")
+        .and_then(Value::as_str)
+        .filter(|named| {
+            mttx_config_schema::normalise_issuer(named)
+                == mttx_config_schema::normalise_issuer(issuer)
+        })
+        .ok_or_else(|| {
+            BearerError::Invalid("the discovery document names another issuer".to_owned())
+        })?;
+    let jwks_uri = document
+        .get("jwks_uri")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BearerError::Invalid("the discovery document has no jwks_uri".to_owned()))?;
+    let keys: CoreJsonWebKeySet =
+        serde_json::from_value(fetch_json(egress, policy, jwks_uri).await?)
+            .map_err(|error| BearerError::Invalid(error.to_string()))?;
+    Ok(Issuer { keys, document })
+}
+
+async fn cached_issuer(
     issuers: &Issuers,
     egress: &dyn Egress,
     now: Timestamp,
     policy: Policy,
     issuer: &str,
-    audience: &str,
-    token: &str,
-) -> Result<Value, BearerError> {
-    verify_typed(
-        issuers,
-        egress,
-        now,
-        policy,
-        (issuer, audience),
-        token,
-        bearer_type_allowed,
-    )
-    .await
+) -> Result<Issuer, BearerError> {
+    issuers
+        .get(
+            mttx_config_schema::normalise_issuer(issuer),
+            policy,
+            now,
+            || fetch_issuer(egress, policy, issuer),
+        )
+        .await
 }
 
-/// Verifies a token like `verify_bearer`, accepting only the `typ` headers `allowed` admits.
-pub async fn verify_typed(
+/// One segment of a JWT as JSON, verifying nothing: 0 is the header, 1 the claims.
+fn jwt_part(token: &str, index: usize) -> Option<Value> {
+    let bytes = URL_SAFE_NO_PAD.decode(token.split('.').nth(index)?).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The issuer a token names, read without verifying it. Only used to choose
+/// which issuer verifies it.
+pub fn unverified_issuer(token: &str) -> Option<String> {
+    jwt_part(token, 1)?.get("iss")?.as_str().map(str::to_owned)
+}
+
+fn typ_accepted(typ: Option<&str>, required: Option<&str>) -> bool {
+    match required {
+        None => typ.is_none_or(|typ| typ.eq_ignore_ascii_case("JWT")),
+        Some(required) => typ == Some(required),
+    }
+}
+
+/// Verifies `token` against `keys`, which `issuer` serves: its signature, issuer
+/// (a trailing slash doesn't count), audience, `exp`, `nbf` at `now`, and the
+/// nonce when `check` has one. Returns its claims.
+pub fn verify_jwt(
+    keys: &CoreJsonWebKeySet,
+    issuer: &str,
+    token: &str,
+    check: Check<'_>,
+    now: i64,
+) -> Result<Value, BearerError> {
+    let claims = jwt_part(token, 1).ok_or(BearerError::Malformed)?;
+    let id_token = CoreIdToken::from_str(token).map_err(|_| BearerError::Malformed)?;
+    let named = claims
+        .get("iss")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BearerError::Invalid("the token has no issuer".to_owned()))?;
+    if mttx_config_schema::normalise_issuer(named) != mttx_config_schema::normalise_issuer(issuer) {
+        return Err(BearerError::Invalid(
+            "the token names another issuer".to_owned(),
+        ));
+    }
+    let named = IssuerUrl::new(named.to_owned())
+        .map_err(|error| BearerError::Invalid(error.to_string()))?;
+    let clock = move || {
+        chrono::DateTime::from_timestamp(now, 0).unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC)
+    };
+    let verifier = match check.client_secret {
+        Some(secret) => CoreIdTokenVerifier::new_confidential_client(
+            ClientId::new(check.client_id.to_owned()),
+            ClientSecret::new(secret.to_owned()),
+            named,
+            keys.clone(),
+        ),
+        None => CoreIdTokenVerifier::new_public_client(
+            ClientId::new(check.client_id.to_owned()),
+            named,
+            keys.clone(),
+        ),
+    }
+    .set_allowed_algs(check.algs.iter().cloned())
+    .set_time_fn(clock);
+    let expected = check.nonce;
+    let nonce = move |received: Option<&Nonce>| match expected {
+        None => Ok(()),
+        Some(expected) if received.map(|value| value.secret().as_str()) == Some(expected) => Ok(()),
+        Some(_) => Err("the nonce doesn't match".to_owned()),
+    };
+    match id_token.claims(&verifier, nonce) {
+        Ok(_) => {}
+        Err(ClaimsVerificationError::SignatureVerification(_)) => {
+            return Err(BearerError::Signature);
+        }
+        Err(error) => return Err(BearerError::Invalid(error.to_string())),
+    }
+    if claims
+        .get("nbf")
+        .and_then(Value::as_f64)
+        .is_some_and(|nbf| nbf > now as f64)
+    {
+        return Err(BearerError::Invalid("the token isn't valid yet".to_owned()));
+    }
+    Ok(claims)
+}
+
+/// Runs `verify` on `issuer`'s cached keys. When `is_signature` accepts its
+/// failure, the keys are refetched (at most once a minute) and `verify` runs
+/// once more.
+pub async fn with_keys<T, E>(
     issuers: &Issuers,
     egress: &dyn Egress,
     now: Timestamp,
     policy: Policy,
-    (issuer, audience): (&str, &str),
+    issuer: &str,
+    verify: impl Fn(&Issuer) -> Result<T, E>,
+    is_signature: impl Fn(&E) -> bool,
+) -> Result<T, E>
+where
+    E: From<BearerError>,
+{
+    let cached = cached_issuer(issuers, egress, now, policy, issuer).await?;
+    match verify(&cached) {
+        Err(error) if is_signature(&error) => {}
+        outcome => return outcome,
+    }
+    let fresh = issuers
+        .refetch(
+            mttx_config_schema::normalise_issuer(issuer),
+            policy,
+            now,
+            || fetch_issuer(egress, policy, issuer),
+        )
+        .await?
+        .ok_or(BearerError::Signature)?;
+    verify(&fresh)
+}
+
+/// Verifies `token` as an ID or bearer token of `issuer`, with its cached keys.
+pub async fn verify_token(
+    issuers: &Issuers,
+    egress: &dyn Egress,
+    now: Timestamp,
+    policy: Policy,
+    issuer: &str,
     token: &str,
-    allowed: fn(Option<&str>) -> bool,
+    check: Check<'_>,
 ) -> Result<Value, BearerError> {
-    let header = jsonwebtoken::decode_header(token).map_err(|_| BearerError::Malformed)?;
-    if !matches!(
-        header.alg,
-        Algorithm::RS256 | Algorithm::ES256 | Algorithm::ES384
-    ) {
-        return Err(BearerError::Malformed);
+    let header = jwt_part(token, 0).ok_or(BearerError::Malformed)?;
+    if !typ_accepted(header.get("typ").and_then(Value::as_str), check.typ) {
+        return Err(BearerError::Invalid(
+            "the token's type isn't accepted here".to_owned(),
+        ));
     }
-    if !allowed(header.typ.as_deref()) {
-        return Err(BearerError::Invalid);
-    }
-    let jwk = issuer_key(
+    with_keys(
         issuers,
         egress,
         now,
         policy,
         issuer,
-        header.kid.as_deref(),
-        header.alg,
+        |cached| verify_jwt(&cached.keys, issuer, token, check, now.unix_timestamp()),
+        |error| matches!(error, BearerError::Signature),
     )
-    .await?;
-    let decoding = DecodingKey::from_jwk(&jwk).map_err(|_| BearerError::NoKey)?;
-
-    let mut validation = Validation::new(header.alg);
-    validation.set_issuer(&[mttx_config_schema::normalise_issuer(issuer)]);
-    validation.set_audience(&[audience]);
-    validation.set_required_spec_claims(&["exp", "iss", "aud"]);
-    validation.leeway = 0;
-    validation.validate_exp = false;
-    let claims = jsonwebtoken::decode::<Value>(token, &decoding, &validation)
-        .map(|data| data.claims)
-        .map_err(|_| BearerError::Invalid)?;
-    let expires = claims
-        .get("exp")
-        .and_then(Value::as_f64)
-        .ok_or(BearerError::Invalid)?;
-    if expires < now.unix_timestamp() as f64 {
-        return Err(BearerError::Invalid);
-    }
-    Ok(claims)
+    .await
 }
 
-/// Whether a bearer or ID token's `typ` header is one this server accepts:
-/// absent or `JWT`, so a creation grant is never taken for an ID token.
-pub fn bearer_type_allowed(typ: Option<&str>) -> bool {
-    typ.is_none_or(|typ| typ.eq_ignore_ascii_case("JWT"))
-}
-
-/// The issuer's key that `kid` names, of `alg`'s type. An unknown `kid`
-/// refetches the JWKS, at most once a minute.
-pub async fn issuer_key(
-    issuers: &Issuers,
-    egress: &dyn Egress,
-    now: Timestamp,
-    policy: Policy,
-    issuer: &str,
-    kid: Option<&str>,
-    alg: Algorithm,
-) -> Result<jsonwebtoken::jwk::Jwk, BearerError> {
-    let documents = issuers.documents(egress, now, issuer, policy).await?;
-    let mut key = find_key(&documents.jwks, kid, alg);
-    if key.is_none()
-        && let Some(refreshed) = issuers.refresh_jwks(egress, now, issuer, policy).await?
-    {
-        key = find_key(&refreshed, kid, alg);
-    }
-    key.ok_or(BearerError::NoKey)
-}
-
-/// The key a token names, if the JWKS has one of the algorithm's type.
-fn find_key(jwks: &Value, kid: Option<&str>, alg: Algorithm) -> Option<jsonwebtoken::jwk::Jwk> {
-    let set: JwkSet = serde_json::from_value(jwks.clone()).ok()?;
-    set.keys.into_iter().find(|jwk| {
-        let kid_matches = match kid {
-            Some(kid) => jwk.common.key_id.as_deref() == Some(kid),
-            None => set_len_is_one(jwks),
-        };
-        kid_matches && family_matches(&jwk.algorithm, alg)
-    })
-}
-
-fn set_len_is_one(jwks: &Value) -> bool {
-    jwks.get("keys")
-        .and_then(Value::as_array)
-        .is_some_and(|keys| keys.len() == 1)
-}
-
-fn family_matches(parameters: &AlgorithmParameters, alg: Algorithm) -> bool {
-    match (parameters, alg) {
-        (AlgorithmParameters::RSA(_), Algorithm::RS256) => true,
-        (AlgorithmParameters::EllipticCurve(curve), Algorithm::ES256) => {
-            matches!(curve.curve, jsonwebtoken::jwk::EllipticCurve::P256)
-        }
-        (AlgorithmParameters::EllipticCurve(curve), Algorithm::ES384) => {
-            matches!(curve.curve, jsonwebtoken::jwk::EllipticCurve::P384)
-        }
-        _ => false,
+/// Checks the signature of a JWT that isn't an OpenID Connect token, with
+/// `alg` and one of `keys`. Returns its header and claims; the caller checks
+/// those.
+pub fn verify_jws(
+    keys: &CoreJsonWebKeySet,
+    alg: &CoreJwsSigningAlgorithm,
+    token: &str,
+) -> Result<(Value, Value), BearerError> {
+    let header = jwt_part(token, 0).ok_or(BearerError::Malformed)?;
+    let claims = jwt_part(token, 1).ok_or(BearerError::Malformed)?;
+    let (signing_input, signature) = token.rsplit_once('.').ok_or(BearerError::Malformed)?;
+    let signature = URL_SAFE_NO_PAD
+        .decode(signature)
+        .map_err(|_| BearerError::Malformed)?;
+    if keys.keys().iter().any(|key| {
+        key.verify_signature(alg, signing_input.as_bytes(), &signature)
+            .is_ok()
+    }) {
+        Ok((header, claims))
+    } else {
+        Err(BearerError::Signature)
     }
 }
 
-/// An issuer's discovery document and keys for sign-in, from the same
-/// per-issuer cache bearer tokens use.
+/// The issuer's discovery document, with its cached keys, for sign-in and refresh.
 pub async fn provider_metadata(
     issuers: &Issuers,
     egress: &dyn Egress,
@@ -360,122 +374,184 @@ pub async fn provider_metadata(
     policy: Policy,
     issuer: &str,
 ) -> Result<CoreProviderMetadata, BearerError> {
-    let documents = issuers.documents(egress, now, issuer, policy).await?;
-    metadata_from(&documents.discovery, &documents.jwks)
+    let cached = cached_issuer(issuers, egress, now, policy, issuer).await?;
+    let metadata: CoreProviderMetadata = serde_json::from_value(cached.document)
+        .map_err(|error| BearerError::Invalid(error.to_string()))?;
+    Ok(metadata.set_jwks(cached.keys))
 }
 
-/// The issuer's metadata with a refetched JWKS, for an ID token no cached key
-/// verifies. `None` when the keys were fetched less than a minute ago.
-pub async fn rotated_metadata(
-    issuers: &Issuers,
-    egress: &dyn Egress,
-    now: Timestamp,
-    policy: Policy,
-    issuer: &str,
-) -> Result<Option<CoreProviderMetadata>, BearerError> {
-    let Some(jwks) = issuers.refresh_jwks(egress, now, issuer, policy).await? else {
-        return Ok(None);
-    };
-    let discovery = issuers
-        .entries
-        .read()
-        .await
-        .get(&cache_key(issuer, policy))
-        .map(|found| found.discovery.clone())
-        .ok_or(BearerError::Invalid)?;
-    metadata_from(&discovery, &jwks).map(Some)
-}
-
-fn metadata_from(discovery: &Value, jwks: &Value) -> Result<CoreProviderMetadata, BearerError> {
-    let metadata: CoreProviderMetadata =
-        serde_json::from_value(discovery.clone()).map_err(|_| BearerError::Invalid)?;
-    let jwks: CoreJsonWebKeySet =
-        serde_json::from_value(jwks.clone()).map_err(|_| BearerError::Invalid)?;
-    Ok(metadata.set_jwks(jwks))
-}
-
-/// The token endpoint of a provider, which sign-in and refresh need set on the client.
-pub fn token_endpoint(metadata: &CoreProviderMetadata) -> Result<openidconnect::TokenUrl, String> {
-    metadata
-        .token_endpoint()
-        .cloned()
-        .ok_or_else(|| "the identity provider has no token endpoint".to_owned())
-}
-
-/// The client authentication methods the provider supports.
-pub fn auth_methods(metadata: &CoreProviderMetadata) -> Vec<String> {
-    metadata
-        .token_endpoint_auth_methods_supported()
-        .map(|methods| {
-            methods
-                .iter()
-                .map(|method| method.as_ref().to_owned())
-                .collect()
-        })
-        .unwrap_or_default()
+/// Whether the provider offers the `offline_access` scope.
+pub fn offers_offline_access(metadata: &CoreProviderMetadata) -> bool {
+    metadata.scopes_supported().is_some_and(|scopes| {
+        scopes
+            .iter()
+            .any(|scope| scope.as_str() == "offline_access")
+    })
 }
 
 /// Client authentication follows discovery: `client_secret_basic`, else
 /// `client_secret_post`. A public client (no secret) sends its client ID in
 /// the body.
-pub fn auth_type(methods: &[String], has_secret: bool) -> openidconnect::AuthType {
-    if !has_secret
-        || (methods.iter().any(|method| method == "client_secret_post")
-            && !methods.iter().any(|method| method == "client_secret_basic"))
-    {
-        openidconnect::AuthType::RequestBody
+pub fn auth_type(metadata: &CoreProviderMetadata, has_secret: bool) -> AuthType {
+    let supports = |method: &str| {
+        metadata
+            .token_endpoint_auth_methods_supported()
+            .is_some_and(|methods| methods.iter().any(|supported| supported.as_ref() == method))
+    };
+    if !has_secret || (supports("client_secret_post") && !supports("client_secret_basic")) {
+        AuthType::RequestBody
     } else {
-        openidconnect::AuthType::BasicAuth
+        AuthType::BasicAuth
     }
 }
-
-/// The issuer a bearer token names, read without verifying it. Only used to
-/// choose which token provider verifies it.
-pub fn unverified_issuer(token: &str) -> Option<String> {
-    let payload = token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload)
-        .ok()?;
-    let claims: Value = serde_json::from_slice(&bytes).ok()?;
-    claims.get("iss")?.as_str().map(str::to_owned)
-}
-
-/// How long a sign-in request may take end to end.
-pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::collections::BTreeMap;
+
+    use http::{HeaderMap, StatusCode};
+    use p256::ecdsa::signature::Signer as _;
+    use p256::ecdsa::{Signature, SigningKey};
+    use serde_json::json;
+    use sha2::{Digest as _, Sha256};
+
     use super::*;
 
-    #[test]
-    fn the_key_family_must_match_the_token_algorithm() {
-        let jwks = serde_json::json!({"keys": [
-            {"kty": "RSA", "kid": "rsa", "n": "AQAB", "e": "AQAB"},
-            {"kty": "EC", "kid": "p256", "crv": "P-256", "x": "AQAB", "y": "AQAB"}
-        ]});
-        assert!(find_key(&jwks, Some("rsa"), Algorithm::RS256).is_some());
-        assert!(find_key(&jwks, Some("rsa"), Algorithm::ES256).is_none());
-        assert!(find_key(&jwks, Some("p256"), Algorithm::ES256).is_some());
-        assert!(find_key(&jwks, Some("p256"), Algorithm::ES384).is_none());
-        assert!(find_key(&jwks, Some("missing"), Algorithm::RS256).is_none());
+    const ISSUER: &str = "https://token.actions.githubusercontent.com";
+    const NOW: i64 = 1_800_000_000;
+
+    struct Served(BTreeMap<String, Value>);
+
+    impl Egress for Served {
+        fn send(&self, _: Policy, request: Request) -> mttx_egress::SendFuture<'_> {
+            let answer = match self.0.get(request.url.as_str()) {
+                Some(body) => (StatusCode::OK, body.to_string()),
+                None => (StatusCode::NOT_FOUND, String::new()),
+            };
+            Box::pin(async move {
+                Ok(mttx_egress::Response {
+                    status: answer.0,
+                    headers: HeaderMap::new(),
+                    body: Bytes::from(answer.1),
+                })
+            })
+        }
+    }
+
+    fn key() -> SigningKey {
+        let bytes: [u8; 32] = Sha256::digest(b"oidc unit test key").into();
+        SigningKey::from_slice(&bytes).unwrap()
+    }
+
+    /// The minimal discovery document GitHub Actions serves: no endpoints.
+    fn served(key: &SigningKey) -> Served {
+        let point = key.verifying_key().to_sec1_point(false);
+        let jwks = json!({"keys": [{
+            "kty": "EC",
+            "crv": "P-256",
+            "kid": "k1",
+            "alg": "ES256",
+            "use": "sig",
+            "x": URL_SAFE_NO_PAD.encode(point.x().unwrap()),
+            "y": URL_SAFE_NO_PAD.encode(point.y().unwrap()),
+        }]});
+        let discovery = json!({
+            "issuer": ISSUER,
+            "jwks_uri": format!("{ISSUER}/.well-known/jwks"),
+            "subject_types_supported": ["public", "pairwise"],
+            "response_types_supported": ["id_token"],
+            "id_token_signing_alg_values_supported": ["RS256"],
+            "scopes_supported": ["openid"],
+        });
+        Served(BTreeMap::from([
+            (
+                format!("{ISSUER}/.well-known/openid-configuration"),
+                discovery,
+            ),
+            (format!("{ISSUER}/.well-known/jwks"), jwks),
+        ]))
+    }
+
+    fn sign(key: &SigningKey, claims: &Value) -> String {
+        let header =
+            URL_SAFE_NO_PAD.encode(json!({"alg": "ES256", "kid": "k1", "typ": "JWT"}).to_string());
+        let input = format!("{header}.{}", URL_SAFE_NO_PAD.encode(claims.to_string()));
+        let signature: Signature = key.sign(input.as_bytes());
+        format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+    }
+
+    fn claims(issuer: &str, nbf: i64) -> Value {
+        json!({
+            "iss": issuer,
+            "aud": "mattrax",
+            "sub": "repo:owner/repo:ref:refs/heads/main",
+            "iat": NOW - 10,
+            "exp": NOW + 300,
+            "nbf": nbf,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_token_whose_issuer_ends_in_a_slash_verifies_against_a_minimal_discovery_document() {
+        let key = key();
+        let now = Timestamp::from_unix_timestamp(NOW).unwrap();
+        let token = sign(&key, &claims(&format!("{ISSUER}/"), NOW - 10));
+        let verified = verify_token(
+            &Issuers::default(),
+            &served(&key),
+            now,
+            Policy::Safe,
+            ISSUER,
+            &token,
+            Check::bearer("mattrax"),
+        )
+        .await;
+        assert_eq!(
+            verified.unwrap()["sub"],
+            "repo:owner/repo:ref:refs/heads/main"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_token_is_refused_until_its_not_before_time() {
+        let key = key();
+        let egress = served(&key);
+        let now = Timestamp::from_unix_timestamp(NOW).unwrap();
+        let verify = |nbf| {
+            let token = sign(&key, &claims(ISSUER, nbf));
+            let issuers = Issuers::default();
+            let egress = &egress;
+            async move {
+                verify_token(
+                    &issuers,
+                    egress,
+                    now,
+                    Policy::Safe,
+                    ISSUER,
+                    &token,
+                    Check::bearer("mattrax"),
+                )
+                .await
+            }
+        };
+        assert!(verify(NOW).await.is_ok());
+        assert!(matches!(
+            verify(NOW + 1).await,
+            Err(BearerError::Invalid(_))
+        ));
     }
 
     #[tear_pbt::test]
-    fn only_an_absent_or_jwt_type_is_accepted_as_a_bearer_token(typ: Option<String>) {
-        let accepted = bearer_type_allowed(typ.as_deref());
+    fn only_an_absent_or_jwt_type_is_accepted_unless_a_type_is_required(typ: Option<String>) {
+        let accepted = typ_accepted(typ.as_deref(), None);
         let upper = typ.as_deref().map(str::to_ascii_uppercase);
         assert_eq!(accepted, matches!(upper.as_deref(), None | Some("JWT")));
-        assert!(!bearer_type_allowed(Some(crate::creation::GRANT_TYPE)));
-        assert!(bearer_type_allowed(Some("jwt")));
-    }
-
-    #[test]
-    fn discovery_url_ignores_a_trailing_slash() {
-        assert_eq!(
-            discovery_url("https://issuer.test/"),
-            "https://issuer.test/.well-known/openid-configuration"
-        );
+        assert!(!typ_accepted(Some(crate::creation::GRANT_TYPE), None));
+        assert!(typ_accepted(
+            Some(crate::creation::GRANT_TYPE),
+            Some(crate::creation::GRANT_TYPE)
+        ));
     }
 }

@@ -43,10 +43,6 @@ async fn tenant_in_mode(server: &TestServer, mode: ManagementMode) -> TestTenant
     tenant
 }
 
-async fn new_server() -> TestServer {
-    TestServer::builder().fake_oidc().build().await
-}
-
 async fn members(
     server: &TestServer,
     tenant: &TestTenant,
@@ -240,7 +236,7 @@ async fn list_ids(
 
 #[tokio::test]
 async fn device_list_pages_through_android_and_apple_devices_in_id_order() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = android_tenant(&server).await;
     let mut expected = vec![
         server
@@ -281,7 +277,7 @@ async fn device_list_pages_through_android_and_apple_devices_in_id_order() {
 
 #[tokio::test]
 async fn device_list_filters_by_platform_mode_and_state() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = android_tenant(&server).await;
     let owner = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
@@ -326,7 +322,7 @@ async fn device_list_filters_by_platform_mode_and_state() {
 
 #[tokio::test]
 async fn devices_are_invisible_to_other_tenants() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let other = android_tenant(&server).await;
     let action = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
@@ -366,7 +362,7 @@ async fn devices_are_invisible_to_other_tenants() {
 
 #[tokio::test]
 async fn reading_devices_and_managing_actions_need_their_permissions() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let action = queued(&server, &tenant, &device, json!({ "type": "sync" })).await;
     let credentials = members(
@@ -407,7 +403,7 @@ async fn reading_devices_and_managing_actions_need_their_permissions() {
 
 #[tokio::test]
 async fn available_actions_depend_on_the_management_mode() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let owner_tenant = tenant_in_mode(&server, ManagementMode::DeviceOwner).await;
     let owner = server
         .enroll_android(&owner_tenant, ManagementMode::DeviceOwner)
@@ -437,7 +433,7 @@ async fn available_actions_depend_on_the_management_mode() {
 
 #[tokio::test]
 async fn unsupported_actions_and_parameters_are_refused() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
 
     for action in [
@@ -461,7 +457,7 @@ async fn unsupported_actions_and_parameters_are_refused() {
 
 #[tokio::test]
 async fn an_action_type_can_be_pending_only_once() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
 
     let lock = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
@@ -478,7 +474,7 @@ async fn an_action_type_can_be_pending_only_once() {
 
 #[tokio::test]
 async fn actions_are_delivered_in_request_order_and_finished_by_acknowledgements() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let lock = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
     let restart = queued(&server, &tenant, &device, json!({ "type": "restart" })).await;
@@ -553,7 +549,7 @@ async fn actions_are_delivered_in_request_order_and_finished_by_acknowledgements
 
 #[tokio::test]
 async fn a_device_cannot_acknowledge_another_devices_commands() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let other = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
@@ -579,7 +575,7 @@ async fn a_device_cannot_acknowledge_another_devices_commands() {
 
 #[tokio::test]
 async fn only_undelivered_actions_can_be_cancelled() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let restart = queued(&server, &tenant, &device, json!({ "type": "restart" })).await;
 
@@ -610,7 +606,7 @@ async fn only_undelivered_actions_can_be_cancelled() {
 
 #[tokio::test]
 async fn a_failed_unenroll_returns_the_device_to_enrolled() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let unenroll = queued(&server, &tenant, &device, json!({ "type": "unenroll" })).await;
     sync_with_acks(
@@ -637,7 +633,7 @@ async fn a_failed_unenroll_returns_the_device_to_enrolled() {
 
 #[tokio::test]
 async fn an_unenrolled_device_accepts_no_actions() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     server
         .mdm_post(format!("{MDM_PREFIX}/unenroll/request"))
@@ -663,7 +659,7 @@ async fn an_unenrolled_device_accepts_no_actions() {
 
 #[tokio::test]
 async fn a_device_can_be_removed_only_after_it_unenrolls() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let action = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
     let remove = || server.delete_as(device.api_path(), &tenant.token);

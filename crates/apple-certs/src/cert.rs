@@ -598,12 +598,21 @@ fn random_serial(rng: &mut impl CryptoRng) -> Result<Vec<u8>> {
     loop {
         let mut bytes = [0u8; 16];
         rng.fill_bytes(&mut bytes);
-        bytes[0] &= 0x7f;
-        let Some(start) = bytes.iter().position(|&byte| byte != 0) else {
-            continue;
-        };
-        return Ok(ber::integer_from_content(&bytes[start..]));
+        if let Some(serial) = serial_from_bytes(bytes) {
+            return Ok(serial);
+        }
     }
+}
+
+/// A positive, minimal DER INTEGER from random bytes, or `None` when they're all zero.
+fn serial_from_bytes(mut bytes: [u8; 16]) -> Option<Vec<u8>> {
+    bytes[0] &= 0x7f;
+    let start = bytes.iter().position(|&byte| byte != 0)?;
+    let mut content = bytes[start..].to_vec();
+    if content[0] & 0x80 != 0 {
+        content.insert(0, 0);
+    }
+    Some(ber::integer_from_content(&content))
 }
 
 fn extension(oid: &str, critical: bool, value_der: &[u8]) -> Result<Vec<u8>> {
@@ -813,7 +822,24 @@ fn rewrite_subject(
 
 #[cfg(test)]
 mod tests {
-    use super::{atav_string, basic_constraints_ca};
+    use der::Decode as _;
+
+    use super::{atav_string, basic_constraints_ca, serial_from_bytes};
+
+    #[test]
+    fn serials_are_positive_canonical_integers() {
+        for first in 0..=255u8 {
+            for second in 0..=255u8 {
+                let mut bytes = [0xff; 16];
+                bytes[0] = first;
+                bytes[1] = second;
+                if let Some(serial) = serial_from_bytes(bytes) {
+                    der::asn1::UintRef::from_der(&serial).expect("a canonical positive INTEGER");
+                }
+            }
+        }
+        assert_eq!(serial_from_bytes([0; 16]), None);
+    }
 
     #[test]
     fn name_attribute_strings() {

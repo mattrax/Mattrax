@@ -5,21 +5,36 @@
 //! `CompiledAccess::accepts` and `CompiledAccess::permissions`.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
+use std::time::SystemTime;
 
 use mttx_config_schema::{
     AccessEntry, ClaimValue, ConfigIssue, MATTRAX_PROVIDER, Provider, ResolvedConfig,
     ServerContext, parse_max_session_age,
 };
-use mttx_domain::TenantId;
 use mttx_domain::{
     Actor, Email, Permission, PermissionSet, SessionId, Timestamp, is_administrator,
 };
+use mttx_domain::{SecretRef, TenantId};
 use mttx_services_sdk::{Account, TenantAccess};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use crate::sso::{self, ProviderRuntime};
+
 /// How long a session lasts without a fresh check when its provider doesn't set `max_session_age`.
 pub const DEFAULT_MAX_SESSION_AGE: u64 = 12 * 3600;
+
+/// How long a session of `provider` lasts without a fresh check.
+pub fn max_session_age(provider: &Provider) -> u64 {
+    provider
+        .max_session_age
+        .as_deref()
+        .and_then(parse_max_session_age)
+        .unwrap_or(DEFAULT_MAX_SESSION_AGE)
+}
 
 /// Who signed in or presented a token, as the provider asserted it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +83,55 @@ pub struct SessionRef {
     pub claims_checked_at: Timestamp,
 }
 
+/// Where a session's sign-in came from: `mattrax`, or `<tenant>/<provider>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Origin {
+    Mattrax,
+    Tenant(TenantId, String),
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mattrax => f.write_str(MATTRAX_PROVIDER),
+            Self::Tenant(tenant, provider) => write!(f, "{tenant}/{provider}"),
+        }
+    }
+}
+
+impl FromStr for Origin {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
+        if value == MATTRAX_PROVIDER {
+            return Ok(Self::Mattrax);
+        }
+        let (tenant, provider) = value
+            .split_once('/')
+            .ok_or_else(|| format!("'{value}' names no tenant provider"))?;
+        let parsed = TenantId::parse(tenant).map_err(|error| error.to_string())?;
+        if parsed.as_str() != tenant {
+            return Err(format!("'{tenant}' is not a canonical tenant ID"));
+        }
+        Ok(Self::Tenant(parsed, provider.to_owned()))
+    }
+}
+
+impl TryFrom<String> for Origin {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        value.parse()
+    }
+}
+
+impl From<Origin> for String {
+    fn from(origin: Origin) -> Self {
+        origin.to_string()
+    }
+}
+
 /// One caller: an identity, and the sign-in it came through. Bearer tokens
 /// from token providers have none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,13 +141,15 @@ pub struct Who {
 }
 
 /// A provider a tenant accepts, compiled to its identity key: one of its own, or `mattrax` when an access entry names it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct CompiledProvider {
     pub id: String,
     pub identity: String,
     /// Token providers accept bearer tokens and never sessions.
     pub token: bool,
     pub max_session_age: u64,
+    /// How a sign-in provider signs in. `None` for token providers and for `mattrax`, whose runtime the server holds.
+    pub runtime: Option<ProviderRuntime>,
 }
 
 /// One access entry, compiled.
@@ -102,20 +168,22 @@ pub struct CompiledEntry {
 }
 
 /// A tenant's access rules, ready to evaluate.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct CompiledAccess {
     pub providers: Vec<CompiledProvider>,
     pub entries: Vec<CompiledEntry>,
+    /// The earliest `validUntil` of the inline SAML metadata these rules use.
+    pub valid_until: Option<Timestamp>,
 }
 
 impl CompiledAccess {
     /// Checks the configuration against the server and compiles its access
-    /// entries. `saml_identity` gives the identity key of a SAML provider
-    /// whose metadata is inline, which needs its certificates.
+    /// entries. Inline SAML metadata is parsed against `now`.
     pub fn compile(
         config: &ResolvedConfig,
         server: &ServerContext,
-        saml_identity: impl Fn(&Provider) -> Result<String, String>,
+        secrets: &BTreeMap<SecretRef, String>,
+        now: SystemTime,
     ) -> Result<Self, Vec<ConfigIssue>> {
         let issues: Vec<ConfigIssue> = config
             .validate(server)
@@ -131,40 +199,40 @@ impl CompiledAccess {
             ServerContext::Unknown => None,
         };
         let mut providers = Vec::new();
+        let mut valid_until: Option<Timestamp> = None;
         for provider in &config.tenant.providers {
-            let identity = match provider
-                .saml
-                .as_ref()
-                .and_then(|saml| saml.metadata.as_ref())
-            {
-                Some(_) => saml_identity(provider).map_err(|message| {
-                    vec![ConfigIssue {
-                        code: "provider-missing-settings",
-                        pointer: format!("/tenant/providers/{}", provider.id),
-                        message,
-                        warning: false,
-                    }]
-                })?,
-                None => provider.identity_key(public_url).ok_or_else(|| {
-                    vec![ConfigIssue {
-                        code: "provider-missing-settings",
-                        pointer: format!("/tenant/providers/{}", provider.id),
-                        message: "the provider's settings are incomplete".to_owned(),
-                        warning: false,
-                    }]
-                })?,
+            let settings_issue = |message: String| {
+                vec![ConfigIssue {
+                    code: "provider-missing-settings",
+                    pointer: format!("/tenant/providers/{}", provider.id),
+                    message,
+                    warning: false,
+                }]
             };
-            let max_session_age = provider
-                .max_session_age
-                .as_deref()
-                .and_then(parse_max_session_age)
-                .unwrap_or(DEFAULT_MAX_SESSION_AGE);
-            providers.push(CompiledProvider {
-                id: provider.id.clone(),
-                identity,
-                token: provider.is_token_provider(),
-                max_session_age,
-            });
+            let compiled = if provider.is_token_provider() {
+                let identity = provider.identity_key(public_url).ok_or_else(|| {
+                    settings_issue("the provider's settings are incomplete".to_owned())
+                })?;
+                CompiledProvider {
+                    id: provider.id.clone(),
+                    identity,
+                    token: true,
+                    max_session_age: max_session_age(provider),
+                    runtime: None,
+                }
+            } else {
+                let (runtime, until) =
+                    sso::tenant_runtime(provider, secrets, now).map_err(settings_issue)?;
+                valid_until = until.into_iter().chain(valid_until).min();
+                CompiledProvider {
+                    id: provider.id.clone(),
+                    identity: runtime.identity.clone(),
+                    token: false,
+                    max_session_age: runtime.max_session_age,
+                    runtime: Some(runtime),
+                }
+            };
+            providers.push(compiled);
         }
 
         if config
@@ -186,9 +254,9 @@ impl CompiledAccess {
                 identity,
                 token: false,
                 max_session_age: DEFAULT_MAX_SESSION_AGE,
+                runtime: None,
             });
         }
-
         let mut entries = Vec::new();
         for entry in &config.tenant.access {
             let provider = {
@@ -220,7 +288,11 @@ impl CompiledAccess {
             });
         }
 
-        Ok(Self { providers, entries })
+        Ok(Self {
+            providers,
+            entries,
+            valid_until,
+        })
     }
 
     /// Whether a caller may be accepted by this tenant at all: the rules of
@@ -252,6 +324,7 @@ impl CompiledAccess {
         Self {
             providers: Vec::new(),
             entries: Vec::new(),
+            valid_until: None,
         }
     }
 
@@ -593,6 +666,31 @@ mod tests {
     }
 
     #[tear_pbt::test]
+    fn an_origin_displays_as_the_string_it_parses_from(
+        provider: String,
+        tenant: bool,
+        text: String,
+    ) {
+        const TENANT: &str = "tnt_01JH6Z3Q8YV7M2K4D9R5T0W000";
+        let origin = if tenant {
+            Origin::Tenant(TenantId::parse(TENANT).unwrap(), provider)
+        } else {
+            Origin::Mattrax
+        };
+        assert_eq!(origin.to_string().parse::<Origin>(), Ok(origin.clone()));
+        let lowercase = TENANT.to_ascii_lowercase();
+        for candidate in [
+            text.clone(),
+            format!("{TENANT}/{text}"),
+            format!("{lowercase}/{text}"),
+        ] {
+            if let Ok(parsed) = candidate.parse::<Origin>() {
+                assert_eq!(parsed.to_string(), candidate);
+            }
+        }
+    }
+
+    #[tear_pbt::test]
     fn the_access_answer_is_the_evaluators_permissions_on_every_tenant(
         tenants: Vec<Vec<(u8, u16)>>,
         account: (u8, u8, bool, bool),
@@ -607,6 +705,7 @@ mod tests {
                     format!("Tenant {index}"),
                     CompiledAccess {
                         providers: Vec::new(),
+                        valid_until: None,
                         entries: entries
                             .iter()
                             .map(|(shape, bits)| generated_entry(*shape, *bits))

@@ -37,10 +37,6 @@ async fn android_tenant(server: &TestServer) -> TestTenant {
     tenant
 }
 
-async fn new_server() -> TestServer {
-    TestServer::builder().fake_oidc().build().await
-}
-
 fn sync_path() -> String {
     format!("{MDM_PREFIX}/sync")
 }
@@ -87,9 +83,9 @@ fn applied(manifest: &Manifest) -> StatusReport {
 
 #[tokio::test]
 async fn sync_requires_a_signed_envelope_from_the_device() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (_, device) = enrolled_device(&server).await;
-    let elsewhere = new_server().await;
+    let elsewhere = TestServer::builder().fake_oidc().build().await;
     let (_, foreign) = enrolled_device(&elsewhere).await;
 
     server
@@ -113,7 +109,7 @@ async fn sync_requires_a_signed_envelope_from_the_device() {
 
 #[tokio::test]
 async fn the_wake_channel_requires_a_signed_envelope() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     server
         .mdm_get(format!("{MDM_PREFIX}/events"))
         .send()
@@ -123,7 +119,7 @@ async fn the_wake_channel_requires_a_signed_envelope() {
 
 #[tokio::test]
 async fn devices_of_one_tenant_sync_only_their_own_tenants_policies() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (_, with_policy) = enrolled_device(&server).await;
     let empty_tenant = server.tenant_named("Empty").await;
     server
@@ -145,7 +141,7 @@ async fn devices_of_one_tenant_sync_only_their_own_tenants_policies() {
 
 #[tokio::test]
 async fn first_sync_sends_the_manifest_with_every_declaration() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (_, device) = enrolled_device(&server).await;
 
     let response = synced(&server, &device).await;
@@ -172,7 +168,7 @@ async fn first_sync_sends_the_manifest_with_every_declaration() {
 
 #[tokio::test]
 async fn a_device_reporting_the_current_manifest_and_statuses_gets_nothing_new() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (_, device) = enrolled_device(&server).await;
     let (manifest, _) = changed(&synced(&server, &device).await);
     let report = applied(&manifest);
@@ -207,7 +203,7 @@ async fn a_device_reporting_the_current_manifest_and_statuses_gets_nothing_new()
 
 #[tokio::test]
 async fn an_unknown_manifest_token_gets_the_full_manifest_again() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (_, device) = enrolled_device(&server).await;
     let (manifest, declarations) = changed(&synced(&server, &device).await);
 
@@ -227,7 +223,7 @@ async fn an_unknown_manifest_token_gets_the_full_manifest_again() {
 
 #[tokio::test]
 async fn a_new_deployment_sends_only_the_declarations_that_changed() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled_device(&server).await;
     let (before, _) = changed(&synced(&server, &device).await);
 
@@ -270,7 +266,7 @@ async fn a_new_deployment_sends_only_the_declarations_that_changed() {
 
 #[tokio::test]
 async fn sync_records_facts_statuses_and_check_in_time() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled_device(&server).await;
     let (manifest, _) = changed(&synced(&server, &device).await);
     let report = applied(&manifest);
@@ -302,7 +298,7 @@ async fn sync_records_facts_statuses_and_check_in_time() {
 
 #[tokio::test]
 async fn sync_rejects_a_malformed_body() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (_, device) = enrolled_device(&server).await;
 
     server
@@ -316,7 +312,7 @@ async fn sync_rejects_a_malformed_body() {
 
 #[tokio::test]
 async fn a_device_unenrolled_by_its_user_can_no_longer_sync() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (_, device) = enrolled_device(&server).await;
 
     let response = server
@@ -336,7 +332,7 @@ async fn a_device_unenrolled_by_its_user_can_no_longer_sync() {
 
 #[tokio::test]
 async fn an_unenrolling_device_keeps_syncing_until_it_reports_completion() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled_device(&server).await;
     let action = server
         .post_as(format!("{}/actions", device.api_path()), &tenant.token)

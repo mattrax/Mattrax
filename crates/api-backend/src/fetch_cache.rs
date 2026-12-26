@@ -1,0 +1,140 @@
+//! Values fetched from a URL or issuer, kept per key and fetch policy.
+//!
+//! A copy is reused for `TTL_SECONDS`. A refetch of a key happens at most once
+//! every `REFETCH_SECONDS`. Failed fetches aren't kept.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+
+use mttx_domain::Timestamp;
+use mttx_egress::Policy;
+use tokio::sync::RwLock;
+
+pub const TTL_SECONDS: i64 = 600;
+pub const REFETCH_SECONDS: i64 = 60;
+
+#[derive(Debug)]
+pub struct FetchCache<T> {
+    entries: RwLock<BTreeMap<(String, Policy), (T, Timestamp)>>,
+}
+
+impl<T> Default for FetchCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: RwLock::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl<T: Clone> FetchCache<T> {
+    /// The copy for `key` while it's younger than `TTL_SECONDS`, else a fresh fetch.
+    pub async fn get<E, F, Fut>(
+        &self,
+        key: &str,
+        policy: Policy,
+        now: Timestamp,
+        fetch: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        match self.young(key, policy, now, TTL_SECONDS).await {
+            Some(value) => Ok(value),
+            None => self.store(key, policy, now, fetch).await,
+        }
+    }
+
+    /// A fresh fetch of `key`, or `None` when its copy is younger than `REFETCH_SECONDS`.
+    pub async fn refetch<E, F, Fut>(
+        &self,
+        key: &str,
+        policy: Policy,
+        now: Timestamp,
+        fetch: F,
+    ) -> Result<Option<T>, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        if self
+            .young(key, policy, now, REFETCH_SECONDS)
+            .await
+            .is_some()
+        {
+            return Ok(None);
+        }
+        self.store(key, policy, now, fetch).await.map(Some)
+    }
+
+    async fn young(&self, key: &str, policy: Policy, now: Timestamp, window: i64) -> Option<T> {
+        let entries = self.entries.read().await;
+        let (value, fetched_at) = entries.get(&(key.to_owned(), policy))?;
+        (0..window)
+            .contains(&(now.unix_timestamp() - fetched_at.unix_timestamp()))
+            .then(|| value.clone())
+    }
+
+    async fn store<E, F, Fut>(
+        &self,
+        key: &str,
+        policy: Policy,
+        now: Timestamp,
+        fetch: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let value = fetch().await?;
+        self.entries
+            .write()
+            .await
+            .insert((key.to_owned(), policy), (value.clone(), now));
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[tear_pbt::test]
+    fn refetches_are_a_minute_apart_and_reused_copies_are_younger_than_the_ttl(
+        steps: Vec<(u16, bool, u8)>,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let cache = FetchCache::<i64>::default();
+            let mut now = 1_800_000_000_i64;
+            let mut last_fetch: BTreeMap<u8, i64> = BTreeMap::new();
+            for (advance, refetch, key) in steps {
+                now += i64::from(advance % 900);
+                let at = Timestamp::from_unix_timestamp(now).unwrap();
+                let key = key % 3;
+                let name = key.to_string();
+                let fetch = || async { Ok::<_, ()>(now) };
+                if refetch {
+                    let due = last_fetch
+                        .get(&key)
+                        .is_none_or(|last| now - last >= REFETCH_SECONDS);
+                    let found = cache.refetch(&name, Policy::Safe, at, fetch).await.unwrap();
+                    assert_eq!(found.is_some(), due);
+                    if found.is_some() {
+                        last_fetch.insert(key, now);
+                    }
+                } else {
+                    let value = cache.get(&name, Policy::Safe, at, fetch).await.unwrap();
+                    assert!((0..TTL_SECONDS).contains(&(now - value)));
+                    if value == now {
+                        last_fetch.insert(key, now);
+                    }
+                }
+            }
+        });
+    }
+}

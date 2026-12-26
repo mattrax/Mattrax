@@ -6,37 +6,19 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-use std::sync::{Arc, Mutex};
-
 use http::StatusCode;
+use mttx_api_backend::access::Origin;
 use mttx_api_backend::sessions;
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Clock, Email, TenantId, Timestamp};
+use mttx_domain::{Email, TenantId};
+use mttx_testkit::TestClock;
 use mttx_testkit::{DpopKey, PUBLIC_URL, TestResponseExt, TestServer, unique_email};
 use serde_json::json;
-
-struct TestClock(Mutex<i64>);
-
-impl TestClock {
-    fn start() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(mttx_testkit::now().unix_timestamp())))
-    }
-
-    fn advance(&self, seconds: i64) {
-        *self.0.lock().unwrap() += seconds;
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
-    }
-}
 
 async fn cookie_session_through(
     server: &TestServer,
     provider: &str,
-    origin: &str,
+    origin: &Origin,
     subject: &str,
     email: &str,
 ) -> String {
@@ -156,7 +138,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
     let browser_secret = cookie_session_through(
         &server,
         &server.mattrax_identity(),
-        "mattrax",
+        &Origin::Mattrax,
         alice.as_str(),
         alice.as_str(),
     )
@@ -216,7 +198,7 @@ async fn an_oidc_session_without_a_refresh_token_ends_at_its_claims_recheck() {
     let secret = cookie_session_through(
         &server,
         &server.mattrax_identity(),
-        "mattrax",
+        &Origin::Mattrax,
         alice.as_str(),
         alice.as_str(),
     )
@@ -249,7 +231,7 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
     let alice = unique_email("alice");
     let config = entra_config(&tenant.id, &tenant.owner, &alice, Some("4m"));
     server.activate_config(&tenant.id, &config).await;
-    let origin = format!("{}/entra", tenant.id);
+    let origin = Origin::Tenant(tenant.id.clone(), "entra".to_owned());
     let entra = cookie_session_through(
         &server,
         &entra_identity(&config),
@@ -281,7 +263,7 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
     let owner = cookie_session_through(
         &server,
         &server.mattrax_identity(),
-        "mattrax",
+        &Origin::Mattrax,
         tenant.owner.as_str(),
         tenant.owner.as_str(),
     )
@@ -308,7 +290,7 @@ async fn a_tenant_names_its_own_matching_provider_when_its_session_age_runs_out(
     let entra = cookie_session_through(
         &server,
         &entra_identity(&home_config),
-        &format!("{}/entra", home.id),
+        &Origin::Tenant(home.id.clone(), "entra".to_owned()),
         alice.as_str(),
         alice.as_str(),
     )
@@ -342,7 +324,7 @@ async fn removing_a_provider_ends_the_sessions_through_it() {
     let alice = unique_email("alice");
     let config = entra_config(&tenant.id, &tenant.owner, &alice, None);
     server.activate_config(&tenant.id, &config).await;
-    let origin = format!("{}/entra", tenant.id);
+    let origin = Origin::Tenant(tenant.id.clone(), "entra".to_owned());
     let entra = cookie_session_through(
         &server,
         &entra_identity(&config),

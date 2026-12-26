@@ -9,7 +9,6 @@ use mttx_api::{
     ApprovalChoice, ApprovalContext, ApprovalIdentity, ApprovalKind,
     ApprovalState as DecisionState, ApprovalTenant, DeviceAuthorization, DeviceUser,
 };
-use mttx_config_schema::MATTRAX_PROVIDER;
 use mttx_depot::EnrolledUser;
 use mttx_domain::{Permission, Sha256, TenantId, Timestamp};
 use mttx_machine::{Cx, run};
@@ -231,7 +230,7 @@ pub async fn context(
         Some(raw) => {
             let tenant = TenantId::parse(raw).map_err(internal)?;
             let context = state.tenant_context(&tenant, false).await?;
-            let providers = sso::sign_in_providers(state, Some(&context))?.providers;
+            let providers = sso::sign_in_providers(state, Some(&context)).providers;
             (
                 Some(ApprovalTenant {
                     id: tenant,
@@ -240,7 +239,7 @@ pub async fn context(
                 providers,
             )
         }
-        None => (None, sso::sign_in_providers(state, None)?.providers),
+        None => (None, sso::sign_in_providers(state, None).providers),
     };
     let signed_in = match (&approval, binding) {
         (ApprovalState::SignedIn(signed), Some(secret))
@@ -292,7 +291,7 @@ pub async fn signed_in(
             "this approval has already been decided",
         ));
     }
-    let origin = origin_for(signed)?;
+    let origin = signed.origin.clone();
     if let Some(raw_tenant) = &approval.base().tenant {
         let tenant = TenantId::parse(raw_tenant).map_err(internal)?;
         let context = state.tenant_context(&tenant, false).await?;
@@ -330,17 +329,6 @@ pub async fn signed_in(
     .map_err(map_machine_error)?;
     apply_transition(state, id, transition, Some(&raw)).await?;
     Ok(binding_secret)
-}
-
-fn origin_for(signed: &SignedIn) -> Result<String, Errors<()>> {
-    match (&signed.tenant, signed.provider.tenant.is_none()) {
-        (_, true) => Ok(MATTRAX_PROVIDER.to_owned()),
-        (Some(tenant), false) => Ok(format!("{tenant}/{}", signed.provider.id)),
-        (None, false) => Err(bad_request(
-            "invalid-provider",
-            "a tenant provider needs a tenant start URL",
-        )),
-    }
 }
 
 pub async fn decide(
