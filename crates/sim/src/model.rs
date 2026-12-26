@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt;
 
+use mttx_domain::TenantId;
 use mttx_machine::sim::{
     self, CallFate, Choice, Config, Delivery, Driver, Env, FailureKind, Offer, Part, Picker,
     Replay, Scripted, Trace, Work,
@@ -275,7 +276,7 @@ impl World {
         .map_err(fail)?;
         let now = self.now_unix();
         for (id, active, deleted_at, domain) in rows {
-            if self.home.as_deref() == Some(id.as_str()) {
+            if self.home.as_ref().map(TenantId::as_str) == Some(id.as_str()) {
                 continue;
             }
             let index = match self

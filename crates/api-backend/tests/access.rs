@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used)]
 
 use http::StatusCode;
+use mttx_api_backend::access::Origin;
 use mttx_api_backend::sessions;
 use mttx_config_schema::{ConfigIssue, ResolvedConfig};
 use mttx_domain::TenantId;
@@ -35,7 +36,7 @@ fn identity_key(config: &ResolvedConfig, provider: &str) -> String {
 async fn session_through(
     server: &TestServer,
     provider: &str,
-    origin: &str,
+    origin: &Origin,
     subject: &str,
     email: &str,
 ) -> Credential {
@@ -81,7 +82,7 @@ async fn entries_grant_the_permissions_of_the_entries_that_match() {
     );
     server.activate_config(&tenant.id, &config).await;
     let entra = identity_key(&config, "entra");
-    let origin = format!("{}/entra", tenant.id);
+    let origin = Origin::Tenant(tenant.id.clone(), "entra".to_owned());
     let alice_session =
         session_through(&server, &entra, &origin, alice.as_str(), alice.as_str()).await;
     let bob_session = session_through(&server, &entra, &origin, bob.as_str(), bob.as_str()).await;
@@ -161,7 +162,7 @@ async fn a_session_whose_origin_provider_changed_is_refused() {
     let session = session_through(
         &server,
         other_identity,
-        &format!("{}/entra", tenant.id),
+        &Origin::Tenant(tenant.id.clone(), "entra".to_owned()),
         alice.as_str(),
         alice.as_str(),
     )

@@ -17,7 +17,7 @@ use mttx_domain::{DeploymentVersion, Permission, PermissionSet, Tenant, TenantId
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
-use crate::access::{CompiledAccess, Who};
+use crate::access::{CompiledAccess, Origin, Who};
 use crate::config_cache::CachedConfig;
 use crate::http_util::build;
 use crate::sessions;
@@ -95,16 +95,16 @@ fn tenant_session_expired<L: ruse::ResponseSet>(context: &TenantContext, who: &W
             .find(|provider| !provider.token && provider.identity == who.identity.provider)
             .map(|provider| {
                 if provider.id == MATTRAX_PROVIDER {
-                    MATTRAX_PROVIDER.to_owned()
+                    Origin::Mattrax
                 } else {
-                    format!("{tenant}/{}", provider.id)
+                    Origin::Tenant(tenant.clone(), provider.id.clone())
                 }
             })
     });
     session_expired(
         "this sign-in has expired for this tenant; sign in again",
         Some(tenant.clone()),
-        provider,
+        provider.map(|origin| origin.to_string()),
     )
 }
 

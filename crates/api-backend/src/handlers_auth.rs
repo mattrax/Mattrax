@@ -247,7 +247,6 @@ async fn finish(state: &ApiState, signed: SignedIn) -> Result<http::Response<Bod
         );
         return redirect(&location, &[clear, approval_cookie(&secret)]);
     }
-    let mattrax = signed.provider.tenant.is_none();
     if let Some(tenant) = &signed.tenant {
         let context = state.tenant_context(tenant, false).await?;
         if !sso::accepts_identity(&context.access, &signed.identity) {
@@ -257,16 +256,7 @@ async fn finish(state: &ApiState, signed: SignedIn) -> Result<http::Response<Bod
             ));
         }
     }
-    let origin = match (&signed.tenant, mattrax) {
-        (_, true) => MATTRAX_PROVIDER.to_owned(),
-        (Some(tenant), false) => format!("{tenant}/{}", signed.provider.id),
-        (None, false) => {
-            return Err(bad_request(
-                "tenant-required",
-                "a tenant provider signs in through its tenant's start URL",
-            ));
-        }
-    };
+    let origin = signed.provider.origin();
     let secret = sessions::create(
         state,
         &signed.identity,

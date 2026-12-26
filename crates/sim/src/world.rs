@@ -36,6 +36,7 @@ use android_dm_protocol::{
     DeviceDescriptor, EncryptedResponse, EnrollmentCompleteResponse, MDM_PREFIX, SyncRequest,
     envelope,
 };
+use mttx_api_backend::access::Origin;
 use mttx_api_backend::approvals::APPROVAL_COOKIE;
 use mttx_api_backend::sso::BINDING_COOKIE;
 use mttx_client::Context;
@@ -526,7 +527,7 @@ pub struct World {
     /// In worlds whose people sign in through a tenant provider, the tenant
     /// their sessions come from. No action touches it, and no actor has
     /// access to it, as a tenant another team runs on the same server.
-    pub(crate) home: Option<String>,
+    pub(crate) home: Option<TenantId>,
     /// The replicas' routers, as the CLI's network sees them.
     pub(crate) routers: Arc<Routers>,
     clis: BTreeMap<Actor, CliModel>,
@@ -694,11 +695,7 @@ impl World {
     /// Creates the home tenant with the operator's setup secret: its genesis names the
     /// `sso` provider and makes someone who isn't an actor its administrator.
     async fn create_home(&mut self) -> Result<(), Failure> {
-        let id = self.replicas[0]
-            .state
-            .new_id::<TenantId>()
-            .as_str()
-            .to_owned();
+        let id = self.replicas[0].state.new_id::<TenantId>();
         let mut config = json!({ "tenant": {
             "id": id,
             "name": "Home",
@@ -745,7 +742,10 @@ impl World {
     /// `mattrax`, or the `sso` provider of `tenant` (the home tenant when none
     /// is given).
     pub(crate) fn sso_start_body(&self, tenant: Option<&str>, approval: Option<&str>) -> Value {
-        let mut body = match (self.config().provider, tenant.or(self.home.as_deref())) {
+        let mut body = match (
+            self.config().provider,
+            tenant.or(self.home.as_ref().map(TenantId::as_str)),
+        ) {
             (Provider::Tenant, Some(tenant)) => json!({
                 "provider": format!("{tenant}/{}", idp::PROVIDER_ID),
                 "tenant": tenant,
@@ -790,8 +790,8 @@ impl World {
         let identity =
             sessions::identity_from_claims(&self.people_identity(), email.as_str(), &claims);
         let origin = match &self.home {
-            Some(home) => format!("{home}/{}", idp::PROVIDER_ID),
-            None => mttx_config_schema::MATTRAX_PROVIDER.to_owned(),
+            Some(home) => Origin::Tenant(home.clone(), idp::PROVIDER_ID.to_owned()),
+            None => Origin::Mattrax,
         };
         let secret = sessions::create(
             &state,

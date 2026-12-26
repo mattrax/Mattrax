@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use mttx_config_schema::MATTRAX_PROVIDER;
 
-use crate::access::{Identity, SessionRef, Who};
+use crate::access::{Identity, Origin, SessionRef, Who};
 use crate::auth::{
     TenantContext, internal, problem, problem_with, session_expired as expired, unauthorized,
     unauthorized_code,
@@ -74,7 +74,7 @@ pub fn identity_from_claims(provider: &str, subject: &str, claims: &Value) -> Id
 pub async fn create(
     state: &ApiState,
     identity: &Identity,
-    origin: &str,
+    origin: &Origin,
     jkt: Option<String>,
     idp_refresh_token: Option<&str>,
 ) -> Result<String, Errors<()>> {
@@ -99,7 +99,7 @@ pub async fn create(
             secret_sha256: crypto::hash_secret(&secret),
             jkt,
             provider: identity.provider.clone(),
-            origin: origin.to_owned(),
+            origin: origin.to_string(),
             subject: identity.subject.clone(),
             email: identity
                 .email
@@ -162,40 +162,34 @@ pub async fn authenticate(
     })
 }
 
-/// The provider a session's origin names: `mattrax` or `<tenant>/<provider>`.
+/// The provider a session's origin names.
 pub async fn origin_provider(
     state: &ApiState,
-    origin: &str,
+    origin: &Origin,
 ) -> Result<ProviderRuntime, Errors<()>> {
-    let unknown = || expired("this session's origin is unknown", None, None);
-    if origin == MATTRAX_PROVIDER {
-        return state.mattrax.clone().ok_or_else(unknown);
+    match origin {
+        Origin::Mattrax => state
+            .mattrax
+            .clone()
+            .ok_or_else(|| expired("this session's origin is unknown", None, None)),
+        Origin::Tenant(tenant, provider_id) => {
+            let context = state.tenant_context(tenant, false).await?;
+            sso::tenant_provider(state, &context, provider_id)?.ok_or_else(|| {
+                expired(
+                    "this session's provider was removed; sign in again",
+                    Some(tenant.clone()),
+                    None,
+                )
+            })
+        }
     }
-    let (tenant_raw, provider_id) = origin.split_once('/').ok_or_else(unknown)?;
-    let tenant = mttx_domain::TenantId::parse(tenant_raw).map_err(|_| unknown())?;
-    let context = state.tenant_context(&tenant, false).await?;
-    sso::tenant_provider(state, &context, provider_id)?.ok_or_else(|| {
-        expired(
-            "this session's provider was removed; sign in again",
-            Some(tenant),
-            None,
-        )
-    })
 }
 
-/// The tenant and provider a session's origin signs in again through with
-/// `POST /auth/sso/start`.
-fn sign_in_again(origin: &str) -> (Option<mttx_domain::TenantId>, Option<String>) {
-    if origin == MATTRAX_PROVIDER {
-        return (None, Some(MATTRAX_PROVIDER.to_owned()));
-    }
-    match origin
-        .split_once('/')
-        .and_then(|(tenant, _)| mttx_domain::TenantId::parse(tenant).ok())
-    {
-        Some(tenant) => (Some(tenant), Some(origin.to_owned())),
-        None => (None, None),
-    }
+fn record_origin(record: &SessionRecord) -> Result<Origin, Errors<()>> {
+    record
+        .origin
+        .parse::<Origin>()
+        .map_err(|_| expired("this session's origin is unknown", None, None))
 }
 
 /// Checks a session against its origin provider: the same provider, within
@@ -205,38 +199,40 @@ async fn check_origin(
     state: &ApiState,
     record: SessionRecord,
 ) -> Result<SessionRecord, Errors<()>> {
-    let provider = origin_provider(state, &record.origin).await?;
+    let origin = record_origin(&record)?;
+    let provider = origin_provider(state, &origin).await?;
     if provider.identity != record.provider {
-        let (tenant, provider) = sign_in_again(&record.origin);
-        return Err(expired(
+        return Err(origin_expired(
             "this sign-in's provider no longer accepts it; sign in again",
-            tenant,
-            provider,
+            &origin,
         ));
     }
     let now = state.now();
     let age = now.unix_timestamp() - record.claims_checked_at.unix_timestamp();
     if age < 0 || age > i64::try_from(provider.max_session_age).unwrap_or(i64::MAX) {
-        return Err(session_expired(&record));
+        return Err(session_expired(&origin));
     }
     if age > REFRESH_AFTER_SECONDS && provider.oidc.is_some() {
         if record.idp_refresh_token.is_none() {
-            return Err(session_expired(&record));
+            return Err(session_expired(&origin));
         }
-        return refresh(state, &provider, record).await;
+        return refresh(state, &provider, record, &origin).await;
     }
     Ok(record)
 }
 
-fn session_expired(record: &SessionRecord) -> Errors<()> {
-    let (tenant, provider) = sign_in_again(&record.origin);
-    expired(
-        format!(
-            "this sign-in has expired for origin '{}'; sign in again",
-            record.origin
-        ),
-        tenant,
-        provider,
+fn origin_expired(detail: impl Into<String>, origin: &Origin) -> Errors<()> {
+    let tenant = match origin {
+        Origin::Mattrax => None,
+        Origin::Tenant(tenant, _) => Some(tenant.clone()),
+    };
+    expired(detail, tenant, Some(origin.to_string()))
+}
+
+fn session_expired(origin: &Origin) -> Errors<()> {
+    origin_expired(
+        format!("this sign-in has expired for origin '{origin}'; sign in again"),
+        origin,
     )
 }
 
@@ -250,6 +246,7 @@ async fn refresh(
     state: &ApiState,
     provider: &ProviderRuntime,
     record: SessionRecord,
+    origin: &Origin,
 ) -> Result<SessionRecord, Errors<()>> {
     let claim_key = record.id.to_string();
     let claimed = state
@@ -264,7 +261,7 @@ async fn refresh(
         .await
         .map_err(internal)?;
     if !claimed {
-        let stored = live_session(state, &record).await?;
+        let stored = live_session(state, &record, origin).await?;
         return if stored.claims_checked_at > record.claims_checked_at {
             Ok(stored)
         } else {
@@ -274,7 +271,7 @@ async fn refresh(
     let encrypted = record
         .idp_refresh_token
         .clone()
-        .ok_or_else(|| session_expired(&record))?;
+        .ok_or_else(|| session_expired(origin))?;
     let token = state
         .crypto
         .decrypt_string(
@@ -308,11 +305,11 @@ async fn refresh(
                 .session_refresh_claims(&record.id, record.claims_checked_at, update)
                 .await
                 .map_err(internal)?;
-            live_session(state, &record).await
+            live_session(state, &record, origin).await
         }
         Err(sso::RefreshError::Refused) => {
             revoke(state, &record.id).await?;
-            Err(session_expired(&record))
+            Err(session_expired(origin))
         }
         Err(sso::RefreshError::Unreachable(message)) => {
             state
@@ -333,6 +330,7 @@ async fn refresh(
 async fn live_session(
     state: &ApiState,
     record: &SessionRecord,
+    origin: &Origin,
 ) -> Result<SessionRecord, Errors<()>> {
     state
         .depot
@@ -340,7 +338,7 @@ async fn live_session(
         .await
         .map_err(internal)?
         .filter(|stored| stored.revoked_at.is_none())
-        .ok_or_else(|| session_expired(record))
+        .ok_or_else(|| session_expired(origin))
 }
 
 /// Another request is refreshing this session's claims: retry shortly.

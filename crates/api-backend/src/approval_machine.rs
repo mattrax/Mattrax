@@ -3,6 +3,8 @@ use mttx_domain::Timestamp;
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 use serde::{Deserialize, Serialize};
 
+use crate::access::Origin;
+
 const CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 
 fn random_code(cx: &Cx<'_>) -> String {
@@ -36,7 +38,7 @@ pub struct StoredIdentity {
     pub subject: String,
     pub email: Option<String>,
     pub claims: serde_json::Value,
-    pub origin: String,
+    pub origin: Origin,
     pub refresh_token: Option<String>,
 }
 
@@ -323,7 +325,7 @@ mod tests {
                 subject: "ada".to_owned(),
                 email: None,
                 claims: serde_json::json!({}),
-                origin: "mattrax".to_owned(),
+                origin: Origin::Mattrax,
                 refresh_token: None,
             },
         }

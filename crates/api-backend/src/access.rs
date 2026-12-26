@@ -5,6 +5,8 @@
 //! `CompiledAccess::accepts` and `CompiledAccess::permissions`.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 
 use mttx_config_schema::{
     AccessEntry, ClaimValue, ConfigIssue, MATTRAX_PROVIDER, Provider, ResolvedConfig,
@@ -15,6 +17,7 @@ use mttx_domain::{
     Actor, Email, Permission, PermissionSet, SessionId, Timestamp, is_administrator,
 };
 use mttx_services_sdk::{Account, TenantAccess};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -66,6 +69,55 @@ impl Identity {
 pub struct SessionRef {
     pub id: Option<SessionId>,
     pub claims_checked_at: Timestamp,
+}
+
+/// Where a session's sign-in came from: `mattrax`, or `<tenant>/<provider>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Origin {
+    Mattrax,
+    Tenant(TenantId, String),
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mattrax => f.write_str(MATTRAX_PROVIDER),
+            Self::Tenant(tenant, provider) => write!(f, "{tenant}/{provider}"),
+        }
+    }
+}
+
+impl FromStr for Origin {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
+        if value == MATTRAX_PROVIDER {
+            return Ok(Self::Mattrax);
+        }
+        let (tenant, provider) = value
+            .split_once('/')
+            .ok_or_else(|| format!("'{value}' names no tenant provider"))?;
+        let parsed = TenantId::parse(tenant).map_err(|error| error.to_string())?;
+        if parsed.as_str() != tenant {
+            return Err(format!("'{tenant}' is not a canonical tenant ID"));
+        }
+        Ok(Self::Tenant(parsed, provider.to_owned()))
+    }
+}
+
+impl TryFrom<String> for Origin {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        value.parse()
+    }
+}
+
+impl From<Origin> for String {
+    fn from(origin: Origin) -> Self {
+        origin.to_string()
+    }
 }
 
 /// One caller: an identity, and the sign-in it came through. Bearer tokens
@@ -590,6 +642,31 @@ mod tests {
             _ => entry.email_domain = Some(domain.to_owned()),
         }
         entry
+    }
+
+    #[tear_pbt::test]
+    fn an_origin_displays_as_the_string_it_parses_from(
+        provider: String,
+        tenant: bool,
+        text: String,
+    ) {
+        const TENANT: &str = "tnt_01JH6Z3Q8YV7M2K4D9R5T0W000";
+        let origin = if tenant {
+            Origin::Tenant(TenantId::parse(TENANT).unwrap(), provider)
+        } else {
+            Origin::Mattrax
+        };
+        assert_eq!(origin.to_string().parse::<Origin>(), Ok(origin.clone()));
+        let lowercase = TENANT.to_ascii_lowercase();
+        for candidate in [
+            text.clone(),
+            format!("{TENANT}/{text}"),
+            format!("{lowercase}/{text}"),
+        ] {
+            if let Ok(parsed) = candidate.parse::<Origin>() {
+                assert_eq!(parsed.to_string(), candidate);
+            }
+        }
     }
 
     #[tear_pbt::test]

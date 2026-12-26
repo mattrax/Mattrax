@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
-use crate::access::{CompiledAccess, DEFAULT_MAX_SESSION_AGE, Identity, Who};
+use crate::access::{CompiledAccess, DEFAULT_MAX_SESSION_AGE, Identity, Origin, Who};
 use crate::auth::{TenantContext, bad_request, internal, problem, unauthorized_code};
 use crate::crypto;
 use crate::fetch_cache::FetchCache;
@@ -93,6 +93,13 @@ pub struct ProviderRuntime {
 }
 
 impl ProviderRuntime {
+    pub fn origin(&self) -> Origin {
+        match &self.tenant {
+            Some(tenant) => Origin::Tenant(tenant.clone(), self.id.clone()),
+            None => Origin::Mattrax,
+        }
+    }
+
     pub fn sign_in_protocol(&self) -> SignInProtocol {
         match self.protocol {
             Protocol::Oidc(_) => SignInProtocol::Oidc,
@@ -429,8 +436,7 @@ fn sign_in_option(runtime: &ProviderRuntime) -> SignInProvider {
 /// A sign-in in progress, kept in the depot until its callback takes it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignInState {
-    /// `mattrax` or `<tenant>/<provider>`.
-    pub provider: String,
+    pub provider: Origin,
     /// The tenant whose start URL began the sign-in, if any.
     pub tenant: Option<String>,
     pub return_to: String,
@@ -541,19 +547,7 @@ pub async fn start(
     let verifier = random_text(state, 32);
     let binding_secret = crypto::generate_secret(&*state.entropy);
     let mut sign_in = SignInState {
-        provider: if provider.tenant.is_some() {
-            format!(
-                "{}/{}",
-                provider
-                    .tenant
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
-                provider.id
-            )
-        } else {
-            MATTRAX_PROVIDER.to_owned()
-        },
+        provider: provider.origin(),
         tenant: tenant.map(ToString::to_string),
         return_to,
         approval,
@@ -985,29 +979,27 @@ async fn resolve_sign_in(
     state: &ApiState,
     sign_in: &SignInState,
 ) -> Result<(ProviderRuntime, Option<TenantId>), Errors<()>> {
-    if sign_in.provider == MATTRAX_PROVIDER {
-        let provider = state.mattrax.clone().ok_or_else(|| {
-            unauthorized_code("provider-removed", "Mattrax SSO is off on this server")
-        })?;
-        let tenant = sign_in
-            .tenant
-            .as_deref()
-            .map(TenantId::parse)
-            .transpose()
-            .map_err(|_| bad_request("invalid-state", "the sign-in state names no tenant"))?;
-        return Ok((provider, tenant));
+    match &sign_in.provider {
+        Origin::Mattrax => {
+            let provider = state.mattrax.clone().ok_or_else(|| {
+                unauthorized_code("provider-removed", "Mattrax SSO is off on this server")
+            })?;
+            let tenant = sign_in
+                .tenant
+                .as_deref()
+                .map(TenantId::parse)
+                .transpose()
+                .map_err(|_| bad_request("invalid-state", "the sign-in state names no tenant"))?;
+            Ok((provider, tenant))
+        }
+        Origin::Tenant(tenant, provider_id) => {
+            let context = state.tenant_context(tenant, false).await?;
+            let provider = tenant_provider(state, &context, provider_id)?.ok_or_else(|| {
+                unauthorized_code("provider-removed", "this sign-in provider was removed")
+            })?;
+            Ok((provider, Some(tenant.clone())))
+        }
     }
-    let (tenant_raw, provider_id) = sign_in
-        .provider
-        .split_once('/')
-        .ok_or_else(|| bad_request("invalid-state", "the sign-in state names no provider"))?;
-    let tenant = TenantId::parse(tenant_raw)
-        .map_err(|_| bad_request("invalid-state", "the sign-in state names no tenant"))?;
-    let context = state.tenant_context(&tenant, false).await?;
-    let provider = tenant_provider(state, &context, provider_id)?.ok_or_else(|| {
-        unauthorized_code("provider-removed", "this sign-in provider was removed")
-    })?;
-    Ok((provider, Some(tenant)))
 }
 
 type OidcClient = CoreClient<

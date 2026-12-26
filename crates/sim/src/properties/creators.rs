@@ -23,7 +23,7 @@ impl World {
             .find_map(|replica| replica.state.mattrax_identity())
             .unwrap_or_default();
         for (id,) in ids {
-            let expected = if self.home.as_deref() == Some(id.as_str()) {
+            let expected = if self.home.as_ref().map(TenantId::as_str) == Some(id.as_str()) {
                 CreatedBy::Secret
             } else {
                 match self
