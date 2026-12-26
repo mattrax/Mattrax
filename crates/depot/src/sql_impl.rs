@@ -307,13 +307,12 @@ fn apple_platform_state_of(record: &AppleDeviceRecord) -> ApplePlatformState {
 fn android_device_machine_state(
     device: &DeviceRecord,
 ) -> Result<mttx_depot::machines::device::State, Error> {
-    use mttx_depot::machines::device::{PlatformChannel, Resume, State};
+    use mttx_depot::machines::device::{PlatformChannel, State};
     let data = android_platform_state_of(device);
     match device.state {
         DeviceState::Enrolled => Ok(State::Enrolled(PlatformChannel::Android(data))),
         DeviceState::Unenrolling => Ok(State::Unenrolling {
             data: PlatformChannel::Android(data),
-            resume: Resume::Enrolled,
         }),
         DeviceState::UnenrollUnconfirmed => Ok(State::UnenrollUnconfirmed(data)),
         DeviceState::Unenrolled => Ok(State::Unenrolled(PlatformChannel::Android(data))),
@@ -328,14 +327,13 @@ fn android_device_machine_state(
 fn apple_device_machine_state(
     record: &AppleDeviceRecord,
 ) -> Result<mttx_depot::machines::device::State, Error> {
-    use mttx_depot::machines::device::{PlatformChannel, Resume, State};
+    use mttx_depot::machines::device::{PlatformChannel, State};
     let data = apple_platform_state_of(record);
     match record.state {
         AppleDeviceState::Enrolling => Ok(State::Enrolling(data)),
         AppleDeviceState::Enrolled => Ok(State::Enrolled(PlatformChannel::Apple(data))),
         AppleDeviceState::Unenrolling => Ok(State::Unenrolling {
             data: PlatformChannel::Apple(data),
-            resume: Resume::Enrolled,
         }),
         AppleDeviceState::Unenrolled => Ok(State::Unenrolled(PlatformChannel::Apple(data))),
         AppleDeviceState::Revoked => Ok(State::Revoked(PlatformChannel::Apple(data))),
@@ -1946,7 +1944,7 @@ impl Depot for $depot {
             }))
         }
 
-        async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error> {
+        async fn tenant_purge_finish(&self, id: &TenantId, now: Timestamp) -> Result<bool, Error> {
             const OP: &str = "finish tenant purge";
             let mut tx = begin_tx(&self.pool, OP).await?;
             let sql = format!("SELECT deleted_at FROM tenants WHERE id = ?{}", row_lock_clause());
@@ -1966,7 +1964,7 @@ impl Depot for $depot {
             let state = mttx_depot::machines::tenant::TenantState::Deleted {
                 at: decode_ts(&deleted_at_value, OP)?,
             };
-            let cx = mttx_depot::machines::machine_cx(self.clock.now());
+            let cx = mttx_depot::machines::machine_cx(now);
             match mttx_depot::machines::machine_run::<mttx_depot::machines::tenant::Tenant>(
                 Some(&state),
                 mttx_depot::machines::tenant::Event::Purge,

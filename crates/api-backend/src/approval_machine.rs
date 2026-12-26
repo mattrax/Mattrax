@@ -285,6 +285,7 @@ impl Machine for Approval {
 
 #[cfg(test)]
 mod tests {
+    use mttx_machine::check::{Limits, Spec, Stepped, explore};
     use mttx_machine::{Coverage, Cx, run};
     use time::{Duration, OffsetDateTime};
 
@@ -407,5 +408,145 @@ mod tests {
         coverage.record(&deny).expect("deny row");
         assert_eq!(deny.to(), None);
         assert_eq!(coverage.missing(), Vec::new());
+    }
+
+    fn approval_identity(subject: &str) -> StoredIdentity {
+        StoredIdentity {
+            provider: "mattrax".to_owned(),
+            subject: subject.to_owned(),
+            email: None,
+            claims: serde_json::json!({}),
+            origin: Origin::Mattrax,
+            refresh_token: None,
+        }
+    }
+
+    struct ApprovalSpec;
+
+    impl Spec for ApprovalSpec {
+        type Machine = Approval;
+        type Key = String;
+
+        fn key(&self, state: Option<&ApprovalState>) -> String {
+            format!("{state:?}")
+        }
+
+        fn events(&self, state: Option<&ApprovalState>, _now: OffsetDateTime) -> Vec<Event> {
+            let mut codes = vec!["WRONG".to_owned()];
+            codes.extend(state.map(|state| state.base().user_code.clone()));
+            let mut events = Vec::new();
+            for device_secret_sha256 in [Some("s".to_owned()), None] {
+                events.push(Event::Start {
+                    kind: "cli".to_owned(),
+                    tenant: None,
+                    device_secret_sha256,
+                    android: None,
+                    ttl_seconds: 600,
+                });
+            }
+            for binding in ["b1", "b2"] {
+                for subject in ["ada", "grace"] {
+                    events.push(Event::SignIn {
+                        binding: binding.to_owned(),
+                        identity: approval_identity(subject),
+                    });
+                }
+            }
+            for binding in [Some("b1".to_owned()), Some("b2".to_owned()), None] {
+                for decision in [Decision::Approve, Decision::Deny] {
+                    for typed_code in &codes {
+                        for device_user in [
+                            DeviceUserFact::Allowed(None),
+                            DeviceUserFact::Refused {
+                                code: "forbidden".to_owned(),
+                                detail: "no".to_owned(),
+                            },
+                        ] {
+                            events.push(Event::Decide {
+                                binding: binding.clone(),
+                                decision,
+                                typed_code: typed_code.clone(),
+                                device_user,
+                            });
+                        }
+                    }
+                }
+            }
+            for device_secret_sha256 in [Some("s".to_owned()), None] {
+                events.push(Event::Take {
+                    device_secret_sha256,
+                });
+            }
+            events
+        }
+
+        fn label(&self, event: &Event) -> String {
+            format!("{event:?}")
+        }
+
+        fn invariant(&self, state: Option<&ApprovalState>) -> Result<(), String> {
+            let Some(state) = state else {
+                return Ok(());
+            };
+            let code = &state.base().user_code;
+            if code.len() == 8 && code.bytes().all(|byte| CODE_ALPHABET.contains(&byte)) {
+                Ok(())
+            } else {
+                Err(format!("user code {code:?} is not eight code characters"))
+            }
+        }
+
+        fn step(&self, stepped: &Stepped<'_, Approval>) -> Result<(), String> {
+            let Ok(next) = stepped.outcome else {
+                return Ok(());
+            };
+            match (stepped.from, stepped.event, next.state.as_ref()) {
+                (
+                    Some(ApprovalState::SignedIn(signed)),
+                    Event::Decide { binding, .. },
+                    Some(ApprovalState::Approved(approved)),
+                ) => {
+                    if binding.as_deref() != Some(signed.binding.as_str()) {
+                        Err(format!(
+                            "approved under binding {binding:?}, signed in as {}",
+                            signed.binding
+                        ))
+                    } else if approved.identity != signed.identity {
+                        Err("the approval changed the identity it was signed in with".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                }
+                (
+                    from,
+                    Event::Take {
+                        device_secret_sha256,
+                    },
+                    None,
+                ) => match from {
+                    Some(ApprovalState::Approved(approved))
+                        if approved.base.device_secret_sha256 == *device_secret_sha256 =>
+                    {
+                        Ok(())
+                    }
+                    _ => Err(format!(
+                        "a take of {device_secret_sha256:?} finished {from:?}"
+                    )),
+                },
+                _ => Ok(()),
+            }
+        }
+
+        fn terminal(&self, state: Option<&ApprovalState>) -> bool {
+            state.is_none()
+        }
+    }
+
+    #[test]
+    fn approval_is_explored_without_violation_and_covers_its_table() {
+        let report = explore(&ApprovalSpec, Limits::default())
+            .unwrap_or_else(|violation| panic!("{violation}"));
+        assert!(report.exhausted);
+        assert_eq!(report.missing, Vec::new());
     }
 }

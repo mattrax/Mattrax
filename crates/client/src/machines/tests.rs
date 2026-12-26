@@ -2,15 +2,16 @@ use crate::init::{AdministratorBy, GenesisProvider};
 use crate::machines::CreationCredential;
 use crate::machines::{
     Approval, Authorization, GenesisAnswer, GoneReason, Identity, Init, InitContext, InitEffect,
-    InitError, InitEvent, InitState, Poll, Save, SignIn, SignInEffect, SignInEvent, SignInState,
-    Target,
+    InitError, InitEvent, InitState, Poll, Save, SignIn, SignInEffect, SignInError, SignInEvent,
+    SignInState, Target,
 };
 use crate::setup_secret::SetupSecret;
 use mttx_api::{
     Health, HealthStatus, ServicesHealth, ServicesState, SessionInfo, TenantCreation, Version,
 };
 use mttx_domain::{Tenant, TenantId, Timestamp};
-use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, drive, run};
+use mttx_machine::check::{Limits, Spec, Stepped, explore};
+use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, WaitState, drive, run};
 use std::path::PathBuf;
 use time::{Duration, OffsetDateTime};
 
@@ -60,6 +61,10 @@ fn tenant_id() -> TenantId {
 }
 
 fn authorization(expires_in: u64) -> SignInEvent {
+    authorization_with(expires_in, 1)
+}
+
+fn authorization_with(expires_in: u64, interval: u64) -> SignInEvent {
     SignInEvent::Authorized(Ok(Authorization {
         device_code: "secret-device-code".to_owned(),
         approval: Approval {
@@ -67,7 +72,7 @@ fn authorization(expires_in: u64) -> SignInEvent {
             verification_uri_complete: "https://mdm.example/approve".to_owned(),
         },
         expires_in,
-        interval: 1,
+        interval,
     }))
 }
 
@@ -627,4 +632,231 @@ fn unknown_codes_decode_as_unrecognised() {
         assert_eq!(error.issues().len(), 1, "{code}");
         assert_eq!(error.issues()[0].code, code);
     }
+}
+
+struct SignInSpec;
+
+fn shifted(at: OffsetDateTime, seconds: i64) -> OffsetDateTime {
+    at.checked_add(Duration::seconds(seconds))
+        .expect("clocks stay in range")
+}
+
+fn deadline_of(state: &SignInState) -> Option<OffsetDateTime> {
+    match state {
+        SignInState::AwaitingApproval {
+            wait: WaitState::Polling { deadline, .. } | WaitState::Sleeping { deadline, .. },
+            ..
+        } => Some(*deadline),
+        _ => None,
+    }
+}
+
+impl Spec for SignInSpec {
+    type Machine = SignIn;
+    type Key = String;
+
+    fn key(&self, state: Option<&SignInState>) -> String {
+        match state {
+            None => "_".to_owned(),
+            Some(SignInState::CreatingKey { tenant }) => {
+                format!("CreatingKey tenant={}", tenant.is_some())
+            }
+            Some(SignInState::Starting { key }) => format!("Starting key={}", key.is_some()),
+            Some(SignInState::AwaitingApproval {
+                device_code,
+                key,
+                wait,
+            }) => format!(
+                "AwaitingApproval {device_code} key={} {wait:?}",
+                key.is_some()
+            ),
+            Some(SignInState::Granted { token, key }) => {
+                format!("Granted {token} key={}", key.is_some())
+            }
+            Some(SignInState::Saving) => "Saving".to_owned(),
+            Some(SignInState::Saved) => "Saved".to_owned(),
+            Some(SignInState::Gone) => "Gone".to_owned(),
+        }
+    }
+
+    fn clocks(&self, state: Option<&SignInState>) -> Vec<OffsetDateTime> {
+        let start = OffsetDateTime::UNIX_EPOCH;
+        match state {
+            Some(SignInState::AwaitingApproval {
+                wait: WaitState::Polling { deadline, .. },
+                ..
+            }) => vec![start, shifted(*deadline, -1), *deadline],
+            Some(SignInState::AwaitingApproval {
+                wait:
+                    WaitState::Sleeping {
+                        deadline, next_at, ..
+                    },
+                ..
+            }) => vec![shifted(*next_at, -1), *next_at, *deadline],
+            _ => vec![start],
+        }
+    }
+
+    fn events(&self, _state: Option<&SignInState>, _now: OffsetDateTime) -> Vec<SignInEvent> {
+        let mut events = vec![
+            SignInEvent::Begin(Target::Server { tenant: None }),
+            SignInEvent::Begin(Target::Account),
+            key_created(),
+            SignInEvent::KeyCreated(Err("key failed".to_owned())),
+            SignInEvent::Authorized(Err("authorization failed".to_owned())),
+            SignInEvent::Polled(Ok("token".to_owned())),
+            SignInEvent::Polled(Err(Poll::Pending)),
+            SignInEvent::Polled(Err(Poll::SlowDown)),
+            SignInEvent::Polled(Err(Poll::Denied)),
+            SignInEvent::Polled(Err(Poll::Expired)),
+            SignInEvent::Polled(Err(Poll::Failed("down".to_owned()))),
+            SignInEvent::Due,
+            SignInEvent::Identified(Ok(identity(&Target::Server { tenant: None }))),
+            SignInEvent::Identified(Ok(identity(&Target::Account))),
+            SignInEvent::Identified(Err("down".to_owned())),
+            SignInEvent::Saved(Ok(())),
+            SignInEvent::Saved(Err("down".to_owned())),
+        ];
+        for expires_in in [0, 12, u64::MAX] {
+            for interval in [0, 5, u64::MAX] {
+                events.push(authorization_with(expires_in, interval));
+            }
+        }
+        events
+    }
+
+    fn label(&self, event: &SignInEvent) -> String {
+        match event {
+            SignInEvent::Begin(Target::Server { .. }) => "Begin(server)".to_owned(),
+            SignInEvent::Begin(Target::Account) => "Begin(account)".to_owned(),
+            SignInEvent::KeyCreated(Ok(_)) => "KeyCreated(ok)".to_owned(),
+            SignInEvent::KeyCreated(Err(_)) => "KeyCreated(err)".to_owned(),
+            SignInEvent::Authorized(Ok(authorization)) => format!(
+                "Authorized(expires_in {}, interval {})",
+                authorization.expires_in, authorization.interval
+            ),
+            SignInEvent::Authorized(Err(_)) => "Authorized(err)".to_owned(),
+            SignInEvent::Polled(Ok(_)) => "Polled(token)".to_owned(),
+            SignInEvent::Polled(Err(poll)) => format!("Polled({poll:?})"),
+            SignInEvent::Due => "Due".to_owned(),
+            SignInEvent::Identified(Ok(Identity::Session(_))) => "Identified(session)".to_owned(),
+            SignInEvent::Identified(Ok(Identity::Account { .. })) => {
+                "Identified(account)".to_owned()
+            }
+            SignInEvent::Identified(Err(_)) => "Identified(err)".to_owned(),
+            SignInEvent::Saved(Ok(())) => "Saved(ok)".to_owned(),
+            SignInEvent::Saved(Err(_)) => "Saved(err)".to_owned(),
+        }
+    }
+
+    fn invariant(&self, state: Option<&SignInState>) -> Result<(), String> {
+        match state {
+            Some(SignInState::AwaitingApproval { wait, .. }) => match wait {
+                WaitState::Polling { interval, .. } | WaitState::Sleeping { interval, .. }
+                    if interval.is_positive() =>
+                {
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "an awaiting sign-in must poll or sleep at a positive interval, not {wait:?}"
+                )),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    fn step(&self, stepped: &Stepped<'_, SignIn>) -> Result<(), String> {
+        let Ok(next) = stepped.outcome else {
+            return Ok(());
+        };
+        let Some(to) = next.state.as_ref() else {
+            return Ok(());
+        };
+        if matches!(to, SignInState::Granted { .. })
+            && !matches!(stepped.event, SignInEvent::Polled(Ok(_)))
+        {
+            return Err("a token is granted only by a successful poll".to_owned());
+        }
+        let polls = next
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, SignInEffect::PollToken { .. }));
+        if polls && deadline_of(to).is_some_and(|deadline| stepped.now > deadline) {
+            return Err("a poll is sent after the device code's deadline".to_owned());
+        }
+        Ok(())
+    }
+
+    fn answers(&self, effect: &SignInEffect) -> Vec<SignInEvent> {
+        match effect {
+            SignInEffect::CreateKey => vec![key_created()],
+            SignInEffect::RequestAuthorization { .. } => vec![authorization_with(600, 5)],
+            SignInEffect::Announce(_) | SignInEffect::Abort(_) => Vec::new(),
+            SignInEffect::PollToken { .. } => vec![
+                SignInEvent::Polled(Ok("token".to_owned())),
+                SignInEvent::Polled(Err(Poll::Pending)),
+                SignInEvent::Polled(Err(Poll::SlowDown)),
+                SignInEvent::Polled(Err(Poll::Denied)),
+                SignInEvent::Polled(Err(Poll::Expired)),
+            ],
+            SignInEffect::Sleep(_) => vec![SignInEvent::Due],
+            SignInEffect::Identify { key, .. } => {
+                let target = if key.is_some() {
+                    Target::Server { tenant: None }
+                } else {
+                    Target::Account
+                };
+                vec![SignInEvent::Identified(Ok(identity(&target)))]
+            }
+            SignInEffect::Save(_) => vec![SignInEvent::Saved(Ok(()))],
+        }
+    }
+
+    fn terminal(&self, state: Option<&SignInState>) -> bool {
+        matches!(state, Some(SignInState::Saved | SignInState::Gone))
+    }
+}
+
+#[test]
+fn sign_in_is_exhaustively_checked() {
+    let report =
+        explore(&SignInSpec, Limits::default()).unwrap_or_else(|violation| panic!("{violation}"));
+    assert!(report.exhausted);
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+}
+
+#[test]
+fn sign_in_refuses_server_times_past_the_clock_range() {
+    let mut coverage = Coverage::new::<SignIn>();
+    let (starting, _) = step::<SignIn>(
+        None,
+        SignInEvent::Begin(Target::Account),
+        &cx_at(0),
+        &mut coverage,
+    );
+    assert!(matches!(
+        run::<SignIn>(
+            starting.as_ref(),
+            authorization_with(u64::MAX, 1),
+            &cx_at(0)
+        ),
+        Err(SignInError::Invalid(_))
+    ));
+    let (waiting, _) = step::<SignIn>(
+        starting.as_ref(),
+        authorization_with(600, u64::MAX),
+        &cx_at(0),
+        &mut coverage,
+    );
+    let (state, effects) = step::<SignIn>(
+        waiting.as_ref(),
+        SignInEvent::Polled(Err(Poll::SlowDown)),
+        &cx_at(0),
+        &mut coverage,
+    );
+    assert!(matches!(state, Some(SignInState::Gone)));
+    assert!(matches!(
+        effects.as_slice(),
+        [SignInEffect::Abort(GoneReason::TimedOut)]
+    ));
 }

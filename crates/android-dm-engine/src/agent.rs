@@ -261,6 +261,7 @@ pub(crate) struct Agent;
 
 transitions! {
     Agent {
+        _ : Enroll => Enrolling,
         Unenrolled : Enroll => Enrolling,
         Wiped : Enroll => Enrolling,
         Enrolling : Discovered => Enrolling,
@@ -576,7 +577,10 @@ fn step_enrollment(
                     EngineError::new("enrollment_expired", "enrollment session has expired"),
                 ));
             }
-            let message = proof_input(&pending)?;
+            let message = match proof_input(&pending) {
+                Ok(message) => message,
+                Err(error) => return Ok(abort(Some(&pending.key), error)),
+            };
             let alias = pending.key.alias.clone();
             enrolling(
                 EnrollFlow::Approved(pending),
@@ -588,9 +592,14 @@ fn step_enrollment(
         }
         (EnrollFlow::Approved(pending), Event::Signed(result)) => match result {
             Ok(signature) => {
-                let input = proof_input(&pending)?;
-                let proof = envelope::assemble_enrollment_proof(&input, &signature)
-                    .map_err(|error| EngineError::new("invalid_proof", error.to_string()))?;
+                let assembled = proof_input(&pending).and_then(|input| {
+                    envelope::assemble_enrollment_proof(&input, &signature)
+                        .map_err(|error| EngineError::new("invalid_proof", error.to_string()))
+                });
+                let proof = match assembled {
+                    Ok(proof) => proof,
+                    Err(error) => return Ok(abort(Some(&pending.key), error)),
+                };
                 let request = EnrollmentCompleteRequest {
                     tenant_id: pending.tenant_id.clone(),
                     proof,
@@ -858,6 +867,7 @@ mod tests {
     use android_dm_policy::ManagementMode;
     use android_dm_protocol::{DeviceId, EnrollmentSessionId, envelope};
     use mttx_domain::{EntropyRng, SystemEntropy};
+    use mttx_machine::check::{Limits, Spec, explore};
     use mttx_machine::{Coverage, Cx};
     use p256::PublicKey;
     use p256::ecdsa::signature::Signer as _;
@@ -1367,6 +1377,19 @@ mod tests {
         assert_eq!(world.state(), &AgentState::Unenrolled);
         assert_eq!(world.state(), &AgentState::Unenrolled);
 
+        world = World {
+            coverage: world.coverage,
+            state: None,
+            ..World::new()
+        };
+        world
+            .step(enroll(token_request(&fixture)))
+            .expect("enroll from no stored state");
+        assert!(matches!(
+            world.state(),
+            AgentState::Enrolling(EnrollFlow::GeneratingKey(_))
+        ));
+
         assert_eq!(world.coverage.missing(), Vec::new(), "rows never reached");
     }
 
@@ -1401,5 +1424,153 @@ mod tests {
             world.state(),
             AgentState::Enrolling(EnrollFlow::GeneratingKey(_))
         ));
+    }
+
+    struct AgentSpec {
+        fixture: Fixture,
+        valid_der: Vec<u8>,
+    }
+
+    impl AgentSpec {
+        fn new() -> Self {
+            let fixture = fixture();
+            let signature: Signature = fixture.device.sign(b"enrollment proof");
+            Self {
+                valid_der: signature.to_der().as_bytes().to_vec(),
+                fixture,
+            }
+        }
+
+        fn discovery(&self) -> DiscoveryDocument {
+            url_discovery(&self.fixture, vec![ManagementMode::DeviceOwner])
+        }
+
+        fn failure(code: &str) -> EngineError {
+            EngineError::new(code, "failed")
+        }
+    }
+
+    impl Spec for AgentSpec {
+        type Machine = Agent;
+        type Key = String;
+
+        fn initial(&self) -> Vec<Option<AgentState>> {
+            vec![None, Some(AgentState::Unenrolled)]
+        }
+
+        fn key(&self, state: Option<&AgentState>) -> String {
+            format!("{state:?}")
+        }
+
+        fn clocks(&self, state: Option<&AgentState>) -> Vec<OffsetDateTime> {
+            match state {
+                Some(AgentState::Enrolling(EnrollFlow::AwaitingApproval(pending))) => {
+                    let expires = OffsetDateTime::UNIX_EPOCH
+                        + time::Duration::milliseconds(pending.expires_at.unix_millis());
+                    let just_before = expires
+                        .checked_sub(time::Duration::milliseconds(1))
+                        .unwrap_or(expires);
+                    vec![OffsetDateTime::UNIX_EPOCH, just_before, expires]
+                }
+                _ => vec![OffsetDateTime::UNIX_EPOCH],
+            }
+        }
+
+        fn events(&self, _state: Option<&AgentState>, _now: OffsetDateTime) -> Vec<Event> {
+            let fixture = &self.fixture;
+            vec![
+                enroll(token_request(fixture)),
+                Event::Enroll {
+                    request: token_request(fixture),
+                    device: device_descriptor(),
+                    role: Some(ManagementMode::DeviceOwner),
+                    online: false,
+                },
+                Event::Enroll {
+                    request: token_request(fixture),
+                    device: device_descriptor(),
+                    role: None,
+                    online: true,
+                },
+                enroll(url_request(fixture, None)),
+                Event::Discovered(Ok(self.discovery())),
+                Event::Discovered(Err(Self::failure("discovery_failed"))),
+                Event::KeyReady(Ok(key(fixture))),
+                Event::KeyReady(Err(Self::failure("keystore"))),
+                Event::Signed(Ok(self.valid_der.clone())),
+                Event::Signed(Ok(vec![0])),
+                Event::Signed(Err(Self::failure("keystore_sign"))),
+                Event::Restarted,
+                Event::Started(Ok(started(fixture))),
+                Event::Started(Err(Self::failure("start_failed"))),
+                Event::Callback(EnrollCallback {
+                    id: EnrollmentSessionId::new("ens_1"),
+                }),
+                Event::Callback(EnrollCallback {
+                    id: EnrollmentSessionId::new("ens_2"),
+                }),
+                Event::Completed(Ok(completed(fixture))),
+                Event::Completed(Err(Self::failure("complete_failed"))),
+                Event::Unenroll,
+                Event::Released,
+                Event::Wipe,
+            ]
+        }
+
+        fn label(&self, event: &Event) -> String {
+            format!("{event:?}")
+        }
+
+        fn answers(&self, effect: &Effect) -> Vec<Event> {
+            let fixture = &self.fixture;
+            match effect {
+                Effect::GenerateKey => vec![
+                    Event::KeyReady(Ok(key(fixture))),
+                    Event::KeyReady(Err(Self::failure("keystore"))),
+                ],
+                Effect::Discover(_) => vec![
+                    Event::Discovered(Ok(self.discovery())),
+                    Event::Discovered(Err(Self::failure("discovery_failed"))),
+                ],
+                Effect::Sign { .. } => vec![
+                    Event::Signed(Ok(self.valid_der.clone())),
+                    Event::Signed(Ok(vec![0])),
+                    Event::Signed(Err(Self::failure("keystore_sign"))),
+                ],
+                Effect::Start { .. } => vec![
+                    Event::Started(Ok(started(fixture))),
+                    Event::Started(Err(Self::failure("start_failed"))),
+                ],
+                Effect::Complete { .. } => vec![
+                    Event::Completed(Ok(completed(fixture))),
+                    Event::Completed(Err(Self::failure("complete_failed"))),
+                ],
+                Effect::DeleteKey { .. }
+                | Effect::RecordError(_)
+                | Effect::ResetManaged
+                | Effect::Schedule(_)
+                | Effect::Notify(_)
+                | Effect::FirstSync => Vec::new(),
+            }
+        }
+
+        fn terminal(&self, state: Option<&AgentState>) -> bool {
+            matches!(
+                state,
+                None | Some(AgentState::Unenrolled | AgentState::Wiped)
+            )
+        }
+    }
+
+    #[test]
+    fn the_agent_is_consistent_with_its_table_and_answers() {
+        let report = explore(&AgentSpec::new(), Limits::default())
+            .unwrap_or_else(|violation| panic!("{violation}"));
+        assert!(
+            report.exhausted,
+            "the search hit a limit after {} states",
+            report.states
+        );
+        assert_eq!(report.missing, Vec::new(), "rows never reached");
     }
 }

@@ -612,7 +612,12 @@ mod tests {
             {
                 depot.tenant_delete(&id).await.expect("delete tenant");
             }
-            assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
+            assert!(
+                depot
+                    .tenant_purge_finish(&id, SystemClock.now().add_days(31))
+                    .await
+                    .expect("purge tenant")
+            );
         }
         let tables: Vec<String> = mttx_sql::query_scalar(
             "SELECT CAST(table_name AS CHAR) FROM information_schema.columns

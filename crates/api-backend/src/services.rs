@@ -788,6 +788,8 @@ pub async fn run(state: Arc<ApiState>) {
 
 #[cfg(test)]
 mod tests {
+    use mttx_machine::check::{Limits, Spec, Stepped, explore};
+
     use super::*;
 
     struct Fill(u8);
@@ -851,5 +853,97 @@ mod tests {
             }
             state = next.state;
         }
+    }
+
+    const ATTEMPT_LIMIT: u32 = 18;
+
+    struct ReconnectSpec;
+
+    impl Spec for ReconnectSpec {
+        type Machine = Reconnect;
+        type Key = String;
+
+        fn key(&self, state: Option<&Connection>) -> String {
+            format!("{state:?}")
+        }
+
+        fn fills(&self) -> Vec<u8> {
+            vec![0, 255]
+        }
+
+        fn events(
+            &self,
+            state: Option<&Connection>,
+            _now: time::OffsetDateTime,
+        ) -> Vec<ConnectionEvent> {
+            let mut events = vec![
+                ConnectionEvent::Start,
+                ConnectionEvent::Connected,
+                ConnectionEvent::HelloReplied,
+                ConnectionEvent::TimerFired,
+            ];
+            let attempt = match state {
+                Some(
+                    Connection::Connecting { attempt }
+                    | Connection::Greeting { attempt }
+                    | Connection::Waiting { attempt },
+                ) => Some(*attempt),
+                _ => None,
+            };
+            if !matches!(attempt, Some(attempt) if attempt >= ATTEMPT_LIMIT) {
+                events.push(ConnectionEvent::Closed);
+            }
+            events
+        }
+
+        fn label(&self, event: &ConnectionEvent) -> String {
+            format!("{event:?}")
+        }
+
+        fn step(&self, stepped: &Stepped<'_, Reconnect>) -> Result<(), String> {
+            if *stepped.event != ConnectionEvent::Closed {
+                return Ok(());
+            }
+            let Ok(next) = stepped.outcome else {
+                return Ok(());
+            };
+            let greeted = stepped.from == Some(&Connection::Serving);
+            match next.effects.as_slice() {
+                [ConnectionEffect::Wait(wait)]
+                    if (BACKOFF_MIN..=BACKOFF_MAX).contains(wait)
+                        && (!greeted || *wait == BACKOFF_MIN) =>
+                {
+                    Ok(())
+                }
+                effects => Err(format!(
+                    "a close from {:?} emitted {effects:?}",
+                    stepped.from
+                )),
+            }
+        }
+
+        fn answers(&self, effect: &ConnectionEffect) -> Vec<ConnectionEvent> {
+            match effect {
+                ConnectionEffect::Connect => {
+                    vec![ConnectionEvent::Connected, ConnectionEvent::Closed]
+                }
+                ConnectionEffect::SendHello => {
+                    vec![ConnectionEvent::HelloReplied, ConnectionEvent::Closed]
+                }
+                ConnectionEffect::Wait(_) => vec![ConnectionEvent::TimerFired],
+            }
+        }
+
+        fn terminal(&self, state: Option<&Connection>) -> bool {
+            matches!(state, Some(Connection::Serving))
+        }
+    }
+
+    #[test]
+    fn reconnect_is_explored_without_violation_and_covers_its_table() {
+        let report = explore(&ReconnectSpec, Limits::default())
+            .unwrap_or_else(|violation| panic!("{violation}"));
+        assert!(report.exhausted);
+        assert_eq!(report.missing, Vec::new());
     }
 }

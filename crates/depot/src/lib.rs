@@ -108,8 +108,9 @@ pub trait Depot: Send + Sync {
     async fn tenant_restore(&self, id: &TenantId) -> Result<TenantRestore, Error>;
     /// Atomically claims due tenants so only one replica works on each.
     async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error>;
-    /// Deletes every depot row for a claimed tenant in one transaction.
-    async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error>;
+    /// Deletes every depot row for a claimed tenant in one transaction, if `now`
+    /// is past the tenant's restore window.
+    async fn tenant_purge_finish(&self, id: &TenantId, now: Timestamp) -> Result<bool, Error>;
     /// Create a session. Its `secret_sha256` is unique.
     async fn session_create(&self, session: NewSession) -> Result<(), Error>;
     /// The session whose secret hashes to `secret_sha256`, revoked or not.

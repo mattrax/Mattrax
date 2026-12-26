@@ -257,7 +257,10 @@ async fn test_tenant_lifecycle(depot: &dyn Depot) {
     );
 
     ok(depot.tenant_delete(&id).await);
-    assert!(ok(depot.tenant_purge_finish(&id).await));
+    assert!(!ok(depot.tenant_purge_finish(&id, test_now()).await));
+    assert!(ok(depot
+        .tenant_purge_finish(&id, test_now().add_days(31))
+        .await));
     assert_eq!(ok(depot.tenant_get_any(&id).await), None);
     assert_eq!(ok(depot.tenant_restore(&id).await), TenantRestore::NotFound);
 }
@@ -4141,7 +4144,7 @@ async fn test_apple_purge(depot: &dyn Depot) {
     let future = test_now().add_days(31);
     let claimed = ok(depot.tenant_claim_purge(future, 10_000).await);
     assert!(claimed.contains(&tenant));
-    assert!(ok(depot.tenant_purge_finish(&tenant).await));
+    assert!(ok(depot.tenant_purge_finish(&tenant, future).await));
 
     assert_eq!(
         ok(depot.apple_device_get(&tenant, "apple-purge-device").await),

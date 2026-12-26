@@ -46,7 +46,7 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
             tracing::error!(%tenant, %error, "purge: could not delete storage");
             continue;
         }
-        match state.depot.tenant_purge_finish(&tenant).await {
+        match state.depot.tenant_purge_finish(&tenant, now).await {
             Ok(true) => crate::services::purged(state, &tenant),
             Ok(false) => tracing::error!(%tenant, "purge: machine refused the purge"),
             Err(error) => tracing::error!(%tenant, %error, "purge: could not delete depot rows"),

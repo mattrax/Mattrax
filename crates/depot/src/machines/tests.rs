@@ -6,10 +6,9 @@ use super::device::{
     Device, Effect as DeviceEffect, Event as DeviceEvent, PlatformChannel, State as DeviceState,
 };
 use super::device_action::{DeviceAction, Event as ActionEvent, State as ActionState};
-use super::tenant::{Event as TenantEvent, Tenant, TenantState};
+use super::tenant::{Error as TenantError, Event as TenantEvent, Tenant, TenantState};
 use super::{DomainEntropy, machine_now};
 use crate::lifecycle::CommandState;
-use crate::machines::device::Resume;
 use crate::sql::{AndroidPlatformState, ApplePlatformState};
 use android_dm_protocol::CommandOutcome;
 
@@ -63,8 +62,10 @@ fn tenant_transitions_cover_the_table() {
     }
     assert_eq!(state, None);
     let _ = TenantState::Active.kind();
-    let created = run::<Tenant>(None, TenantEvent::Delete, &cx.as_cx()).expect("create");
-    assert_eq!(created.to(), Some(&TenantState::Active));
+    assert_eq!(
+        run::<Tenant>(None, TenantEvent::Delete, &cx.as_cx()).err(),
+        Some(TenantError::NotFound)
+    );
 }
 
 #[test]
@@ -302,7 +303,14 @@ fn device_transitions_cover_the_table() {
             DeviceEvent::EnrollAndroid { data: android() },
         ],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::AuthenticateApple { apple: apple(None) },
+            DeviceEvent::TokenUpdate {
+                at: at(1),
+                topic: "topic".to_owned(),
+                token: vec![1],
+                push_magic: "magic".to_owned(),
+                unlock_token: None,
+            },
             DeviceEvent::AuthenticateApple { apple: apple(None) },
         ],
         vec![
@@ -522,7 +530,6 @@ fn device_transitions_cover_the_table() {
         drive::<Device>(script, &cx.as_cx(), &mut coverage, |_| {}).expect("row");
     }
     assert_eq!(coverage.missing(), Vec::new());
-    let _ = Resume::Enrolled;
     let _ = DeviceEffect::SendPush;
     let _ = PlatformChannel::Android(AndroidPlatformState::default());
     let _ = DeviceState::Enrolled(PlatformChannel::Android(AndroidPlatformState::default()));

@@ -680,7 +680,12 @@ mod tests {
             {
                 depot.tenant_delete(&id).await.expect("delete tenant");
             }
-            assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
+            assert!(
+                depot
+                    .tenant_purge_finish(&id, system_clock().now().add_days(31))
+                    .await
+                    .expect("purge tenant")
+            );
         }
         let tables: Vec<String> = mttx_sql::query_scalar(
             "SELECT m.name FROM sqlite_master m

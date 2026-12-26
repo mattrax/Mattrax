@@ -1,5 +1,8 @@
 use time::{Duration, OffsetDateTime};
 
+use std::marker::PhantomData;
+
+use crate::check::{Limits, Spec, Stepped, ViolationKind, explore};
 use crate::table::{Coverage, Row, drive};
 use crate::{Answer, Wait, WaitEffect, WaitError, WaitEvent, WaitFailure};
 use crate::{
@@ -500,4 +503,340 @@ fn every_built_transition_reaches_the_installed_observer_with_its_legality() {
     assert_eq!(seen.len(), 1);
     assert!(seen[0].legal);
     assert_eq!(seen[0].row, Row::new("_", "Child", "Waiting"));
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Kind)]
+enum Hop {
+    A,
+    B,
+    C,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Kind)]
+enum Hopping {
+    Go,
+}
+
+fn hop<M>(state: Option<&Hop>, event: Hopping) -> Result<Next<M>, &'static str>
+where
+    M: Machine<State = Hop, Event = Hopping, Effect = &'static str, Error = &'static str>,
+{
+    let next = match (state, event) {
+        (None, Hopping::Go) => Hop::A,
+        (Some(Hop::A), Hopping::Go) => Hop::B,
+        (Some(Hop::B), Hopping::Go) => Hop::C,
+        _ => return Err("refused"),
+    };
+    Ok(Next::new(Some(next), Vec::new()))
+}
+
+struct Chain;
+
+impl Machine for Chain {
+    type State = Hop;
+    type Event = Hopping;
+    type Effect = &'static str;
+    type Error = &'static str;
+
+    fn step(state: Option<&Hop>, event: Hopping, _cx: &Cx<'_>) -> Result<Next<Self>, &'static str> {
+        hop(state, event)
+    }
+}
+
+transitions! {
+    Chain {
+        _ : Go => A,
+        A : Go => B,
+        B : Go => C,
+    }
+}
+
+struct Gapped;
+
+impl Machine for Gapped {
+    type State = Hop;
+    type Event = Hopping;
+    type Effect = &'static str;
+    type Error = &'static str;
+
+    fn step(state: Option<&Hop>, event: Hopping, _cx: &Cx<'_>) -> Result<Next<Self>, &'static str> {
+        hop(state, event)
+    }
+}
+
+transitions! {
+    Gapped {
+        _ : Go => A,
+        A : Go => B,
+    }
+}
+
+struct Hops<M> {
+    machine: PhantomData<M>,
+    goal: Option<Hop>,
+    forbid: Option<Hop>,
+}
+
+fn hops<M>(goal: Option<Hop>, forbid: Option<Hop>) -> Hops<M> {
+    Hops {
+        machine: PhantomData,
+        goal,
+        forbid,
+    }
+}
+
+impl<M> Spec for Hops<M>
+where
+    M: Table<State = Hop, Event = Hopping, Effect = &'static str, Error = &'static str>,
+{
+    type Machine = M;
+    type Key = String;
+
+    fn key(&self, state: Option<&Hop>) -> String {
+        format!("{state:?}")
+    }
+
+    fn events(&self, _state: Option<&Hop>, _now: OffsetDateTime) -> Vec<Hopping> {
+        vec![Hopping::Go]
+    }
+
+    fn label(&self, event: &Hopping) -> String {
+        format!("{event:?}")
+    }
+
+    fn invariant(&self, state: Option<&Hop>) -> Result<(), String> {
+        match (state, &self.forbid) {
+            (Some(state), Some(forbid)) if state == forbid => {
+                Err(format!("{state:?} is forbidden"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn terminal(&self, state: Option<&Hop>) -> bool {
+        match &self.goal {
+            None => true,
+            Some(goal) => state == Some(goal),
+        }
+    }
+}
+
+struct Approvals {
+    show_code: bool,
+}
+
+impl Spec for Approvals {
+    type Machine = ApprovalMachine;
+    type Key = String;
+
+    fn key(&self, state: Option<&Approval>) -> String {
+        format!("{state:?}")
+    }
+
+    fn events(&self, _state: Option<&Approval>, _now: OffsetDateTime) -> Vec<ApprovalEvent> {
+        vec![
+            ApprovalEvent::Start(0),
+            ApprovalEvent::SignIn("a".to_owned()),
+            ApprovalEvent::Approve,
+            ApprovalEvent::Deny,
+        ]
+    }
+
+    fn label(&self, event: &ApprovalEvent) -> String {
+        format!("{event:?}")
+    }
+
+    fn terminal(&self, state: Option<&Approval>) -> bool {
+        matches!(state, None | Some(Approval::Approved))
+    }
+
+    fn answers(&self, effect: &&'static str) -> Vec<ApprovalEvent> {
+        if self.show_code && *effect == "show-code" {
+            vec![ApprovalEvent::Approve]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[test]
+fn approval_machine_is_explored_without_violation_and_covers_its_table() {
+    let report = explore(&Approvals { show_code: false }, Limits::default()).expect("no violation");
+    assert!(report.exhausted);
+    assert_eq!(report.missing, Vec::new());
+}
+
+#[test]
+fn a_step_outside_the_table_is_reported_at_its_shortest_path() {
+    let violation = explore(&hops::<Gapped>(None, None), Limits::default())
+        .expect_err("B --Go--> C is not a row of the table");
+    assert_eq!(
+        violation.kind,
+        ViolationKind::NotARow(Row::new("B", "Go", "C"))
+    );
+    assert_eq!(violation.path.len(), 3);
+}
+
+#[test]
+fn an_invariant_failure_is_reported_at_its_depth() {
+    let violation =
+        explore(&hops::<Chain>(None, Some(Hop::C)), Limits::default()).expect_err("C is forbidden");
+    assert_eq!(violation.kind, ViolationKind::Invariant);
+    assert_eq!(violation.path.len(), 3);
+}
+
+#[test]
+fn a_reachable_state_that_cannot_reach_a_terminal_is_reported() {
+    let violation = explore(&hops::<Chain>(Some(Hop::A), None), Limits::default())
+        .expect_err("C is a dead end");
+    assert_eq!(violation.kind, ViolationKind::NoTerminal);
+}
+
+#[test]
+fn an_effect_whose_answer_the_machine_refuses_is_reported() {
+    let violation = explore(&Approvals { show_code: true }, Limits::default())
+        .expect_err("Approve is refused while pending");
+    assert_eq!(violation.kind, ViolationKind::Unanswered);
+}
+struct WaitSpec;
+
+fn before(at: OffsetDateTime) -> Option<OffsetDateTime> {
+    at.checked_sub(Duration::seconds(1))
+}
+
+impl Spec for WaitSpec {
+    type Machine = Wait<u8>;
+    type Key = String;
+
+    fn key(&self, state: Option<&WaitState>) -> String {
+        format!("{state:?}")
+    }
+
+    fn clocks(&self, state: Option<&WaitState>) -> Vec<OffsetDateTime> {
+        let epoch = Some(OffsetDateTime::UNIX_EPOCH);
+        match state {
+            Some(WaitState::Polling { deadline, .. }) => {
+                [epoch, before(*deadline), Some(*deadline)]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+            Some(WaitState::Sleeping {
+                next_at, deadline, ..
+            }) => [before(*next_at), Some(*next_at), Some(*deadline)]
+                .into_iter()
+                .flatten()
+                .collect(),
+            _ => vec![OffsetDateTime::UNIX_EPOCH],
+        }
+    }
+
+    fn events(&self, _state: Option<&WaitState>, _now: OffsetDateTime) -> Vec<WaitEvent<u8>> {
+        let deadlines = [
+            OffsetDateTime::UNIX_EPOCH,
+            OffsetDateTime::UNIX_EPOCH + Duration::seconds(15),
+        ];
+        let intervals = [
+            Duration::seconds(1),
+            Duration::seconds(10),
+            Duration::seconds(i64::MAX),
+        ];
+        let mut events: Vec<WaitEvent<u8>> = intervals
+            .into_iter()
+            .flat_map(|interval| {
+                deadlines
+                    .into_iter()
+                    .map(move |deadline| WaitEvent::Start { interval, deadline })
+            })
+            .collect();
+        events.push(WaitEvent::Due);
+        events.push(WaitEvent::Answer(Answer::Pending));
+        events.push(WaitEvent::Answer(Answer::Ready(1)));
+        events.push(WaitEvent::Answer(Answer::Refused));
+        events
+    }
+
+    fn label(&self, event: &WaitEvent<u8>) -> String {
+        format!("{event:?}")
+    }
+
+    fn invariant(&self, state: Option<&WaitState>) -> Result<(), String> {
+        match state {
+            Some(WaitState::Polling { interval, .. } | WaitState::Sleeping { interval, .. })
+                if !interval.is_positive() =>
+            {
+                Err(format!("interval {interval} is not positive"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn step(&self, stepped: &Stepped<'_, Wait<u8>>) -> Result<(), String> {
+        let (Some(from), Ok(next)) = (stepped.from, stepped.outcome) else {
+            return Ok(());
+        };
+        let (Some(next), Some(kept)) = (next.state.as_ref(), wait_timing(from)) else {
+            return Ok(());
+        };
+        match wait_timing(next) {
+            Some(timing) if timing != kept => Err(format!(
+                "a poll changed its interval and deadline from {kept:?} to {timing:?}"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn answers(&self, effect: &WaitEffect<u8>) -> Vec<WaitEvent<u8>> {
+        match effect {
+            WaitEffect::Poll => vec![
+                WaitEvent::Answer(Answer::Pending),
+                WaitEvent::Answer(Answer::Ready(1)),
+                WaitEvent::Answer(Answer::Refused),
+            ],
+            WaitEffect::Sleep(_) => vec![WaitEvent::Due],
+            WaitEffect::Done(_) | WaitEffect::Failed(_) => Vec::new(),
+        }
+    }
+
+    fn terminal(&self, state: Option<&WaitState>) -> bool {
+        matches!(state, Some(WaitState::Done | WaitState::Failed))
+    }
+}
+
+fn wait_timing(state: &WaitState) -> Option<(Duration, OffsetDateTime)> {
+    match state {
+        WaitState::Polling { interval, deadline }
+        | WaitState::Sleeping {
+            interval, deadline, ..
+        } => Some((*interval, *deadline)),
+        WaitState::Done | WaitState::Failed => None,
+    }
+}
+
+#[test]
+fn wait_is_explored_without_violation_and_covers_its_table() {
+    let report =
+        explore(&WaitSpec, Limits::default()).unwrap_or_else(|violation| panic!("{violation}"));
+    assert!(report.exhausted);
+    assert_eq!(report.missing, Vec::new());
+}
+
+#[test]
+fn pending_with_an_unrepresentable_next_poll_times_out() {
+    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(15);
+    let polling = WaitState::Polling {
+        interval: Duration::seconds(i64::MAX),
+        deadline,
+    };
+    let pending = run::<Wait<u8>>(
+        Some(&polling),
+        WaitEvent::Answer(Answer::Pending),
+        &cx_at(0),
+    )
+    .expect("pending is accepted");
+    assert_eq!(
+        pending.effects(),
+        &[WaitEffect::Failed(WaitFailure::TimedOut)]
+    );
+    assert_eq!(pending.to(), Some(&WaitState::Failed));
 }
