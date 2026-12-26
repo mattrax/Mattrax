@@ -5,18 +5,18 @@ use crate::android::{
     PkiStateRecord, StoredDevice, WakeRow,
 };
 use crate::apple::{
-    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceRecord,
-    AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
-    NewAppleIssuedCertificate, NewAppleUserChannel,
+    ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,
+    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleCommandRecord,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 use crate::lifecycle::{CommandState, apply_sync_metadata};
 use crate::{
-    ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, DeviceActionCancelOutcome,
-    DeviceActionCreateOutcome, DeviceActionListFilter, DeviceActionPage, DeviceActionRecord,
-    DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession,
-    NewTenant, Page, SessionRecord, TenantCreate, TenantDelete, TenantRestore,
+    ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentRecord,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionListFilter, DeviceActionPage,
+    DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
+    NewSession, NewTenant, Page, SecretRejection, SessionRecord, TenantCreate,
 };
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_policy::{DeviceFacts, ManagementMode};
@@ -24,9 +24,9 @@ use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReas
 use mttx_domain::Clock;
 use mttx_domain::Issue;
 use mttx_domain::{
-    Activation, Actor, Deployment, DeploymentDetail, DeploymentState, DeploymentVersion, Envelope,
-    FileInfo, SecretDetail, SecretInfo, SecretName, SecretRef, SecretVersionDetail,
-    SecretVersionInfo, SessionId, Sha256, Tenant, TenantId, Timestamp,
+    Activation, Actor, Deployment, DeploymentState, DeploymentVersion, Envelope, SecretDetail,
+    SecretInfo, SecretName, SecretRef, SecretVersionDetail, SecretVersionInfo, SessionId, Sha256,
+    Tenant, TenantId, Timestamp,
 };
 use mttx_sql::{ConnectOptions, Dialect, Json, Pool, Transaction, sql_row};
 use std::collections::BTreeSet;
@@ -40,7 +40,6 @@ mod apple;
 mod common;
 mod deployments;
 mod devices;
-mod files;
 mod identity;
 mod pki;
 mod purge;

@@ -163,7 +163,7 @@ async fn tenant_grants_are_replaced_on_activation(depot: &Depot) {
                 config: sha("grants-replace-config"),
                 message: None,
                 secrets: Vec::new(),
-                files: Vec::new(),
+                android_manifest: None,
                 warnings: Vec::new(),
             },
             &actor_for(owner.clone()),

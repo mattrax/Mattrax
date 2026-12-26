@@ -397,61 +397,144 @@ pub fn verify_services_grant(
     })
 }
 
-/// Verifies the setup secret or the creation grant a request carries for `tenant`.
-pub async fn verify(
-    state: &ApiState,
-    grant: Option<&str>,
-    setup_secret: Option<&str>,
-    tenant: &TenantId,
-) -> Result<VerifiedGrant, GrantError> {
-    match (grant, setup_secret) {
-        (None, Some(secret)) => verify_secret(&state.tenant_creators, secret, tenant),
-        (Some(token), None) => verify_services(state, token, tenant).await,
-        _ => Err(GrantError::NoCredential),
+/// What the server decided about a creation credential before it contacted
+/// Cloud Services.
+#[derive(Debug)]
+pub enum Screened<'a> {
+    /// Refused from this server's configuration or the grant's unverified claims.
+    /// No signature was checked and no keys were fetched.
+    Refused(GrantError),
+    /// Accepted from configuration alone: a setup secret this server lists.
+    Accepted(VerifiedGrant),
+    /// Acceptance depends on the grant's verified claims, so its signature must be
+    /// checked with Cloud Services' keys by `ServicesGrant::verify`.
+    Verify(ServicesGrant<'a>),
+}
+
+/// A services grant this server's configuration may accept. Only `verify` turns
+/// it into a `VerifiedGrant`.
+#[derive(Debug)]
+pub struct ServicesGrant<'a> {
+    token: &'a str,
+    services_url: &'a str,
+    audience: String,
+    tenant: TenantId,
+    now: i64,
+}
+
+impl ServicesGrant<'_> {
+    /// Verifies the grant's signature with the Cloud Services keys its `kid` names,
+    /// its claims, and that this server's creators accept its Mattrax account.
+    pub async fn verify(self, state: &ApiState) -> Result<VerifiedGrant, GrantError> {
+        let check = GrantCheck {
+            audience: &self.audience,
+            tenant: &self.tenant,
+            now: self.now,
+        };
+        let grant = oidc::with_keys(
+            &state.issuers,
+            &*state.egress,
+            state.now(),
+            mttx_egress::Policy::Trusted,
+            self.services_url,
+            |cached| verify_services_grant(self.token, &cached.keys, self.services_url, check),
+            |error| matches!(error, GrantError::Untrusted),
+        )
+        .await?;
+        let Creator::Account { subject, email } = grant.creator() else {
+            return Err(GrantError::Malformed);
+        };
+        if state
+            .tenant_creators
+            .allows_account(subject, email.as_deref())
+        {
+            Ok(grant)
+        } else {
+            Err(GrantError::NotAllowed)
+        }
     }
 }
 
-async fn verify_services(
-    state: &ApiState,
-    token: &str,
+/// Decides the setup secret or the creation grant a request carries, from this
+/// server's configuration, before any signature is verified.
+pub async fn screen<'a>(
+    state: &'a ApiState,
+    grant: Option<&'a str>,
+    setup_secret: Option<&str>,
     tenant: &TenantId,
-) -> Result<VerifiedGrant, GrantError> {
-    let server_key = crate::services::server_key(state)
-        .await
-        .map_err(GrantError::Internal)?
-        .fingerprint();
-    let check = GrantCheck {
-        audience: &server_key,
-        tenant,
-        now: state.now().unix_timestamp(),
+) -> Screened<'a> {
+    match (grant, setup_secret) {
+        (None, Some(secret)) => match verify_secret(&state.tenant_creators, secret, tenant) {
+            Ok(grant) => Screened::Accepted(grant),
+            Err(error) => Screened::Refused(error),
+        },
+        (Some(token), None) => screen_services(state, token, tenant).await,
+        _ => Screened::Refused(GrantError::NoCredential),
+    }
+}
+
+async fn screen_services<'a>(
+    state: &'a ApiState,
+    token: &'a str,
+    tenant: &TenantId,
+) -> Screened<'a> {
+    let audience = match crate::services::server_key(state).await {
+        Ok(key) => key.fingerprint(),
+        Err(error) => return Screened::Refused(GrantError::Internal(error)),
     };
-    let creators = &state.tenant_creators;
-    let issuer = oidc::unverified_issuer(token).ok_or(GrantError::Malformed)?;
-    let services_url = match state.services_url() {
-        Some(url)
-            if creators.accepts_services_grants()
-                && mttx_config_schema::normalise_issuer(&issuer)
-                    == mttx_config_schema::normalise_issuer(url) =>
-        {
-            url
-        }
-        _ => return Err(GrantError::Untrusted),
+    let Some(claims) = oidc::unverified_claims(token) else {
+        return Screened::Refused(GrantError::Malformed);
     };
-    let grant = oidc::with_keys(
-        &state.issuers,
-        &*state.egress,
-        state.now(),
-        mttx_egress::Policy::Trusted,
-        services_url,
-        |cached| verify_services_grant(token, &cached.keys, services_url, check),
-        |error| matches!(error, GrantError::Untrusted),
-    )
-    .await?;
-    let Creator::Account { subject, email } = grant.creator() else {
-        return Err(GrantError::Malformed);
+    let text = |name: &str| claims.get(name).and_then(Value::as_str);
+    let Some(issuer) = text("iss") else {
+        return Screened::Refused(GrantError::Malformed);
     };
-    if creators.allows_account(subject, email.as_deref()) {
-        Ok(grant)
+    match screen_claims(
+        &state.tenant_creators,
+        state.services_url(),
+        issuer,
+        text("sub"),
+        text("email"),
+    ) {
+        Ok(services_url) => Screened::Verify(ServicesGrant {
+            token,
+            services_url,
+            audience,
+            tenant: tenant.clone(),
+            now: state.now().unix_timestamp(),
+        }),
+        Err(error) => Screened::Refused(error),
+    }
+}
+
+/// Refuses a services grant from its issuer and account as they are claimed,
+/// before any signature is checked, when this server's creators can't accept
+/// it. Returns the services URL its signature must verify against otherwise.
+/// A grant naming no account is left to verification to refuse.
+fn screen_claims<'a>(
+    creators: &TenantCreators,
+    services_url: Option<&'a str>,
+    issuer: &str,
+    subject: Option<&str>,
+    email: Option<&str>,
+) -> Result<&'a str, GrantError> {
+    let services_url = services_url
+        .filter(|url| {
+            creators.accepts_services_grants()
+                && mttx_config_schema::normalise_issuer(issuer)
+                    == mttx_config_schema::normalise_issuer(url)
+        })
+        .ok_or(GrantError::Untrusted)?;
+    if !creators.services && creators.accounts.is_empty() {
+        return Err(GrantError::NotAllowed);
+    }
+    let names_nobody = subject.is_none() && email.is_none();
+    let named = creators
+        .accounts
+        .iter()
+        .any(|account| account.matches(subject.unwrap_or_default(), email));
+    if creators.services || names_nobody || named {
+        Ok(services_url)
     } else {
         Err(GrantError::NotAllowed)
     }
@@ -684,6 +767,38 @@ mod tests {
             );
         }
         assert_eq!(creators.services, anyone);
+    }
+
+    #[tear_pbt::test]
+    fn a_services_grant_is_sent_for_verification_exactly_when_a_creator_entry_could_accept_it(
+        entries: Vec<u8>,
+        services_on: bool,
+        named: Option<u8>,
+    ) {
+        let items: Vec<String> = entries.iter().map(|byte| entry(*byte)).collect();
+        let value = items.join(", ");
+        let Ok(creators) = TenantCreators::resolve(Some(value.as_str()), services_on) else {
+            return;
+        };
+        let address = named.map(|pick| ACCOUNTS[usize::from(pick) % ACCOUNTS.len()]);
+        let subject = address.map(|address| format!("sub-{address}"));
+        let subject_text = subject.as_deref().unwrap_or_default();
+        let outcome = screen_claims(
+            &creators,
+            Some(SERVICES),
+            SERVICES,
+            subject.as_deref(),
+            address,
+        );
+        let could_accept = creators.accepts_services_grants()
+            && (creators.services
+                || (!creators.accounts.is_empty()
+                    && (address.is_none()
+                        || creators
+                            .accounts
+                            .iter()
+                            .any(|account| account.matches(subject_text, address)))));
+        assert_eq!(outcome.is_ok(), could_accept, "{outcome:?}");
     }
 
     #[tear_pbt::test]

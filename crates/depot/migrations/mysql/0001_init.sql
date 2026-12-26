@@ -7,8 +7,6 @@ CREATE TABLE tenants (
   name             VARCHAR(255) NOT NULL,
   domain           VARCHAR(255) NULL,
   created_by       TEXT NOT NULL,
-  latest_version   INT NOT NULL DEFAULT 0,
-  active_version   INT NULL,
   created_at       VARCHAR(40) NOT NULL,
   deleted_at       VARCHAR(40) NULL,
   purge_started_at VARCHAR(40) NULL,
@@ -44,7 +42,7 @@ CREATE TABLE tenant_grants (
   CONSTRAINT fk_tenant_grants_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- Deployments, secrets and files
+-- Deployments and secrets
 CREATE TABLE deployments (
   tenant_id     VARCHAR(64) NOT NULL,
   version       INT NOT NULL,
@@ -54,6 +52,7 @@ CREATE TABLE deployments (
   created_at    VARCHAR(40) NOT NULL,
   created_by    TEXT NOT NULL,
   warnings      LONGTEXT NULL,
+  android_manifest VARCHAR(64) NULL,
   PRIMARY KEY (tenant_id, version),
   CONSTRAINT fk_deployments_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -71,26 +70,19 @@ CREATE TABLE deployment_activations (
     FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- A version row is never deleted. Deleting a secret sets deleted_at, and
+-- clears the envelope once no deployment references the version.
 CREATE TABLE secret_versions (
   tenant_id  VARCHAR(64) NOT NULL,
   name       VARCHAR(255) NOT NULL,
   version    INT NOT NULL,
-  envelope   LONGBLOB NOT NULL,
+  envelope   LONGBLOB NULL,
   created_at VARCHAR(40) NOT NULL,
   created_by TEXT NOT NULL,
   deleted_at VARCHAR(40) NULL,
   PRIMARY KEY (tenant_id, name, version),
+  CONSTRAINT chk_secret_versions_value CHECK (deleted_at IS NOT NULL OR envelope IS NOT NULL),
   CONSTRAINT fk_secret_versions_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
--- Highest version ever allocated per secret. Version rows can be removed
--- when a secret is deleted, but their numbers are never handed out again.
-CREATE TABLE secret_names (
-  tenant_id    VARCHAR(64) NOT NULL,
-  name         VARCHAR(255) NOT NULL,
-  last_version INT NOT NULL,
-  PRIMARY KEY (tenant_id, name),
-  CONSTRAINT fk_secret_names_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE deployment_secret_refs (
@@ -100,27 +92,9 @@ CREATE TABLE deployment_secret_refs (
   version    INT NOT NULL,
   PRIMARY KEY (tenant_id, deployment, name),
   CONSTRAINT fk_deployment_secret_refs_deployment
-    FOREIGN KEY (tenant_id, deployment) REFERENCES deployments (tenant_id, version)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE files (
-  tenant_id  VARCHAR(64) NOT NULL,
-  sha256     VARCHAR(64) NOT NULL,
-  size       BIGINT NOT NULL,
-  created_at VARCHAR(40) NOT NULL,
-  PRIMARY KEY (tenant_id, sha256),
-  CONSTRAINT fk_files_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE deployment_files (
-  tenant_id VARCHAR(64) NOT NULL,
-  version   INT NOT NULL,
-  sha256    VARCHAR(64) NOT NULL,
-  PRIMARY KEY (tenant_id, version, sha256),
-  CONSTRAINT fk_deployment_files_deployment
-    FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version),
-  CONSTRAINT fk_deployment_files_file
-    FOREIGN KEY (tenant_id, sha256) REFERENCES files (tenant_id, sha256)
+    FOREIGN KEY (tenant_id, deployment) REFERENCES deployments (tenant_id, version),
+  CONSTRAINT fk_deployment_secret_refs_version
+    FOREIGN KEY (tenant_id, name, version) REFERENCES secret_versions (tenant_id, name, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Android policies, declarations, enrollment and devices
@@ -150,15 +124,6 @@ CREATE TABLE android_manifests (
   created_at VARCHAR(40) NOT NULL,
   PRIMARY KEY (tenant_id, token),
   CONSTRAINT fk_android_manifests_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE deployment_android (
-  tenant_id      VARCHAR(64) NOT NULL,
-  version        INT NOT NULL,
-  manifest_token VARCHAR(64) NOT NULL,
-  PRIMARY KEY (tenant_id, version),
-  CONSTRAINT fk_deployment_android_deployment
-    FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE devices (
@@ -268,20 +233,27 @@ CREATE TABLE apple_apns_requests (
   tenant_id               VARCHAR(64) NOT NULL,
   apple_id                VARCHAR(255) NOT NULL,
   encrypted_key           LONGTEXT NOT NULL,
-  csr_der                 LONGBLOB NULL,
   state                   VARCHAR(32) NOT NULL,
+  csr_der                 LONGBLOB NULL,
   plist                   LONGBLOB NULL,
   certificate_pem         LONGTEXT NULL,
   topic                   VARCHAR(512) NULL,
   fingerprint             VARCHAR(255) NULL,
   not_before              VARCHAR(40) NULL,
   not_after               VARCHAR(40) NULL,
-  created_by              TEXT NOT NULL,
   imported_by             TEXT NULL,
+  imported_at             VARCHAR(40) NULL,
+  created_by              TEXT NOT NULL,
   created_at              VARCHAR(40) NOT NULL,
-  updated_at              VARCHAR(40) NOT NULL,
-  completed_at            VARCHAR(40) NULL,
   PRIMARY KEY (id),
+  CONSTRAINT chk_apple_apns_requests_state CHECK (
+    (state = 'signed' AND csr_der IS NOT NULL AND plist IS NOT NULL
+      AND certificate_pem IS NULL AND imported_at IS NULL)
+    OR (state = 'imported' AND csr_der IS NULL AND plist IS NULL
+      AND certificate_pem IS NOT NULL AND topic IS NOT NULL AND fingerprint IS NOT NULL
+      AND not_before IS NOT NULL AND not_after IS NOT NULL AND imported_by IS NOT NULL
+      AND imported_at IS NOT NULL)
+  ),
   CONSTRAINT fk_apple_apns_requests_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 

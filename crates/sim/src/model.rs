@@ -267,7 +267,7 @@ impl World {
         let pool = self.sqlite.pool();
         let fail = |error: mttx_sql::Error| Failure::new("resync", error.to_string());
         let rows: Vec<TenantRow> = mttx_sql::query(
-            "SELECT id, active_version, deleted_at, domain FROM tenants ORDER BY created_at, id",
+            "SELECT id, (SELECT a.version FROM deployment_activations a WHERE a.tenant_id = tenants.id ORDER BY a.seq DESC LIMIT 1), deleted_at, domain FROM tenants ORDER BY created_at, id",
         )
         .fetch_all(pool)
         .await

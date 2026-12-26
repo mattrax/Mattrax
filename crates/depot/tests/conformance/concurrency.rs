@@ -21,6 +21,7 @@ use super::{
     action_request, create_enrolled_device, create_test_tenant, email, envelope, ok, secret,
 };
 use super::{new_enrollment, new_id, test_now};
+use mttx_depot::machines::tenant::Event as LifecycleEvent;
 use mttx_depot::{
     DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, Error, NewDeployment,
     NewTenant, TenantCreate,
@@ -89,7 +90,7 @@ pub(super) async fn run(depot: &Depot) {
     concurrent_device_enrollments_of_one_key_create_one_device(depot).await;
     concurrent_device_enrollments_respect_max_devices(depot).await;
     concurrent_lease_acquires_have_one_winner(depot).await;
-    concurrent_purge_claims_are_disjoint(depot).await;
+    concurrent_purge_finishes_once(depot).await;
     concurrent_deployments_get_distinct_versions(depot).await;
     concurrent_secret_creates_get_distinct_versions(depot).await;
     concurrent_action_creates_queue_one_action(depot).await;
@@ -200,30 +201,30 @@ async fn concurrent_lease_acquires_have_one_winner(depot: &Depot) {
     assert_eq!(winners, 1, "lease granted {winners} times: {results:?}");
 }
 
-async fn concurrent_purge_claims_are_disjoint(depot: &Depot) {
+async fn concurrent_purge_finishes_once(depot: &Depot) {
     let owner = email("race-purge");
-    let mut tenants = Vec::new();
-    for i in 0..3 {
-        let id = new_id::<TenantId>();
-        create_tenant(depot, &id, &format!("Race purge {i}"), &owner, &[]).await;
-        ok(depot.tenant_delete(&id).await);
-        tenants.push(id);
-    }
-    let future = test_now().add_days(31);
-    let results = race(|_| depot.tenant_claim_purge(future, 1000)).await;
-    let mut claimed: Vec<TenantId> = successes(results, "claim tenant purge")
-        .into_iter()
-        .flatten()
-        .filter(|id| tenants.contains(id))
-        .collect();
-    let total = claimed.len();
-    claimed.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    claimed.dedup();
-    assert_eq!(total, claimed.len(), "a tenant was claimed by two replicas");
-    assert_eq!(claimed.len(), tenants.len());
-    for id in &tenants {
-        ok(depot.tenant_purge_finish(id).await);
-    }
+    let id = new_id::<TenantId>();
+    create_tenant(depot, &id, "Race purge", &owner, &[]).await;
+    let now = test_now();
+    assert!(
+        ok(depot
+            .tenant_transition(&id, LifecycleEvent::Delete, now)
+            .await)
+        .is_ok()
+    );
+    let later = now.add_days(31);
+    let begun = race(|_| depot.tenant_transition(&id, LifecycleEvent::BeginPurge, later)).await;
+    assert_eq!(
+        count(&begun, |result| matches!(result, Ok(Ok(Some(_))))),
+        RACERS,
+        "a racing purge begin was refused: {begun:?}"
+    );
+    let finished = race(|_| depot.tenant_transition(&id, LifecycleEvent::FinishPurge, later)).await;
+    let winners = count(&finished, |result| matches!(result, Ok(Ok(None))));
+    assert_eq!(
+        winners, 1,
+        "the purge finished {winners} times: {finished:?}"
+    );
 }
 
 async fn concurrent_deployments_get_distinct_versions(depot: &Depot) {
@@ -234,7 +235,7 @@ async fn concurrent_deployments_get_distinct_versions(depot: &Depot) {
             config: Sha256::from_bytes(format!("race-config-{i}").as_bytes()),
             message: None,
             secrets: Vec::new(),
-            files: Vec::new(),
+            android_manifest: None,
             warnings: Vec::new(),
         };
         depot.deployment_create(&tenant, deployment, &actor)

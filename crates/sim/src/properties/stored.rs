@@ -4,6 +4,8 @@
 use crate::actions::Actor;
 use crate::world::{Auth, Failure, World};
 use http::Method;
+use mttx_config_schema::{PolicyEntry, ResolvedConfig};
+use mttx_domain::{Sha256, TenantId};
 use serde_json::Value;
 
 impl World {
@@ -51,7 +53,50 @@ impl World {
         if !observed.is_empty() {
             self.coverage.insert("transitions-observed");
         }
-        self.check_stored_states().await
+        self.check_stored_states().await?;
+        self.check_deployment_manifests().await
+    }
+
+    /// A deployment records an Android manifest exactly when its stored
+    /// configuration has Android policies.
+    async fn check_deployment_manifests(&self) -> Result<(), Failure> {
+        let fail = |message: String| Failure::new("deployment-manifests", message);
+        let rows: Vec<(String, i64, Option<String>, String)> = mttx_sql::query(
+            "SELECT tenant_id, version, android_manifest, config_sha256 FROM deployments ORDER BY tenant_id, version",
+        )
+        .fetch_all(self.sqlite.pool())
+        .await
+        .map_err(|error| fail(error.to_string()))?;
+        for (tenant, version, manifest, sha) in rows {
+            let key = mttx_api_backend::state::config_key(
+                &TenantId::parse(tenant.as_str()).map_err(|error| fail(error.to_string()))?,
+                &Sha256::from_hex(&sha).map_err(|error| fail(error.to_string()))?,
+            );
+            let bytes = self
+                .shared
+                .storage
+                .get(&key)
+                .await
+                .map_err(|error| fail(error.to_string()))?
+                .ok_or_else(|| {
+                    fail(format!(
+                        "the configuration of deployment {version} of tenant {tenant} is missing"
+                    ))
+                })?;
+            let config: ResolvedConfig =
+                serde_json::from_slice(&bytes).map_err(|error| fail(error.to_string()))?;
+            let has_android = config
+                .policies
+                .iter()
+                .any(|entry| matches!(entry, PolicyEntry::Android(_)));
+            if has_android != manifest.is_some() {
+                return Err(fail(format!(
+                    "deployment {version} of tenant {tenant} has an Android manifest: {}, but its Android policies: {has_android}",
+                    manifest.is_some()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Every stored state names a variant of its machine's state, and its data

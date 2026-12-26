@@ -212,7 +212,7 @@ Things to know about secrets:
 
 - **Versions never change.** Running `mttx secret create` again with the same name adds version 2. Update the reference and deploy to start using it.
 - **New deployments must use the latest version.** Validation fails if a reference points at an older version, so a rotated password can't be rolled back by accident.
-- **Deleting is safe for running deployments.** `mttx secret delete <name>` stops new deployments using the secret. A deployment that already uses it keeps working, and old versions are removed once nothing uses them.
+- **Deleting is safe for running deployments.** `mttx secret delete <name>` stops new deployments using the secret. A deployment that already uses it keeps working, and its values are erased once nothing uses them.
 - **Where secrets work.** Secrets can be used in text settings in your configuration files, such as `tenant.support.email` and a provider's `client_secret`. They can't yet be used inside policy files.
 
 `mttx secret list` shows your secrets and their latest versions, never their values.

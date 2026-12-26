@@ -53,8 +53,8 @@ pub(crate) async fn warnings(state: &ApiState, tenant: &TenantId) -> Result<Vec<
         .apple_apns_request_list(tenant)
         .await
         .map_err(|error| error.to_string())?;
-    if let Some(not_after) = active_record(&records).and_then(|record| record.not_after)
-        && let Some(warning) = apns_expiry_warning(not_after, state.now())
+    if let Some((_, certificate)) = active_record(&records)
+        && let Some(warning) = apns_expiry_warning(certificate.not_after, state.now())
     {
         warnings.push(warning);
     }

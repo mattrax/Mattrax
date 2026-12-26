@@ -1196,25 +1196,18 @@ impl World {
                 key_pem.as_bytes(),
             )
             .map_err(|error| failure("setup", format!("APNs key: {error}")))?;
-        let depot = &self.shared.depot;
-        depot
-            .apple_apns_request_create(mttx_depot::NewAppleApnsRequest {
-                id: id.clone(),
-                tenant_id: tenant_id.clone(),
-                apple_id: "it@example.test".to_owned(),
-                encrypted_key,
-                csr_der: None,
-                plist: None,
-                created_by: actor.clone(),
-                created_at: now,
-            })
-            .await
-            .map_err(|error| failure("setup", error.to_string()))?;
-        depot
-            .apple_apns_request_complete(
+        self.shared
+            .depot
+            .apple_apns_import(
                 &tenant_id,
-                &id,
-                mttx_depot::AppleApnsImport {
+                mttx_depot::ApnsImportSource::OwnKey {
+                    id: id.clone(),
+                    apple_id: "it@example.test".to_owned(),
+                    encrypted_key,
+                    created_by: actor.clone(),
+                    created_at: now,
+                },
+                mttx_depot::ApnsCertificate {
                     certificate_pem: certificate.to_pem(),
                     topic: APPLE_TOPIC.to_owned(),
                     fingerprint: certificate.fingerprint_sha256(),
@@ -1303,9 +1296,10 @@ impl World {
         if self
             .shared
             .depot
-            .tenant_get_any(&tenant_id)
+            .tenant_record(&tenant_id)
             .await
             .map_err(|error| failure("setup", error.to_string()))?
+            .map(|record| record.tenant)
             .is_none()
         {
             return Ok(Outcome::Skipped);

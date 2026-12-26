@@ -45,9 +45,10 @@ impl World {
             let recorded = self
                 .shared
                 .depot
-                .tenant_created_by(&tenant)
+                .tenant_record(&tenant)
                 .await
-                .map_err(|error| Failure::new("setup", error.to_string()))?;
+                .map_err(|error| Failure::new("setup", error.to_string()))?
+                .map(|record| record.created_by);
             let (provider, subject) = match expected {
                 CreatedBy::Secret => (SETUP_SECRET_PROVIDER.to_owned(), secret.clone()),
                 CreatedBy::Account(actor) => (account.clone(), actor.email()),

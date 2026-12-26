@@ -302,9 +302,10 @@ pub async fn access(state: &ApiState, request: &AccessRequest) -> Result<AccessR
 pub async fn allowance(state: &ApiState, tenant: &TenantId) -> Result<Option<Allowance>, String> {
     state
         .depot
-        .tenant_services_allowance(tenant)
+        .tenant_record(tenant)
         .await
         .map_err(|error| error.to_string())?
+        .and_then(|record| record.services_allowance)
         .map(|stored| serde_json::from_str(&stored).map_err(|error| error.to_string()))
         .transpose()
 }

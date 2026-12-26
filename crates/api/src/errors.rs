@@ -226,8 +226,6 @@ endpoint_error!(CreateDeploymentError [tenant] {
     "invalid-secrets" => InvalidSecrets { issues: Vec<Issue> } @ 422,
     "missing-apns" => MissingApns { issues: Vec<Issue> } @ 422,
     "missing-files" => MissingFiles { issues: Vec<Issue> } @ 422,
-    "missing-secrets" => MissingSecrets { issues: Vec<Issue> } @ 422,
-    "stale-secrets" => StaleSecrets { issues: Vec<Issue> } @ 422,
 });
 endpoint_error!(ListDeploymentsError [tenant] {});
 endpoint_error!(GetDeploymentError [tenant] {

@@ -11,8 +11,8 @@ use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Method, StatusCode};
 use mttx_depot::{
-    AppleApnsRequestRecord, AppleDeviceRecord, DeviceListFilter, DevicePlatform, DeviceState,
-    StoredDevice,
+    ApnsCertificate, ApnsState, AppleApnsRecord, AppleDeviceRecord, DeviceListFilter,
+    DevicePlatform, DeviceState, StoredDevice,
 };
 use mttx_domain::TenantId;
 use mttx_egress::{ClientIdentity, Policy, Request};
@@ -32,11 +32,16 @@ pub fn key_purpose(tenant: &TenantId, id: &str) -> String {
 }
 
 /// The certificate the server pushes with: the most recently imported one.
-pub(crate) fn active_record(records: &[AppleApnsRequestRecord]) -> Option<&AppleApnsRequestRecord> {
+pub(crate) fn active_record(
+    records: &[AppleApnsRecord],
+) -> Option<(&AppleApnsRecord, &ApnsCertificate)> {
     records
         .iter()
-        .filter(|record| record.state == "imported")
-        .max_by_key(|record| record.completed_at)
+        .filter_map(|record| match &record.state {
+            ApnsState::Signed { .. } => None,
+            ApnsState::Imported(certificate) => Some((record, certificate)),
+        })
+        .max_by_key(|(_, certificate)| certificate.imported_at)
 }
 
 pub async fn active_credentials(
@@ -48,32 +53,21 @@ pub async fn active_credentials(
         .apple_apns_request_list(tenant)
         .await
         .map_err(|error| error.to_string())?;
-    let Some(record) = active_record(&records) else {
+    let Some((record, certificate)) = active_record(&records) else {
         return Ok(None);
     };
-    let cert_pem = record
-        .certificate_pem
-        .clone()
-        .ok_or_else(|| "imported APNs certificate is missing".to_owned())?;
     let key_pem = state
         .crypto
         .decrypt_bytes(&key_purpose(tenant, &record.id), &record.encrypted_key)
         .map_err(|error| format!("decrypt APNs private key: {error}"))?;
     let key_pem =
         String::from_utf8(key_pem).map_err(|_| "APNs private key is not UTF-8".to_owned())?;
-    let topic = record
-        .topic
-        .clone()
-        .ok_or_else(|| "imported APNs certificate has no topic".to_owned())?;
-    if record
-        .not_after
-        .is_some_and(|not_after| not_after <= state.now())
-    {
+    if certificate.not_after <= state.now() {
         return Err("APNs certificate has expired".to_owned());
     }
     Ok(Some(ApnsCredentials {
-        topic,
-        cert_pem,
+        topic: certificate.topic.clone(),
+        cert_pem: certificate.certificate_pem.clone(),
         key_pem,
     }))
 }

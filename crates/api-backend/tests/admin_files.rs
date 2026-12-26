@@ -9,8 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use mttx_api_backend::blob_token::{self, BlobOp, BlobPayload, UploadPayload};
-use mttx_api_backend::state::file_key;
+use mttx_api_backend::blob_token::{self, Token};
 use mttx_domain::{Clock, FileInfo, Sha256, TenantId, Timestamp};
 use mttx_testkit::{
     PUBLIC_URL, StatusCode, TestResponseExt as _, TestServer, TestTenant, new_id, now, unique_email,
@@ -66,17 +65,15 @@ async fn request_uploads(server: &TestServer, tenant: &TestTenant, files: Value)
 
 fn multipart_token(server: &TestServer, tenant: &TenantId, data: &[u8]) -> String {
     let sha = Sha256::from_bytes(data);
-    let payload = UploadPayload {
-        kind: "upload".to_owned(),
+    let token = Token::Upload {
         tenant: tenant.clone(),
-        sha256: sha.clone(),
+        sha256: sha,
         size: data.len() as u64,
         upload_id: "upl_test_1".to_owned(),
-        key: file_key(tenant, &sha),
         part_size: 5 * 1024 * 1024,
         exp: server.state.now().add_minutes(15).unix_timestamp(),
     };
-    blob_token::sign_upload(&server.state.crypto, &payload).expect("sign upload token")
+    blob_token::sign(&server.state.crypto, &token).expect("sign upload token")
 }
 
 #[tokio::test]
@@ -136,28 +133,34 @@ async fn blob_tokens_for_an_unknown_tenant_are_not_found() {
     let ghost = new_id::<TenantId>();
     let bytes = b"ghost bytes".to_vec();
     let sha = Sha256::from_bytes(&bytes);
-    let token_for = |op: BlobOp| {
-        blob_token::sign_blob(
-            &server.state.crypto,
-            &BlobPayload {
-                kind: "blob".to_owned(),
-                op,
-                tenant: ghost.clone(),
-                sha256: sha.clone(),
-                size: bytes.len() as u64,
-                exp: server.state.now().add_minutes(15).unix_timestamp(),
-            },
-        )
-        .unwrap()
-    };
+    let exp = server.state.now().add_minutes(15).unix_timestamp();
+    let get = blob_token::sign(
+        &server.state.crypto,
+        &Token::Get {
+            tenant: ghost.clone(),
+            sha256: sha.clone(),
+            exp,
+        },
+    )
+    .unwrap();
+    let put = blob_token::sign(
+        &server.state.crypto,
+        &Token::Put {
+            tenant: ghost,
+            sha256: sha,
+            size: bytes.len() as u64,
+            exp,
+        },
+    )
+    .unwrap();
 
     server
-        .get(format!("/api/v1/blobs/{}", token_for(BlobOp::Get)))
+        .get(format!("/api/v1/blobs/{get}"))
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
     server
-        .put(format!("/api/v1/blobs/{}", token_for(BlobOp::Put)))
+        .put(format!("/api/v1/blobs/{put}"))
         .body(bytes)
         .send()
         .await

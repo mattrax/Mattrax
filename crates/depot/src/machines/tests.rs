@@ -1,12 +1,14 @@
 use mttx_domain::{SystemEntropy, Timestamp};
-use mttx_machine::{Coverage, Cx, Kind, drive, run};
+use mttx_machine::{Coverage, Cx, drive, run};
 
 use super::apple_command::{AppleCommand, Event as AppleEvent, State as AppleState};
 use super::device::{
     Device, Effect as DeviceEffect, Event as DeviceEvent, PlatformChannel, State as DeviceState,
 };
 use super::device_action::{DeviceAction, Event as ActionEvent, State as ActionState};
-use super::tenant::{Event as TenantEvent, Tenant, TenantState};
+use super::tenant::{
+    Error as TenantError, Event as TenantEvent, RESTORE_WINDOW_DAYS, Tenant, TenantState,
+};
 use super::{DomainEntropy, machine_now};
 use crate::lifecycle::CommandState;
 use crate::machines::device::Resume;
@@ -41,30 +43,55 @@ impl<'a> MachineCx<'a> {
 }
 
 #[test]
-fn tenant_transitions_cover_the_table() {
+fn tenant_transitions_cover_every_table_row() {
+    const DAY: i64 = 86_400;
     let mut coverage = Coverage::new::<Tenant>();
     let mut state = None;
-    let cx = cx(at(0));
-    for event in [
-        TenantEvent::Delete,
-        TenantEvent::Restore,
-        TenantEvent::Delete,
-        TenantEvent::Purge,
+    for (event, seconds) in [
+        (TenantEvent::Delete, 0),
+        (TenantEvent::Delete, 0),
+        (TenantEvent::Restore, 0),
+        (TenantEvent::Delete, 0),
+        (TenantEvent::BeginPurge, 0),
+        (TenantEvent::BeginPurge, 31 * DAY),
+        (TenantEvent::BeginPurge, 31 * DAY),
+        (TenantEvent::FinishPurge, 31 * DAY),
     ] {
+        let cx = cx(at(seconds));
         if let Ok(transition) = run::<Tenant>(state.as_ref(), event, &cx.as_cx()) {
-            assert!(
-                transition.to() != Some(&TenantState::Active)
-                    || transition.from().is_none()
-                    || matches!(transition.from(), Some(TenantState::Deleted { .. }))
-            );
             coverage.record(&transition).expect("row");
-            state = transition.into_parts().1.state;
+            state = transition.to().cloned();
         }
     }
+    assert_eq!(coverage.missing(), Vec::new());
     assert_eq!(state, None);
-    let _ = TenantState::Active.kind();
-    let created = run::<Tenant>(None, TenantEvent::Delete, &cx.as_cx()).expect("create");
-    assert_eq!(created.to(), Some(&TenantState::Active));
+}
+
+#[tear_pbt::test]
+fn tenant_restore_never_succeeds_once_a_purge_has_begun(deleted: i32, now: i32) {
+    let state = TenantState::Purging {
+        at: at(i64::from(deleted)),
+    };
+    let refused = run::<Tenant>(
+        Some(&state),
+        TenantEvent::Restore,
+        &cx(at(i64::from(now))).as_cx(),
+    );
+    assert_eq!(refused.err(), Some(TenantError::Expired));
+}
+
+#[tear_pbt::test]
+fn tenant_purge_begins_exactly_once_the_restore_window_has_passed(deleted: i32, now: i32) {
+    let state = TenantState::Deleted {
+        at: at(i64::from(deleted)),
+    };
+    let begun = run::<Tenant>(
+        Some(&state),
+        TenantEvent::BeginPurge,
+        &cx(at(i64::from(now))).as_cx(),
+    );
+    let window = i64::from(deleted) + RESTORE_WINDOW_DAYS * 86_400;
+    assert_eq!(begun.is_ok(), i64::from(now) >= window);
 }
 
 #[test]

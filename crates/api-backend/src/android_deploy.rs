@@ -129,12 +129,11 @@ fn validate_policy_entry(policy: &AndroidPolicy, index: usize) -> Vec<Issue> {
     Vec::new()
 }
 
-/// Persist compiled declarations, the manifest and policy identities after the
-/// deployment row exists.
+/// Persist compiled declarations, the manifest and policy identities. The
+/// deployment records the manifest token when it is created.
 pub async fn store_android_compilation(
     state: &ApiState,
     tenant: &TenantId,
-    version: mttx_domain::DeploymentVersion,
     prepared: &PreparedCompilation,
 ) -> Result<(), String> {
     for (source_key, policy_id, revision) in &prepared.policies {
@@ -176,11 +175,6 @@ pub async fn store_android_compilation(
     state
         .depot
         .manifest_put(tenant, manifest)
-        .await
-        .map_err(|error| error.to_string())?;
-    state
-        .depot
-        .deployment_manifest_set(tenant, version, &manifest.token)
         .await
         .map_err(|error| error.to_string())?;
     Ok(())

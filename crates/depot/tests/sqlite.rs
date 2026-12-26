@@ -2,7 +2,8 @@ mod common;
 
 use std::sync::Arc;
 
-use mttx_depot::{Depot, NewDeployment, NewTenant, TenantDelete};
+use mttx_depot::machines::tenant::Event;
+use mttx_depot::{Depot, NewDeployment, NewTenant};
 use mttx_domain::{Actor, Clock, Email, Sha256, TenantId, Timestamp};
 
 use common::{new_id, remove_database, system_clock, temp_database_path};
@@ -20,7 +21,7 @@ fn genesis_for_test() -> NewDeployment {
         config: Sha256::from_bytes(b"clock-genesis"),
         message: None,
         secrets: Vec::new(),
-        files: Vec::new(),
+        android_manifest: None,
         warnings: Vec::new(),
     }
 }
@@ -50,14 +51,14 @@ async fn time_dependent_operations_use_the_injected_clock() {
         )
         .await
         .expect("create tenant");
-    let deleted = depot.tenant_delete(&tenant).await.expect("delete tenant");
-    match deleted {
-        TenantDelete::Deleted(tenant) => {
-            assert_eq!(tenant.deleted_at, Some(now));
-            assert_eq!(tenant.restore_by, Some(now.add_days(30)));
-        }
-        other => panic!("unexpected tenant delete outcome: {other:?}"),
-    }
+    let deleted = depot
+        .tenant_transition(&tenant, Event::Delete, now)
+        .await
+        .expect("delete tenant")
+        .expect("delete tenant")
+        .expect("deleted tenant");
+    assert_eq!(deleted.deleted_at, Some(now));
+    assert_eq!(deleted.restore_by, Some(now.add_days(30)));
 }
 
 #[tokio::test]

@@ -162,10 +162,10 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert!(
-        history["items"].as_array().unwrap().is_empty(),
-        "unreferenced deleted versions are purged: {history}"
-    );
+    let history = history["items"].as_array().unwrap();
+    assert_eq!(history.len(), 1, "deleted secret stays in history");
+    assert_eq!(history[0]["latest_version"], 2);
+    assert!(history[0]["deleted_at"].is_string());
 
     let third: Value = server
         .post_as(format!("{secret_path}/versions"), &tenant.token)

@@ -211,6 +211,12 @@ pub fn unverified_issuer(token: &str) -> Option<String> {
     jwt_part(token, 1)?.get("iss")?.as_str().map(str::to_owned)
 }
 
+/// The claims a token carries, read without verifying it. Only used to refuse
+/// a token before verification, never to accept one.
+pub fn unverified_claims(token: &str) -> Option<Value> {
+    jwt_part(token, 1)
+}
+
 fn typ_accepted(typ: Option<&str>, required: Option<&str>) -> bool {
     match required {
         None => typ.is_none_or(|typ| typ.eq_ignore_ascii_case("JWT")),

@@ -6,23 +6,21 @@ use mttx_api::{
     DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue, LIST_DEPLOYMENTS,
     ListDeploymentsQuery, TenantCaller,
 };
-use mttx_config_schema::{PolicyEntry, ResolvedConfig};
+use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
-use mttx_domain::{FileInfo, SecretName, SecretRef, Sha256, TenantId};
+use mttx_domain::{DeploymentDetail, FileInfo, SecretName, SecretRef, Sha256, TenantId};
 use ruse::one_of::Two;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
-use crate::android_deploy::{
-    normalize_domain, prepare_android_compilation, store_android_compilation,
-};
-use crate::apple_deploy::{prepare_apple_compilation, store_apple_compilation};
-use crate::auth::{
-    ApprovalLayer, TenantPermissionLayer, internal, invalid_config, problem, tenant_not_found,
-};
+use crate::android_deploy::normalize_domain;
+use crate::apple_deploy::store_apple_compilation;
+use crate::auth::{ApprovalLayer, TenantPermissionLayer, internal, problem, tenant_not_found};
+use crate::deployment_prepare::{Stage, invalid_secrets, persist, prepare};
+use crate::handlers_files::missing_in_storage;
 use crate::http_util::OrInternal as _;
-use crate::state::{ApiState, config_key, file_key};
+use crate::state::ApiState;
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
     Group::<Deployments>::new()
@@ -171,47 +169,6 @@ pub(crate) fn split_validation(
     )
 }
 
-fn validate_tenant_id(config: &ResolvedConfig, tenant: &TenantId) -> Option<Issue> {
-    config.tenant.id.as_ref().and_then(|id| {
-        (id != tenant).then(|| Issue {
-            code: "tenant-mismatch".to_owned(),
-            pointer: "/tenant/id".to_owned(),
-            message: format!("configuration is for tenant {id}, not {tenant}"),
-        })
-    })
-}
-
-async fn ensure_files_present<L: ruse::ResponseSet>(
-    state: &ApiState,
-    tenant: &TenantId,
-    files: &[FileInfo],
-) -> Result<Vec<FileInfo>, Errors<L>> {
-    let hashes: Vec<Sha256> = files.iter().map(|file| file.sha256.clone()).collect();
-    let missing = state
-        .depot
-        .missing_files(tenant, &hashes)
-        .await
-        .or_internal()?;
-    let mut unresolved = Vec::new();
-    for file in files {
-        if !missing.contains(&file.sha256) {
-            continue;
-        }
-        let key = file_key(tenant, &file.sha256);
-        let head = state
-            .storage
-            .head(&key)
-            .await
-            .map_err(|error| internal(format!("check stored file: {error}")))?;
-        if head == Some(file.size) {
-            state.depot.file_record(tenant, file).await.or_internal()?;
-        } else {
-            unresolved.push(file.clone());
-        }
-    }
-    Ok(unresolved)
-}
-
 fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     let layer = TenantPermissionLayer::<DeploymentsWrite>::new(&state);
     CREATE_DEPLOYMENT.handle_with((layer,), move |req| {
@@ -220,94 +177,12 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let caller: &TenantCaller = req.provided.get();
             let actor = caller.actor().clone();
             let tenant = req.path.tenant.clone();
-            let origin = state.base_url();
             let CreateDeploymentRequest { config, message } = req.payload;
 
-            let mut issues = Vec::new();
-            if let Some(issue) = validate_tenant_id(&config, &tenant) {
-                issues.push(issue);
-            }
-            let (errors, warnings) = split_validation(&config, &state.server_context());
-            issues.extend(errors);
-            let collected = collect_config(&config);
-            issues.extend(collected.issues);
-            if !issues.is_empty() {
-                return Err(invalid_config(issues));
-            }
-
-            // Check secrets: every reference must point at the latest live version.
-            let existing_secrets = state
-                .depot
-                .secret_list(&tenant, false)
+            let prepared = prepare(&state, &tenant, config, Stage::Existing).await?;
+            let unresolved = missing_in_storage(&state, &tenant, &prepared.files)
                 .await
-                .or_internal()?;
-            let mut secret_issues = Vec::new();
-            for (reference, pointer) in &collected.secrets {
-                let Some(info) = existing_secrets
-                    .iter()
-                    .find(|secret| secret.name == reference.name)
-                else {
-                    secret_issues.push(Issue {
-                        code: "missing-secret".to_owned(),
-                        pointer: pointer.clone(),
-                        message: format!("secret '{}' does not exist", reference.name),
-                    });
-                    continue;
-                };
-                if info.latest_version != reference.version {
-                    secret_issues.push(Issue {
-                        code: "stale-secret".to_owned(),
-                        pointer: pointer.clone(),
-                        message: format!(
-                            "secret '{}' is referenced at version {}, but the latest live version is {}",
-                            reference.name, reference.version, info.latest_version
-                        ),
-                    });
-                }
-            }
-            if !secret_issues.is_empty() {
-                return Err(crate::auth::problem_with(
-                    mttx_api::Problem::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "invalid-secrets",
-                        "every secret reference must name the latest live version of an existing secret",
-                    )
-                    .with_issues(secret_issues),
-                    &[],
-                ));
-            }
-
-            // Apple management needs an APNs certificate, imported with `mttx apple apns`.
-            let has_apple_policy = config
-                .policies
-                .iter()
-                .any(|entry| matches!(entry, PolicyEntry::Apple(_)));
-            let has_apple_enrollment = config
-                .tenant
-                .apple
-                .as_ref()
-                .and_then(|apple| apple.enrollment.as_ref())
-                .is_some();
-            if has_apple_policy || has_apple_enrollment {
-                let message = match crate::apple_push::active_credentials(&state, &tenant).await {
-                    Ok(Some(_)) => None,
-                    Ok(None) => Some("Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned()),
-                    Err(error) => Some(format!("the APNs certificate is unusable: {error}; run `mttx apple apns setup` to renew it")),
-                };
-                if let Some(message) = message {
-                    return Err(crate::auth::problem_with(
-                        mttx_api::Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "missing-apns", message.clone())
-                            .with_issues(vec![Issue {
-                                code: "missing-apns".to_owned(),
-                                pointer: "/tenant/apple".to_owned(),
-                                message,
-                            }]),
-                        &[],
-                    ));
-                }
-            }
-
-            let unresolved = ensure_files_present(&state, &tenant, &collected.files).await?;
+                .map_err(internal)?;
             if !unresolved.is_empty() {
                 let issues = unresolved
                     .iter()
@@ -336,45 +211,17 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 ));
             }
 
-            let prepared = match prepare_android_compilation(&state, &tenant, &config).await {
-                Ok(prepared) => prepared,
-                Err(issues) => return Err(invalid_config(issues)),
-            };
-            let prepared_apple = match prepare_apple_compilation(&state, &tenant, &config, origin).await {
-                Ok(prepared) => prepared,
-                Err(issues) => return Err(invalid_config(issues)),
-            };
-
-            let config_bytes = serde_json::to_vec(&config)
-                .map_err(|error| internal(format!("encode configuration: {error}")))?;
-            let sha = Sha256::from_bytes(&config_bytes);
-            let key = config_key(&tenant, &sha);
-            state
-                .storage
-                .put(&key, &config_bytes)
-                .await
-                .map_err(|error| internal(format!("store configuration: {error}")))?;
-
-            let secrets: Vec<SecretRef> = collected
-                .secrets
-                .into_iter()
-                .map(|(reference, _)| reference)
-                .collect();
-            let files: Vec<Sha256> = collected
-                .files
-                .into_iter()
-                .map(|file| file.sha256)
-                .collect();
+            let android_manifest = persist(&state, &tenant, &prepared).await?;
             let result = state
                 .depot
                 .deployment_create(
                     &tenant,
                     NewDeployment {
-                        config: sha,
+                        config: prepared.sha.clone(),
                         message,
-                        secrets,
-                        files,
-                        warnings,
+                        secrets: prepared.secrets.keys().cloned().collect(),
+                        android_manifest,
+                        warnings: prepared.warnings.clone(),
                     },
                     &actor,
                 )
@@ -383,73 +230,16 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 
             match result {
                 DeploymentCreate::Created(deployment) => {
-                    store_android_compilation(&state, &tenant, deployment.version, &prepared)
-                        .await
-                        .or_internal()?;
-                    store_apple_compilation(&state, &tenant, deployment.version, &prepared_apple)
-                        .await
-                        .or_internal()?;
+                    if let Some(apple) = &prepared.apple {
+                        store_apple_compilation(&state, &tenant, deployment.version, apple)
+                            .await
+                            .or_internal()?;
+                    }
                     Ok(Responses::new(deployment))
                 }
                 DeploymentCreate::TenantNotFound => Err(tenant_not_found()),
-                DeploymentCreate::MissingSecrets(missing) => {
-                    let issues = missing
-                        .iter()
-                        .map(|reference| Issue {
-                            code: "missing-secret".to_owned(),
-                            pointer: String::new(),
-                            message: format!("secret '{reference}' does not exist"),
-                        })
-                        .collect();
-                    Err(crate::auth::problem_with(
-                        mttx_api::Problem::new(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "missing-secrets",
-                            "the configuration references missing secrets",
-                        )
-                        .with_issues(issues),
-                        &[],
-                    ))
-                }
-                DeploymentCreate::StaleSecrets(stale) => {
-                    let issues = stale
-                        .iter()
-                        .map(|reference| Issue {
-                            code: "stale-secret".to_owned(),
-                            pointer: String::new(),
-                            message: format!(
-                                "secret '{reference}' is not the latest live version"
-                            ),
-                        })
-                        .collect();
-                    Err(crate::auth::problem_with(
-                        mttx_api::Problem::new(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "stale-secrets",
-                            "the configuration references superseded secret versions",
-                        )
-                        .with_issues(issues),
-                        &[],
-                    ))
-                }
-                DeploymentCreate::MissingFiles(missing) => {
-                    let issues = missing
-                        .iter()
-                        .map(|sha| Issue {
-                            code: "missing-file".to_owned(),
-                            pointer: String::new(),
-                            message: format!("file {sha} has not been uploaded"),
-                        })
-                        .collect();
-                    Err(crate::auth::problem_with(
-                        mttx_api::Problem::new(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "missing-files",
-                            "the configuration references missing files",
-                        )
-                        .with_issues(issues),
-                        &[],
-                    ))
+                DeploymentCreate::Rejected(rejections) => {
+                    Err(invalid_secrets(&prepared.secrets, rejections))
                 }
             }
         }
@@ -483,7 +273,7 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
         let state = Arc::clone(&state);
         async move {
             let DeploymentPath { tenant, version } = &req.path;
-            let detail = state
+            let record = state
                 .depot
                 .deployment_get(tenant, *version)
                 .await
@@ -495,7 +285,18 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         "deployment not found",
                     )
                 })?;
-            Ok(Responses::new(detail))
+            let config = state
+                .active_config(tenant, *version)
+                .await
+                .or_internal()?
+                .ok_or_else(|| {
+                    internal("the configuration of an existing deployment is missing")
+                })?;
+            Ok(Responses::new(DeploymentDetail {
+                deployment: record.deployment,
+                secrets: record.secrets,
+                files: collect_config(&config.config).files,
+            }))
         }
     })
 }
@@ -680,11 +481,6 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     StatusCode::CONFLICT,
                     "domain-taken",
                     "another tenant already uses this domain",
-                )),
-                DeploymentApprove::Conflict => Err(problem(
-                    StatusCode::CONFLICT,
-                    "active-changed",
-                    "the active version changed while this approval was running; try again",
                 )),
             }
         }

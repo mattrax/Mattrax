@@ -219,10 +219,20 @@ pub async fn store_apple_compilation(
         .map_err(|error| format!("store Apple bundle: {error}"))
 }
 
+/// Whether a configuration has Apple policies, which a deployment stores a bundle for.
+pub fn has_apple_policies(config: &ResolvedConfig) -> bool {
+    config
+        .policies
+        .iter()
+        .any(|entry| matches!(entry, PolicyEntry::Apple(_)))
+}
+
+/// The bundle stored for a deployment. A deployment with Apple policies always has one.
 pub async fn load_bundle(
     state: &ApiState,
     tenant: &TenantId,
     version: DeploymentVersion,
+    has_apple: bool,
 ) -> Result<AppleDeploymentBundle, String> {
     let Some(bytes) = state
         .storage
@@ -230,6 +240,11 @@ pub async fn load_bundle(
         .await
         .map_err(|error| error.to_string())?
     else {
+        if has_apple {
+            return Err(format!(
+                "the Apple bundle of deployment {version} is missing"
+            ));
+        }
         return Ok(AppleDeploymentBundle::default());
     };
     serde_json::from_slice(&bytes).map_err(|error| format!("invalid Apple bundle: {error}"))
@@ -619,7 +634,12 @@ pub async fn active_manifest_for_device(
     let Some(version) = tenant_record.active_deployment else {
         return Ok(None);
     };
-    let bundle = load_bundle(state, tenant, version).await?;
+    let config = state
+        .active_config(tenant, version)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("the configuration of deployment {version} is missing"))?;
+    let bundle = load_bundle(state, tenant, version, has_apple_policies(&config.config)).await?;
     if bundle.policies.is_empty() {
         return Ok(None);
     }

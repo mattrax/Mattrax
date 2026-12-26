@@ -36,11 +36,11 @@ pub use android::{
     PkiStateRecord, StoredDevice, WakeRow,
 };
 pub use apple::{
-    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceRecord,
-    AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
-    NewAppleIssuedCertificate, NewAppleUserChannel,
+    ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,
+    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleCommandRecord,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 pub use machines::apple_command::AppleCommandStatus;
 
@@ -64,24 +64,16 @@ pub enum TenantCreate {
     },
 }
 
-/// The outcome of deleting a tenant.
+/// A tenant as stored, including a soft-deleted one that purge hasn't removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TenantDelete {
-    Deleted(Tenant),
-    /// Missing or already deleted.
-    NotFound,
-}
-
-/// The outcome of restoring a deleted tenant.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TenantRestore {
-    Restored(Tenant),
-    /// Missing or purged.
-    NotFound,
-    /// The tenant is active already.
-    NotDeleted,
-    /// Past the 30-day window or a purge has begun.
-    Expired,
+pub struct TenantRecord {
+    pub tenant: Tenant,
+    /// Who created the tenant.
+    pub created_by: Actor,
+    /// The device allowance Cloud Services last answered, as JSON. `None` until it answers.
+    pub services_allowance: Option<String>,
+    /// Whether a purge has begun. A purging tenant can no longer be restored.
+    pub purging: bool,
 }
 
 /// A new session. Lifetime comes from `claims_checked_at`, not an expiry.
@@ -142,7 +134,9 @@ pub struct NewDeployment {
     pub message: Option<String>,
     /// The exact secret versions the deployment references.
     pub secrets: Vec<SecretRef>,
-    pub files: Vec<Sha256>,
+    /// The Android manifest the configuration compiles to, already stored, or
+    /// none when the configuration has no Android policies.
+    pub android_manifest: Option<Sha256>,
     /// Warnings recorded when the deployment was created.
     pub warnings: Vec<Issue>,
 }
@@ -159,7 +153,6 @@ pub struct Page {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeploymentPage {
     pub items: Vec<Deployment>,
-    pub active: Option<DeploymentVersion>,
     pub next_cursor: Option<DeploymentVersion>,
 }
 
@@ -169,10 +162,25 @@ pub struct DeploymentPage {
 pub enum DeploymentCreate {
     Created(Deployment),
     TenantNotFound,
-    MissingSecrets(Vec<SecretRef>),
-    /// References that are not the latest live version of their secret.
-    StaleSecrets(Vec<SecretRef>),
-    MissingFiles(Vec<Sha256>),
+    /// Secret references that are not the latest live version of an existing secret.
+    /// Nothing was created.
+    Rejected(Vec<SecretRejection>),
+}
+
+/// A secret reference a deployment may not use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecretRejection {
+    /// No live secret has this name.
+    Missing(SecretRef),
+    /// The reference is not the latest live version of its secret.
+    Stale { reference: SecretRef, latest: u32 },
+}
+
+/// A deployment with the secret versions it references.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeploymentRecord {
+    pub deployment: Deployment,
+    pub secrets: Vec<SecretRef>,
 }
 
 /// What an activation changes, computed by the caller before the transaction.
@@ -199,9 +207,6 @@ pub enum DeploymentApprove {
     Warnings(Vec<Issue>),
     /// Another tenant already uses this domain.
     DomainTaken,
-    /// The tenant's active version changed while this approval was being
-    /// prepared. Nothing was activated; retry.
-    Conflict,
 }
 
 /// Anything that can go wrong talking to a depot.

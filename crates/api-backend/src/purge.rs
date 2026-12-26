@@ -3,13 +3,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use mttx_depot::machines::tenant::Event;
 use mttx_domain::Timestamp;
 
+use crate::lease;
 use crate::sessions;
 use crate::state::ApiState;
 
 const CLAIM_LIMIT: u32 = 10;
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
+const TENANT_PURGE_LEASE: &str = "tenants/purge";
+const TENANT_PURGE_EVERY_SECONDS: i64 = 60 * 60;
 
 /// Runs one purge pass now, then hourly until the task is dropped.
 pub async fn run(state: Arc<ApiState>) {
@@ -32,27 +36,68 @@ pub async fn run_once(state: &ApiState) {
     purge_due(state, now).await;
 }
 
-/// Claim and purge the tenants whose restore window has passed at `now`.
+/// Purges the tenants whose restore window has passed at `now`, one replica at a time.
+///
+/// A purge that stops partway is retried by the next pass: beginning a purge and
+/// deleting its storage are both idempotent.
 pub async fn purge_due(state: &ApiState, now: Timestamp) {
-    // The depot applies the restore window itself, so it gets the current
-    // time rather than a cutoff.
-    let tenants = match state.depot.tenant_claim_purge(now, CLAIM_LIMIT).await {
+    match lease::try_acquire(
+        &state.depot,
+        &*state.clock,
+        &*state.entropy,
+        "tenant-purge",
+        TENANT_PURGE_LEASE,
+        TENANT_PURGE_EVERY_SECONDS,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::error!(%error, "purge: could not take the tenant purge lease");
+            return;
+        }
+    }
+
+    let tenants = match state.depot.tenant_purge_due(now, CLAIM_LIMIT).await {
         Ok(tenants) => tenants,
         Err(error) => {
-            tracing::error!(%error, "purge: could not claim tenants");
+            tracing::error!(%error, "purge: could not list tenants due for purge");
             return;
         }
     };
 
     for tenant in tenants {
+        match state
+            .depot
+            .tenant_transition(&tenant, Event::BeginPurge, now)
+            .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::error!(%tenant, ?error, "purge: machine refused to begin the purge");
+                continue;
+            }
+            Err(error) => {
+                tracing::error!(%tenant, %error, "purge: could not begin the purge");
+                continue;
+            }
+        }
         let prefix = format!("tenants/{tenant}/");
         if let Err(error) = state.storage.delete_prefix(&prefix).await {
             tracing::error!(%tenant, %error, "purge: could not delete storage");
             continue;
         }
-        match state.depot.tenant_purge_finish(&tenant).await {
-            Ok(true) => crate::services::purged(state, &tenant),
-            Ok(false) => tracing::error!(%tenant, "purge: machine refused the purge"),
+        match state
+            .depot
+            .tenant_transition(&tenant, Event::FinishPurge, now)
+            .await
+        {
+            Ok(Ok(None)) => crate::services::purged(state, &tenant),
+            Ok(Ok(Some(_))) => tracing::error!(%tenant, "purge: the tenant survived finishing"),
+            Ok(Err(error)) => {
+                tracing::error!(%tenant, ?error, "purge: machine refused to finish the purge")
+            }
             Err(error) => tracing::error!(%tenant, %error, "purge: could not delete depot rows"),
         }
     }

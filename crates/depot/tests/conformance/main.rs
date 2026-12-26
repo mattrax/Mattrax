@@ -39,25 +39,27 @@ use android_dm_declarations::{
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::{
-    Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, FileInfo,
-    Identifier, Issue, SecretName, SecretRef, SessionId, Sha256, SystemClock, SystemEntropy,
-    TenantId, Timestamp,
+    Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, Identifier,
+    Issue, SecretName, SecretRef, SessionId, Sha256, SystemClock, SystemEntropy, TenantId,
+    Timestamp,
 };
 
 use mttx_depot::android::{EnrolledUser, StoredDevice};
 use mttx_depot::apple::{
-    AppleApnsImport, AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleTokenUpdateInput,
-    NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleIssuedCertificate,
-    NewAppleUserChannel,
+    ApnsCertificate, ApnsImportSource, ApnsState, AppleAuthenticateInput, AppleAuthenticateOutcome,
+    AppleCertificateBinding, AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate,
+    AppleTokenUpdateInput, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
+    NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 use mttx_depot::{
     ActivationPlan, CommandState, DeploymentApprove, DeploymentCreate, Depot,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceListFilter,
     DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
-    NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate, TenantDelete, TenantRestore,
+    NewDeviceEnrollment, NewSession, NewTenant, Page, SecretRejection, TenantCreate,
 };
+
+use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
 
 fn test_now() -> Timestamp {
     SystemClock.now()
@@ -157,7 +159,7 @@ fn genesis(tag: &str) -> NewDeployment {
         config: sha(tag),
         message: Some("genesis".to_owned()),
         secrets: Vec::new(),
-        files: Vec::new(),
+        android_manifest: None,
         warnings: Vec::new(),
     }
 }
@@ -240,7 +242,12 @@ async fn test_tenant_list_active(depot: &Depot) {
     create_tenant(depot, &id, "Active List", &owner, &[]).await;
     let listed = ok(depot.tenant_list_active().await);
     assert!(listed.iter().any(|tenant| tenant.id == id));
-    ok(depot.tenant_delete(&id).await);
+    assert!(
+        ok(depot
+            .tenant_transition(&id, LifecycleEvent::Delete, test_now())
+            .await)
+        .is_ok()
+    );
     let listed = ok(depot.tenant_list_active().await);
     assert!(!listed.iter().any(|tenant| tenant.id == id));
 }
@@ -249,27 +256,58 @@ async fn test_tenant_lifecycle(depot: &Depot) {
     let owner = email("lifecycle-owner");
     let id = new_id::<TenantId>();
     create_tenant(depot, &id, "Lifecycle", &owner, &[]).await;
+    let now = test_now();
+    let late = now.add_days(31);
 
-    let deleted = expect!(depot.tenant_delete(&id), TenantDelete::Deleted(tenant) => tenant);
+    let deleted = ok(depot
+        .tenant_transition(&id, LifecycleEvent::Delete, now)
+        .await);
+    let deleted = some(ok(deleted), "deleted tenant");
     let deleted_at = some(deleted.deleted_at, "deleted_at");
     assert_eq!(deleted.restore_by, Some(deleted_at.add_days(30)));
     assert_eq!(ok(depot.tenant_get(&id).await), None);
-    assert_eq!(ok(depot.tenant_get_any(&id).await), Some(deleted.clone()));
-    assert_eq!(ok(depot.tenant_delete(&id).await), TenantDelete::NotFound);
-
-    let restored = expect!(depot.tenant_restore(&id), TenantRestore::Restored(tenant) => tenant);
-    assert_eq!(restored.deleted_at, None);
-    assert_eq!(restored.active_deployment, Some(version(1)));
-    assert_eq!(ok(depot.tenant_get(&id).await), Some(restored));
     assert_eq!(
-        ok(depot.tenant_restore(&id).await),
-        TenantRestore::NotDeleted
+        ok(depot.tenant_record(&id).await).map(|record| record.tenant),
+        Some(deleted.clone())
     );
 
-    ok(depot.tenant_delete(&id).await);
-    assert!(ok(depot.tenant_purge_finish(&id).await));
-    assert_eq!(ok(depot.tenant_get_any(&id).await), None);
-    assert_eq!(ok(depot.tenant_restore(&id).await), TenantRestore::NotFound);
+    let steps = [
+        (LifecycleEvent::Delete, now, Err(LifecycleError::NotFound)),
+        (LifecycleEvent::Restore, now, Ok(true)),
+        (
+            LifecycleEvent::Restore,
+            now,
+            Err(LifecycleError::NotDeleted),
+        ),
+        (
+            LifecycleEvent::BeginPurge,
+            now,
+            Err(LifecycleError::NotDeleted),
+        ),
+        (LifecycleEvent::Delete, now, Ok(true)),
+        (LifecycleEvent::BeginPurge, now, Err(LifecycleError::NotDue)),
+        (
+            LifecycleEvent::FinishPurge,
+            now,
+            Err(LifecycleError::NotDue),
+        ),
+        (LifecycleEvent::Restore, late, Err(LifecycleError::Expired)),
+        (LifecycleEvent::BeginPurge, late, Ok(true)),
+        (LifecycleEvent::Restore, late, Err(LifecycleError::Expired)),
+        (LifecycleEvent::FinishPurge, late, Ok(false)),
+        (
+            LifecycleEvent::FinishPurge,
+            late,
+            Err(LifecycleError::NotFound),
+        ),
+        (LifecycleEvent::Restore, late, Err(LifecycleError::NotFound)),
+    ];
+    for (event, at, expected) in steps {
+        let outcome = ok(depot.tenant_transition(&id, event.clone(), at).await)
+            .map(|tenant| tenant.is_some());
+        assert_eq!(outcome, expected, "{event:?} at {at:?}");
+    }
+    assert_eq!(ok(depot.tenant_record(&id).await), None);
 }
 
 async fn test_deployments(depot: &Depot) {
@@ -280,27 +318,6 @@ async fn test_deployments(depot: &Depot) {
     create_tenant(depot, &tenant_id, "Deployments", &owner, &[genesis_grant]).await;
     let actor_owner = actor_for(owner.clone());
     let actor_other = actor_for(other.clone());
-
-    let file1 = sha("file-1");
-    let file2 = sha("file-2");
-    for (hash, size) in [(&file1, 10), (&file2, 20)] {
-        ok(depot
-            .file_record(
-                &tenant_id,
-                &FileInfo {
-                    sha256: hash.clone(),
-                    size,
-                },
-            )
-            .await);
-    }
-    let missing_file = sha("missing-file");
-    assert_eq!(
-        ok(depot
-            .missing_files(&tenant_id, &[file1.clone(), missing_file.clone()])
-            .await),
-        vec![missing_file.clone()]
-    );
 
     let secret1 = secret("secret-one");
     let secret2 = secret("secret-two");
@@ -337,31 +354,13 @@ async fn test_deployments(depot: &Depot) {
                     config: sha("config-bad-secret"),
                     message: Some("bad".to_owned()),
                     secrets: vec![ref1.clone(), missing_ref.clone()],
-                    files: vec![file1.clone()],
+                    android_manifest: None,
                     warnings: vec![],
                 },
                 &actor_owner,
             )
             .await),
-        DeploymentCreate::MissingSecrets(vec![missing_ref])
-    );
-    let missing_a = sha("missing-a");
-    let missing_b = sha("missing-b");
-    assert_eq!(
-        ok(depot
-            .deployment_create(
-                &tenant_id,
-                NewDeployment {
-                    config: sha("config-bad-file"),
-                    message: None,
-                    secrets: vec![ref1.clone()],
-                    files: vec![missing_b.clone(), file1.clone(), missing_a.clone()],
-                    warnings: vec![],
-                },
-                &actor_owner,
-            )
-            .await),
-        DeploymentCreate::MissingFiles(vec![missing_a, missing_b])
+        DeploymentCreate::Rejected(vec![SecretRejection::Missing(missing_ref)])
     );
 
     let dep2 = expect!(depot
@@ -371,7 +370,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-2"),
                 message: Some("two".to_owned()),
                 secrets: vec![ref1.clone()],
-                files: vec![file1.clone()],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_owner,
@@ -394,7 +393,6 @@ async fn test_deployments(depot: &Depot) {
         "version 2",
     );
     assert_eq!(detail2.secrets, vec![ref1.clone()]);
-    assert_eq!(detail2.files.len(), 1);
 
     let grant2 = unique_bytes();
     let approved2 = expect!(depot
@@ -444,7 +442,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-3"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_owner,
@@ -457,7 +455,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-4"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_owner,
@@ -508,7 +506,6 @@ async fn test_deployments(depot: &Depot) {
             },
         )
         .await);
-    assert_eq!(page.active, Some(version(2)));
     let statuses: Vec<(u32, DeploymentState)> = page
         .items
         .iter()
@@ -536,7 +533,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-5"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
+                android_manifest: None,
                 warnings: vec![warned.clone()],
             },
             &actor_owner,
@@ -569,7 +566,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-6"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_owner,
@@ -599,7 +596,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-rival"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_other,
@@ -804,7 +801,7 @@ async fn test_secret_detail(depot: &Depot) {
                     name: name.clone(),
                     version: 1,
                 }],
-                files: vec![],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor,
@@ -834,14 +831,26 @@ async fn test_secret_detail(depot: &Depot) {
         "deleted secret detail",
     );
     assert!(deleted.secret.deleted_at.is_some());
-    assert_eq!(deleted.versions.len(), 1);
+    assert_eq!(deleted.versions.len(), 2);
     assert_eq!(deleted.versions[0].deployments, vec![created.version]);
     assert!(deleted.versions[0].deleted_at.is_some());
+    assert!(deleted.versions[1].deployments.is_empty());
+    assert!(deleted.versions[1].deleted_at.is_some());
+    assert_eq!(
+        ok(depot.deployment_secrets(&tenant_id, created.version).await),
+        vec![(
+            SecretRef {
+                name: name.clone(),
+                version: 1,
+            },
+            envelope("one"),
+        )]
+    );
 }
 
-/// Deleting a secret may remove its version rows, but a later create must
-/// not hand out one of their numbers again: \`name@version\` always refers to
-/// the same value.
+/// Deleting a secret clears the envelopes nothing references but keeps the
+/// version rows, so a later create must not hand out one of their numbers
+/// again: \`name@version\` always refers to the same value.
 async fn test_secret_versions_are_never_reused(depot: &Depot) {
     let tenant_id = create_test_tenant(depot, "Secret versions").await;
     let name = secret("reused");
@@ -936,7 +945,7 @@ async fn activate_with_domain(
                 config: sha(tag),
                 message: None,
                 secrets: Vec::new(),
-                files: Vec::new(),
+                android_manifest: None,
                 warnings: Vec::new(),
             },
             &account(owner),
@@ -1017,7 +1026,7 @@ async fn test_android_policies_and_domains(depot: &Depot) {
                 config: sha("android-policy-config"),
                 message: Some("android".to_owned()),
                 secrets: Vec::new(),
-                files: Vec::new(),
+                android_manifest: Some(manifest.token.clone()),
                 warnings: vec![],
             },
             &account(&owner),
@@ -1027,15 +1036,6 @@ async fn test_android_policies_and_domains(depot: &Depot) {
         DeploymentCreate::Created(deployment) => deployment,
         other => panic!("unexpected deployment create outcome: {other:?}"),
     };
-    assert_eq!(
-        ok(depot
-            .deployment_manifest_get(&tenant, deployment.version)
-            .await),
-        None
-    );
-    ok(depot
-        .deployment_manifest_set(&tenant, deployment.version, &manifest.token)
-        .await);
     assert_eq!(
         ok(depot
             .deployment_manifest_get(&tenant, deployment.version)
@@ -2479,19 +2479,16 @@ async fn test_android_cleanup(depot: &Depot) {
                 config: sha("android-cleanup-config"),
                 message: None,
                 secrets: Vec::new(),
-                files: Vec::new(),
+                android_manifest: Some(deployment_manifest.token.clone()),
                 warnings: vec![],
             },
             &account(&owner),
         )
         .await);
-    let deployment = match created {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected deployment create outcome: {other:?}"),
-    };
-    ok(depot
-        .deployment_manifest_set(&tenant, deployment.version, &deployment_manifest.token)
-        .await);
+    assert!(
+        matches!(created, DeploymentCreate::Created(_)),
+        "unexpected deployment create outcome: {created:?}"
+    );
     let sync_now = test_now();
     ok(depot
         .device_sync(DeviceSyncUpdate {
@@ -2544,7 +2541,7 @@ async fn test_android_deployment_wakes(depot: &Depot) {
         config,
         message: None,
         secrets: Vec::new(),
-        files: Vec::new(),
+        android_manifest: None,
         warnings: vec![],
     };
     let dep1 = expect!(depot
@@ -2729,20 +2726,25 @@ async fn test_apple_certificate_stays_with_its_device(depot: &Depot) {
 
 async fn test_tenant_services_allowance(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Services Allowance").await;
-    assert_eq!(ok(depot.tenant_services_allowance(&tenant).await), None);
+    assert_eq!(
+        ok(depot.tenant_record(&tenant).await).and_then(|record| record.services_allowance),
+        None
+    );
     let allowance = r#"{"allowed_devices":5,"free_devices":5,"valid_until":10}"#;
     assert!(ok(depot
         .tenant_services_allowance_set(&tenant, allowance)
         .await));
     assert_eq!(
-        ok(depot.tenant_services_allowance(&tenant).await).as_deref(),
+        ok(depot.tenant_record(&tenant).await)
+            .and_then(|record| record.services_allowance)
+            .as_deref(),
         Some(allowance)
     );
     let missing = new_id::<TenantId>();
     assert!(!ok(depot
         .tenant_services_allowance_set(&missing, "{}")
         .await));
-    assert_eq!(ok(depot.tenant_services_allowance(&missing).await), None);
+    assert_eq!(ok(depot.tenant_record(&missing).await), None);
 }
 
 async fn test_apple_device_limits(depot: &Depot) {
@@ -3683,82 +3685,114 @@ async fn test_apple_apns_requests(depot: &Depot) {
             tenant_id: tenant.clone(),
             apple_id: "apple-id-1".to_owned(),
             encrypted_key: "encrypted-key".to_owned(),
-            csr_der: Some(vec![0x30, 0x82, 0x01]),
-            plist: None,
+            csr_der: vec![0x30, 0x82, 0x01],
+            plist: vec![0x42],
             created_by: creator.clone(),
             created_at: now,
         })
         .await);
-    assert_eq!(created.state, "signed");
-    assert_eq!(created.created_by, creator);
-    assert_eq!(created.imported_by, None);
     assert_eq!(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-1").await),
-        Some(created)
+        created.state,
+        ApnsState::Signed {
+            csr_der: vec![0x30, 0x82, 0x01],
+            plist: vec![0x42],
+        }
     );
+    assert_eq!(created.created_by, creator);
     assert_eq!(
-        ok(depot.apple_apns_request_get(&tenant, "missing").await),
+        ok(depot.apple_apns_request_list(&tenant).await),
+        vec![created.clone()]
+    );
+
+    let importer = account(&email("apple-apns-importer"));
+    let certificate = ApnsCertificate {
+        certificate_pem: "-----BEGIN CERTIFICATE-----".to_owned(),
+        topic: "com.apple.mgmt.External.topic".to_owned(),
+        fingerprint: "fingerprint-1".to_owned(),
+        not_before: now.add_days(-1),
+        not_after: now.add_days(364),
+        imported_by: importer.clone(),
+        imported_at: now.add_minutes(3),
+    };
+    assert_eq!(
+        ok(depot
+            .apple_apns_import(
+                &tenant,
+                ApnsImportSource::Pending {
+                    id: "missing".to_owned()
+                },
+                certificate.clone(),
+            )
+            .await),
         None
     );
     assert_eq!(
         ok(depot
-            .apple_apns_request_get(&new_id::<TenantId>(), "apple-apns-1")
+            .apple_apns_import(
+                &new_id::<TenantId>(),
+                ApnsImportSource::Pending {
+                    id: "apple-apns-1".to_owned()
+                },
+                certificate.clone(),
+            )
             .await),
         None
     );
-
-    let now2 = now.add_minutes(1);
-    let without_link = ok(depot
-        .apple_apns_request_create(NewAppleApnsRequest {
-            id: "apple-apns-2".to_owned(),
-            tenant_id: tenant.clone(),
-            apple_id: "apple-id-2".to_owned(),
-            encrypted_key: "encrypted-key-2".to_owned(),
-            csr_der: None,
-            plist: None,
-            created_by: creator.clone(),
-            created_at: now2,
-        })
-        .await);
+    let imported = some(
+        ok(depot
+            .apple_apns_import(
+                &tenant,
+                ApnsImportSource::Pending {
+                    id: "apple-apns-1".to_owned(),
+                },
+                certificate.clone(),
+            )
+            .await),
+        "imported APNs request",
+    );
+    assert_eq!(imported.id, "apple-apns-1");
+    assert_eq!(imported.state, ApnsState::Imported(certificate.clone()));
     assert_eq!(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-2").await),
-        Some(without_link)
+        ok(depot
+            .apple_apns_import(
+                &tenant,
+                ApnsImportSource::Pending {
+                    id: "apple-apns-1".to_owned()
+                },
+                certificate.clone(),
+            )
+            .await),
+        None,
+        "an imported request can't be imported again"
     );
-    let listed = ok(depot.apple_apns_request_list(&tenant).await);
-    assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0].id, "apple-apns-2");
-    assert_eq!(listed[1].id, "apple-apns-1");
 
-    let now4 = now.add_minutes(3);
-    let importer = account(&email("apple-apns-importer"));
-    let import = AppleApnsImport {
-        certificate_pem: "-----BEGIN CERTIFICATE-----".to_owned(),
-        topic: "com.apple.mgmt.External.topic".to_owned(),
-        fingerprint: "fingerprint-1".to_owned(),
-        not_before: now4.add_days(-1),
-        not_after: now4.add_days(364),
-        imported_by: importer.clone(),
-        imported_at: now4,
-    };
-    assert!(ok(depot
-        .apple_apns_request_complete(&tenant, "apple-apns-1", import.clone())
-        .await));
-    assert!(!ok(depot
-        .apple_apns_request_complete(&tenant, "missing", import.clone())
-        .await));
-    let completed = some(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-1").await),
-        "completed APNs request",
+    let own_key = ok(depot
+        .apple_apns_import(
+            &tenant,
+            ApnsImportSource::OwnKey {
+                id: "apple-apns-2".to_owned(),
+                apple_id: "apple-id-2".to_owned(),
+                encrypted_key: "encrypted-key-2".to_owned(),
+                created_by: creator,
+                created_at: now.add_minutes(1),
+            },
+            ApnsCertificate {
+                imported_at: now.add_minutes(4),
+                ..certificate.clone()
+            },
+        )
+        .await);
+    let own_key = some(own_key, "own-key APNs request");
+    assert_eq!(
+        own_key.state,
+        ApnsState::Imported(ApnsCertificate {
+            imported_at: now.add_minutes(4),
+            ..certificate
+        })
     );
-    assert_eq!(completed.state, "imported");
-    assert_eq!(completed.certificate_pem, Some(import.certificate_pem));
-    assert_eq!(completed.topic, Some(import.topic));
-    assert_eq!(completed.fingerprint, Some(import.fingerprint));
-    assert_eq!(completed.not_before, Some(import.not_before));
-    assert_eq!(completed.not_after, Some(import.not_after));
-    assert_eq!(completed.imported_by, Some(importer));
-    assert_eq!(completed.completed_at, Some(now4));
-    assert_eq!(completed.updated_at, now4);
+
+    let listed = ok(depot.apple_apns_request_list(&tenant).await);
+    assert_eq!(listed, vec![own_key, imported]);
 }
 
 async fn test_server_key_state(depot: &Depot) {
@@ -3859,21 +3893,32 @@ async fn test_apple_purge(depot: &Depot) {
             tenant_id: tenant.clone(),
             apple_id: "apple-id".to_owned(),
             encrypted_key: "encrypted".to_owned(),
-            csr_der: None,
-            plist: None,
+            csr_der: vec![0x30],
+            plist: vec![0x31],
             created_by: account(&owner),
             created_at: now,
         })
         .await);
 
-    assert!(matches!(
-        ok(depot.tenant_delete(&tenant).await),
-        TenantDelete::Deleted(_)
-    ));
-    let future = test_now().add_days(31);
-    let claimed = ok(depot.tenant_claim_purge(future, 10_000).await);
-    assert!(claimed.contains(&tenant));
-    assert!(ok(depot.tenant_purge_finish(&tenant).await));
+    let now = test_now();
+    let later = now.add_days(31);
+    let deleted = ok(depot
+        .tenant_transition(&tenant, LifecycleEvent::Delete, now)
+        .await);
+    assert!(deleted.is_ok_and(|deleted| deleted.is_some()));
+    assert!(
+        ok(depot
+            .tenant_transition(&tenant, LifecycleEvent::BeginPurge, later)
+            .await)
+        .is_ok()
+    );
+    assert!(ok(depot.tenant_purge_due(later, 10_000).await).contains(&tenant));
+    assert_eq!(
+        ok(depot
+            .tenant_transition(&tenant, LifecycleEvent::FinishPurge, later)
+            .await),
+        Ok(None)
+    );
 
     assert_eq!(
         ok(depot.apple_device_get(&tenant, "apple-purge-device").await),
@@ -3980,15 +4025,27 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     assert!(!tenants.is_empty());
     for (id,) in tenants {
         let id = TenantId::parse(&id).expect("tenant id");
-        if depot
-            .tenant_get_any(&id)
-            .await
-            .expect("read tenant")
-            .is_some_and(|tenant| tenant.deleted_at.is_none())
-        {
-            depot.tenant_delete(&id).await.expect("delete tenant");
+        let now = test_now();
+        if depot.tenant_get(&id).await.expect("read tenant").is_some() {
+            depot
+                .tenant_transition(&id, LifecycleEvent::Delete, now)
+                .await
+                .expect("delete tenant")
+                .expect("delete tenant");
         }
-        assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
+        let later = now.add_days(31);
+        depot
+            .tenant_transition(&id, LifecycleEvent::BeginPurge, later)
+            .await
+            .expect("begin purge")
+            .expect("begin purge");
+        assert_eq!(
+            depot
+                .tenant_transition(&id, LifecycleEvent::FinishPurge, later)
+                .await
+                .expect("purge tenant"),
+            Ok(None)
+        );
     }
     let dialect = depot.pool().dialect();
     let tables: Vec<(String,)> = match dialect {
@@ -4005,7 +4062,7 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     .fetch_all(depot.pool())
     .await
     .expect("list tenant tables");
-    assert!(tables.len() >= 20, "found only {tables:?}");
+    assert!(tables.len() >= 16, "found only {tables:?}");
     for (table,) in tables {
         let sql = match dialect {
             Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),

@@ -7,8 +7,6 @@ CREATE TABLE tenants (
   name             TEXT NOT NULL,
   domain           TEXT NULL UNIQUE,
   created_by       TEXT NOT NULL,
-  latest_version   INTEGER NOT NULL DEFAULT 0,
-  active_version   INTEGER NULL,
   created_at       TEXT NOT NULL,
   deleted_at       TEXT NULL,
   purge_started_at TEXT NULL,
@@ -39,7 +37,7 @@ CREATE TABLE tenant_grants (
 );
 CREATE INDEX tenant_grants_lookup ON tenant_grants (lookup_hash);
 
--- Deployments, secrets and files
+-- Deployments and secrets
 CREATE TABLE deployments (
   tenant_id     TEXT NOT NULL REFERENCES tenants(id),
   version       INTEGER NOT NULL,
@@ -49,6 +47,7 @@ CREATE TABLE deployments (
   created_at    TEXT NOT NULL,
   created_by    TEXT NOT NULL,
   warnings      TEXT NOT NULL DEFAULT '[]',
+  android_manifest TEXT NULL,
   PRIMARY KEY (tenant_id, version)
 );
 
@@ -64,24 +63,18 @@ CREATE TABLE deployment_activations (
 );
 CREATE INDEX deployment_activations_version ON deployment_activations (tenant_id, version);
 
+-- A version row is never deleted. Deleting a secret sets deleted_at, and
+-- clears the envelope once no deployment references the version.
 CREATE TABLE secret_versions (
   tenant_id  TEXT NOT NULL REFERENCES tenants(id),
   name       TEXT NOT NULL,
   version    INTEGER NOT NULL,
-  envelope   BLOB NOT NULL,
+  envelope   BLOB NULL,
   created_at TEXT NOT NULL,
   created_by TEXT NOT NULL,
   deleted_at TEXT NULL,
-  PRIMARY KEY (tenant_id, name, version)
-);
-
--- Highest version ever allocated per secret. Version rows can be removed
--- when a secret is deleted, but their numbers are never handed out again.
-CREATE TABLE secret_names (
-  tenant_id    TEXT NOT NULL REFERENCES tenants(id),
-  name         TEXT NOT NULL,
-  last_version INTEGER NOT NULL,
-  PRIMARY KEY (tenant_id, name)
+  PRIMARY KEY (tenant_id, name, version),
+  CHECK (deleted_at IS NOT NULL OR envelope IS NOT NULL)
 );
 
 CREATE TABLE deployment_secret_refs (
@@ -90,24 +83,8 @@ CREATE TABLE deployment_secret_refs (
   name       TEXT NOT NULL,
   version    INTEGER NOT NULL,
   PRIMARY KEY (tenant_id, deployment, name),
-  FOREIGN KEY (tenant_id, deployment) REFERENCES deployments(tenant_id, version)
-);
-
-CREATE TABLE files (
-  tenant_id  TEXT NOT NULL REFERENCES tenants(id),
-  sha256     TEXT NOT NULL,
-  size       INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, sha256)
-);
-
-CREATE TABLE deployment_files (
-  tenant_id TEXT NOT NULL,
-  version   INTEGER NOT NULL,
-  sha256    TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, version, sha256),
-  FOREIGN KEY (tenant_id, version) REFERENCES deployments(tenant_id, version),
-  FOREIGN KEY (tenant_id, sha256) REFERENCES files(tenant_id, sha256)
+  FOREIGN KEY (tenant_id, deployment) REFERENCES deployments(tenant_id, version),
+  FOREIGN KEY (tenant_id, name, version) REFERENCES secret_versions(tenant_id, name, version)
 );
 
 -- Android policies, declarations, enrollment and devices
@@ -134,14 +111,6 @@ CREATE TABLE android_manifests (
   manifest   TEXT NOT NULL,
   created_at TEXT NOT NULL,
   PRIMARY KEY (tenant_id, token)
-);
-
-CREATE TABLE deployment_android (
-  tenant_id      TEXT NOT NULL,
-  version        INTEGER NOT NULL,
-  manifest_token TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, version),
-  FOREIGN KEY (tenant_id, version) REFERENCES deployments(tenant_id, version)
 );
 
 
@@ -245,19 +214,26 @@ CREATE TABLE apple_apns_requests (
   tenant_id                 TEXT NOT NULL REFERENCES tenants(id),
   apple_id                  TEXT NOT NULL,
   encrypted_key             TEXT NOT NULL,
-  csr_der                   BLOB NULL,
   state                     TEXT NOT NULL,
+  csr_der                   BLOB NULL,
   plist                     BLOB NULL,
   certificate_pem           TEXT NULL,
   topic                     TEXT NULL,
   fingerprint               TEXT NULL,
   not_before                TEXT NULL,
   not_after                 TEXT NULL,
-  created_by                TEXT NOT NULL,
   imported_by               TEXT NULL,
+  imported_at               TEXT NULL,
+  created_by                TEXT NOT NULL,
   created_at                TEXT NOT NULL,
-  updated_at                TEXT NOT NULL,
-  completed_at              TEXT NULL
+  CHECK (
+    (state = 'signed' AND csr_der IS NOT NULL AND plist IS NOT NULL
+      AND certificate_pem IS NULL AND imported_at IS NULL)
+    OR (state = 'imported' AND csr_der IS NULL AND plist IS NULL
+      AND certificate_pem IS NOT NULL AND topic IS NOT NULL AND fingerprint IS NOT NULL
+      AND not_before IS NOT NULL AND not_after IS NOT NULL AND imported_by IS NOT NULL
+      AND imported_at IS NOT NULL)
+  )
 );
 
 -- Device actions

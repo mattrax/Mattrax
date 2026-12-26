@@ -9,6 +9,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use mttx_api_backend::blob_token::{self, Token};
 use mttx_domain::{Email, FileInfo, Sha256};
 use mttx_testkit::{
     StatusCode, TestResponseExt as _, TestServer, TestTenant, minimal_config, unique_email,
@@ -213,6 +214,30 @@ async fn blob_tokens_only_allow_the_operation_they_were_signed_for() {
         .assert_error(StatusCode::FORBIDDEN, "invalid-blob-token");
     server
         .get(&upload)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "invalid-blob-token");
+
+    let multipart = blob_token::sign(
+        &server.state.crypto,
+        &Token::Upload {
+            tenant: tenant.id.clone(),
+            sha256: Sha256::from_bytes(b"pending"),
+            size: 7,
+            upload_id: "upl_wrong_route".to_owned(),
+            part_size: 7,
+            exp: server.state.now().add_minutes(15).unix_timestamp(),
+        },
+    )
+    .unwrap();
+    server
+        .get(format!("/api/v1/blobs/{multipart}"))
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "invalid-blob-token");
+    server
+        .put(format!("/api/v1/blobs/{multipart}"))
+        .body(b"pending".to_vec())
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-blob-token");

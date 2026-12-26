@@ -181,9 +181,9 @@ impl Depot {
                 "DELETE FROM android_manifests
          WHERE created_at < ?
            AND NOT EXISTS (
-               SELECT 1 FROM deployment_android da
-               WHERE da.tenant_id = android_manifests.tenant_id
-                 AND da.manifest_token = android_manifests.token
+               SELECT 1 FROM deployments d
+               WHERE d.tenant_id = android_manifests.tenant_id
+                 AND d.android_manifest = android_manifests.token
            )
            AND NOT EXISTS (
                SELECT 1 FROM devices d
@@ -304,30 +304,6 @@ pub(super) async fn backend_manifest_put(
             .bind(manifest.token.clone())
             .bind(content)
             .bind(clock.now())
-            .execute(pool)
-            .await?;
-        Ok(())
-    })
-    .await
-}
-
-pub(super) async fn backend_deployment_manifest_set(
-    pool: &Pool,
-    tenant: &TenantId,
-    version: DeploymentVersion,
-    manifest_token: &Sha256,
-) -> Result<(), Error> {
-    op("set deployment Android manifest", async {
-        let sql = format!(
-            "INSERT INTO deployment_android (tenant_id, version, manifest_token)
-         VALUES (?, ?, ?){}",
-            pool.dialect()
-                .upsert("tenant_id, version", &["manifest_token"])
-        );
-        mttx_sql::query(sql.as_str())
-            .bind(tenant)
-            .bind(version)
-            .bind(manifest_token.clone())
             .execute(pool)
             .await?;
         Ok(())
