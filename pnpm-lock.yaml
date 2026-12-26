@@ -210,6 +210,10 @@ snapshots:
 					"specifier": "^5.3.1",
 					"version": "5.3.1",
 				},
+				"@playwright/test": {
+					"specifier": "^1.66.1",
+					"version": "1.66.1",
+				},
 				"@resvg/resvg-js": {
 					"specifier": "^2.6.2",
 					"version": "2.6.2",
@@ -412,6 +416,12 @@ snapshots:
 					"specifier": "npm:@voidzero-dev/vite-plus-core@^8.4.4001",
 					"version": "@voidzero-dev/vite-plus-core@8.4.4001",
 				},
+			},
+		},
+
+		"tests/journeys": {
+			"devDependencies": {
+				"@playwright/test": "catalog:",
 			},
 		},
 	},
@@ -1816,6 +1826,15 @@ snapshots:
 				"reflect-metadata": "0.2.2",
 				"tslib": "2.9.1",
 				"tsyringe": "4.10.0",
+			},
+		},
+
+		"@playwright/test@1.66.1": {
+			"integrity": "sha512-JDVkFvGJAOGyod8pCw6ts/Xz/IWaL0zo9VFLMRwZhrHocq2jEohmLJo1urZBTISHj2OGodaJX9y+O5Jpi85TgA==",
+			"engines": {"node": ">=20"},
+			"hasBin": true,
+			"dependencies": {
+				"playwright": "1.66.1",
 			},
 		},
 
@@ -5391,6 +5410,21 @@ snapshots:
 			"engines": {"node": ">=12"},
 		},
 
+		"playwright-core@1.66.1": {
+			"integrity": "sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==",
+			"engines": {"node": ">=20"},
+			"hasBin": true,
+		},
+
+		"playwright@1.66.1": {
+			"integrity": "sha512-dc9JMi1mUPTn0lNKkxLZQBFbFV3pU2xJjjCKx6mNi20ipII36WjWGsf+Yh/J7HrL5dxl4QtR3G892K/FLabMPw==",
+			"engines": {"node": ">=20"},
+			"hasBin": true,
+			"dependencies": {
+				"playwright-core": "1.66.1",
+			},
+		},
+
 		"pngjs@7.0.0": {
 			"integrity": "sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==",
 			"engines": {"node": ">=14.19.0"},
@@ -6314,6 +6348,7 @@ snapshots:
 				},
 				"playwright": {
 					"specifier": "*",
+					"version": "1.66.1",
 					"optional": true,
 				},
 				"typescript": {

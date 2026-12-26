@@ -59,6 +59,7 @@ export default defineConfig({
         files: [
           "apps/landing/src/lib/analytics.ts",
           "apps/mattrax/web/src/components/app-error-fallback.tsx",
+          "apps/landing/src/services/platform.ts",
         ],
         rules: { "no-console": "off" },
       },

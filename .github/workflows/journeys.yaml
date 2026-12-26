@@ -1,0 +1,92 @@
+name: Journeys
+
+# End-to-end journeys: the server and mttx against a local Keycloak and the
+# landing dev server (Mattrax Cloud Services), driven through the web UI and the
+# terminal with Playwright. Runs nightly and on demand.
+
+on:
+  schedule:
+    - cron: "32 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  # Match the toolchain the other workflows pin.
+  RUST_TOOLCHAIN: "1.100.1"
+
+jobs:
+  journeys:
+    name: Journeys
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Worker types
+        run: pnpm --filter @mattrax/landing exec cf workers types
+
+      - name: Build web UI
+        run: pnpm build
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: journeys
+
+      # The web UI was built above, so the debug build skips its own pnpm run.
+      - name: Build server and mttx
+        env:
+          MATTRAX_SKIP_WEB_BUILD: "1"
+        run: cargo build -p mattrax -p mttx --locked
+
+      - name: Start Keycloak
+        run: docker compose -f tests/journeys/compose.yaml up -d --wait
+
+      - name: Install Chromium
+        run: pnpm --filter @mattrax/journeys exec playwright install --with-deps chromium
+
+      - name: Run journeys
+        run: pnpm --filter @mattrax/journeys test
+
+      - name: Stop Keycloak
+        if: always()
+        run: docker compose -f tests/journeys/compose.yaml down --volumes
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report
+          path: tests/journeys/playwright-report/
+          if-no-files-found: ignore
