@@ -357,23 +357,37 @@ async fn tampered_states_and_callbacks_without_a_code_or_state_are_refused() {
 }
 
 #[tokio::test]
-async fn a_sign_in_takes_at_most_ten_minutes() {
+async fn a_sign_in_expires_ten_minutes_after_it_starts() {
     let clock = TestClock::start();
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).clock(clock.clone()).build().await;
     let owner = unique_email("owner");
 
     let started = start(&server).await;
-    clock.advance(601);
-    finish(&server, &fake, &started, owner.as_str(), true)
-        .await
-        .assert_error(StatusCode::UNAUTHORIZED, "sign-in-expired");
-
-    let started = start(&server).await;
     clock.advance(600);
     finish(&server, &fake, &started, owner.as_str(), true)
         .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-state");
+
+    let started = start(&server).await;
+    clock.advance(599);
+    finish(&server, &fake, &started, owner.as_str(), true)
+        .await
         .assert_status(StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn a_callback_repeating_a_taken_sign_in_state_is_refused() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let owner = unique_email("owner");
+    let started = start(&server).await;
+    finish(&server, &fake, &started, owner.as_str(), true)
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    finish(&server, &fake, &started, owner.as_str(), true)
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-state");
 }
 
 #[tokio::test]

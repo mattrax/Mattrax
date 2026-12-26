@@ -234,7 +234,7 @@ async fn a_saml_response_must_finish_in_the_browser_that_started_it_and_is_accep
         .form(&form)
         .send()
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "saml-rejected");
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-state");
 }
 
 #[tokio::test]

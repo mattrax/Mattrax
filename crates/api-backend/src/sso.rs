@@ -1,9 +1,9 @@
 //! Sign-in with identity providers (part 02): Mattrax SSO (`mattrax`) and each
 //! tenant's, over OpenID Connect (`openidconnect`) and SAML (`saml`).
 //!
-//! The sign-in state is stateless: a signed envelope carries the provider, the
-//! return path, the approval and the nonce. It's bound to the browser by a
-//! cookie whose hash it carries, and the PKCE verifier is derived from its ID.
+//! The sign-in state lives in the depot under a random ID, which is the OAuth
+//! `state` and the SAML RelayState. It's bound to the browser by a cookie whose
+//! hash it carries, and taken by its first callback so it can't be replayed.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,8 +48,7 @@ use crate::state::ApiState;
 pub const SIGN_IN_TTL_SECONDS: i64 = 600;
 /// Name of the cookie binding a sign-in to the browser that started it.
 pub const BINDING_COOKIE: &str = "__Host-mattrax_signin";
-const STATE_PURPOSE: &[u8] = b"mattrax sso state v1";
-const PKCE_PURPOSE: &[u8] = b"mattrax pkce v1";
+const SIGN_IN_KIND: &str = "sso-sign-in";
 const SAML_TRACKER_PURPOSE: &[u8] = b"mattrax saml login tracker v1";
 
 /// The protocol a provider speaks, with what it needs to sign in.
@@ -427,10 +426,9 @@ fn sign_in_option(runtime: &ProviderRuntime) -> SignInProvider {
     }
 }
 
-/// The signed sign-in state (part 02, "Supporting routes").
+/// A sign-in in progress, kept in the depot until its callback takes it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignInState {
-    pub id: String,
     /// `mattrax` or `<tenant>/<provider>`.
     pub provider: String,
     /// The tenant whose start URL began the sign-in, if any.
@@ -438,10 +436,9 @@ pub struct SignInState {
     pub return_to: String,
     pub approval: Option<String>,
     pub nonce: String,
+    pub pkce_verifier: String,
     /// SHA-256 (hex) of the binding cookie's secret.
     pub binding: String,
-    /// Unix seconds when the sign-in started.
-    pub started_at: i64,
     /// The SAML login tracker, sealed with the server key.
     pub saml_tracker: Option<String>,
 }
@@ -458,7 +455,7 @@ pub struct SignedIn {
     pub binding: String,
 }
 
-/// Starts a sign-in: builds the signed state and returns where to send the browser.
+/// Where to send the browser to start a sign-in, and the binding cookie's secret.
 pub struct Started {
     pub redirect: url::Url,
     pub binding_secret: String,
@@ -494,30 +491,34 @@ pub fn metadata_url(state: &ApiState) -> String {
     )
 }
 
-fn sign_state(state: &ApiState, value: &SignInState) -> Result<String, Errors<()>> {
+/// Takes the sign-in `id` for its callback. It must exist and belong to the
+/// browser that started it; the first callback to take it wins.
+async fn take_sign_in(
+    state: &ApiState,
+    id: &str,
+    binding_cookie: Option<&str>,
+) -> Result<SignInState, Errors<()>> {
+    let now = state.now();
+    let bytes = state
+        .depot
+        .ephemeral_get(SIGN_IN_KIND, id, now)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| {
+            bad_request(
+                "invalid-state",
+                "the sign-in state is unknown, expired or already used",
+            )
+        })?;
+    let sign_in: SignInState = serde_json::from_slice(&bytes).map_err(internal)?;
+    verify_binding(&sign_in, binding_cookie)?;
     state
-        .crypto
-        .sign_envelope(STATE_PURPOSE, value)
-        .map_err(internal)
-}
-
-fn open_state(state: &ApiState, token: &str) -> Result<SignInState, Errors<()>> {
-    let value: SignInState = state
-        .crypto
-        .verify_envelope(STATE_PURPOSE, token)
-        .ok_or_else(|| bad_request("invalid-state", "the sign-in state is invalid"))?;
-    let age = state.now().unix_timestamp() - value.started_at;
-    if !(0..=SIGN_IN_TTL_SECONDS).contains(&age) {
-        return Err(unauthorized_code(
-            "sign-in-expired",
-            "the sign-in took too long; start again",
-        ));
-    }
-    Ok(value)
-}
-
-fn pkce_verifier(state: &ApiState, id: &str) -> String {
-    URL_SAFE_NO_PAD.encode(state.crypto.hmac(PKCE_PURPOSE, id.as_bytes()))
+        .depot
+        .ephemeral_take(SIGN_IN_KIND, id, now)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| bad_request("invalid-state", "the sign-in state was already used"))?;
+    Ok(sign_in)
 }
 
 fn random_text(state: &ApiState, bytes: usize) -> String {
@@ -526,7 +527,7 @@ fn random_text(state: &ApiState, bytes: usize) -> String {
     URL_SAFE_NO_PAD.encode(out)
 }
 
-/// Builds the sign-in redirect for `provider`.
+/// Builds the sign-in redirect for `provider` and stores the sign-in until its callback.
 pub async fn start(
     state: &ApiState,
     provider: &ProviderRuntime,
@@ -537,9 +538,9 @@ pub async fn start(
     let return_to = safe_return(return_to)?;
     let id = random_text(state, 24);
     let nonce = random_text(state, 16);
+    let verifier = random_text(state, 32);
     let binding_secret = crypto::generate_secret(&*state.entropy);
     let mut sign_in = SignInState {
-        id: id.clone(),
         provider: if provider.tenant.is_some() {
             format!(
                 "{}/{}",
@@ -557,8 +558,8 @@ pub async fn start(
         return_to,
         approval,
         nonce: nonce.clone(),
+        pkce_verifier: verifier.clone(),
         binding: hex::encode(crypto::hash_secret(&binding_secret)),
-        started_at: state.now().unix_timestamp(),
         saml_tracker: None,
     };
     let redirect = match &provider.protocol {
@@ -572,7 +573,6 @@ pub async fn start(
                 })?;
             let offline = oidc::offers_offline_access(&metadata);
             let client = oidc_client(state, metadata, runtime).map_err(internal)?;
-            let verifier = pkce_verifier(state, &id);
             let mut request = client
                 .authorize_url(
                     openidconnect::core::CoreAuthenticationFlow::AuthorizationCode,
@@ -606,7 +606,7 @@ pub async fn start(
                 .start_login(
                     &idp,
                     StartLogin {
-                        relay_state: None,
+                        relay_state: Some(id.as_str()),
                         binding: Binding::HttpRedirect,
                         force_authn: false,
                         is_passive: false,
@@ -628,24 +628,26 @@ pub async fn start(
             result.dispatch
         }
     };
-    let signed = sign_state(state, &sign_in)?;
-    let Dispatch::Redirect(mut url) = redirect else {
+    let Dispatch::Redirect(url) = redirect else {
         return Err(internal(
             "the identity provider needs a form post, which isn't supported",
         ));
     };
-    if matches!(provider.protocol, Protocol::Saml(_)) {
-        url.query_pairs_mut().append_pair("RelayState", &signed);
-    } else {
-        let others: Vec<(String, String)> = url
-            .query_pairs()
-            .filter(|(key, _)| key != "state")
-            .map(|(key, value)| (key.into_owned(), value.into_owned()))
-            .collect();
-        url.query_pairs_mut()
-            .clear()
-            .extend_pairs(others)
-            .append_pair("state", &signed);
+    let now = state.now();
+    let bytes = serde_json::to_vec(&sign_in).map_err(internal)?;
+    let inserted = state
+        .depot
+        .ephemeral_insert(
+            SIGN_IN_KIND,
+            &id,
+            &bytes,
+            now.add_seconds(SIGN_IN_TTL_SECONDS),
+            now,
+        )
+        .await
+        .map_err(internal)?;
+    if !inserted {
+        return Err(internal("the sign-in state id is already in use"));
     }
     Ok(Started {
         redirect: url,
@@ -810,15 +812,14 @@ pub fn sp_metadata(state: &ApiState) -> Result<String, Errors<()>> {
         .map_err(|error| internal(error.to_string()))
 }
 
-/// The SAML assertion consumer. `relay_state` is the signed state; `saml_response` is base64.
+/// The SAML assertion consumer. `relay_state` is the sign-in's ID; `saml_response` is base64.
 pub async fn acs(
     state: &ApiState,
     relay_state: &str,
     saml_response: &str,
     binding_cookie: Option<&str>,
 ) -> Result<SignedIn, Errors<()>> {
-    let sign_in = open_state(state, relay_state)?;
-    verify_binding(&sign_in, binding_cookie)?;
+    let sign_in = take_sign_in(state, relay_state, binding_cookie).await?;
     let (provider, tenant) = resolve_sign_in(state, &sign_in).await?;
     let Protocol::Saml(runtime) = &provider.protocol else {
         return Err(bad_request(
@@ -979,7 +980,7 @@ fn verify_binding(sign_in: &SignInState, cookie: Option<&str>) -> Result<(), Err
     }
 }
 
-/// The provider a signed state names, and its tenant.
+/// The provider a sign-in names, and its tenant.
 async fn resolve_sign_in(
     state: &ApiState,
     sign_in: &SignInState,
@@ -1026,8 +1027,7 @@ pub async fn callback(
     state_param: &str,
     binding_cookie: Option<&str>,
 ) -> Result<SignedIn, Errors<()>> {
-    let sign_in = open_state(state, state_param)?;
-    verify_binding(&sign_in, binding_cookie)?;
+    let sign_in = take_sign_in(state, state_param, binding_cookie).await?;
     let (provider, tenant) = resolve_sign_in(state, &sign_in).await?;
     let Protocol::Oidc(runtime) = &provider.protocol else {
         return Err(bad_request(
@@ -1041,14 +1041,13 @@ pub async fn callback(
         .map_err(|error| problem(StatusCode::BAD_GATEWAY, "idp-unavailable", describe(error)))?;
     let algs = metadata.id_token_signing_alg_values_supported().clone();
     let client = oidc_client(state, metadata, runtime).map_err(internal)?;
-    let verifier = pkce_verifier(state, &sign_in.id);
     let http = oidc::SafeHttp {
         egress: Arc::clone(&state.egress),
         policy: provider.policy,
     };
     let exchange = client
         .exchange_code(AuthorizationCode::new(code.to_owned()))
-        .set_pkce_verifier(PkceCodeVerifier::new(verifier))
+        .set_pkce_verifier(PkceCodeVerifier::new(sign_in.pkce_verifier.clone()))
         .request_async(&http)
         .await
         .map_err(|error| unauthorized_code("idp-rejected", error.to_string()))?;
