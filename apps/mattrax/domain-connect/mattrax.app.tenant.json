@@ -1,0 +1,30 @@
+{
+  "providerId": "mattrax.app",
+  "providerName": "Mattrax",
+  "serviceId": "tenant",
+  "serviceName": "Mattrax device management",
+  "version": 1,
+  "warnPhishing": true,
+  "records": [
+    {
+      "type": "TXT",
+      "host": "_mattrax",
+      "data": "mattrax-tenant=%tenant%",
+      "ttl": 3600,
+      "txtConflictMatchingMode": "Prefix",
+      "txtConflictMatchingPrefix": "mattrax-tenant="
+    },
+    {
+      "type": "CNAME",
+      "host": "enterpriseenrollment",
+      "pointsTo": "%target%",
+      "ttl": 3600
+    },
+    {
+      "type": "CNAME",
+      "host": "androidenrollment",
+      "pointsTo": "%management%",
+      "ttl": 3600
+    }
+  ]
+}

@@ -127,6 +127,7 @@ policies:
 | `tenant.server` | Your server's URL. Only present when self-hosting. |
 | `tenant.name` | Your organisation's name, shown to users. |
 | `tenant.domain` | Your email domain. Android uses it to find your server when someone enrolls with their work email. See [Android](./management/android.md#enroll-with-a-work-email). |
+| `tenant.management_host` | A hostname that devices use to reach your server, such as `enterpriseenrollment.acme.example`. Must be `tenant.domain` or a subdomain of it. Leave unset to use the tenant's default management URL. See [Domains and TLS](./self-hosting.md#domains-and-tls). |
 | `tenant.max_devices` | The most devices the tenant can enroll, across Apple and Android. |
 | `tenant.icon` | Your logo. |
 | `tenant.support` | Who users should contact for help. |
@@ -137,6 +138,10 @@ policies:
 | `policies` | The device settings to apply. See [Policies](./policies/index.md). |
 
 Mattrax rejects keys it doesn't know, so a typo is caught by `mttx validate` instead of being silently ignored.
+
+### Domains
+
+`tenant.domain` proves that you own a domain, with a DNS record at `_mattrax.<domain>`. It also tells Windows and Android where to find your server. `tenant.management_host` gives devices a hostname of their own. Set it to `enterpriseenrollment.<domain>` unless you have a reason not to. Changing it later is risky, because Apple devices keep the URL they enrolled with. `mttx validate` lists the DNS records to create, and `mttx domains` shows whether they're in place. See [Domains and TLS](./self-hosting.md#domains-and-tls) for the records and the proxy setup.
 
 ### Splitting configuration across files
 
