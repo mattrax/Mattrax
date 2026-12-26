@@ -5,7 +5,6 @@
 CREATE TABLE tenants (
   id               VARCHAR(64) NOT NULL,
   name             VARCHAR(255) NOT NULL,
-  enrollment_token VARCHAR(64) NOT NULL,
   domain           VARCHAR(255) NULL,
   created_by       TEXT NOT NULL,
   latest_version   INT NOT NULL DEFAULT 0,
@@ -15,7 +14,6 @@ CREATE TABLE tenants (
   purge_started_at VARCHAR(40) NULL,
   services_allowance TEXT NULL,
   PRIMARY KEY (id),
-  CONSTRAINT uq_tenants_enrollment_token UNIQUE (enrollment_token),
   CONSTRAINT uq_tenants_domain UNIQUE (domain)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 

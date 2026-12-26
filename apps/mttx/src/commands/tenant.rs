@@ -37,26 +37,10 @@ const RESTORE: Action = Action {
 };
 
 fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut rotate = false;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Long("rotate-enrollment-url") => rotate = true,
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
+    if !no_args(parser, action)? {
+        return Ok(());
     }
     with_tenant(async |client, tenant| {
-        if rotate {
-            let rotated = client
-                .rotate_enrollment(tenant)
-                .await
-                .map_err(crate::error::client)?;
-            println!("Enrollment URL: {}", rotated.url);
-            println!("The previous enrollment URL no longer works.");
-        }
         let view = client
             .get_tenant(tenant)
             .await
@@ -65,6 +49,7 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         let tenant_record = &view.tenant;
         println!("Tenant: {} ({})", tenant_record.name, tenant_record.id);
         println!("Web: {server}/t/{}", tenant_record.id);
+        println!("Enrollment URL: {server}/enroll/{}", tenant_record.id);
         match tenant_record.active_deployment {
             Some(version) => println!("Active deployment: v{version}"),
             None => println!("Active deployment: none"),
@@ -73,17 +58,6 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             println!("Your permissions: none");
         } else {
             println!("Your permissions: {}", view.permissions.join(", "));
-        }
-        if view
-            .permissions
-            .iter()
-            .any(|permission| permission == "devices:manage")
-        {
-            let enrollment = client
-                .get_enrollment(tenant)
-                .await
-                .map_err(crate::error::client)?;
-            println!("Enrollment URL: {}", enrollment.url);
         }
         super::services::print_tenant_services(&view.services);
         let warnings = view

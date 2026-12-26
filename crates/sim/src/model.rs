@@ -103,7 +103,6 @@ pub fn crashable(action: &Action) -> bool {
             | Action::Approve { .. }
             | Action::DeleteTenant { .. }
             | Action::RestoreTenant { .. }
-            | Action::RotateEnrollmentToken { .. }
             | Action::QueueDeviceAction { .. }
             | Action::CancelDeviceAction { .. }
     )
@@ -119,7 +118,6 @@ fn destination(action: &Action) -> Option<usize> {
         | Action::Approve { replica, .. }
         | Action::DeleteTenant { replica, .. }
         | Action::RestoreTenant { replica, .. }
-        | Action::RotateEnrollmentToken { replica, .. }
         | Action::QueueDeviceAction { replica, .. }
         | Action::CancelDeviceAction { replica, .. }
         | Action::SignOut { replica, .. }

@@ -19,7 +19,7 @@ const routes = defineRoutes([
   { path: "/t/:tenant", component: TenantOverviewPage },
   { path: "/account", component: AccountPage },
   { path: "/approvals/:id", component: ApprovalPage },
-  { path: "/enroll/:token", component: EnrollPage },
+  { path: "/enroll/:tenant", component: EnrollPage },
   { path: "/error", component: ErrorPage },
   { path: "*", component: NotFoundPage },
 ]);

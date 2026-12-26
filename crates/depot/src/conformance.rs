@@ -158,7 +158,6 @@ pub(super) async fn create_tenant(
             NewTenant {
                 id: id.clone(),
                 name: name.to_owned(),
-                enrollment_token: format!("token-{id}"),
                 created_at: test_now(),
             },
             genesis(&format!("config-genesis-{id}")),

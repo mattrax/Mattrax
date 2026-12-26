@@ -731,7 +731,6 @@ mod tests {
                 NewTenant {
                     id: tenant.clone(),
                     name: "Clock".to_owned(),
-                    enrollment_token: "clock-token".to_owned(),
                     created_at: now,
                 },
                 genesis_for_test(),
@@ -831,7 +830,6 @@ mod tests {
                 NewTenant {
                     id: tenant.clone(),
                     name: "Upgrade".to_owned(),
-                    enrollment_token: "upgrade-token".to_owned(),
                     created_at: clock.now(),
                 },
                 genesis_for_test(),

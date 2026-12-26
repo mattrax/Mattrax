@@ -1299,15 +1299,17 @@ impl World {
         let id = self.tenants[tenant].id.clone();
         let tenant_id =
             TenantId::parse(&id).map_err(|error| failure("setup", format!("{error:?}")))?;
-        let Some(token) = self
+        if self
             .shared
             .depot
-            .tenant_enrollment_token(&tenant_id)
+            .tenant_get_any(&tenant_id)
             .await
             .map_err(|error| failure("setup", error.to_string()))?
-        else {
+            .is_none()
+        {
             return Ok(Outcome::Skipped);
-        };
+        }
+        let token = tenant_id.to_string();
         let Some(active) = self.apple_active(tenant) else {
             return Ok(Outcome::Skipped);
         };

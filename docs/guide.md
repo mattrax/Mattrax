@@ -280,7 +280,7 @@ These permissions can be granted:
 | `secrets:read` | List secret names and versions. |
 | `secrets:write` | Put and delete secrets. |
 | `devices:read` | List and get devices and device actions. |
-| `devices:manage` | Device actions, deleting devices, enrolling shared devices, rotating the enrollment URL. |
+| `devices:manage` | Device actions, deleting devices, enrolling shared devices. |
 | `devices:self-enroll` | Enroll a device as its user. |
 | `apns:read` | Read the APNs certificate state. |
 | `apns:write` | Create and import APNs requests. |

@@ -107,7 +107,6 @@ async fn concurrent_creates_of_one_id_create_one_tenant(depot: &dyn Depot) {
                     NewTenant {
                         id: id.clone(),
                         name: "Race".to_owned(),
-                        enrollment_token: format!("token-{id}"),
                         created_at: test_now(),
                     },
                     genesis("race-genesis"),

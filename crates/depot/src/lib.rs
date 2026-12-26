@@ -75,8 +75,6 @@ pub trait Depot: Send + Sync {
     async fn tenant_get_any(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
     /// Who created a tenant, including soft-deleted ones.
     async fn tenant_created_by(&self, id: &TenantId) -> Result<Option<Actor>, Error>;
-    /// A tenant's enrollment token, including soft-deleted tenants.
-    async fn tenant_enrollment_token(&self, id: &TenantId) -> Result<Option<String>, Error>;
     /// Every active tenant, for background PKI and maintenance workers.
     async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
         Err(unsupported("tenant list active"))
@@ -298,22 +296,6 @@ pub trait Depot: Send + Sync {
     async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
         let _ = domain;
         Err(unsupported("tenant find by domain"))
-    }
-
-    /// The tenant whose enrollment URL uses this token.
-    async fn tenant_get_by_enrollment_token(&self, token: &str) -> Result<Option<Tenant>, Error> {
-        let _ = token;
-        Err(unsupported("tenant get by enrollment token"))
-    }
-
-    /// Replaces a tenant's enrollment URL token. Returns false if the tenant doesn't exist.
-    async fn tenant_enrollment_token_rotate(
-        &self,
-        id: &TenantId,
-        token: &str,
-    ) -> Result<bool, Error> {
-        let _ = (id, token);
-        Err(unsupported("tenant enrollment token rotate"))
     }
 
     /// The device that holds this public key in the tenant, if any.
@@ -1027,8 +1009,6 @@ pub struct NewTenant {
     /// Chosen by the client, a ULID.
     pub id: TenantId,
     pub name: String,
-    /// The enrollment URL's token, random and unique.
-    pub enrollment_token: String,
     pub created_at: Timestamp,
 }
 

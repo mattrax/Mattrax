@@ -157,7 +157,7 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         account: bool,
     },
-    /// An Android device enrolls with the tenant's enrollment token, and
+    /// An Android device enrolls with the tenant's enrollment URL, and
     /// `actor` approves it in a browser, for themself or as a shared device.
     EnrollAndroid {
         actor: Actor,
@@ -188,12 +188,6 @@ pub enum Action {
     },
     /// Restore a soft-deleted tenant.
     RestoreTenant {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-    },
-    /// Rotate a tenant's enrollment token. The old token stops working.
-    RotateEnrollmentToken {
         actor: Actor,
         replica: usize,
         tenant: usize,

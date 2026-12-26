@@ -100,15 +100,12 @@ async fn a_setup_secret_creates_the_tenant_its_genesis_configuration_describes()
     );
     assert_eq!(view["warnings"], json!([]));
     let enrollment = server
-        .get_as(
-            format!("/api/v1/tenants/{tenant_id}/enrollment"),
-            &credential,
-        )
+        .get(format!("/api/v1/enrollments/{tenant_id}"))
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert!(enrollment["url"].as_str().unwrap().contains("/enroll/"));
+    assert_eq!(enrollment["tenant"]["id"], json!(tenant_id));
 }
 
 #[tokio::test]
@@ -192,7 +189,6 @@ async fn a_retry_stores_the_genesis_compilation_a_stopped_creation_left_out() {
             mttx_depot::NewTenant {
                 id: tenant_id.clone(),
                 name: "Acme".to_owned(),
-                enrollment_token: "token".to_owned(),
                 created_at: mttx_testkit::now(),
             },
             mttx_depot::NewDeployment {
@@ -635,14 +631,6 @@ async fn enrollment_url_is_shown_only_to_callers_who_manage_devices() {
         .send()
         .await
         .assert_status(StatusCode::OK);
-    server
-        .get_as(
-            format!("{}/enrollment", tenant_path(&tenant)),
-            &viewer_credential,
-        )
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
     let session = server
         .get_as("/api/v1/auth/session", &viewer_credential)
         .send()

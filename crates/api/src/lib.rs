@@ -1205,17 +1205,6 @@ pub const DELETE_DEVICE: NoContentRoute<
     "The device was removed.",
 );
 
-/// A tenant's enrollment URL and the platforms it enrolls.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Enrollment {
-    /// The enrollment URL. Give it to people to enroll their devices. Rotating the token makes earlier URLs stop working.
-    pub url: String,
-    /// Whether Android enrollment is enabled in the tenant's active deployment.
-    pub android: bool,
-    /// Whether Apple enrollment is enabled in the tenant's active deployment.
-    pub apple: bool,
-}
-
 /// What an enrollment URL offers. Returned without signing in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct EnrollmentInfo {
@@ -1231,37 +1220,6 @@ pub struct EnrollmentInfo {
     /// Whether Apple enrollment is enabled in the tenant's active deployment.
     pub apple: bool,
 }
-
-/// Path addressing an enrollment URL's token.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct EnrollmentPath {
-    pub token: String,
-}
-
-pub const GET_ENROLLMENT_SETTINGS: OkRoute<
-    Input<TenantPath>,
-    Enrollment,
-    With<Enrollments, (TenantPermission<DevicesManage>,)>,
-> = described(
-    Endpoint::get("getEnrollmentSettings", "/tenants/:tenant/enrollment"),
-    "Get the enrollment URL",
-    "Returns the tenant's enrollment URL and whether Android and Apple enrollment are enabled in the active deployment.",
-    "The enrollment URL and platforms.",
-);
-
-pub const ROTATE_ENROLLMENT_TOKEN: OkRoute<
-    Input<TenantPath>,
-    Enrollment,
-    With<Enrollments, (TenantPermission<DevicesManage>,)>,
-> = described(
-    Endpoint::post(
-        "rotateEnrollmentToken",
-        "/tenants/:tenant/enrollment/rotate",
-    ),
-    "Rotate the enrollment URL",
-    "Replaces the tenant's enrollment token. The previous enrollment URL stops working at once. Returns the new URL.",
-    "The new enrollment URL and platforms.",
-);
 
 public_group!(Auth, "Auth", V1);
 
@@ -1511,16 +1469,13 @@ pub const POST_APPROVAL: OkRoute<
     "The decision.",
 );
 
-pub const GET_ENROLLMENT: OkRoute<
-    Input<EnrollmentPath>,
-    EnrollmentInfo,
-    With<Enrollments, (Public,)>,
-> = described(
-    Endpoint::get("getEnrollment", "/enrollments/:token"),
-    "Get an enrollment URL",
-    "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown token.",
-    "The enrollment's tenant and options.",
-);
+pub const GET_ENROLLMENT: OkRoute<Input<TenantPath>, EnrollmentInfo, With<Enrollments, (Public,)>> =
+    described(
+        Endpoint::get("getEnrollment", "/enrollments/:tenant"),
+        "Get an enrollment URL",
+        "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown or deleted tenant.",
+        "The enrollment's tenant and options.",
+    );
 
 public_group!(OAuth, "OAuth", V1);
 

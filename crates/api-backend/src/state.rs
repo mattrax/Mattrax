@@ -100,7 +100,7 @@ pub struct ApiState {
 /// Device-management timings.
 #[derive(Clone, Debug)]
 pub struct MdmConfig {
-    /// How long enrollment tokens and sessions live.
+    /// How long enrollment sessions live.
     pub enrollment_ttl_minutes: i64,
     /// How long after destructive work-profile unenroll a device becomes
     /// `unenroll_unconfirmed`.

@@ -85,8 +85,6 @@ pub(crate) const REQUIRED: &[&str] = &[
     "tenant-deleted",
     "tenant-restored",
     "restore-live-refused",
-    "token-rotated",
-    "rotated-token-dead",
     "enroll-by-domain",
     "action-queued",
     "action-cancelled",
@@ -127,11 +125,6 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             tenant,
         },
         8..=15 => Action::RestoreTenant {
-            actor: admin(prng),
-            replica,
-            tenant,
-        },
-        16..=21 => Action::RotateEnrollmentToken {
             actor: admin(prng),
             replica,
             tenant,
@@ -333,16 +326,6 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    pub(crate) async fn enrollment_token(&self, tenant: usize) -> Result<Option<String>, Failure> {
-        let id = TenantId::parse(&self.tenants[tenant].id)
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
-        self.shared
-            .depot
-            .tenant_enrollment_token(&id)
-            .await
-            .map_err(|error| Failure::new("setup", error.to_string()))
-    }
-
     async fn discover(&self, replica: usize, query: &str) -> Result<Reply, Failure> {
         self.mdm_send(
             replica,
@@ -352,76 +335,6 @@ impl World {
             None,
         )
         .await
-    }
-
-    pub(crate) async fn rotate_enrollment_token(
-        &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-    ) -> Result<Outcome, Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
-        };
-        let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
-        };
-        if self.tenants[tenant].purged {
-            return Ok(Outcome::Skipped);
-        }
-        let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
-        let before = self.enrollment_token(tenant).await?;
-        let reply = self
-            .call(
-                replica,
-                Method::POST,
-                &format!("{}/enrollment/rotate", self.tenant_path(tenant)),
-                Auth::Bearer(&credential),
-                None,
-            )
-            .await?;
-        if !allowed {
-            expect_denied(&reply, "effective-access")?;
-            return Ok(Outcome::Applied);
-        }
-        expect(&reply, "token-rotation", |status| status == 200)?;
-        if let Some(old) = before {
-            self.tenants[tenant].old_tokens.push(old);
-        }
-        self.coverage.insert("token-rotated");
-        let android = self.tenants[tenant]
-            .active_deployment()
-            .is_some_and(|deployment| deployment.android);
-        let current = self.enrollment_token(tenant).await?;
-        let olds = self.tenants[tenant].old_tokens.clone();
-        for old in &olds {
-            let found = self.discover(replica + 1, &format!("token={old}")).await?;
-            if found.status != 404 || code(&found) != Some("tenant-not-found") {
-                return Err(Failure::new(
-                    "rotated-token-dead",
-                    format!(
-                        "a rotated-away enrollment token still finds a tenant: {} {}",
-                        found.status, found.body
-                    ),
-                ));
-            }
-        }
-        self.coverage.insert("rotated-token-dead");
-        if android && let Some(current) = current {
-            let found = self
-                .discover(replica + 1, &format!("token={current}"))
-                .await?;
-            if found.status != 200 {
-                return Err(Failure::new(
-                    "token-rotation",
-                    format!(
-                        "the new enrollment token finds no tenant: {} {}",
-                        found.status, found.body
-                    ),
-                ));
-            }
-        }
-        Ok(Outcome::Applied)
     }
 
     /// The tenant that holds the domain: live, with an active configuration

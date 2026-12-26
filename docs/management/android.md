@@ -91,13 +91,13 @@ tenant:
 
 ### Enrollment URL
 
-Each tenant has one enrollment URL, `https://mdm.example.com/enroll/<token>`. Get it with:
+Each tenant has one enrollment URL, `https://mdm.example.com/enroll/<tenant ID>`. Get it with:
 
 ```bash
 mttx tenant show
 ```
 
-Anyone with `devices:manage` can also see it in the dashboard. Share it with the person setting up the device, or put it in your provisioning tool's extras. Anyone with the URL can start an enrollment, but nothing enrolls until someone signed in approves it. Rotate the URL with `mttx tenant show --rotate-enrollment-url` if it leaks. The old URL stops working at once.
+Anyone with `devices:manage` can also see it in the dashboard. Share it with the person setting up the device, or put it in your provisioning tool's extras. Anyone with the URL can start an enrollment, but nothing enrolls until someone signed in approves it.
 
 ### Enroll a device
 

@@ -101,14 +101,12 @@ async fn apple_enrollment_config(
     Ok(config)
 }
 
-/// The tenant an enrollment URL token belongs to.
-pub(super) async fn tenant_for_token(
+/// The tenant an enrollment URL names.
+pub(super) async fn tenant_for_enrollment(
     state: &ApiState,
-    token: &str,
+    tenant: &str,
 ) -> Result<mttx_domain::Tenant, Response<Body>> {
-    state
-        .depot
-        .tenant_get_by_enrollment_token(token)
+    crate::enrollment::enrollment_tenant(state, tenant)
         .await
         .map_err(internal_error)?
         .ok_or_else(|| {
@@ -191,15 +189,15 @@ fn scep_store_key(challenge: &str) -> String {
 }
 
 /// The enrollment profile download. It needs a signed-in person who may enroll
-/// devices in the token's tenant. `?user=shared` records a shared device and needs
+/// devices in the URL's tenant. `?user=shared` records a shared device and needs
 /// `devices:manage`. Everyone else enrolls a device for themselves.
 pub(super) async fn enroll_profile_response(
     state: &ApiState,
-    token: &str,
+    tenant: &str,
     uri: &http::Uri,
     headers: &HeaderMap,
 ) -> Response<Body> {
-    let tenant = match tenant_for_token(state, token).await {
+    let tenant = match tenant_for_enrollment(state, tenant).await {
         Ok(tenant) => tenant,
         Err(response) => return response,
     };

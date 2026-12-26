@@ -171,7 +171,7 @@ impl EnrollmentStart {
         }
     }
 
-    /// Start with an administrator's tenant enrollment token.
+    /// Start with an enrollment URL's tenant ID.
     pub fn token(token: &str, mode: ManagementMode) -> Self {
         Self::new(mode, Some(token.to_owned()), None)
     }
@@ -431,15 +431,6 @@ impl TestServer {
         tenant
     }
 
-    /// The tenant's enrollment token, as its enrollment URL carries it.
-    pub async fn enrollment_token(&self, tenant: &TenantId) -> String {
-        self.depot()
-            .tenant_enrollment_token(tenant)
-            .await
-            .expect("read enrollment token")
-            .expect("tenant has an enrollment token")
-    }
-
     /// Start an enrollment. The device's proof is checked against its own key.
     pub async fn start_enrollment(&self, start: &EnrollmentStart) -> MdmResponse {
         self.mdm_post(format!("{MDM_PREFIX}/enroll/sessions"))
@@ -522,8 +513,7 @@ impl TestServer {
     /// start with the tenant's token, approve as its owner, and complete.
     /// Needs [`TestServerBuilder::fake_oidc`].
     pub async fn enroll_android(&self, tenant: &TestTenant, mode: ManagementMode) -> AndroidDevice {
-        let token = self.enrollment_token(&tenant.id).await;
-        let start = EnrollmentStart::token(&token, mode);
+        let start = EnrollmentStart::token(tenant.id.as_str(), mode);
         let started: EnrollmentStartResponse = self
             .start_enrollment(&start)
             .await

@@ -1650,7 +1650,6 @@ impl Depot for $depot {
         let NewTenant {
             id,
             name,
-            enrollment_token,
             created_at,
         } = tenant;
         let NewDeployment {
@@ -1674,13 +1673,12 @@ impl Depot for $depot {
         }
         let inserted = mttx_sql::query(
             "INSERT INTO tenants
-                (id, name, enrollment_token, domain, created_by, latest_version, active_version,
+                (id, name, domain, created_by, latest_version, active_version,
                  created_at, deleted_at, purge_started_at)
-             VALUES (?, ?, ?, NULL, ?, 1, 1, ?, NULL, NULL)",
+             VALUES (?, ?, NULL, ?, 1, 1, ?, NULL, NULL)",
         )
         .bind(id.as_str())
         .bind(&name)
-        .bind(&enrollment_token)
         .bind(&created_by_json)
         .bind(&now_text)
         .execute(&mut *tx)
@@ -1773,17 +1771,6 @@ impl Depot for $depot {
 
         async fn tenant_created_by(&self, id: &TenantId) -> Result<Option<Actor>, Error> {
             tenant_creator_of(&self.pool, id, "get tenant creator").await
-        }
-
-        async fn tenant_enrollment_token(&self, id: &TenantId) -> Result<Option<String>, Error> {
-            const OP: &str = "get enrollment token";
-            let row: Option<(String,)> =
-                mttx_sql::query_as("SELECT enrollment_token FROM tenants WHERE id = ?")
-                    .bind(id.as_str())
-                    .fetch_optional(&self.pool)
-                    .await
-                    .db(OP)?;
-            Ok(row.map(|(token,)| token))
         }
 
         async fn tenant_services_allowance(&self, id: &TenantId) -> Result<Option<String>, Error> {
@@ -2975,28 +2962,6 @@ impl Depot for $depot {
         row.map(|row| tenant_from_row(row, OP)).transpose()
     }
 
-
-        async fn tenant_get_by_enrollment_token(&self, token: &str) -> Result<Option<Tenant>, Error> {
-        const OP: &str = "get tenant by enrollment token";
-        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants WHERE enrollment_token = ? AND deleted_at IS NULL");
-        let row: Option<TenantRow> = mttx_sql::query_as(sql.as_str())
-            .bind(token)
-            .fetch_optional(&self.pool)
-            .await
-            .db(OP)?;
-        row.map(|row| tenant_from_row(row, OP)).transpose()
-    }
-
-        async fn tenant_enrollment_token_rotate(&self, id: &TenantId, token: &str) -> Result<bool, Error> {
-        const OP: &str = "rotate enrollment token";
-        let result = mttx_sql::query("UPDATE tenants SET enrollment_token = ? WHERE id = ? AND deleted_at IS NULL")
-            .bind(token)
-            .bind(id.as_str())
-            .execute(&self.pool)
-            .await
-            .db(OP)?;
-        Ok(result.rows_affected() > 0)
-    }
 
         async fn device_get_any(
         &self,

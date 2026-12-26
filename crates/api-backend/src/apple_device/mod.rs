@@ -38,11 +38,6 @@ use enrollment::*;
 use mdm::*;
 
 #[derive(Deserialize, specta::Type)]
-pub(super) struct EnrollTokenPath {
-    token: String,
-}
-
-#[derive(Deserialize, specta::Type)]
 pub(super) struct EnrollTenantPath {
     tenant: String,
 }
@@ -224,9 +219,9 @@ pub(super) async fn verify_mdm(
 
 pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
     let enroll_profile =
-        Endpoint::<Input<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
+        Endpoint::<Input<EnrollTenantPath>, ruse::Response<status::Code<200>, Body>>::get(
             "appleEnrollProfile",
-            "/enroll/:token/apple/profile",
+            "/enroll/:tenant/apple/profile",
         )
         .annotate(OpenAPI::Exclude(true))
         .handle({
@@ -237,7 +232,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
                     let uri = req.raw().uri.clone();
                     let headers = req.raw().headers.clone();
                     let response =
-                        enroll_profile_response(&state, &req.path.token, &uri, &headers).await;
+                        enroll_profile_response(&state, &req.path.tenant, &uri, &headers).await;
                     Ok::<_, ruse::Errors<()>>(Responses::raw(response))
                 }
             }

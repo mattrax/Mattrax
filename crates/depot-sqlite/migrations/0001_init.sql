@@ -5,7 +5,6 @@
 CREATE TABLE tenants (
   id               TEXT PRIMARY KEY,
   name             TEXT NOT NULL,
-  enrollment_token TEXT NOT NULL UNIQUE,
   domain           TEXT NULL UNIQUE,
   created_by       TEXT NOT NULL,
   latest_version   INTEGER NOT NULL DEFAULT 0,

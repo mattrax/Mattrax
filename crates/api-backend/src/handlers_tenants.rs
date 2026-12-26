@@ -348,7 +348,6 @@ pub(crate) async fn create_genesis(
             NewTenant {
                 id: id.clone(),
                 name: name.to_owned(),
-                enrollment_token: enrollment_token(state),
                 created_at: state.now(),
             },
             NewDeployment {
@@ -374,13 +373,6 @@ pub(crate) async fn create_genesis(
         }
         TenantCreate::Exists { created_by } => TenantCreated::Exists { created_by },
     })
-}
-
-/// 128 random bits, URL-safe. The enrollment URL carries it.
-pub fn enrollment_token(state: &ApiState) -> String {
-    let mut bytes = [0u8; 16];
-    state.entropy.fill_bytes(&mut bytes);
-    crate::crypto::SecretCrypto::base64url(&bytes)
 }
 
 fn permission_names(permissions: impl Iterator<Item = Permission>) -> Vec<String> {

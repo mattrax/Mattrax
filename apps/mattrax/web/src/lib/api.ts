@@ -80,13 +80,6 @@ export type TenantDetail = Tenant & {
   services: TenantServices;
 };
 
-/** A tenant's enrollment URL and the platforms its active deployment enrolls. */
-export type Enrollment = {
-  url: string;
-  android: boolean;
-  apple: boolean;
-};
-
 export type ApprovalSubject =
   | { kind: "cli" }
   | { kind: "android"; model: string; os: string };
@@ -258,15 +251,12 @@ export const api = {
   }) => request<Tenant>("/api/v1/tenants", { method: "POST", body }),
   genesisYaml: (id: string) =>
     request<string>(`${tenantPath(id)}/deployments/1/config`, { accept: "application/yaml" }),
-  enrollmentSettings: (id: string) => request<Enrollment>(`${tenantPath(id)}/enrollment`),
-  rotateEnrollment: (id: string) =>
-    request<Enrollment>(`${tenantPath(id)}/enrollment/rotate`, { method: "POST" }),
   approval: (id: string) => request<Approval>(`/api/v1/auth/approvals/${encodeURIComponent(id)}`),
   decideApproval: (id: string, body: ApprovalDecision) =>
     request<ApprovalOutcome>(`/api/v1/auth/approvals/${encodeURIComponent(id)}`, {
       method: "POST",
       body,
     }),
-  enrollment: (token: string) =>
-    request<EnrollmentInfo>(`/api/v1/enrollments/${encodeURIComponent(token)}`),
+  enrollment: (tenant: string) =>
+    request<EnrollmentInfo>(`/api/v1/enrollments/${encodeURIComponent(tenant)}`),
 };

@@ -365,7 +365,6 @@ impl TestServer {
                 mttx_depot::NewTenant {
                     id: id.clone(),
                     name: name.to_owned(),
-                    enrollment_token: format!("enrollment-{}", crate::new_ulid()),
                     created_at: crate::now(),
                 },
                 mttx_depot::NewDeployment {

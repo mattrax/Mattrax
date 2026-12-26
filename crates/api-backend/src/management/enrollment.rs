@@ -53,7 +53,7 @@ async fn android_enrollment_mode(
 }
 
 /// `GET /.well-known/mattrax-android-enrollment?domain=` or `?token=`: the
-/// tenant a work email domain or an enrollment URL's token enrolls into, with
+/// tenant a work email domain or an enrollment URL's tenant ID enrolls into, with
 /// the server key and the management mode the device must use.
 pub(super) async fn discovery(state: &ApiState, query: &str) -> ApiResult {
     let mut domain = None;
@@ -91,9 +91,7 @@ pub(super) async fn discovery(state: &ApiState, query: &str) -> ApiResult {
             (tenant, Some(domain))
         }
         (None, Some(token)) => {
-            let tenant = state
-                .depot
-                .tenant_get_by_enrollment_token(&token)
+            let tenant = crate::enrollment::enrollment_tenant(state, &token)
                 .await
                 .map_err(internal_error)?
                 .ok_or_else(not_found)?;
@@ -148,7 +146,7 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
         })?;
 
     let tenant = match (&request.token, email) {
-        (Some(token), None) => state.depot.tenant_get_by_enrollment_token(token).await,
+        (Some(token), None) => crate::enrollment::enrollment_tenant(state, token).await,
         (None, Some(email)) => {
             let domain = email
                 .rsplit_once('@')

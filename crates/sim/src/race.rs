@@ -33,8 +33,6 @@ struct Prepared {
     /// The tenant ID a create asked for, and who the server records as its
     /// creator when it trusts the grant.
     created: Option<(String, Option<CreatedBy>)>,
-    /// The enrollment token a rotation replaces.
-    token_before: Option<String>,
 }
 
 fn kind(action: &Action) -> &'static str {
@@ -44,7 +42,6 @@ fn kind(action: &Action) -> &'static str {
         Action::Approve { .. } => "approve",
         Action::DeleteTenant { .. } => "delete",
         Action::RestoreTenant { .. } => "restore",
-        Action::RotateEnrollmentToken { .. } => "rotate",
         Action::QueueDeviceAction { .. } => "queue",
         Action::CancelDeviceAction { .. } => "cancel",
         _ => "other",
@@ -77,7 +74,6 @@ impl World {
             | Action::Approve { .. }
             | Action::DeleteTenant { .. }
             | Action::RestoreTenant { .. }
-            | Action::RotateEnrollmentToken { .. }
             | Action::CancelDeviceAction { .. } => true,
             _ => false,
         }
@@ -98,11 +94,7 @@ impl World {
         access.and_then(|access| access.get(&actor)) == Some(&Role::Administrator)
     }
 
-    async fn prepare(
-        &mut self,
-        index: usize,
-        action: &Action,
-    ) -> Result<Option<Prepared>, Failure> {
+    fn prepare(&mut self, index: usize, action: &Action) -> Result<Option<Prepared>, Failure> {
         let (actor, replica, tenant) = match action {
             Action::CreateTenant {
                 actor,
@@ -128,11 +120,6 @@ impl World {
                 tenant,
             }
             | Action::RestoreTenant {
-                actor,
-                replica,
-                tenant,
-            }
-            | Action::RotateEnrollmentToken {
                 actor,
                 replica,
                 tenant,
@@ -167,7 +154,6 @@ impl World {
             actor,
             tenant: self.tenant(tenant),
             created: None,
-            token_before: None,
         };
         if let Action::CreateTenant { creator, .. } = action {
             let id = self.creation_id(tenant);
@@ -213,10 +199,6 @@ impl World {
                 prepared.path = base;
             }
             Action::RestoreTenant { .. } => prepared.path = format!("{base}/restore"),
-            Action::RotateEnrollmentToken { .. } => {
-                prepared.path = format!("{base}/enrollment/rotate");
-                prepared.token_before = self.enrollment_token(tenant).await?;
-            }
             Action::QueueDeviceAction { device, kind, .. } => {
                 let devices = &self.tenants[tenant].devices;
                 if !self.tenants[tenant].live() || devices.is_empty() {
@@ -255,7 +237,7 @@ impl World {
     pub(crate) async fn race(&mut self, actions: &[Action]) -> Result<Vec<bool>, Failure> {
         let mut prepared = Vec::new();
         for (index, action) in actions.iter().enumerate() {
-            prepared.push(self.prepare(index, action).await?);
+            prepared.push(self.prepare(index, action)?);
         }
         let before: Vec<Option<bool>> = prepared
             .iter()
@@ -414,16 +396,6 @@ impl World {
                             .deployments
                             .sort_by_key(|deployment| deployment.version);
                     }
-                }
-                Action::RotateEnrollmentToken { .. } if ok(reply) => {
-                    let Some(tenant) = part.tenant else { continue };
-                    if let Some(old) = &part.token_before
-                        && !self.tenants[tenant].old_tokens.contains(old)
-                        && self.enrollment_token(tenant).await?.as_ref() != Some(old)
-                    {
-                        self.tenants[tenant].old_tokens.push(old.clone());
-                    }
-                    self.coverage.insert("token-rotated");
                 }
                 _ => {}
             }

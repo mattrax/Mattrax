@@ -25,7 +25,7 @@ async fn the_profile_download_needs_a_signed_in_person() {
 }
 
 #[tokio::test]
-async fn unknown_enrollment_tokens_are_not_found() {
+async fn unknown_enrollment_tenants_are_not_found() {
     let server = TestServer::builder().fake_oidc().build().await;
     let apple = server.apple_tenant().await;
     server

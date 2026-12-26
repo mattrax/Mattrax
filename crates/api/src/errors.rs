@@ -287,8 +287,6 @@ endpoint_error!(DeleteDeviceError [tenant] {
     "device-not-found" => DeviceNotFound {} @ 404,
     "device-still-managed" => DeviceStillManaged {} @ 409,
 });
-endpoint_error!(GetEnrollmentSettingsError [tenant] {});
-endpoint_error!(RotateEnrollmentTokenError [tenant] {});
 
 endpoint_error!(GetAuthProvidersError [] {
     "tenant-not-found" => TenantNotFound {} @ 404,
@@ -426,8 +424,6 @@ error_operations! {
     "getDeviceAction" => GetDeviceActionError,
     "cancelDeviceAction" => CancelDeviceActionError,
     "deleteDevice" => DeleteDeviceError,
-    "getEnrollmentSettings" => GetEnrollmentSettingsError,
-    "rotateEnrollmentToken" => RotateEnrollmentTokenError,
     "getAuthProviders" => GetAuthProvidersError,
     "postSsoStart" => PostSsoStartError,
     "getSsoCallback" => GetSsoCallbackError,

@@ -135,8 +135,6 @@ pub(crate) struct TenantModel {
     pub purged: bool,
     /// Whether it holds `example.test` as its domain.
     pub domain: bool,
-    /// Enrollment tokens rotated away. None may enroll a device again.
-    pub old_tokens: Vec<String>,
 }
 
 impl TenantModel {
@@ -159,7 +157,6 @@ impl TenantModel {
             deleted_at: None,
             purged: false,
             domain: false,
-            old_tokens: Vec::new(),
         }
     }
 
@@ -1861,14 +1858,6 @@ impl World {
                 replica,
                 tenant,
             } => self.restore_tenant(*actor, *replica, *tenant).await?,
-            Action::RotateEnrollmentToken {
-                actor,
-                replica,
-                tenant,
-            } => {
-                self.rotate_enrollment_token(*actor, *replica, *tenant)
-                    .await?
-            }
             Action::EnrollByDomain {
                 actor,
                 replica,
@@ -2816,15 +2805,17 @@ impl World {
         let id = model.id.clone();
         let tenant_id =
             TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
-        let Some(token) = self
+        if self
             .shared
             .depot
-            .tenant_enrollment_token(&tenant_id)
+            .tenant_get_any(&tenant_id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
-        else {
+            .is_none()
+        {
             return Ok(Outcome::Skipped);
-        };
+        }
+        let token = tenant_id.to_string();
         let active = model
             .active
             .and_then(|version| model.deployment(version))

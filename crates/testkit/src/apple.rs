@@ -28,12 +28,10 @@ pub const RESULT_CONTENT_TYPE: &str = "application/xml";
 /// The MDM check-in and command endpoint.
 pub const MDM_PATH: &str = "/mdm/apple/mdm";
 
-/// A tenant whose active deployment enables Apple management, and its enrollment token.
+/// A tenant whose active deployment enables Apple management.
 #[derive(Clone, Debug)]
 pub struct AppleTenant {
     pub tenant: TestTenant,
-    /// The tenant's enrollment token, in the enrollment URL `/enroll/{token}`.
-    pub enrollment_token: String,
     /// The configuration of the active deployment.
     pub config: ResolvedConfig,
 }
@@ -47,9 +45,9 @@ impl AppleTenant {
         &self.tenant.token
     }
 
-    /// The profile download, `/enroll/{token}/apple/profile`.
+    /// The profile download, `/enroll/{tenant}/apple/profile`.
     pub fn profile_path(&self) -> String {
-        format!("/enroll/{}/apple/profile", self.enrollment_token)
+        format!("/enroll/{}/apple/profile", self.tenant.id)
     }
 
     /// The SCEP endpoint of the tenant's CA.
@@ -119,12 +117,7 @@ impl TestServer {
             &serde_json::to_value(&config).expect("encode config"),
         )
         .await;
-        let enrollment_token = self.apple_enrollment_link(&tenant).await;
-        AppleTenant {
-            tenant,
-            enrollment_token,
-            config,
-        }
+        AppleTenant { tenant, config }
     }
 
     /// Make a fresh APNs certificate for `topic` the tenant's active one. This
@@ -177,11 +170,6 @@ impl TestServer {
             .await
             .expect("import APNs certificate");
         identity
-    }
-
-    /// The tenant's enrollment token.
-    pub async fn apple_enrollment_link(&self, tenant: &TestTenant) -> String {
-        self.enrollment_token(&tenant.id).await
     }
 
     /// The tenant's current Apple CA certificate, creating the CA if needed.

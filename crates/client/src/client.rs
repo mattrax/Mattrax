@@ -1038,28 +1038,6 @@ impl Client {
             .and_then(take)
             .map_err(CallError::into_error)
     }
-
-    pub async fn get_enrollment(&self, tenant: &TenantId) -> Result<Enrollment, Error> {
-        api!(
-            self,
-            GET_ENROLLMENT_SETTINGS,
-            GetEnrollmentSettingsError,
-            tenant_path(tenant)
-        )
-        .and_then(take)
-        .map_err(CallError::into_error)
-    }
-
-    pub async fn rotate_enrollment(&self, tenant: &TenantId) -> Result<Enrollment, Error> {
-        api!(
-            self,
-            ROTATE_ENROLLMENT_TOKEN,
-            RotateEnrollmentTokenError,
-            tenant_path(tenant)
-        )
-        .and_then(take)
-        .map_err(CallError::into_error)
-    }
 }
 
 fn tenant_path(tenant: &TenantId) -> TenantPath {

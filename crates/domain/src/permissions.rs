@@ -49,7 +49,7 @@ define_permissions! {
     SecretsRead => "secrets:read", "List secret names and versions";
     SecretsWrite => "secrets:write", "Put and delete secrets";
     DevicesRead => "devices:read", "List and get devices and device actions";
-    DevicesManage => "devices:manage", "Device actions, deleting devices, enrolling shared devices and rotating the enrollment token";
+    DevicesManage => "devices:manage", "Device actions, deleting devices, enrolling shared devices";
     DevicesSelfEnroll => "devices:self-enroll", "Enroll a device as its user";
     ApnsRead => "apns:read", "Read the APNs certificate state";
     ApnsWrite => "apns:write", "Create and import APNs requests";
