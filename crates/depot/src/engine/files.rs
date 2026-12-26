@@ -20,12 +20,12 @@ impl Depot {
                 "SELECT sha256 FROM files WHERE tenant_id = ? AND sha256 IN ({})",
                 placeholders(hashes.len())
             );
-            let mut query = mttx_sql::query_scalar::<String>(sql.as_str()).bind(tenant);
+            let mut query = mttx_sql::query(sql.as_str()).bind(tenant);
             for hash in hashes {
                 query = query.bind(hash);
             }
-            let present: Vec<String> = query.fetch_all(&self.pool).await?;
-            let present: BTreeSet<String> = present.into_iter().collect();
+            let present: Vec<(String,)> = query.fetch_all(&self.pool).await?;
+            let present: BTreeSet<String> = present.into_iter().map(|(hash,)| hash).collect();
             Ok(hashes
                 .iter()
                 .filter(|hash| !present.contains(hash.as_hex()))

@@ -60,7 +60,7 @@ impl World {
         let pool = self.sqlite.pool();
         let fail = |detail: String| Failure::new("stored-states-parse", detail);
         let devices: Vec<(String, String, String)> =
-            mttx_sql::query_as("SELECT id, platform, state FROM devices")
+            mttx_sql::query("SELECT id, platform, state FROM devices")
                 .fetch_all(pool)
                 .await
                 .map_err(|error| fail(error.to_string()))?;
@@ -77,7 +77,7 @@ impl World {
             }
         }
         let actions: Vec<(String, String, String)> =
-            mttx_sql::query_as("SELECT id, state, state_data FROM device_actions")
+            mttx_sql::query("SELECT id, state, state_data FROM device_actions")
                 .fetch_all(pool)
                 .await
                 .map_err(|error| fail(error.to_string()))?;
@@ -90,7 +90,7 @@ impl World {
             }
         }
         let commands: Vec<(String, String)> =
-            mttx_sql::query_as("SELECT state, state_data FROM apple_commands")
+            mttx_sql::query("SELECT state, state_data FROM apple_commands")
                 .fetch_all(pool)
                 .await
                 .map_err(|error| fail(error.to_string()))?;

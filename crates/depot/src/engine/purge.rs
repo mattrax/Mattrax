@@ -18,7 +18,7 @@ impl Depot {
                 "SELECT deleted_at FROM tenants WHERE id = ?{}",
                 self.pool.dialect().lock()
             );
-            let row: Option<(Option<Timestamp>,)> = mttx_sql::query_as(sql.as_str())
+            let row: Option<(Option<Timestamp>,)> = mttx_sql::query(sql.as_str())
                 .bind(id)
                 .fetch_optional(&mut tx)
                 .await?;
@@ -127,7 +127,7 @@ pub(super) async fn backend_tenant_claim_purge(
             pool.dialect().lock()
         );
         let mut tx = pool.begin().await?;
-        let rows: Vec<(String,)> = mttx_sql::query_as(sql.as_str())
+        let rows: Vec<(String,)> = mttx_sql::query(sql.as_str())
             .bind(due_before)
             .bind(stale_before)
             .bind(i64::from(limit))

@@ -336,7 +336,7 @@ mod tests {
     use std::time::Duration;
 
     use super::MysqlPool;
-    use crate::{query, query_scalar};
+    use crate::query;
 
     static NEXT_TABLE: AtomicU64 = AtomicU64::new(0);
 
@@ -374,8 +374,8 @@ mod tests {
         .await;
         assert!(cancelled.is_err());
 
-        let count: i64 = query_scalar(format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(&pool)
+        let (count,): (i64,) = query(format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one::<(i64,)>(&pool)
             .await
             .expect("count");
         query(format!("INSERT INTO {table} VALUES (3)"))
@@ -383,8 +383,8 @@ mod tests {
             .await
             .expect("insert after abandoned transactions");
         let other = MysqlPool::connect(&url, 1, 16).await.expect("connect");
-        let visible: i64 = query_scalar(format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(&other)
+        let (visible,): (i64,) = query(format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one::<(i64,)>(&other)
             .await
             .expect("count from another connection");
         other.close().await.expect("close");

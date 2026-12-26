@@ -18,7 +18,7 @@ pub(super) async fn append_activation(
     actor: &Actor,
     now: Timestamp,
 ) -> Result<(), Error> {
-    let (last_seq,): (i64,) = mttx_sql::query_as(
+    let (last_seq,): (i64,) = mttx_sql::query(
         "SELECT COALESCE(MAX(seq), 0) FROM deployment_activations WHERE tenant_id = ?",
     )
     .bind(tenant)
@@ -55,9 +55,7 @@ where
          ORDER BY version, seq",
         placeholders(versions.len())
     );
-    let mut query =
-        mttx_sql::query_as::<(DeploymentVersion, u32, Json<Actor>, Timestamp)>(sql.as_str())
-            .bind(tenant);
+    let mut query = mttx_sql::query(sql.as_str()).bind(tenant);
     for version in versions {
         query = query.bind(*version);
     }
@@ -173,7 +171,7 @@ impl Depot {
                 return Ok(DeploymentCreate::TenantNotFound);
             }
             let (version, base): (DeploymentVersion, Option<DeploymentVersion>) =
-                mttx_sql::query_as("SELECT latest_version, active_version FROM tenants WHERE id = ?")
+                mttx_sql::query("SELECT latest_version, active_version FROM tenants WHERE id = ?")
                     .bind(tenant)
                     .fetch_one(&mut tx)
                     .await?;
@@ -202,7 +200,7 @@ impl Depot {
                     placeholders(secret_refs.len())
                 );
                 let mut query =
-                    mttx_sql::query_as::<(SecretName, Option<u32>)>(sql.as_str()).bind(tenant);
+                    mttx_sql::query(sql.as_str()).bind(tenant);
                 for reference in &secret_refs {
                     query = query.bind(&reference.name);
                 }
@@ -255,15 +253,15 @@ impl Depot {
                 }
                 let inserted = query.execute(&mut tx).await?;
                 if inserted.rows_affected() < file_hashes.len() as u64 {
-                    let copied: BTreeSet<Sha256> = mttx_sql::query_scalar(
+                    let copied: BTreeSet<Sha256> = mttx_sql::query(
                         "SELECT sha256 FROM deployment_files WHERE tenant_id = ? AND version = ?",
                     )
                     .bind(tenant)
                     .bind(version)
-                    .fetch_all(&mut tx)
+                    .fetch_all::<(Sha256,)>(&mut tx)
                     .await?
                     .into_iter()
-                    .collect();
+                    .map(|(sha,)| sha).collect();
                     let missing: Vec<Sha256> = file_hashes
                         .iter()
                         .filter(|sha| !copied.contains(sha))
@@ -293,12 +291,12 @@ impl Depot {
         &self,
         tenant: &TenantId,
     ) -> Result<Option<DeploymentVersion>, Error> {
-        let active: Option<Option<DeploymentVersion>> =
-            mttx_sql::query_scalar("SELECT active_version FROM tenants WHERE id = ?")
+        let active: Option<(Option<DeploymentVersion>,)> =
+            mttx_sql::query("SELECT active_version FROM tenants WHERE id = ?")
                 .bind(tenant)
-                .fetch_optional(&self.pool)
+                .fetch_optional::<(Option<DeploymentVersion>,)>(&self.pool)
                 .await?;
-        Ok(active.flatten())
+        Ok(active.and_then(|(version,)| version))
     }
 
     pub async fn deployment_list(
@@ -309,7 +307,7 @@ impl Depot {
         op("list deployments", async {
             let limit = page_limit(page.limit);
             let active = self.active_deployment_version(tenant).await?;
-            let rows = mttx_sql::query_as::<DeploymentRow>(format!(
+            let rows = mttx_sql::query(format!(
                 "SELECT {} FROM deployments WHERE tenant_id = ?",
                 DeploymentRow::COLUMNS
             ))
@@ -317,7 +315,7 @@ impl Depot {
             .filter(" AND version < ?", page.cursor)
             .push(" ORDER BY version DESC LIMIT ?")
             .bind(limit as i64 + 1)
-            .fetch_all(&self.pool)
+            .fetch_all::<DeploymentRow>(&self.pool)
             .await?;
             let (page_rows, next_cursor) = split_page(rows, limit, |row| row.version);
             let versions: Vec<DeploymentVersion> =
@@ -346,13 +344,13 @@ impl Depot {
     ) -> Result<Option<DeploymentDetail>, Error> {
         op("get deployment", async {
             let active = self.active_deployment_version(tenant).await?;
-            let row = mttx_sql::query_as::<DeploymentRow>(format!(
+            let row = mttx_sql::query(format!(
                 "SELECT {} FROM deployments WHERE tenant_id = ? AND version = ?",
                 DeploymentRow::COLUMNS
             ))
             .bind(tenant)
             .bind(version)
-            .fetch_optional(&self.pool)
+            .fetch_optional::<DeploymentRow>(&self.pool)
             .await?;
             let Some(row) = row else {
                 return Ok(None);
@@ -361,7 +359,7 @@ impl Depot {
             let deployment =
                 deployment_from_row(row, active, logged.remove(&version).unwrap_or_default());
 
-            let secret_rows: Vec<(SecretName, u32)> = mttx_sql::query_as(
+            let secret_rows: Vec<(SecretName, u32)> = mttx_sql::query(
                 "SELECT name, version FROM deployment_secret_refs
          WHERE tenant_id = ? AND deployment = ? ORDER BY name",
             )
@@ -376,7 +374,7 @@ impl Depot {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
 
-            let file_rows: Vec<(Sha256, u64)> = mttx_sql::query_as(
+            let file_rows: Vec<(Sha256, u64)> = mttx_sql::query(
                 "SELECT df.sha256, f.size
          FROM deployment_files df
          JOIN files f ON f.tenant_id = df.tenant_id AND f.sha256 = df.sha256
@@ -408,13 +406,14 @@ impl Depot {
         version: DeploymentVersion,
     ) -> Result<Option<Sha256>, Error> {
         op("get deployment config", async {
-            mttx_sql::query_scalar(
+            mttx_sql::query(
                 "SELECT config_sha256 FROM deployments WHERE tenant_id = ? AND version = ?",
             )
             .bind(tenant)
             .bind(version)
-            .fetch_optional(&self.pool)
+            .fetch_optional::<(Sha256,)>(&self.pool)
             .await
+            .map(|row| row.map(|(sha,)| sha))
             .map_err(Error::from)
         })
         .await
@@ -438,35 +437,34 @@ impl Depot {
             } = plan;
             let mut tx = begin_tx(&self.pool).await?;
 
-            let row = mttx_sql::query_as::<DeploymentRow>(format!(
+            let row = mttx_sql::query(format!(
                 "SELECT {} FROM deployments WHERE tenant_id = ? AND version = ?",
                 DeploymentRow::COLUMNS
             ))
             .bind(tenant)
             .bind(version)
-            .fetch_optional(&mut tx)
+            .fetch_optional::<DeploymentRow>(&mut tx)
             .await?;
             let Some(row) = row else {
                 return Ok(DeploymentApprove::NotFound);
             };
-            let active_row: Option<DeploymentVersion> =
-                match mttx_sql::query_scalar::<Option<DeploymentVersion>>(
-                    "SELECT active_version FROM tenants WHERE id = ? AND deleted_at IS NULL",
-                )
-                .bind(tenant)
-                .fetch_optional(&mut tx)
-                .await?
-                {
-                    Some(active) => active,
-                    None => {
-                        return Ok(DeploymentApprove::NotFound);
-                    }
-                };
+            let active_row: Option<DeploymentVersion> = match mttx_sql::query(
+                "SELECT active_version FROM tenants WHERE id = ? AND deleted_at IS NULL",
+            )
+            .bind(tenant)
+            .fetch_optional::<(Option<DeploymentVersion>,)>(&mut tx)
+            .await?
+            {
+                Some((active,)) => active,
+                None => {
+                    return Ok(DeploymentApprove::NotFound);
+                }
+            };
             if active_row == Some(version) {
                 return Ok(DeploymentApprove::AlreadyActive);
             }
 
-            let previous_activations: i64 = mttx_sql::query_scalar(
+            let (previous_activations,): (i64,) = mttx_sql::query(
                 "SELECT COUNT(*) FROM deployment_activations WHERE tenant_id = ? AND version = ?",
             )
             .bind(tenant)
@@ -485,11 +483,11 @@ impl Depot {
             }
 
             if let Some(domain) = domain.as_deref() {
-                let taken: Option<TenantId> =
-                    mttx_sql::query_scalar("SELECT id FROM tenants WHERE domain = ? AND id <> ?")
+                let taken: Option<(TenantId,)> =
+                    mttx_sql::query("SELECT id FROM tenants WHERE domain = ? AND id <> ?")
                         .bind(domain)
                         .bind(tenant)
-                        .fetch_optional(&mut tx)
+                        .fetch_optional::<(TenantId,)>(&mut tx)
                         .await?;
                 if taken.is_some() {
                     return Ok(DeploymentApprove::DomainTaken);
@@ -532,7 +530,7 @@ impl Depot {
         source_key: &str,
     ) -> Result<Option<(PolicyId, String)>, Error> {
         op("get Android policy mapping", async {
-            let row: Option<(String, String)> = mttx_sql::query_as(
+            let row: Option<(String, String)> = mttx_sql::query(
                 "SELECT policy_id, revision FROM android_policies WHERE tenant_id = ? AND source_key = ?",
             )
             .bind(tenant)
@@ -565,12 +563,13 @@ impl Depot {
          WHERE tenant_id = ? AND (declaration_id, token) IN ({})",
                 row_placeholders(refs.len(), 2)
             );
-            let mut query =
-                mttx_sql::query_as::<(String, String, String)>(sql.as_str()).bind(tenant);
+            let mut query = mttx_sql::query(sql.as_str()).bind(tenant);
             for reference in refs {
                 query = query.bind(reference.id.as_str()).bind(&reference.token);
             }
-            let rows = query.fetch_all(&self.pool).await?;
+            let rows = query
+                .fetch_all::<(String, String, String)>(&self.pool)
+                .await?;
             let contents: std::collections::BTreeMap<(&str, &str), &str> = rows
                 .iter()
                 .map(|(id, token, content)| ((id.as_str(), token.as_str()), content.as_str()))
@@ -595,7 +594,7 @@ impl Depot {
         token: &Sha256,
     ) -> Result<Option<Manifest>, Error> {
         op("get Android manifest", async {
-            let content: Option<String> = mttx_sql::query_scalar(
+            let content: Option<(String,)> = mttx_sql::query(
                 "SELECT manifest FROM android_manifests WHERE tenant_id = ? AND token = ?",
             )
             .bind(tenant)
@@ -603,7 +602,7 @@ impl Depot {
             .fetch_optional(&self.pool)
             .await?;
             match content {
-                Some(content) => Ok(Some(serde_json::from_str(content.as_str())?)),
+                Some((content,)) => Ok(Some(serde_json::from_str(content.as_str())?)),
                 None => Ok(None),
             }
         })
@@ -617,13 +616,14 @@ impl Depot {
         version: DeploymentVersion,
     ) -> Result<Option<Sha256>, Error> {
         op("get deployment Android manifest", async {
-            mttx_sql::query_scalar(
+            mttx_sql::query(
                 "SELECT manifest_token FROM deployment_android WHERE tenant_id = ? AND version = ?",
             )
             .bind(tenant)
             .bind(version)
-            .fetch_optional(&self.pool)
+            .fetch_optional::<(Sha256,)>(&self.pool)
             .await
+            .map(|row| row.map(|(sha,)| sha))
             .map_err(Error::from)
         })
         .await

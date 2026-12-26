@@ -418,13 +418,13 @@ pub(super) async fn load_apple_device<E>(
 where
     E: mttx_sql::Executor,
 {
-    mttx_sql::query_as::<DeviceRow>(format!(
+    mttx_sql::query(format!(
         "SELECT {} FROM devices WHERE tenant_id = ? AND id = ? AND platform = 'apple'",
         DeviceRow::COLUMNS
     ))
     .bind(tenant)
     .bind(id)
-    .fetch_optional(executor)
+    .fetch_optional::<DeviceRow>(executor)
     .await?
     .map(AppleDeviceRecord::try_from)
     .transpose()
@@ -438,13 +438,13 @@ pub(super) async fn load_apple_device_by_udid<E>(
 where
     E: mttx_sql::Executor,
 {
-    mttx_sql::query_as::<DeviceRow>(format!(
+    mttx_sql::query(format!(
         "SELECT {} FROM devices WHERE tenant_id = ? AND hardware_id = ? AND platform = 'apple'",
         DeviceRow::COLUMNS
     ))
     .bind(tenant)
     .bind(udid)
-    .fetch_optional(executor)
+    .fetch_optional::<DeviceRow>(executor)
     .await?
     .map(AppleDeviceRecord::try_from)
     .transpose()
@@ -459,7 +459,7 @@ pub(super) async fn load_apple_user_channel<E>(
 where
     E: mttx_sql::Executor,
 {
-    mttx_sql::query_as(format!(
+    mttx_sql::query(format!(
         "SELECT {} FROM apple_user_channels WHERE tenant_id = ? AND device_id = ? AND user_id = ?",
         AppleUserChannelRecord::COLUMNS
     ))
@@ -479,13 +479,13 @@ pub(super) async fn load_apple_certificate<E>(
 where
     E: mttx_sql::Executor,
 {
-    let row = mttx_sql::query_as::<AppleCertificateRow>(format!(
+    let row = mttx_sql::query(format!(
         "SELECT {} FROM apple_issued_certificates WHERE tenant_id = ? AND id = ?",
         AppleCertificateRow::COLUMNS
     ))
     .bind(tenant)
     .bind(id)
-    .fetch_optional(executor)
+    .fetch_optional::<AppleCertificateRow>(executor)
     .await?;
     Ok(row.map(AppleIssuedCertificateRecord::from))
 }
@@ -498,7 +498,7 @@ pub(super) async fn load_apple_command<E>(
 where
     E: mttx_sql::Executor,
 {
-    mttx_sql::query_as(format!(
+    mttx_sql::query(format!(
         "SELECT {} FROM apple_commands WHERE tenant_id = ? AND id = ?",
         AppleCommandRecord::COLUMNS
     ))
@@ -517,13 +517,13 @@ pub(super) async fn load_apple_apns_request<E>(
 where
     E: mttx_sql::Executor,
 {
-    let row = mttx_sql::query_as::<AppleApnsRequestRow>(format!(
+    let row = mttx_sql::query(format!(
         "SELECT {} FROM apple_apns_requests WHERE tenant_id = ? AND id = ?",
         AppleApnsRequestRow::COLUMNS
     ))
     .bind(tenant)
     .bind(id)
-    .fetch_optional(executor)
+    .fetch_optional::<AppleApnsRequestRow>(executor)
     .await?;
     Ok(row.map(AppleApnsRequestRecord::from))
 }
@@ -566,9 +566,9 @@ impl Depot {
          WHERE platform = 'apple' AND certificate_id = ? LIMIT 1",
                 columns = DeviceRow::COLUMNS
             );
-            let row = mttx_sql::query_as::<DeviceRow>(sql.as_str())
+            let row = mttx_sql::query(sql.as_str())
                 .bind(certificate_id)
-                .fetch_optional(&self.pool)
+                .fetch_optional::<DeviceRow>(&self.pool)
                 .await?;
             row.map(AppleDeviceRecord::try_from).transpose()
         })
@@ -583,9 +583,9 @@ impl Depot {
             let lock = self.pool.dialect().lock();
             let mut tx = begin_tx(&self.pool).await?;
             let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{lock}");
-            mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
+            mttx_sql::query(tenant_sql.as_str())
                 .bind(&input.tenant_id)
-                .fetch_optional(&mut tx)
+                .fetch_optional::<(i64,)>(&mut tx)
                 .await?;
             let certificate =
                 load_apple_certificate(&mut tx, &input.tenant_id, &input.certificate_id)
@@ -1005,8 +1005,8 @@ impl Depot {
              ORDER BY d.tenant_id, d.id",
                 columns = DeviceRow::COLUMNS
             );
-            let rows = mttx_sql::query_as::<DeviceRow>(sql.as_str())
-                .fetch_all(&self.pool)
+            let rows = mttx_sql::query(sql.as_str())
+                .fetch_all::<DeviceRow>(&self.pool)
                 .await?;
             let mut due = Vec::new();
             for row in rows {
@@ -1038,10 +1038,10 @@ impl Depot {
          WHERE tenant_id = ? AND device_id = ? ORDER BY user_id ASC",
                 columns = AppleUserChannelRecord::COLUMNS
             );
-            let rows = mttx_sql::query_as::<AppleUserChannelRecord>(sql.as_str())
+            let rows = mttx_sql::query(sql.as_str())
                 .bind(tenant)
                 .bind(device_id)
-                .fetch_all(&self.pool)
+                .fetch_all::<AppleUserChannelRecord>(&self.pool)
                 .await?;
             Ok(rows)
         })
@@ -1080,9 +1080,9 @@ impl Depot {
          ORDER BY generation DESC LIMIT 1",
                 columns = AppleCaRecord::COLUMNS
             );
-            let row = mttx_sql::query_as::<AppleCaRecord>(sql.as_str())
+            let row = mttx_sql::query(sql.as_str())
                 .bind(tenant)
-                .fetch_optional(&self.pool)
+                .fetch_optional::<AppleCaRecord>(&self.pool)
                 .await?;
             Ok(row)
         })
@@ -1096,9 +1096,9 @@ impl Depot {
          WHERE tenant_id = ? ORDER BY generation DESC, issuer_id ASC",
                 columns = AppleCaRecord::COLUMNS
             );
-            let rows = mttx_sql::query_as::<AppleCaRecord>(sql.as_str())
+            let rows = mttx_sql::query(sql.as_str())
                 .bind(tenant)
-                .fetch_all(&self.pool)
+                .fetch_all::<AppleCaRecord>(&self.pool)
                 .await?;
             Ok(rows)
         })
@@ -1197,9 +1197,9 @@ impl Depot {
                 "SELECT {columns} FROM apple_issued_certificates WHERE serial = ?",
                 columns = AppleCertificateRow::COLUMNS
             );
-            let row = mttx_sql::query_as::<AppleCertificateRow>(sql.as_str())
+            let row = mttx_sql::query(sql.as_str())
                 .bind(serial)
-                .fetch_optional(&self.pool)
+                .fetch_optional::<AppleCertificateRow>(&self.pool)
                 .await?;
             Ok(row.map(AppleIssuedCertificateRecord::from))
         })
@@ -1243,7 +1243,7 @@ impl Depot {
         command: NewAppleCommand,
     ) -> Result<AppleCommandRecord, Error> {
         op("queue Apple command", async {
-            let linked: Option<(i64,)> = mttx_sql::query_as(
+            let linked: Option<(i64,)> = mttx_sql::query(
                 "SELECT 1 FROM device_actions WHERE tenant_id = ? AND device_id = ? AND id = ?",
             )
             .bind(&command.tenant_id)
@@ -1385,10 +1385,10 @@ impl Depot {
          ORDER BY created_at ASC, id ASC",
                 columns = AppleCommandRecord::COLUMNS
             );
-            let rows = mttx_sql::query_as::<AppleCommandRecord>(sql.as_str())
+            let rows = mttx_sql::query(sql.as_str())
                 .bind(tenant)
                 .bind(device_id)
-                .fetch_all(&self.pool)
+                .fetch_all::<AppleCommandRecord>(&self.pool)
                 .await?;
             Ok(rows)
         })
@@ -1462,9 +1462,9 @@ impl Depot {
          WHERE tenant_id = ? ORDER BY created_at DESC, id DESC",
                 columns = AppleApnsRequestRow::COLUMNS
             );
-            let rows = mttx_sql::query_as::<AppleApnsRequestRow>(sql.as_str())
+            let rows = mttx_sql::query(sql.as_str())
                 .bind(tenant)
-                .fetch_all(&self.pool)
+                .fetch_all::<AppleApnsRequestRow>(&self.pool)
                 .await?;
             Ok(rows.into_iter().map(AppleApnsRequestRecord::from).collect())
         })
@@ -1518,10 +1518,10 @@ pub(super) async fn backend_apple_command_next(
             pool.dialect().lock(),
             columns = AppleCommandRecord::COLUMNS
         );
-        let row = mttx_sql::query_as::<AppleCommandRecord>(sql.as_str())
+        let row = mttx_sql::query(sql.as_str())
             .bind(tenant)
             .bind(device_id)
-            .fetch_optional(&mut tx)
+            .fetch_optional::<AppleCommandRecord>(&mut tx)
             .await?;
         let Some(command) = row else {
             return Ok(None);

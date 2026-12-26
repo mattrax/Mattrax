@@ -266,7 +266,7 @@ impl World {
     pub(crate) async fn resync(&mut self, action: &Action) -> Result<(), Failure> {
         let pool = self.sqlite.pool();
         let fail = |error: mttx_sql::Error| Failure::new("resync", error.to_string());
-        let rows: Vec<TenantRow> = mttx_sql::query_as(
+        let rows: Vec<TenantRow> = mttx_sql::query(
             "SELECT id, active_version, deleted_at, domain FROM tenants ORDER BY created_at, id",
         )
         .fetch_all(pool)
@@ -311,7 +311,7 @@ impl World {
                     self.tenants.len() - 1
                 }
             };
-            let versions: Vec<(i64,)> = mttx_sql::query_as(
+            let versions: Vec<(i64,)> = mttx_sql::query(
                 "SELECT version FROM deployments WHERE tenant_id = ? ORDER BY version",
             )
             .bind(id.as_str())
@@ -353,7 +353,7 @@ impl World {
                 (false, true) => tenant.deleted_at = None,
                 _ => {}
             }
-            let actions: Vec<(String, String, String, String)> = mttx_sql::query_as(
+            let actions: Vec<(String, String, String, String)> = mttx_sql::query(
                 "SELECT id, device_id, action_type, state FROM device_actions WHERE tenant_id = ?",
             )
             .bind(id.as_str())

@@ -67,17 +67,17 @@ async fn file_database_uses_wal_and_migrates_indexes() {
     let depot = Depot::connect(&url, system_clock())
         .await
         .expect("connect file sqlite depot");
-    let journal_mode: String = mttx_sql::query_scalar("PRAGMA journal_mode")
+    let (journal_mode,): (String,) = mttx_sql::query("PRAGMA journal_mode")
         .fetch_one(depot.pool())
         .await
         .expect("read journal_mode");
     assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-    let synchronous: i64 = mttx_sql::query_scalar("PRAGMA synchronous")
+    let (synchronous,): (i64,) = mttx_sql::query("PRAGMA synchronous")
         .fetch_one(depot.pool())
         .await
         .expect("read synchronous");
     assert_eq!(synchronous, 1);
-    let index: Option<String> = mttx_sql::query_scalar(
+    let index: Option<(String,)> = mttx_sql::query(
         "SELECT name FROM sqlite_master
          WHERE type = 'index' AND name = 'devices_state'",
     )

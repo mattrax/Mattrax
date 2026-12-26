@@ -205,15 +205,16 @@ pub(super) async fn count_tenant_devices<E>(executor: E, tenant: &TenantId) -> R
 where
     E: mttx_sql::Executor,
 {
-    Ok(mttx_sql::query_scalar(
+    Ok(mttx_sql::query(
         "SELECT COUNT(*) FROM devices
          WHERE tenant_id = ?
            AND ((platform = 'android' AND state IN ('enrolled', 'unenrolling'))
              OR (platform = 'apple' AND state IN ('enrolling', 'enrolled')))",
     )
     .bind(tenant)
-    .fetch_one(executor)
-    .await?)
+    .fetch_one::<(u32,)>(executor)
+    .await?
+    .0)
 }
 
 pub(super) fn classify_existing_device(
@@ -235,13 +236,13 @@ pub(super) async fn load_device_by_key<E>(
 where
     E: mttx_sql::Executor,
 {
-    mttx_sql::query_as::<DeviceRow>(format!(
+    mttx_sql::query(format!(
         "SELECT {} FROM devices WHERE tenant_id = ? AND platform = 'android' AND public_key_spki = ?",
         DeviceRow::COLUMNS
     ))
     .bind(tenant)
     .bind(public_key_spki.as_bytes())
-    .fetch_optional(executor)
+    .fetch_optional::<DeviceRow>(executor)
     .await?
     .map(DeviceRecord::try_from)
     .transpose()
@@ -255,13 +256,13 @@ pub(super) async fn load_device<E>(
 where
     E: mttx_sql::Executor,
 {
-    mttx_sql::query_as::<DeviceRow>(format!(
+    mttx_sql::query(format!(
         "SELECT {} FROM devices WHERE tenant_id = ? AND id = ? AND platform = 'android'",
         DeviceRow::COLUMNS
     ))
     .bind(tenant)
     .bind(Text(id.clone()))
-    .fetch_optional(executor)
+    .fetch_optional::<DeviceRow>(executor)
     .await?
     .map(DeviceRecord::try_from)
     .transpose()
@@ -275,13 +276,13 @@ pub(super) async fn load_any_device<E>(
 where
     E: mttx_sql::Executor,
 {
-    mttx_sql::query_as::<DeviceRow>(format!(
+    mttx_sql::query(format!(
         "SELECT {} FROM devices WHERE tenant_id = ? AND id = ?",
         DeviceRow::COLUMNS
     ))
     .bind(tenant)
     .bind(id)
-    .fetch_optional(executor)
+    .fetch_optional::<DeviceRow>(executor)
     .await?
     .map(StoredDevice::try_from)
     .transpose()
@@ -333,9 +334,9 @@ impl Depot {
                 "SELECT 1 FROM tenants WHERE id = ?{}",
                 self.pool.dialect().lock()
             );
-            mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
+            mttx_sql::query(tenant_sql.as_str())
                 .bind(&enrollment.tenant_id)
-                .fetch_optional(&mut tx)
+                .fetch_optional::<(i64,)>(&mut tx)
                 .await?;
             if let Some(existing) = load_device_by_key(
                 &mut tx,
@@ -412,7 +413,7 @@ impl Depot {
     ) -> Result<DeviceListPage, Error> {
         op("list devices", async {
             let limit = page_limit(filter.limit);
-            let query = mttx_sql::query_as::<DeviceRow>(format!(
+            let query = mttx_sql::query(format!(
                 "SELECT {} FROM devices WHERE tenant_id = ?",
                 DeviceRow::COLUMNS
             ))
@@ -434,7 +435,7 @@ impl Depot {
             let rows = query
                 .push(" ORDER BY id ASC LIMIT ?")
                 .bind(limit as i64 + 1)
-                .fetch_all(&self.pool)
+                .fetch_all::<DeviceRow>(&self.pool)
                 .await?;
             let devices = rows
                 .into_iter()
@@ -522,24 +523,23 @@ impl Depot {
 
             apply_sync_metadata(&mut device, &update);
 
-            let command_records: Vec<DeviceActionRecord> =
-                mttx_sql::query_as::<DeviceActionRow>(format!(
-                    "SELECT {} FROM device_actions
+            let command_records: Vec<DeviceActionRecord> = mttx_sql::query(format!(
+                "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
            AND action_type IN ('sync', 'unenroll', 'wipe', 'restart', 'lock')
            AND state IN ('queued', 'delivered')
            AND cancelled_at IS NULL AND completed_at IS NULL AND failed_at IS NULL
            AND acknowledged_at IS NULL
          ORDER BY requested_at, id",
-                    DeviceActionRow::COLUMNS
-                ))
-                .bind(&update.tenant_id)
-                .bind(Text(update.device_id.clone()))
-                .fetch_all(&mut tx)
-                .await?
-                .into_iter()
-                .map(DeviceActionRecord::from)
-                .collect();
+                DeviceActionRow::COLUMNS
+            ))
+            .bind(&update.tenant_id)
+            .bind(Text(update.device_id.clone()))
+            .fetch_all::<DeviceActionRow>(&mut tx)
+            .await?
+            .into_iter()
+            .map(DeviceActionRecord::from)
+            .collect();
             let mut commands = Vec::with_capacity(command_records.len());
             for record in &command_records {
                 if record.state == CommandState::Queued {
@@ -580,7 +580,7 @@ impl Depot {
     ) -> Result<DeviceDeleteOutcome, Error> {
         op("delete device", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let row: Option<(DevicePlatform, String)> = mttx_sql::query_as(
+            let row: Option<(DevicePlatform, String)> = mttx_sql::query(
                 "SELECT platform, state FROM devices WHERE tenant_id = ? AND id = ?",
             )
             .bind(tenant)
@@ -679,7 +679,7 @@ impl Depot {
                 tx.commit().await?;
                 return Ok(current);
             };
-            let actions: Vec<DeviceActionRecord> = mttx_sql::query_as::<DeviceActionRow>(format!(
+            let actions: Vec<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
            AND action_type IN ('unenroll', 'wipe')
@@ -688,7 +688,7 @@ impl Depot {
             ))
             .bind(tenant)
             .bind(Text(id.clone()))
-            .fetch_all(&mut tx)
+            .fetch_all::<DeviceActionRow>(&mut tx)
             .await?
             .into_iter()
             .map(DeviceActionRecord::from)

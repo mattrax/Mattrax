@@ -142,14 +142,14 @@ impl Depot {
     ) -> Result<Vec<WakeRow>, Error> {
         op("list wake rows", async {
             let limit = i64::from(limit.clamp(1, 200));
-            let rows = mttx_sql::query_as::<WakeRecord>(format!(
+            let rows = mttx_sql::query(format!(
                 "SELECT {} FROM wake_rows WHERE device_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
                 WakeRecord::COLUMNS
             ))
             .bind(Text(device.clone()))
             .bind(after_id)
             .bind(limit)
-            .fetch_all(&self.pool)
+            .fetch_all::<WakeRecord>(&self.pool)
             .await?;
             Ok(rows.into_iter().map(WakeRow::from).collect())
         })
@@ -158,10 +158,9 @@ impl Depot {
 
     pub async fn wake_latest_id(&self) -> Result<i64, Error> {
         op("get latest wake row id", async {
-            let latest: Option<i64> =
-                mttx_sql::query_scalar::<Option<i64>>("SELECT MAX(id) FROM wake_rows")
-                    .fetch_one(&self.pool)
-                    .await?;
+            let (latest,): (Option<i64>,) = mttx_sql::query("SELECT MAX(id) FROM wake_rows")
+                .fetch_one::<(Option<i64>,)>(&self.pool)
+                .await?;
             Ok(latest.unwrap_or(0))
         })
         .await
@@ -197,7 +196,7 @@ impl Depot {
             .await?
             .rows_affected();
 
-            let due: Vec<(TenantId, String)> = mttx_sql::query_as(
+            let due: Vec<(TenantId, String)> = mttx_sql::query(
                 "SELECT tenant_id, id FROM devices
          WHERE platform = 'android' AND state = 'unenrolling'
            AND EXISTS (

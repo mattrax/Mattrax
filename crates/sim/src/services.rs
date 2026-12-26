@@ -682,11 +682,11 @@ impl World {
     async fn access_fingerprint(&self) -> Result<Value, Failure> {
         let fail = |error: String| Failure::new("setup", error);
         let rows: Vec<(String, Option<i64>, Option<String>)> =
-            mttx_sql::query_as("SELECT id, active_version, deleted_at FROM tenants ORDER BY id")
+            mttx_sql::query("SELECT id, active_version, deleted_at FROM tenants ORDER BY id")
                 .fetch_all(self.sqlite.pool())
                 .await
                 .map_err(|error| fail(error.to_string()))?;
-        let sessions: Vec<(String,)> = mttx_sql::query_as("SELECT id FROM sessions ORDER BY id")
+        let sessions: Vec<(String,)> = mttx_sql::query("SELECT id FROM sessions ORDER BY id")
             .fetch_all(self.sqlite.pool())
             .await
             .map_err(|error| fail(error.to_string()))?;

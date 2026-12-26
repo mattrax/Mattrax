@@ -4122,12 +4122,12 @@ async fn mysql() {
 /// Purging every tenant the suite created must leave no row behind in any
 /// table keyed by tenant, including tables added after the purge list.
 async fn purge_leaves_no_tenant_rows(depot: &Depot) {
-    let tenants: Vec<String> = mttx_sql::query_scalar("SELECT id FROM tenants")
+    let tenants: Vec<(String,)> = mttx_sql::query("SELECT id FROM tenants")
         .fetch_all(depot.pool())
         .await
         .expect("list tenants");
     assert!(!tenants.is_empty());
-    for id in tenants {
+    for (id,) in tenants {
         let id = TenantId::parse(&id).expect("tenant id");
         if depot
             .tenant_get_any(&id)
@@ -4140,12 +4140,12 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
         assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
     }
     let dialect = depot.pool().dialect();
-    let tables: Vec<String> = match dialect {
-        Dialect::Mysql => mttx_sql::query_scalar::<String>(
+    let tables: Vec<(String,)> = match dialect {
+        Dialect::Mysql => mttx_sql::query(
             "SELECT CAST(table_name AS CHAR) FROM information_schema.columns
              WHERE table_schema = DATABASE() AND column_name = 'tenant_id'",
         ),
-        Dialect::Sqlite => mttx_sql::query_scalar::<String>(
+        Dialect::Sqlite => mttx_sql::query(
             "SELECT m.name FROM sqlite_master m
              JOIN pragma_table_info(m.name) c
              WHERE m.type = 'table' AND c.name = 'tenant_id'",
@@ -4155,12 +4155,12 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     .await
     .expect("list tenant tables");
     assert!(tables.len() >= 20, "found only {tables:?}");
-    for table in tables {
+    for (table,) in tables {
         let sql = match dialect {
             Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),
             Dialect::Sqlite => format!("SELECT COUNT(*) FROM \"{table}\""),
         };
-        let rows: i64 = mttx_sql::query_scalar(sql)
+        let (rows,): (i64,) = mttx_sql::query(sql)
             .fetch_one(depot.pool())
             .await
             .expect("count rows");

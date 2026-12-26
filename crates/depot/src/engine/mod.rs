@@ -183,10 +183,10 @@ impl Depot {
                 .execute(&self.pool)
                 .await?;
 
-            let applied: Vec<i64> = mttx_sql::query_scalar("SELECT version FROM schema_migrations")
+            let applied: Vec<(i64,)> = mttx_sql::query("SELECT version FROM schema_migrations")
                 .fetch_all(&self.pool)
                 .await?;
-            let applied: BTreeSet<i64> = applied.into_iter().collect();
+            let applied: BTreeSet<i64> = applied.into_iter().map(|(version,)| version).collect();
 
             for (version, sql) in migrations {
                 if applied.contains(version) {
@@ -216,8 +216,8 @@ impl Depot {
     /// Check that the database is reachable and usable.
     pub async fn health(&self) -> Result<(), Error> {
         op("check depot", async {
-            mttx_sql::query_scalar::<i64>("SELECT 1")
-                .fetch_one(&self.pool)
+            mttx_sql::query("SELECT 1")
+                .fetch_one::<(i64,)>(&self.pool)
                 .await?;
             Ok(())
         })

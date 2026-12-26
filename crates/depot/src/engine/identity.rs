@@ -68,7 +68,7 @@ impl Depot {
         secret_sha256: &[u8; 32],
     ) -> Result<Option<SessionRecord>, Error> {
         op("find session by secret", async {
-            mttx_sql::query_as(format!(
+            mttx_sql::query(format!(
                 "SELECT {} FROM sessions WHERE secret_sha256 = ?",
                 SessionRecord::COLUMNS
             ))
@@ -82,7 +82,7 @@ impl Depot {
 
     pub async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error> {
         op("get session", async {
-            mttx_sql::query_as(format!(
+            mttx_sql::query(format!(
                 "SELECT {} FROM sessions WHERE id = ?",
                 SessionRecord::COLUMNS
             ))
@@ -143,7 +143,7 @@ impl Depot {
             let mut tenants = BTreeSet::new();
             for hash in lookup_hashes {
                 let rows: Vec<(String,)> =
-                    mttx_sql::query_as("SELECT tenant_id FROM tenant_grants WHERE lookup_hash = ?")
+                    mttx_sql::query("SELECT tenant_id FROM tenant_grants WHERE lookup_hash = ?")
                         .bind(hash.to_vec())
                         .fetch_all(&self.pool)
                         .await?;
@@ -174,7 +174,7 @@ impl Depot {
             self.pool.dialect().lock()
         );
         let mut tx = begin_tx(&self.pool).await?;
-        let existing: Option<(String,)> = mttx_sql::query_as(sql.as_str())
+        let existing: Option<(String,)> = mttx_sql::query(sql.as_str())
             .bind(kind)
             .bind(key)
             .fetch_optional(&mut tx)
@@ -222,7 +222,7 @@ impl Depot {
         now: Timestamp,
     ) -> Result<Option<Vec<u8>>, Error> {
         op("get ephemeral value", async {
-            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query_as(
+            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query(
                 "SELECT value, expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?",
             )
             .bind(kind)
@@ -257,7 +257,7 @@ impl Depot {
                 self.pool.dialect().lock()
             );
             let mut tx = begin_tx(&self.pool).await?;
-            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query_as(sql.as_str())
+            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query(sql.as_str())
                 .bind(kind)
                 .bind(key)
                 .fetch_optional(&mut tx)
@@ -298,7 +298,7 @@ impl Depot {
                 self.pool.dialect().lock()
             );
             let mut tx = begin_tx(&self.pool).await?;
-            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query_as(sql.as_str())
+            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query(sql.as_str())
                 .bind(kind)
                 .bind(key)
                 .fetch_optional(&mut tx)
@@ -335,7 +335,7 @@ impl Depot {
                 self.pool.dialect().lock()
             );
             let mut tx = begin_tx(&self.pool).await?;
-            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query_as(sql.as_str())
+            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query(sql.as_str())
                 .bind(kind)
                 .bind(key)
                 .fetch_optional(&mut tx)
@@ -399,7 +399,7 @@ pub(super) async fn backend_lease_acquire(
                 true
             } else {
                 let existing: Option<(String,)> =
-                    mttx_sql::query_as("SELECT holder FROM depot_leases WHERE name = ?")
+                    mttx_sql::query("SELECT holder FROM depot_leases WHERE name = ?")
                         .bind(name)
                         .fetch_optional(&mut tx)
                         .await?;

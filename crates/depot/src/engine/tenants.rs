@@ -30,12 +30,12 @@ pub(super) async fn tenant_creator_of<E>(executor: E, id: &TenantId) -> Result<O
 where
     E: mttx_sql::Executor,
 {
-    let row: Option<Json<Actor>> =
-        mttx_sql::query_scalar("SELECT created_by FROM tenants WHERE id = ?")
+    let row: Option<(Json<Actor>,)> =
+        mttx_sql::query("SELECT created_by FROM tenants WHERE id = ?")
             .bind(id)
             .fetch_optional(executor)
             .await?;
-    Ok(row.map(|Json(actor)| actor))
+    Ok(row.map(|(Json(actor),)| actor))
 }
 
 impl Depot {
@@ -128,11 +128,11 @@ impl Depot {
     /// Every active tenant, for background PKI and maintenance workers.
     pub async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
         op("list active tenants", async {
-            let rows = mttx_sql::query_as::<TenantRow>(format!(
+            let rows = mttx_sql::query(format!(
                 "SELECT {} FROM tenants WHERE deleted_at IS NULL ORDER BY created_at, id",
                 TenantRow::COLUMNS
             ))
-            .fetch_all(&self.pool)
+            .fetch_all::<TenantRow>(&self.pool)
             .await?;
             Ok(rows.into_iter().map(Tenant::from).collect())
         })
@@ -142,12 +142,12 @@ impl Depot {
     /// Active tenant by id. A soft-deleted tenant returns `None`.
     pub async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
         op("get tenant", async {
-            let row = mttx_sql::query_as::<TenantRow>(format!(
+            let row = mttx_sql::query(format!(
                 "SELECT {} FROM tenants WHERE id = ? AND deleted_at IS NULL",
                 TenantRow::COLUMNS
             ))
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional::<TenantRow>(&self.pool)
             .await?;
             Ok(row.map(Tenant::from))
         })
@@ -157,12 +157,12 @@ impl Depot {
     /// Any tenant by id, including soft-deleted ones that purge hasn't removed.
     pub async fn tenant_get_any(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
         op("get tenant", async {
-            let row = mttx_sql::query_as::<TenantRow>(format!(
+            let row = mttx_sql::query(format!(
                 "SELECT {} FROM tenants WHERE id = ?",
                 TenantRow::COLUMNS
             ))
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional::<TenantRow>(&self.pool)
             .await?;
             Ok(row.map(Tenant::from))
         })
@@ -178,12 +178,12 @@ impl Depot {
     /// until Cloud Services answers, or for a tenant that doesn't exist.
     pub async fn tenant_services_allowance(&self, id: &TenantId) -> Result<Option<String>, Error> {
         op("get tenant services allowance", async {
-            let row: Option<Option<String>> =
-                mttx_sql::query_scalar("SELECT services_allowance FROM tenants WHERE id = ?")
+            let row: Option<(Option<String>,)> =
+                mttx_sql::query("SELECT services_allowance FROM tenants WHERE id = ?")
                     .bind(id)
                     .fetch_optional(&self.pool)
                     .await?;
-            Ok(row.flatten())
+            Ok(row.and_then(|(allowance,)| allowance))
         })
         .await
     }
@@ -210,13 +210,13 @@ impl Depot {
         op("delete tenant", async {
             let now = self.clock.now();
             let mut tx = begin_tx(&self.pool).await?;
-            let row = mttx_sql::query_as::<TenantRow>(format!(
+            let row = mttx_sql::query(format!(
                 "SELECT {} FROM tenants WHERE id = ?{}",
                 TenantRow::COLUMNS,
                 self.pool.dialect().lock()
             ))
             .bind(id)
-            .fetch_optional(&mut tx)
+            .fetch_optional::<TenantRow>(&mut tx)
             .await?;
             let Some(row) = row else {
                 return Ok(TenantDelete::NotFound);
@@ -274,13 +274,13 @@ impl Depot {
         op("restore tenant", async {
             let now = self.clock.now();
             let mut tx = begin_tx(&self.pool).await?;
-            let row = mttx_sql::query_as::<TenantRow>(format!(
+            let row = mttx_sql::query(format!(
                 "SELECT {} FROM tenants WHERE id = ?{}",
                 TenantRow::COLUMNS,
                 self.pool.dialect().lock()
             ))
             .bind(id)
-            .fetch_optional(&mut tx)
+            .fetch_optional::<TenantRow>(&mut tx)
             .await?;
             let Some(row) = row else {
                 return Ok(TenantRestore::NotFound);
@@ -328,12 +328,12 @@ impl Depot {
     /// Find an active tenant configured for a discovery domain.
     pub async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
         op("find tenant by domain", async {
-            let row = mttx_sql::query_as::<TenantRow>(format!(
+            let row = mttx_sql::query(format!(
                 "SELECT {} FROM tenants WHERE domain = ? AND deleted_at IS NULL",
                 TenantRow::COLUMNS
             ))
             .bind(domain)
-            .fetch_optional(&self.pool)
+            .fetch_optional::<TenantRow>(&self.pool)
             .await?;
             Ok(row.map(Tenant::from))
         })

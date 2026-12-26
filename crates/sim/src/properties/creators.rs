@@ -12,7 +12,7 @@ impl World {
     /// the world's server trusts, and is recorded as created by its creator: the operator's setup secret by its hash, or a Mattrax account through
     /// the `mattrax` identity.
     pub(super) async fn check_creators(&self) -> Result<(), Failure> {
-        let ids: Vec<(String,)> = mttx_sql::query_as("SELECT id FROM tenants ORDER BY id")
+        let ids: Vec<(String,)> = mttx_sql::query("SELECT id FROM tenants ORDER BY id")
             .fetch_all(self.sqlite.pool())
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?;

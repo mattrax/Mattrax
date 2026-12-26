@@ -876,7 +876,7 @@ impl World {
     /// and which of those another request has claimed to refresh.
     pub(crate) async fn load_refresh_claims(&mut self) -> Result<(), Failure> {
         let now = self.shared.clock.now();
-        let due: Vec<(Vec<u8>, Option<String>)> = mttx_sql::query_as(
+        let due: Vec<(Vec<u8>, Option<String>)> = mttx_sql::query(
             "SELECT s.secret_sha256, e.expires_at FROM sessions s LEFT JOIN ephemeral_values e ON e.`key` = s.id AND e.kind = 'session-refresh' WHERE s.claims_checked_at < ?",
         )
         .bind(now.add_seconds(-REFRESH_AFTER).to_sql_text())

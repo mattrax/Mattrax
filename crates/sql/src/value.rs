@@ -137,26 +137,15 @@ where
     }
 }
 
-/// A Rust value that can be taken out of a row by value.
+/// A Rust value that can be taken out of a row.
 pub trait FromValue: Sized {
     fn from_value(value: Value) -> Result<Self, Error>;
 }
 
-/// A Rust value that can be read from a borrowed row value.
-pub trait Decode<'r>: Sized {
-    fn decode(value: &'r Value) -> Result<Self, Error>;
-}
-
 impl FromValue for i64 {
     fn from_value(value: Value) -> Result<Self, Error> {
-        i64::decode(&value)
-    }
-}
-
-impl Decode<'_> for i64 {
-    fn decode(value: &Value) -> Result<Self, Error> {
         match value {
-            Value::Int(value) => Ok(*value),
+            Value::Int(value) => Ok(value),
             other => other.mismatch("i64"),
         }
     }
@@ -164,70 +153,40 @@ impl Decode<'_> for i64 {
 
 impl FromValue for u32 {
     fn from_value(value: Value) -> Result<Self, Error> {
-        u32::decode(&value)
-    }
-}
-
-impl Decode<'_> for u32 {
-    fn decode(value: &Value) -> Result<Self, Error> {
-        let value = i64::decode(value)?;
+        let value = i64::from_value(value)?;
         u32::try_from(value).map_err(|_| Error::decode(format!("{value} does not fit in u32")))
     }
 }
 
 impl FromValue for u64 {
     fn from_value(value: Value) -> Result<Self, Error> {
-        u64::decode(&value)
-    }
-}
-
-impl Decode<'_> for u64 {
-    fn decode(value: &Value) -> Result<Self, Error> {
-        let value = i64::decode(value)?;
+        let value = i64::from_value(value)?;
         u64::try_from(value).map_err(|_| Error::decode(format!("{value} does not fit in u64")))
     }
 }
 
 impl FromValue for i32 {
     fn from_value(value: Value) -> Result<Self, Error> {
-        i32::decode(&value)
-    }
-}
-
-impl Decode<'_> for i32 {
-    fn decode(value: &Value) -> Result<Self, Error> {
-        let value = i64::decode(value)?;
+        let value = i64::from_value(value)?;
         i32::try_from(value).map_err(|_| Error::decode(format!("{value} does not fit in i32")))
     }
 }
 
 impl FromValue for bool {
     fn from_value(value: Value) -> Result<Self, Error> {
-        bool::decode(&value)
-    }
-}
-
-impl Decode<'_> for bool {
-    fn decode(value: &Value) -> Result<Self, Error> {
-        Ok(i64::decode(value)? != 0)
+        Ok(i64::from_value(value)? != 0)
     }
 }
 
 impl FromValue for f64 {
     fn from_value(value: Value) -> Result<Self, Error> {
-        f64::decode(&value)
-    }
-}
-
-impl Decode<'_> for f64 {
-    fn decode(value: &Value) -> Result<Self, Error> {
         match value {
-            Value::Real(value) => Ok(*value),
+            Value::Real(value) => Ok(value),
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "SQL REAL columns may hold integers"
             )]
-            Value::Int(value) => Ok(*value as f64),
+            Value::Int(value) => Ok(value as f64),
             other => other.mismatch("f64"),
         }
     }
@@ -245,24 +204,6 @@ impl FromValue for String {
     }
 }
 
-impl Decode<'_> for String {
-    fn decode(value: &Value) -> Result<Self, Error> {
-        <&str>::decode(value).map(str::to_owned)
-    }
-}
-
-impl<'r> Decode<'r> for &'r str {
-    fn decode(value: &'r Value) -> Result<Self, Error> {
-        match value {
-            Value::Text(value) => Ok(value),
-            Value::Blob(value) => {
-                std::str::from_utf8(value).map_err(|error| Error::new(ErrorKind::Decode, error))
-            }
-            other => other.mismatch("text"),
-        }
-    }
-}
-
 impl FromValue for Vec<u8> {
     fn from_value(value: Value) -> Result<Self, Error> {
         match value {
@@ -273,36 +214,11 @@ impl FromValue for Vec<u8> {
     }
 }
 
-impl Decode<'_> for Vec<u8> {
-    fn decode(value: &Value) -> Result<Self, Error> {
-        <&[u8]>::decode(value).map(<[u8]>::to_vec)
-    }
-}
-
-impl<'r> Decode<'r> for &'r [u8] {
-    fn decode(value: &'r Value) -> Result<Self, Error> {
-        match value {
-            Value::Blob(value) => Ok(value),
-            Value::Text(value) => Ok(value.as_bytes()),
-            other => other.mismatch("blob"),
-        }
-    }
-}
-
 impl<T: FromValue> FromValue for Option<T> {
     fn from_value(value: Value) -> Result<Self, Error> {
         match value {
             Value::Null => Ok(None),
             value => T::from_value(value).map(Some),
-        }
-    }
-}
-
-impl<'r, T: Decode<'r>> Decode<'r> for Option<T> {
-    fn decode(value: &'r Value) -> Result<Self, Error> {
-        match value {
-            Value::Null => Ok(None),
-            value => T::decode(value).map(Some),
         }
     }
 }

@@ -1,4 +1,4 @@
-use crate::{Decode, Error, FromValue, Value};
+use crate::{Error, FromValue, Value};
 
 /// One row of a result, owning its values.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,24 +23,6 @@ impl Row {
 
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
-    }
-
-    /// Decodes the column at `index`.
-    pub fn get<'r, T: Decode<'r>>(&'r self, index: usize) -> Result<T, Error> {
-        let value = self
-            .values
-            .get(index)
-            .ok_or_else(|| Error::decode(format!("column {index} is out of range")))?;
-        T::decode(value)
-    }
-
-    pub(crate) fn into_first<T: FromValue>(self) -> Result<T, Error> {
-        let value = self
-            .values
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::decode("row has no columns"))?;
-        T::from_value(value)
     }
 }
 

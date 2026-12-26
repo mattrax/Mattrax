@@ -679,7 +679,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{SqliteOptions, SqlitePool};
-    use crate::{query, query_scalar};
+    use crate::query;
 
     #[tokio::test]
     async fn abandoned_transactions_roll_back_before_the_connection_is_reused() {
@@ -724,8 +724,8 @@ mod tests {
             .begin()
             .await
             .expect("begin after abandoned transactions");
-        let count: i64 = query_scalar("SELECT COUNT(*) FROM t")
-            .fetch_one(&mut *tx)
+        let (count,): (i64,) = query("SELECT COUNT(*) FROM t")
+            .fetch_one::<(i64,)>(&mut *tx)
             .await
             .expect("count");
         tx.commit().await.expect("commit");

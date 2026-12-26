@@ -28,7 +28,7 @@ impl Depot {
         include_deleted: bool,
     ) -> Result<Vec<SecretInfo>, Error> {
         op("list secrets", async {
-            let rows: Vec<(SecretName, u32, Timestamp, Option<Timestamp>)> = mttx_sql::query_as(
+            let rows: Vec<(SecretName, u32, Timestamp, Option<Timestamp>)> = mttx_sql::query(
                 "SELECT name, version, created_at, deleted_at
          FROM secret_versions WHERE tenant_id = ?
          ORDER BY name, version",
@@ -150,7 +150,7 @@ impl Depot {
             else {
                 return Ok(None);
             };
-            let rows: Vec<(u32, Timestamp, Json<Actor>, Option<Timestamp>)> = mttx_sql::query_as(
+            let rows: Vec<(u32, Timestamp, Json<Actor>, Option<Timestamp>)> = mttx_sql::query(
                 "SELECT version, created_at, created_by, deleted_at FROM secret_versions
          WHERE tenant_id = ? AND name = ?
          ORDER BY version",
@@ -159,7 +159,7 @@ impl Depot {
             .bind(name)
             .fetch_all(&self.pool)
             .await?;
-            let references: Vec<(u32, u32)> = mttx_sql::query_as(
+            let references: Vec<(u32, u32)> = mttx_sql::query(
                 "SELECT version, deployment FROM deployment_secret_refs
          WHERE tenant_id = ? AND name = ?
          ORDER BY version, deployment",
@@ -199,7 +199,7 @@ impl Depot {
         version: u32,
     ) -> Result<Option<Envelope>, Error> {
         op("get secret version", async {
-            let envelope: Option<(Vec<u8>,)> = mttx_sql::query_as(
+            let envelope: Option<(Vec<u8>,)> = mttx_sql::query(
                 "SELECT envelope FROM secret_versions
          WHERE tenant_id = ? AND name = ? AND version = ?",
             )
@@ -222,7 +222,7 @@ impl Depot {
         version: DeploymentVersion,
     ) -> Result<Vec<(SecretRef, Envelope)>, Error> {
         op("list deployment secrets", async {
-            let rows: Vec<(SecretName, u32, Vec<u8>)> = mttx_sql::query_as(
+            let rows: Vec<(SecretName, u32, Vec<u8>)> = mttx_sql::query(
                 "SELECT r.name, r.version, sv.envelope
          FROM deployment_secret_refs r
          JOIN secret_versions sv
@@ -274,7 +274,7 @@ pub(super) async fn backend_secret_create(
         dialect.lock()
     ))
     .bind(tenant)
-    .fetch_optional(&mut tx)
+    .fetch_optional::<(String,)>(&mut tx)
     .await
     ?;
     mttx_sql::query(bump)
@@ -283,7 +283,7 @@ pub(super) async fn backend_secret_create(
         .execute(&mut tx)
         .await
         ?;
-    let version: i64 = mttx_sql::query_scalar(
+    let (version,): (i64,) = mttx_sql::query(
         "SELECT last_version FROM secret_names WHERE tenant_id = ? AND name = ?",
     )
     .bind(tenant)

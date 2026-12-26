@@ -16,7 +16,7 @@ impl Depot {
         op("insert PKI state", async {
             backend_pki_state_insert_if_absent(&self.pool, key, value, now).await?;
             let stored: Option<(String,)> =
-                mttx_sql::query_as("SELECT value FROM pki_state WHERE `key` = ?")
+                mttx_sql::query("SELECT value FROM pki_state WHERE `key` = ?")
                     .bind(key)
                     .fetch_optional(&self.pool)
                     .await?;
@@ -29,12 +29,11 @@ impl Depot {
 
     pub async fn pki_state_get(&self, key: &str) -> Result<Option<PkiStateRecord>, Error> {
         op("get PKI state", async {
-            let row: Option<(String, String, Timestamp)> = mttx_sql::query_as(
-                "SELECT `key`, value, updated_at FROM pki_state WHERE `key` = ?",
-            )
-            .bind(key)
-            .fetch_optional(&self.pool)
-            .await?;
+            let row: Option<(String, String, Timestamp)> =
+                mttx_sql::query("SELECT `key`, value, updated_at FROM pki_state WHERE `key` = ?")
+                    .bind(key)
+                    .fetch_optional(&self.pool)
+                    .await?;
             match row {
                 Some((key, value, updated_at)) => Ok(Some(PkiStateRecord {
                     key,
