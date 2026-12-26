@@ -5,32 +5,31 @@
 //! loads, runs and applies it.
 
 use android_dm_policy::ManagementMode;
+use mttx_api::access::{Caller, Identity};
 use mttx_api::{
     ApprovalChoice, ApprovalContext, ApprovalState as DecisionState, ApprovalSubject,
-    ApprovalTenant, DeviceAuthorization, DeviceOwnership,
+    ApprovalTenant, DeviceAuthorization, DeviceOwnership, PostOAuthTokenError,
 };
 use mttx_depot::{EnrolledUser, Expect};
 use mttx_domain::{Permission, TenantId, Timestamp};
-use mttx_machine::{Cx, run};
+use mttx_machine::{Cx, Transition, run};
 use ruse::{Errors, StatusCode};
 
+use crate::access::CompiledAccess;
 pub use crate::approval_machine::AndroidDevice;
 use crate::approval_machine::{
-    self, Approval, ApprovalState, Decision, DeviceUserFact, Event, StoredIdentity,
+    self, Approval, ApprovalBase, ApprovalState, CLI_TTL_SECONDS, Decision, Event, Refusal, Subject,
 };
 use crate::auth::{bad_request, forbidden, internal, problem, unauthorized_code};
 use crate::crypto::{self, SecretCrypto};
-use crate::sessions;
-use crate::sso::{self, SignedIn};
+use crate::sessions::{self, SignIn};
+use crate::sso;
 use crate::state::ApiState;
-use mttx_api::access::Caller;
 
 pub use crate::approval_machine::normalize_code;
 
-pub const KIND: &str = "approval";
-pub const CLI_TTL_SECONDS: i64 = 600;
+pub const KIND: &str = "approval/2";
 pub const APPROVAL_COOKIE: &str = "__Host-mattrax_approval";
-pub const ANDROID_TTL_SECONDS: i64 = 900;
 pub const POLL_INTERVAL_SECONDS: u64 = 5;
 
 struct ApprovalEntropy<'a>(&'a dyn mttx_domain::Entropy);
@@ -57,6 +56,17 @@ fn random_id(state: &ApiState) -> String {
     SecretCrypto::base64url(&bytes)
 }
 
+fn hash_hex(secret: &str) -> String {
+    hex::encode(crypto::hash_secret(secret))
+}
+
+fn not_found() -> Errors<()> {
+    unauthorized_code(
+        "approval-not-found",
+        "this approval has ended or never existed",
+    )
+}
+
 async fn load(state: &ApiState, id: &str) -> Result<Option<(ApprovalState, Vec<u8>)>, Errors<()>> {
     let Some(raw) = state
         .depot
@@ -73,7 +83,7 @@ async fn load(state: &ApiState, id: &str) -> Result<Option<(ApprovalState, Vec<u
 async fn apply_transition(
     state: &ApiState,
     id: &str,
-    transition: mttx_machine::Transition<Approval>,
+    transition: Transition<Approval>,
     raw: Option<&[u8]>,
 ) -> Result<(), Errors<()>> {
     let (from, next) = transition.into_parts();
@@ -119,10 +129,7 @@ async fn apply_transition(
 
 fn map_machine_error(error: approval_machine::Error) -> Errors<()> {
     match error {
-        approval_machine::Error::NotFound => unauthorized_code(
-            "approval-not-found",
-            "this approval has ended or never existed",
-        ),
+        approval_machine::Error::NotFound => not_found(),
         approval_machine::Error::Finished => problem(
             StatusCode::CONFLICT,
             "approval-finished",
@@ -134,11 +141,19 @@ fn map_machine_error(error: approval_machine::Error) -> Errors<()> {
         approval_machine::Error::NotSignedIn => {
             bad_request("approval-not-signed-in", "sign in before approving")
         }
-        approval_machine::Error::Forbidden { code, detail } => forbidden(&code, detail),
+        approval_machine::Error::Forbidden(refusal) => forbidden(refusal.code, refusal.detail),
         approval_machine::Error::Pending | approval_machine::Error::InvalidGrant => {
             unauthorized_code("approval-invalid", "this approval can't be used here")
         }
     }
+}
+
+fn started(transition: &Transition<Approval>) -> Result<ApprovalBase, Errors<()>> {
+    transition
+        .to()
+        .map(ApprovalState::base)
+        .cloned()
+        .ok_or_else(|| internal("the approval start recorded no state"))
 }
 
 pub async fn create_cli(
@@ -150,28 +165,15 @@ pub async fn create_cli(
     }
     let id = random_id(state);
     let device_secret = crypto::generate_secret(&*state.entropy);
-    let device_secret_sha256 = hex::encode(crypto::hash_secret(&device_secret));
+    let subject = Subject::Cli {
+        device_secret_sha256: hash_hex(&device_secret),
+        tenant,
+    };
     let entropy = ApprovalEntropy(&*state.entropy);
-    let transition = run::<Approval>(
-        None,
-        Event::Start {
-            kind: "cli".to_owned(),
-            tenant: tenant.map(|tenant| tenant.to_string()),
-            device_secret_sha256: Some(device_secret_sha256),
-            android: None,
-            ttl_seconds: CLI_TTL_SECONDS,
-        },
-        &cx(state, &entropy),
-    )
-    .map_err(|error| internal(format!("approval machine refused start: {error:?}")))?;
+    let transition = run::<Approval>(None, Event::Start { subject }, &cx(state, &entropy))
+        .map_err(|error| internal(format!("approval machine refused start: {error:?}")))?;
+    let base = started(&transition)?;
     apply_transition(state, &id, transition, None).await?;
-    let (approval, _) = load(state, &id).await?.ok_or_else(|| {
-        unauthorized_code(
-            "approval-not-found",
-            "this approval has ended or never existed",
-        )
-    })?;
-    let base = approval.base();
     Ok(DeviceAuthorization {
         device_code: format!("{id}.{device_secret}"),
         user_code: display_code(&base.user_code),
@@ -184,35 +186,20 @@ pub async fn create_cli(
     })
 }
 
-fn timestamp_or_fallback(timestamp: Timestamp, fallback: Timestamp) -> Timestamp {
-    if timestamp.unix_timestamp() == 0 {
-        fallback
-    } else {
-        timestamp
-    }
-}
-
 pub async fn context(
     state: &ApiState,
     id: &str,
     binding: Option<&str>,
 ) -> Result<ApprovalContext, Errors<()>> {
-    let (approval, _) = load(state, id).await?.ok_or_else(|| {
-        unauthorized_code(
-            "approval-not-found",
-            "this approval has ended or never existed",
-        )
-    })?;
-    let now = state.now();
+    let (approval, _) = load(state, id).await?.ok_or_else(not_found)?;
     let base = approval.base();
-    let (tenant, providers) = match &base.tenant {
-        Some(raw) => {
-            let tenant = TenantId::parse(raw).map_err(internal)?;
-            let context = state.tenant_context(&tenant, false).await?;
+    let (tenant, providers) = match base.subject.tenant() {
+        Some(tenant_id) => {
+            let context = state.tenant_context(tenant_id, false).await?;
             let providers = sso::sign_in_providers(state, Some(&context)).providers;
             (
                 Some(ApprovalTenant {
-                    id: tenant,
+                    id: tenant_id.clone(),
                     name: context.tenant.name.clone(),
                 }),
                 providers,
@@ -221,80 +208,54 @@ pub async fn context(
         None => (None, sso::sign_in_providers(state, None).providers),
     };
     let signed_in = match (&approval, binding) {
-        (ApprovalState::SignedIn(signed), Some(secret))
-            if signed.binding == hex::encode(crypto::hash_secret(secret)) =>
-        {
-            Some(signed.identity.identity.actor.clone())
-        }
+        (
+            ApprovalState::SignedIn {
+                binding: expected,
+                sign_in,
+                ..
+            },
+            Some(secret),
+        ) if *expected == hash_hex(secret) => Some(sign_in.identity.actor.clone()),
         _ => None,
     };
     Ok(ApprovalContext {
-        subject: match base.android.as_ref() {
-            Some(device) => ApprovalSubject::Android {
+        subject: match &base.subject {
+            Subject::Cli { .. } => ApprovalSubject::Cli,
+            Subject::Android { device, .. } => ApprovalSubject::Android {
                 model: device.model.clone(),
                 os: device.os.clone(),
             },
-            None => ApprovalSubject::Cli,
         },
         tenant,
         providers,
         signed_in,
-        started_at: timestamp_or_fallback(base.started_at, now),
-        expires_at: timestamp_or_fallback(base.expires_at, now),
+        started_at: base.started_at,
+        expires_at: base.expires_at,
     })
 }
 
-pub async fn signed_in(
-    state: &ApiState,
-    id: &str,
-    signed: &SignedIn,
-) -> Result<String, Errors<()>> {
-    let (approval, raw) = load(state, id).await?.ok_or_else(|| {
-        unauthorized_code(
-            "approval-not-found",
-            "this approval has ended or never existed",
-        )
-    })?;
-    if !approval.signable() {
-        return Err(problem(
-            StatusCode::CONFLICT,
-            "approval-finished",
-            "this approval has already been decided",
-        ));
-    }
-    let origin = signed.origin.clone();
-    if let Some(raw_tenant) = &approval.base().tenant {
-        let tenant = TenantId::parse(raw_tenant).map_err(internal)?;
-        let context = state.tenant_context(&tenant, false).await?;
-        if !sso::accepts_identity(&context.access, &signed.identity) {
+pub async fn signed_in(state: &ApiState, id: &str, sign_in: SignIn) -> Result<String, Errors<()>> {
+    let (approval, raw) = load(state, id).await?.ok_or_else(not_found)?;
+    let binding_secret = crypto::generate_secret(&*state.entropy);
+    let entropy = ApprovalEntropy(&*state.entropy);
+    let transition = run::<Approval>(
+        Some(&approval),
+        Event::SignIn {
+            binding: hash_hex(&binding_secret),
+            sign_in: sign_in.clone(),
+        },
+        &cx(state, &entropy),
+    )
+    .map_err(map_machine_error)?;
+    if let Some(tenant) = approval.base().subject.tenant() {
+        let context = state.tenant_context(tenant, false).await?;
+        if !sso::accepts_identity(&context.access, &sign_in.identity) {
             return Err(forbidden(
                 "not-granted",
                 "this sign-in isn't granted access to this tenant",
             ));
         }
     }
-    let binding_secret = crypto::generate_secret(&*state.entropy);
-    let binding = hex::encode(crypto::hash_secret(&binding_secret));
-    let identity = StoredIdentity {
-        identity: signed.identity.clone(),
-        origin,
-        refresh_token: match &signed.idp_refresh_token {
-            Some(token) => Some(
-                state
-                    .crypto
-                    .encrypt_string("approval-refresh", token)
-                    .map_err(internal)?,
-            ),
-            None => None,
-        },
-    };
-    let entropy = ApprovalEntropy(&*state.entropy);
-    let transition = run::<Approval>(
-        Some(&approval),
-        Event::SignIn { binding, identity },
-        &cx(state, &entropy),
-    )
-    .map_err(map_machine_error)?;
     apply_transition(state, id, transition, Some(&raw)).await?;
     Ok(binding_secret)
 }
@@ -305,37 +266,31 @@ pub async fn decide(
     binding: Option<&str>,
     decision: ApprovalChoice,
     typed_code: &str,
-    device_user: Option<DeviceOwnership>,
+    ownership: Option<DeviceOwnership>,
 ) -> Result<DecisionState, Errors<()>> {
-    let (approval, raw) = load(state, id).await?.ok_or_else(|| {
-        unauthorized_code(
-            "approval-not-found",
-            "this approval has ended or never existed",
-        )
-    })?;
-    let binding_hash = binding.map(|secret| hex::encode(crypto::hash_secret(secret)));
-    let requested_user = device_user.map(|user| match user {
-        DeviceOwnership::SelfOwned => "self".to_owned(),
-        DeviceOwnership::Shared => "shared".to_owned(),
-    });
-    let device_user_fact = match approval.signed_in() {
-        Some(signed) if signed.base.android.is_some() => {
-            authorize_device_user(state, &approval, device_user).await?
-        }
-        _ => DeviceUserFact::Allowed(requested_user),
+    let (approval, raw) = load(state, id).await?.ok_or_else(not_found)?;
+    let ownership = match &approval {
+        ApprovalState::SignedIn { base, sign_in, .. } => match &base.subject {
+            Subject::Android { tenant, .. } => {
+                let context = state.tenant_context(tenant, false).await?;
+                authorize_device_user(&context.access, &sign_in.identity, ownership)
+            }
+            Subject::Cli { .. } => Ok(None),
+        },
+        ApprovalState::Pending { .. } | ApprovalState::Approved { .. } => Ok(None),
     };
     let entropy = ApprovalEntropy(&*state.entropy);
     let transition = run::<Approval>(
         Some(&approval),
         Event::Decide {
-            binding: binding_hash,
+            binding: binding.map(hash_hex),
             decision: if decision == ApprovalChoice::Deny {
                 Decision::Deny
             } else {
                 Decision::Approve
             },
             typed_code: typed_code.to_owned(),
-            device_user: device_user_fact,
+            ownership,
         },
         &cx(state, &entropy),
     )
@@ -349,97 +304,55 @@ pub async fn decide(
     }
 }
 
-#[derive(Debug)]
-pub enum PollError {
-    AuthorizationPending,
-    AccessDenied,
-    ExpiredToken,
-    InvalidGrant,
-    Server(String),
+fn take_error(error: approval_machine::Error) -> PostOAuthTokenError {
+    match error {
+        approval_machine::Error::Pending => PostOAuthTokenError::AuthorizationPending,
+        approval_machine::Error::InvalidGrant => PostOAuthTokenError::InvalidGrant,
+        approval_machine::Error::NotFound => PostOAuthTokenError::ExpiredToken,
+        _ => PostOAuthTokenError::ServerError,
+    }
 }
 
-pub async fn token(state: &ApiState, device_code: &str, jkt: &str) -> Result<String, PollError> {
-    let (id, secret) = device_code.split_once('.').ok_or(PollError::InvalidGrant)?;
+pub async fn token(
+    state: &ApiState,
+    device_code: &str,
+    jkt: &str,
+) -> Result<String, PostOAuthTokenError> {
+    let (id, secret) = device_code
+        .split_once('.')
+        .ok_or(PostOAuthTokenError::InvalidGrant)?;
     let Some((approval, raw)) = load(state, id)
         .await
-        .map_err(|_| PollError::Server("could not read the approval".to_owned()))?
+        .map_err(|_| PostOAuthTokenError::ServerError)?
     else {
-        return Err(PollError::ExpiredToken);
+        return Err(PostOAuthTokenError::ExpiredToken);
     };
-    let secret_hash = hex::encode(crypto::hash_secret(secret));
     let entropy = ApprovalEntropy(&*state.entropy);
-    let transition = match run::<Approval>(
+    let transition = run::<Approval>(
         Some(&approval),
         Event::Take {
-            device_secret_sha256: Some(secret_hash),
+            device_secret_sha256: hash_hex(secret),
         },
         &cx(state, &entropy),
-    ) {
-        Ok(transition) => transition,
-        Err(approval_machine::Error::Pending) => return Err(PollError::AuthorizationPending),
-        Err(approval_machine::Error::InvalidGrant) => return Err(PollError::InvalidGrant),
-        Err(approval_machine::Error::NotFound) => return Err(PollError::ExpiredToken),
-        Err(error) => return Err(PollError::Server(format!("{error:?}"))),
-    };
-    let approved = transition
-        .from()
-        .and_then(|state| state.approved())
-        .cloned()
-        .ok_or(PollError::InvalidGrant)?;
-    match apply_transition(state, id, transition, Some(&raw)).await {
-        Ok(()) => {}
-        Err(_) => return Err(PollError::ExpiredToken),
-    }
-    let identity = approved.identity;
-    let refresh = match &identity.refresh_token {
-        Some(encrypted) => Some(
-            state
-                .crypto
-                .decrypt_string("approval-refresh", encrypted)
-                .map_err(|error| PollError::Server(error.to_string()))?,
-        ),
-        None => None,
-    };
-    sessions::create(
-        state,
-        &identity.identity,
-        &identity.origin,
-        Some(jkt.to_owned()),
-        refresh.as_deref(),
     )
-    .await
-    .map_err(|_| PollError::Server("could not create the session".to_owned()))
+    .map_err(take_error)?;
+    let Some(ApprovalState::Approved { sign_in, .. }) = transition.from().cloned() else {
+        return Err(PostOAuthTokenError::InvalidGrant);
+    };
+    apply_transition(state, id, transition, Some(&raw))
+        .await
+        .map_err(|_| PostOAuthTokenError::ExpiredToken)?;
+    sessions::create(state, &sign_in, Some(jkt.to_owned()))
+        .await
+        .map_err(|_| PostOAuthTokenError::ServerError)
 }
 
-pub fn cookie(secret: &str, now_max_age: i64) -> String {
-    format!(
-        "{APPROVAL_COOKIE}={secret}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={now_max_age}"
-    )
-}
-
-async fn authorize_device_user(
-    state: &ApiState,
-    approval: &ApprovalState,
+fn authorize_device_user(
+    access: &CompiledAccess,
+    identity: &Identity,
     requested: Option<DeviceOwnership>,
-) -> Result<DeviceUserFact, Errors<()>> {
-    if approval.base().android.is_none() {
-        return Ok(DeviceUserFact::Allowed(requested.map(|user| match user {
-            DeviceOwnership::SelfOwned => "self".to_owned(),
-            DeviceOwnership::Shared => "shared".to_owned(),
-        })));
-    }
-    let Some(signed) = approval.signed_in() else {
-        return Ok(DeviceUserFact::Allowed(None));
-    };
-    let raw_tenant = approval
-        .base()
-        .tenant
-        .as_deref()
-        .ok_or_else(|| internal("an Android approval has no tenant"))?;
-    let tenant = TenantId::parse(raw_tenant).map_err(internal)?;
-    let context = state.tenant_context(&tenant, false).await?;
-    let caller = Caller::__new(signed.identity.identity.clone(), None);
-    let granted = context.access.permissions(&caller);
+) -> Result<Option<DeviceOwnership>, Refusal> {
+    let granted = access.permissions(&Caller::__new(identity.clone(), None));
     let may_enroll = granted.iter().any(|permission| {
         matches!(
             permission,
@@ -450,21 +363,19 @@ async fn authorize_device_user(
         .iter()
         .any(|permission| *permission == Permission::DevicesManage);
     if !may_enroll {
-        return Ok(DeviceUserFact::Refused {
-            code: "not-granted".to_owned(),
-            detail: "this sign-in can't enroll devices in this tenant".to_owned(),
+        return Err(Refusal {
+            code: "not-granted",
+            detail: "this sign-in can't enroll devices in this tenant",
         });
     }
-    match requested {
-        Some(DeviceOwnership::Shared) if !may_manage => Ok(DeviceUserFact::Refused {
-            code: "shared-needs-manage".to_owned(),
-            detail: "only people who manage devices can enroll a shared device".to_owned(),
-        }),
-        Some(DeviceOwnership::Shared) => Ok(DeviceUserFact::Allowed(Some("shared".to_owned()))),
-        Some(DeviceOwnership::SelfOwned) | None => {
-            Ok(DeviceUserFact::Allowed(Some("self".to_owned())))
-        }
+    let ownership = requested.unwrap_or(DeviceOwnership::SelfOwned);
+    if ownership == DeviceOwnership::Shared && !may_manage {
+        return Err(Refusal {
+            code: "shared-needs-manage",
+            detail: "only people who manage devices can enroll a shared device",
+        });
     }
+    Ok(Some(ownership))
 }
 
 pub async fn create_android(
@@ -474,26 +385,14 @@ pub async fn create_android(
 ) -> Result<AndroidStart, Errors<()>> {
     let id = format!("ens_{}", random_id(state));
     let entropy = ApprovalEntropy(&*state.entropy);
-    let transition = run::<Approval>(
-        None,
-        Event::Start {
-            kind: "android".to_owned(),
-            tenant: Some(tenant.to_string()),
-            device_secret_sha256: None,
-            android: Some(device),
-            ttl_seconds: ANDROID_TTL_SECONDS,
-        },
-        &cx(state, &entropy),
-    )
-    .map_err(|error| internal(format!("approval machine refused start: {error:?}")))?;
+    let subject = Subject::Android {
+        tenant: tenant.clone(),
+        device,
+    };
+    let transition = run::<Approval>(None, Event::Start { subject }, &cx(state, &entropy))
+        .map_err(|error| internal(format!("approval machine refused start: {error:?}")))?;
+    let base = started(&transition)?;
     apply_transition(state, &id, transition, None).await?;
-    let (approval, _) = load(state, &id).await?.ok_or_else(|| {
-        unauthorized_code(
-            "approval-not-found",
-            "this approval has ended or never existed",
-        )
-    })?;
-    let base = approval.base();
     Ok(AndroidStart {
         id,
         user_code: display_code(&base.user_code),
@@ -531,22 +430,29 @@ pub async fn android_grant(
         .await
         .map_err(|_| GrantError::Failed("could not read the approval".to_owned()))?
         .ok_or(GrantError::Gone)?;
-    let Some(device) = approval.base().android.clone() else {
+    let Subject::Android {
+        tenant: approval_tenant,
+        device,
+    } = &approval.base().subject
+    else {
         return Err(GrantError::Gone);
     };
-    let Some(approved) = approval.approved() else {
+    let ApprovalState::Approved {
+        sign_in, ownership, ..
+    } = &approval
+    else {
         return Err(GrantError::Pending);
     };
-    if approved.base.tenant.as_deref() != Some(tenant.as_str()) {
+    if approval_tenant != tenant {
         return Err(GrantError::WrongTenant);
     }
     if device.device_public_key_spki != device_key {
         return Err(GrantError::WrongKey);
     }
-    let enrolled_user = if approved.device_user.as_deref() == Some("shared") {
+    let enrolled_user = if *ownership == Some(DeviceOwnership::Shared) {
         None
     } else {
-        let actor = &approved.identity.identity.actor;
+        let actor = &sign_in.identity.actor;
         Some(EnrolledUser {
             provider: actor.provider.clone(),
             subject: actor.subject.clone(),

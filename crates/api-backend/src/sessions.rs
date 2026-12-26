@@ -9,6 +9,7 @@ use mttx_api::access::{Caller, Identity, SessionKey, SessionRef};
 use mttx_depot::{Expect, NewSession, SessionClaimsUpdate, SessionRecord};
 use mttx_domain::{Actor, Email, SessionId, Timestamp};
 use ruse::{Errors, StatusCode};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use mttx_config_schema::MATTRAX_PROVIDER;
@@ -29,7 +30,17 @@ pub const REFRESH_AFTER_SECONDS: i64 = 300;
 /// Sessions are purged this long after their claims were last checked.
 pub const PURGE_AFTER_SECONDS: i64 = 90 * 24 * 3600;
 
-const SECRET_PURPOSE: &str = "idp-refresh-token";
+pub const SECRET_PURPOSE: &str = "idp-refresh-token";
+
+/// A finished sign-in, as an approval or a session records it. `idp_refresh_token`
+/// is sealed under `SECRET_PURPOSE`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignIn {
+    #[serde(flatten)]
+    pub identity: Identity,
+    pub origin: Origin,
+    pub idp_refresh_token: Option<String>,
+}
 
 /// The identity a session record describes.
 pub fn identity_of(record: &SessionRecord) -> Identity {
@@ -78,24 +89,17 @@ pub fn identity_from_claims(provider: &str, subject: &str, claims: &Value) -> Id
 /// hands to the browser or the CLI once.
 pub async fn create(
     state: &ApiState,
-    identity: &Identity,
-    origin: &Origin,
+    sign_in: &SignIn,
     jkt: Option<String>,
-    idp_refresh_token: Option<&str>,
 ) -> Result<String, Errors<()>> {
     let secret = crypto::generate_secret(&*state.entropy);
     let id: SessionId = state.new_id();
     let now = state.now();
-    let refresh = match idp_refresh_token {
-        Some(token) => Some(
-            state
-                .crypto
-                .encrypt_string(SECRET_PURPOSE, token)
-                .map_err(internal)?
-                .into_bytes(),
-        ),
-        None => None,
-    };
+    let identity = &sign_in.identity;
+    let refresh = sign_in
+        .idp_refresh_token
+        .as_deref()
+        .map(|token| token.as_bytes().to_vec());
     let claims = serde_json::to_string(&identity.claims).map_err(internal)?;
     state
         .depot
@@ -104,7 +108,7 @@ pub async fn create(
             secret_sha256: crypto::hash_secret(&secret),
             jkt,
             provider: identity.actor.provider.clone(),
-            origin: origin.to_string(),
+            origin: sign_in.origin.to_string(),
             subject: identity.actor.subject.clone(),
             email: identity.actor.email.clone(),
             claims,

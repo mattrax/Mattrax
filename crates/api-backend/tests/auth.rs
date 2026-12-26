@@ -24,9 +24,17 @@ async fn cookie_session_through(
 ) -> String {
     let claims = json!({ "sub": subject, "email": email, "email_verified": true });
     let identity = sessions::identity_from_claims(provider, subject, &claims);
-    sessions::create(&server.state, &identity, origin, None, None)
-        .await
-        .expect("session")
+    sessions::create(
+        &server.state,
+        &sessions::SignIn {
+            identity,
+            origin: origin.clone(),
+            idp_refresh_token: None,
+        },
+        None,
+    )
+    .await
+    .expect("session")
 }
 
 fn cookie(secret: &str) -> String {

@@ -45,10 +45,12 @@ async fn session_through(
     let identity = sessions::identity_from_claims(provider, subject, &claims);
     let secret = sessions::create(
         &server.state,
-        &identity,
-        origin,
+        &sessions::SignIn {
+            identity,
+            origin: origin.clone(),
+            idp_refresh_token: None,
+        },
         Some(key.thumbprint()),
-        None,
     )
     .await
     .expect("session");

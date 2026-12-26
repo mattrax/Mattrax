@@ -789,12 +789,18 @@ impl World {
             Some(home) => Origin::Tenant(home.clone(), idp::PROVIDER_ID.to_owned()),
             None => Origin::Mattrax,
         };
+        let sealed = state
+            .crypto
+            .encrypt_string(sessions::SECRET_PURPOSE, &refresh)
+            .map_err(|error| Failure::new("sign-in", format!("{error:?}")))?;
         let secret = sessions::create(
             &state,
-            &identity,
-            &origin,
+            &sessions::SignIn {
+                identity,
+                origin,
+                idp_refresh_token: Some(sealed),
+            },
             Some(key.thumbprint()),
-            Some(&refresh),
         )
         .await
         .map_err(|error| Failure::new("sign-in", format!("{error:?}")))?;

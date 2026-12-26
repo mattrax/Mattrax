@@ -44,14 +44,14 @@ use crate::auth::{TenantContext, bad_request, internal, problem, unauthorized_co
 use crate::crypto;
 use crate::fetch_cache::FetchCache;
 use crate::oidc::{self, BearerError};
-use crate::sessions::identity_from_claims;
+use crate::sessions::{SECRET_PURPOSE, SignIn, identity_from_claims};
 use crate::state::ApiState;
 
 /// How long a sign-in may take from start to callback.
 pub const SIGN_IN_TTL_SECONDS: i64 = 600;
 /// Name of the cookie binding a sign-in to the browser that started it.
 pub const BINDING_COOKIE: &str = "__Host-mattrax_signin";
-const SIGN_IN_KIND: &str = "sso-sign-in";
+const SIGN_IN_KIND: &str = "sso-sign-in/2";
 const SAML_TRACKER_PURPOSE: &[u8] = b"mattrax saml login tracker v1";
 
 /// The protocol a provider speaks, with what it needs to sign in.
@@ -349,7 +349,7 @@ fn sign_in_option(runtime: &ProviderRuntime) -> SignInProvider {
 pub struct SignInState {
     pub provider: Origin,
     /// The tenant whose start URL began the sign-in, if any.
-    pub tenant: Option<String>,
+    pub tenant: Option<TenantId>,
     pub return_to: String,
     pub approval: Option<String>,
     pub nonce: String,
@@ -362,16 +362,10 @@ pub struct SignInState {
 
 /// A successful sign-in, before a session is created.
 pub struct SignedIn {
-    pub identity: Identity,
-    pub provider: ProviderRuntime,
-    /// Where the session is recorded: `mattrax`, or the tenant provider.
-    pub origin: Origin,
+    pub sign_in: SignIn,
     pub tenant: Option<TenantId>,
     pub approval: Option<String>,
     pub return_to: String,
-    pub idp_refresh_token: Option<String>,
-    /// The binding cookie's hash, compared against the browser that started the sign-in.
-    pub binding: String,
 }
 
 /// Where to send the browser to start a sign-in, and the binding cookie's secret.
@@ -449,7 +443,7 @@ pub async fn start(
     let binding_secret = crypto::generate_secret(&*state.entropy);
     let mut sign_in = SignInState {
         provider: origin,
-        tenant: tenant.map(ToString::to_string),
+        tenant: tenant.cloned(),
         return_to,
         approval,
         nonce: nonce.clone(),
@@ -794,14 +788,14 @@ pub async fn acs(
     let subject = assertion.name_id().value.clone();
     let identity = identity_from_claims(&provider.identity, &subject, &Value::Object(claims));
     Ok(SignedIn {
-        identity,
-        provider,
-        origin: sign_in.provider,
+        sign_in: SignIn {
+            identity,
+            origin: sign_in.provider,
+            idp_refresh_token: None,
+        },
         tenant,
         approval: sign_in.approval,
         return_to: sign_in.return_to,
-        idp_refresh_token: None,
-        binding: sign_in.binding,
     })
 }
 
@@ -859,13 +853,7 @@ async fn resolve_sign_in(
             let provider = state.mattrax.clone().ok_or_else(|| {
                 unauthorized_code("provider-removed", "Mattrax SSO is off on this server")
             })?;
-            let tenant = sign_in
-                .tenant
-                .as_deref()
-                .map(TenantId::parse)
-                .transpose()
-                .map_err(|_| bad_request("invalid-state", "the sign-in state names no tenant"))?;
-            Ok((provider, tenant))
+            Ok((provider, sign_in.tenant.clone()))
         }
         Origin::Tenant(tenant, provider_id) => {
             let context = state.tenant_context(tenant, false).await?;
@@ -951,15 +939,19 @@ pub async fn callback(
                 "the identity provider sent no refresh token; enable refresh tokens (offline access) for this client",
             )
         })?;
+    let sealed = state
+        .crypto
+        .encrypt_string(SECRET_PURPOSE, &refresh)
+        .map_err(internal)?;
     Ok(SignedIn {
-        identity,
-        provider,
-        origin: sign_in.provider,
+        sign_in: SignIn {
+            identity,
+            origin: sign_in.provider,
+            idp_refresh_token: Some(sealed),
+        },
         tenant,
         approval: sign_in.approval,
         return_to: sign_in.return_to,
-        idp_refresh_token: Some(refresh),
-        binding: sign_in.binding,
     })
 }
 

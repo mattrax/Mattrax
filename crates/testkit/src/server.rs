@@ -502,7 +502,12 @@ impl TestServer {
         let key = crate::dpop::DpopKey::generate();
         let claims = serde_json::json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity = sessions::identity_from_claims(provider, email.as_str(), &claims);
-        let secret = sessions::create(&self.state, &identity, origin, Some(key.thumbprint()), None)
+        let sign_in = sessions::SignIn {
+            identity,
+            origin: origin.clone(),
+            idp_refresh_token: None,
+        };
+        let secret = sessions::create(&self.state, &sign_in, Some(key.thumbprint()))
             .await
             .expect("create session");
         Credential { secret, key }
