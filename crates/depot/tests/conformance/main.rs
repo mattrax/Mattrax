@@ -55,8 +55,9 @@ use mttx_depot::{
     ActivationPlan, CommandState, DeploymentApprove, DeploymentCreate, Depot,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceListFilter,
-    DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
-    NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate, TenantDelete, TenantRestore,
+    DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, Expect, NewDeployment,
+    NewDeviceAction, NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate, TenantDelete,
+    TenantRestore,
 };
 
 fn test_now() -> Timestamp {
@@ -665,13 +666,10 @@ async fn ephemeral_model_run(depot: &Depot, seed: u64) {
     let keys: Vec<String> = (0..3)
         .map(|index| format!("prop-key-{run}-{index}"))
         .collect();
-    let lease = format!("prop-lease-{run}");
-    let holders = ["holder-a", "holder-b"];
     let payloads: [&[u8]; 3] = [b"alpha", b"beta", b""];
     let mut rng = Xorshift(seed);
     let mut now = test_now();
     let mut stored: BTreeMap<(usize, usize), Stored> = BTreeMap::new();
-    let mut lease_holder: Option<(&str, Timestamp)> = None;
 
     for _ in 0..150 {
         now = now.add_seconds(rng.below(20) as i64);
@@ -682,27 +680,22 @@ async fn ephemeral_model_run(depot: &Depot, seed: u64) {
             .get(&slot)
             .filter(|entry| entry.expires > now)
             .cloned();
-        let guess = Sha256::from_bytes(
-            live.as_ref()
-                .map_or(payload, |entry| entry.value.as_slice()),
-        );
+        let live_bytes = live.as_ref().map(|entry| entry.value.clone());
         let expected = if rng.below(2) == 0 {
-            guess
+            live_bytes.clone().unwrap_or_else(|| payload.to_vec())
         } else {
-            Sha256::from_bytes(payload)
+            payload.to_vec()
         };
-        let matches = live
-            .as_ref()
-            .is_some_and(|entry| Sha256::from_bytes(&entry.value) == expected);
+        let unchanged = live_bytes.as_deref() == Some(expected.as_slice());
 
         match rng.below(7) {
             0 => {
                 let expires = now.add_seconds(rng.below(40) as i64);
-                let inserted = ok(depot
-                    .ephemeral_insert(kind, key, payload, expires, now)
+                let written = ok(depot
+                    .ephemeral_put(kind, key, Expect::Absent, Some((payload, expires)), now)
                     .await);
-                assert_eq!(inserted, live.is_none());
-                if inserted {
+                assert_eq!(written, live.is_none());
+                if written {
                     stored.insert(
                         slot,
                         Stored {
@@ -712,56 +705,70 @@ async fn ephemeral_model_run(depot: &Depot, seed: u64) {
                     );
                 }
             }
-            1 => assert_eq!(
-                ok(depot.ephemeral_get(kind, key, now).await),
-                live.map(|entry| entry.value)
-            ),
+            1 => assert_eq!(ok(depot.ephemeral_get(kind, key, now).await), live_bytes),
             2 => {
-                let swapped = ok(depot
-                    .ephemeral_update(kind, key, &expected, payload, now)
+                let expires = now.add_seconds(rng.below(40) as i64);
+                let written = ok(depot
+                    .ephemeral_put(
+                        kind,
+                        key,
+                        Expect::Unchanged(&expected),
+                        Some((payload, expires)),
+                        now,
+                    )
                     .await);
-                assert_eq!(swapped, matches);
-                if swapped {
-                    stored.get_mut(&slot).expect("live value").value = payload.to_vec();
+                assert_eq!(written, unchanged);
+                if written {
+                    stored.insert(
+                        slot,
+                        Stored {
+                            value: payload.to_vec(),
+                            expires,
+                        },
+                    );
                 }
             }
             3 => {
-                assert_eq!(
-                    ok(depot.ephemeral_take(kind, key, now).await),
-                    live.map(|entry| entry.value)
-                );
+                assert_eq!(ok(depot.ephemeral_take(kind, key, now).await), live_bytes);
                 stored.remove(&slot);
             }
             4 => {
-                let taken = ok(depot.ephemeral_take_if(kind, key, &expected, now).await);
-                assert_eq!(taken, matches);
-                if taken {
+                let deleted = ok(depot
+                    .ephemeral_put(kind, key, Expect::Unchanged(&expected), None, now)
+                    .await);
+                assert_eq!(deleted, unchanged);
+                if deleted {
                     stored.remove(&slot);
                 }
             }
             5 => {
+                let expires = now.add_seconds(rng.below(40) as i64);
+                if rng.below(2) == 0 {
+                    assert!(ok(depot
+                        .ephemeral_put(kind, key, Expect::Any, Some((payload, expires)), now)
+                        .await));
+                    stored.insert(
+                        slot,
+                        Stored {
+                            value: payload.to_vec(),
+                            expires,
+                        },
+                    );
+                } else {
+                    assert!(ok(depot
+                        .ephemeral_put(kind, key, Expect::Any, None, now)
+                        .await));
+                    stored.remove(&slot);
+                }
+            }
+            _ => {
                 let expired = stored.values().filter(|entry| entry.expires <= now).count() as u64;
                 assert!(ok(depot.ephemeral_purge(now).await) >= expired);
                 stored.retain(|_, entry| entry.expires > now);
             }
-            _ => {
-                let holder = holders[rng.below(2) as usize];
-                let expires = now.add_seconds(rng.below(60) as i64 + 1);
-                let free = lease_holder
-                    .as_ref()
-                    .is_none_or(|(current, until)| *current == holder || *until <= now);
-                assert_eq!(
-                    ok(depot.lease_acquire(&lease, holder, now, expires).await),
-                    free
-                );
-                if free {
-                    lease_holder = Some((holder, expires));
-                }
-            }
         }
     }
 }
-
 fn unique_bytes() -> [u8; 32] {
     let digest = Sha256::from_bytes(new_id::<TenantId>().as_str().as_bytes());
     let mut out = [0u8; 32];
@@ -2372,21 +2379,17 @@ async fn test_device_delete(depot: &Depot) {
 
 async fn test_android_pki_state(depot: &Depot) {
     let key = format!("pki-{}", new_id::<TenantId>());
-    let now = test_now();
     assert_eq!(ok(depot.pki_state_get(&key).await), None);
-    ok(depot.pki_state_put(&key, "value-1", now).await);
-    let record = some(ok(depot.pki_state_get(&key).await), "pki state record");
-    assert_eq!(record.key, key);
-    assert_eq!(record.value, "value-1");
-    assert_eq!(record.updated_at, now);
-    let now2 = now.add_seconds(1);
-    ok(depot.pki_state_put(&key, "value-2", now2).await);
-    let record = some(
+    ok(depot.pki_state_put(&key, "value-1").await);
+    assert_eq!(
         ok(depot.pki_state_get(&key).await),
-        "updated pki state record",
+        Some("value-1".to_owned())
     );
-    assert_eq!(record.value, "value-2");
-    assert_eq!(record.updated_at, now2);
+    ok(depot.pki_state_put(&key, "value-2").await);
+    assert_eq!(
+        ok(depot.pki_state_get(&key).await),
+        Some("value-2".to_owned())
+    );
     assert_eq!(
         ok(depot.pki_state_get(&format!("{key}-missing")).await),
         None
@@ -3763,20 +3766,18 @@ async fn test_apple_apns_requests(depot: &Depot) {
 
 async fn test_server_key_state(depot: &Depot) {
     let key = format!("services/server_key-{}", new_id::<TenantId>());
-    let now = test_now();
     assert_eq!(
-        ok(depot.pki_state_insert_if_absent(&key, "first", now).await),
+        ok(depot.pki_state_insert_if_absent(&key, "first").await),
         "first"
     );
     assert_eq!(
-        ok(depot
-            .pki_state_insert_if_absent(&key, "second", now.add_seconds(1))
-            .await),
+        ok(depot.pki_state_insert_if_absent(&key, "second").await),
         "first"
     );
-    let record = some(ok(depot.pki_state_get(&key).await), "server key record");
-    assert_eq!(record.value, "first");
-    assert_eq!(record.updated_at, now);
+    assert_eq!(
+        ok(depot.pki_state_get(&key).await),
+        Some("first".to_owned())
+    );
 }
 
 async fn test_apple_purge(depot: &Depot) {

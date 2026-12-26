@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use mttx_api::Problem;
-use mttx_depot::{NewSession, SessionClaimsUpdate, SessionRecord};
+use mttx_depot::{Expect, NewSession, SessionClaimsUpdate, SessionRecord};
 use mttx_domain::{Email, SessionId, Timestamp};
 use ruse::{Errors, StatusCode};
 use serde_json::Value;
@@ -257,11 +257,11 @@ async fn refresh(
     let claim_key = record.id.to_string();
     let claimed = state
         .depot
-        .ephemeral_insert(
+        .ephemeral_put(
             "session-refresh",
             &claim_key,
-            &[],
-            state.now().add_seconds(30),
+            Expect::Absent,
+            Some((&[], state.now().add_seconds(30))),
             state.now(),
         )
         .await

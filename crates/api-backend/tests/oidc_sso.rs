@@ -444,11 +444,11 @@ async fn a_request_that_finds_the_refresh_claimed_never_uses_stale_claims() {
     clock.advance(301);
     let claimed = server
         .depot()
-        .ephemeral_insert(
+        .ephemeral_put(
             "session-refresh",
             session.id.as_str(),
-            &[],
-            clock.now().add_seconds(30),
+            mttx_depot::Expect::Absent,
+            Some((&[], clock.now().add_seconds(30))),
             clock.now(),
         )
         .await

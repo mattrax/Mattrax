@@ -127,7 +127,7 @@ pub async fn server_key(state: &ApiState) -> Result<SigningKey, String> {
 }
 
 async fn load_or_create_key(state: &ApiState) -> Result<SigningKey, String> {
-    load_key(&state.depot, &state.crypto, &*state.entropy, state.now()).await
+    load_key(&state.depot, &state.crypto, &*state.entropy).await
 }
 
 /// The server key, loaded or created before the state is built, so Mattrax SSO
@@ -136,14 +136,13 @@ pub async fn load_key(
     depot: &mttx_depot::Depot,
     crypto: &crate::crypto::SecretCrypto,
     entropy: &dyn mttx_domain::Entropy,
-    now: mttx_domain::Timestamp,
 ) -> Result<SigningKey, String> {
     let stored = match depot
         .pki_state_get(SERVER_KEY_STATE)
         .await
         .map_err(|error| error.to_string())?
     {
-        Some(record) => record.value,
+        Some(value) => value,
         None => {
             let key = SigningKey::generate(entropy);
             let der = key.to_pkcs8_der().map_err(|error| error.to_string())?;
@@ -151,7 +150,7 @@ pub async fn load_key(
                 .encrypt_bytes(SERVER_KEY_PURPOSE, &der)
                 .map_err(|error| error.to_string())?;
             depot
-                .pki_state_insert_if_absent(SERVER_KEY_STATE, &sealed, now)
+                .pki_state_insert_if_absent(SERVER_KEY_STATE, &sealed)
                 .await
                 .map_err(|error| error.to_string())?
         }

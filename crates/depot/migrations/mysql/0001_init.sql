@@ -205,15 +205,7 @@ CREATE TABLE wake_rows (
 CREATE TABLE pki_state (
   `key`      VARCHAR(128) NOT NULL,
   value      LONGTEXT NOT NULL,
-  updated_at VARCHAR(40) NOT NULL,
   PRIMARY KEY (`key`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE depot_leases (
-  name       VARCHAR(128) NOT NULL,
-  holder     VARCHAR(128) NOT NULL,
-  expires_at VARCHAR(40) NOT NULL,
-  PRIMARY KEY (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Apple MDM

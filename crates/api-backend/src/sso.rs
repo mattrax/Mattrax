@@ -16,7 +16,7 @@ use mttx_api::{SignInProtocol, SignInProvider, SignInProvidersResponse};
 use mttx_config_schema::{
     MATTRAX_PROVIDER, OidcConfig, Provider, Text, mattrax_identity, oidc_identity,
 };
-use mttx_depot::SessionRecord;
+use mttx_depot::{Expect, SessionRecord};
 use mttx_domain::{SecretRef, TenantId, Timestamp};
 use mttx_egress::{Egress, Policy, Request};
 use openidconnect::core::{CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata};
@@ -533,11 +533,11 @@ pub async fn start(
     let bytes = serde_json::to_vec(&sign_in).map_err(internal)?;
     let inserted = state
         .depot
-        .ephemeral_insert(
+        .ephemeral_put(
             SIGN_IN_KIND,
             &id,
-            &bytes,
-            now.add_seconds(SIGN_IN_TTL_SECONDS),
+            Expect::Absent,
+            Some((&bytes, now.add_seconds(SIGN_IN_TTL_SECONDS))),
             now,
         )
         .await
@@ -763,11 +763,11 @@ pub async fn acs(
         .unwrap_or_else(|| state.now().add_seconds(3600));
     let first = state
         .depot
-        .ephemeral_insert(
+        .ephemeral_put(
             "saml-assertion",
             &format!("{}:{replay_key}", provider.identity),
-            &[],
-            expires_at.add_seconds(60),
+            Expect::Absent,
+            Some((&[], expires_at.add_seconds(60))),
             state.now(),
         )
         .await

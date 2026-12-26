@@ -185,14 +185,7 @@ CREATE INDEX idx_wake_rows_device_id ON wake_rows(device_id, id);
 
 CREATE TABLE pki_state (
   "key"      TEXT PRIMARY KEY,
-  value      TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE TABLE depot_leases (
-  name       TEXT PRIMARY KEY,
-  holder     TEXT NOT NULL,
-  expires_at TEXT NOT NULL
+  value      TEXT NOT NULL
 );
 
 -- Apple MDM

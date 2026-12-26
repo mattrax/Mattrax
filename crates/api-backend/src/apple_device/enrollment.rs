@@ -2,7 +2,7 @@
 //! Service and SCEP. Each tenant has its own CA, so the SCEP and Profile Service
 //! URLs carry the tenant ID, which isn't secret. Challenges carry the secret.
 
-use mttx_depot::EnrolledUser;
+use mttx_depot::{EnrolledUser, Expect};
 use mttx_domain::{EntropyRng, Permission};
 use serde::{Deserialize, Serialize};
 
@@ -384,11 +384,11 @@ pub(super) async fn enroll_device_response(
     };
     match state
         .depot
-        .ephemeral_insert(
+        .ephemeral_put(
             SCEP_CHALLENGE_KIND,
             &scep_store_key(&challenge),
-            &value,
-            now.add_minutes(CHALLENGE_TTL_MINUTES),
+            Expect::Absent,
+            Some((&value, now.add_minutes(CHALLENGE_TTL_MINUTES))),
             now,
         )
         .await

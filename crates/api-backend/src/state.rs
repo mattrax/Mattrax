@@ -134,9 +134,7 @@ impl ApiState {
         let services = crate::services::Services::default();
         let mattrax = match &settings.services_url {
             Some(services_url) => {
-                let key =
-                    crate::services::load_key(&depot, &crypto, &*seams.entropy, seams.clock.now())
-                        .await?;
+                let key = crate::services::load_key(&depot, &crypto, &*seams.entropy).await?;
                 let runtime = sso::mattrax_runtime(services_url, &key.fingerprint());
                 services.set_key(key);
                 Some(runtime)

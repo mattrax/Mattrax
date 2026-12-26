@@ -33,7 +33,7 @@ pub use admission::admit;
 pub use android::{
     CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord,
     DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
-    PkiStateRecord, StoredDevice, WakeRow,
+    StoredDevice, WakeRow,
 };
 pub use apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
@@ -43,6 +43,17 @@ pub use apple::{
     NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 pub use machines::apple_command::AppleCommandStatus;
+
+/// What an ephemeral write requires of the live value it replaces.
+#[derive(Clone, Copy, Debug)]
+pub enum Expect<'a> {
+    /// No live value exists.
+    Absent,
+    /// The live value is exactly these bytes.
+    Unchanged(&'a [u8]),
+    /// Always.
+    Any,
+}
 
 /// A tenant to create.
 #[derive(Clone, Debug, PartialEq, Eq)]

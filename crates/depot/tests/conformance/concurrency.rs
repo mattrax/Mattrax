@@ -22,8 +22,8 @@ use super::{
 };
 use super::{new_enrollment, new_id, test_now};
 use mttx_depot::{
-    DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, Error, NewDeployment,
-    NewTenant, TenantCreate,
+    DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, Error, Expect,
+    NewDeployment, NewTenant, TenantCreate,
 };
 
 /// How many callers race in each case. Enough to overlap on a pool of ten
@@ -88,7 +88,7 @@ pub(super) async fn run(depot: &Depot) {
     concurrent_creates_of_one_id_create_one_tenant(depot).await;
     concurrent_device_enrollments_of_one_key_create_one_device(depot).await;
     concurrent_device_enrollments_respect_max_devices(depot).await;
-    concurrent_lease_acquires_have_one_winner(depot).await;
+    concurrent_ephemeral_inserts_have_one_winner(depot).await;
     concurrent_purge_claims_are_disjoint(depot).await;
     concurrent_deployments_get_distinct_versions(depot).await;
     concurrent_secret_creates_get_distinct_versions(depot).await;
@@ -191,13 +191,21 @@ async fn concurrent_device_enrollments_respect_max_devices(depot: &Depot) {
     );
 }
 
-async fn concurrent_lease_acquires_have_one_winner(depot: &Depot) {
-    let name = format!("race-lease-{}", new_id::<TenantId>());
+async fn concurrent_ephemeral_inserts_have_one_winner(depot: &Depot) {
+    let key = format!("race-insert-{}", new_id::<TenantId>());
     let now = test_now();
-    let holders: Vec<String> = (0..RACERS).map(|i| format!("replica-{i}")).collect();
-    let results = race(|i| depot.lease_acquire(&name, &holders[i], now, now.add_minutes(1))).await;
+    let results = race(|_| {
+        depot.ephemeral_put(
+            "race",
+            &key,
+            Expect::Absent,
+            Some((b"winner", now.add_minutes(1))),
+            now,
+        )
+    })
+    .await;
     let winners = count(&results, |r| matches!(r, Ok(true)));
-    assert_eq!(winners, 1, "lease granted {winners} times: {results:?}");
+    assert_eq!(winners, 1, "insert granted {winners} times: {results:?}");
 }
 
 async fn concurrent_purge_claims_are_disjoint(depot: &Depot) {

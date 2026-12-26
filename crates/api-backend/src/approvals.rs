@@ -9,11 +9,10 @@ use mttx_api::{
     ApprovalChoice, ApprovalContext, ApprovalState as DecisionState, ApprovalSubject,
     ApprovalTenant, DeviceAuthorization, DeviceOwnership,
 };
-use mttx_depot::EnrolledUser;
-use mttx_domain::{Permission, Sha256, TenantId, Timestamp};
+use mttx_depot::{EnrolledUser, Expect};
+use mttx_domain::{Permission, TenantId, Timestamp};
 use mttx_machine::{Cx, run};
 use ruse::{Errors, StatusCode};
-use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use crate::access::{Identity, Who};
 pub use crate::approval_machine::AndroidDevice;
@@ -58,10 +57,6 @@ fn random_id(state: &ApiState) -> String {
     SecretCrypto::base64url(&bytes)
 }
 
-fn sha256_of(bytes: &[u8]) -> Result<Sha256, Errors<()>> {
-    Sha256::from_hex(hex::encode(Sha256Hasher::digest(bytes))).map_err(internal)
-}
-
 async fn load(state: &ApiState, id: &str) -> Result<Option<(ApprovalState, Vec<u8>)>, Errors<()>> {
     let Some(raw) = state
         .depot
@@ -82,59 +77,43 @@ async fn apply_transition(
     raw: Option<&[u8]>,
 ) -> Result<(), Errors<()>> {
     let (from, next) = transition.into_parts();
-    match (from, next.state) {
-        (None, Some(new)) => {
-            let expires_at = new.base().expires_at;
-            let value = serde_json::to_vec(&new).map_err(internal)?;
-            let inserted = state
-                .depot
-                .ephemeral_insert(KIND, id, &value, expires_at, state.now())
-                .await
-                .map_err(internal)?;
-            if inserted {
-                Ok(())
-            } else {
-                Err(internal("could not record the approval"))
-            }
-        }
-        (Some(_), Some(new)) => {
-            let expected = raw.ok_or_else(|| internal("missing approval bytes"))?;
-            let expected_sha = sha256_of(expected)?;
-            let value = serde_json::to_vec(&new).map_err(internal)?;
-            let replaced = state
-                .depot
-                .ephemeral_update(KIND, id, &expected_sha, &value, state.now())
-                .await
-                .map_err(internal)?;
-            if replaced {
-                Ok(())
-            } else {
-                Err(problem(
-                    StatusCode::CONFLICT,
-                    "approval-changed",
-                    "this approval changed; try again",
-                ))
-            }
-        }
-        (Some(_), None) => {
-            let expected = raw.ok_or_else(|| internal("missing approval bytes"))?;
-            let expected_sha = sha256_of(expected)?;
-            let taken = state
-                .depot
-                .ephemeral_take_if(KIND, id, &expected_sha, state.now())
-                .await
-                .map_err(internal)?;
-            if taken {
-                Ok(())
-            } else {
-                Err(problem(
-                    StatusCode::CONFLICT,
-                    "approval-changed",
-                    "this approval changed; try again",
-                ))
-            }
-        }
-        (None, None) => Ok(()),
+    if from.is_none() && next.state.is_none() {
+        return Ok(());
+    }
+    let fresh = from.is_none();
+    let expect = if fresh {
+        Expect::Absent
+    } else {
+        Expect::Unchanged(raw.ok_or_else(|| internal("missing approval bytes"))?)
+    };
+    let write = match next.state {
+        Some(new) => Some((
+            serde_json::to_vec(&new).map_err(internal)?,
+            new.base().expires_at,
+        )),
+        None => None,
+    };
+    let written = state
+        .depot
+        .ephemeral_put(
+            KIND,
+            id,
+            expect,
+            write
+                .as_ref()
+                .map(|(value, expires_at)| (value.as_slice(), *expires_at)),
+            state.now(),
+        )
+        .await
+        .map_err(internal)?;
+    match (written, fresh) {
+        (true, _) => Ok(()),
+        (false, true) => Err(internal("could not record the approval")),
+        (false, false) => Err(problem(
+            StatusCode::CONFLICT,
+            "approval-changed",
+            "this approval changed; try again",
+        )),
     }
 }
 
