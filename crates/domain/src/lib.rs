@@ -710,7 +710,7 @@ pub struct Issue {
 /// Where a deployment is, derived from its activations and the tenant's active version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
-pub enum DeploymentStatus {
+pub enum DeploymentState {
     /// Never activated.
     Pending,
     /// Rolled out to devices now.
@@ -756,7 +756,7 @@ pub struct Deployment {
     /// The deployment's version number, unique within the tenant.
     pub version: DeploymentVersion,
     /// Pending, active or superseded.
-    pub status: DeploymentStatus,
+    pub state: DeploymentState,
     /// Version that was active when this deployment was created.
     pub base: Option<DeploymentVersion>,
     /// Note describing the change.
@@ -796,12 +796,38 @@ pub struct SecretInfo {
     pub deleted_at: Option<Timestamp>,
 }
 
+/// A secret with every version it has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SecretDetail {
+    #[serde(flatten)]
+    pub secret: SecretInfo,
+    /// Every version of the secret, oldest first.
+    pub versions: Vec<SecretVersionDetail>,
+}
+
+/// One immutable version of a secret and the deployments that reference it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SecretVersionDetail {
+    pub version: u32,
+    /// When the version was created.
+    pub created_at: Timestamp,
+    /// Who created the version. Absent for versions created before Mattrax recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<Actor>,
+    /// When the secret was soft-deleted. Present only for deleted secrets.
+    pub deleted_at: Option<Timestamp>,
+    /// The deployments that reference this version, oldest first.
+    pub deployments: Vec<DeploymentVersion>,
+}
+
 /// A newly created immutable secret version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SecretVersionInfo {
     pub name: SecretName,
     pub version: u32,
     pub created_at: Timestamp,
+    /// The actor that created the version.
+    pub created_by: Actor,
 }
 
 impl SecretVersionInfo {
@@ -862,6 +888,8 @@ pub struct MultipartUpload {
     /// Size of each part in bytes. The last part may be smaller.
     pub part_size: u64,
     pub part_count: u32,
+    /// Presigned URLs for the first parts: all of them when there are at most 100, otherwise the first 100.
+    pub parts: Vec<PartUpload>,
     /// When the upload expires.
     pub expires_at: Timestamp,
 }

@@ -23,19 +23,25 @@ use mttx_depot::apple::{
 use mttx_depot::lifecycle::{CommandState, apply_sync_metadata};
 use mttx_depot::{
     ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, Depot,
-    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession, NewTenant, Page,
-    SessionRecord, TenantCreate, TenantDelete, TenantRestore,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionListFilter, DeviceActionPage,
+    DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
+    NewSession, NewTenant, Page, SessionRecord, TenantCreate, TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{
-    Activation, Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email,
-    Envelope, FileInfo, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
-    Tenant, TenantId, Timestamp,
+    Activation, Actor, Deployment, DeploymentDetail, DeploymentState, DeploymentVersion, Email,
+    Envelope, FileInfo, SecretDetail, SecretInfo, SecretName, SecretRef, SecretVersionDetail,
+    SecretVersionInfo, SessionId, Sha256, Tenant, TenantId, Timestamp,
 };
 use mttx_sql::mysql::{MysqlPool, MysqlTransaction};
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (
+        2,
+        include_str!("../migrations/0002_secret_version_creator.sql"),
+    ),
+];
 
 use mttx_depot::sql::*;
 
@@ -216,10 +222,12 @@ async fn backend_secret_create(
     tenant: &TenantId,
     name: &SecretName,
     envelope: &Envelope,
+    created_by: &Actor,
 ) -> Result<SecretVersionInfo, Error> {
     const OP: &str = "create secret";
     let now = clock.now();
     let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
+    let created_by_json = serde_json::to_string(created_by).db(OP)?;
     let mut tx = pool.begin().await.db(OP)?;
     // Serialise version allocation on the tenant row. Locking the
     // secret's own rows takes gap locks when it has no versions yet, and
@@ -252,14 +260,15 @@ async fn backend_secret_create(
     let version_u32 = u32::try_from(version)
         .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
     mttx_sql::query(
-        "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, NULL)",
+        "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, created_by, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL)",
     )
     .bind(tenant.as_str())
     .bind(name.as_str())
     .bind(version)
     .bind(envelope_bytes)
     .bind(encode_ts(now))
+    .bind(&created_by_json)
     .execute(&mut *tx)
     .await
     .db(OP)?;
@@ -268,6 +277,7 @@ async fn backend_secret_create(
         name: name.clone(),
         version: version_u32,
         created_at: now,
+        created_by: created_by.clone(),
     })
 }
 

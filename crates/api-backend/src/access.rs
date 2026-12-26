@@ -91,6 +91,24 @@ pub enum Origin {
     Tenant(TenantId, String),
 }
 
+impl Origin {
+    /// The tenant whose provider this is. Mattrax SSO has none.
+    pub fn tenant(&self) -> Option<&TenantId> {
+        match self {
+            Self::Mattrax => None,
+            Self::Tenant(tenant, _) => Some(tenant),
+        }
+    }
+
+    /// The provider's `id`: `mattrax`, or the tenant provider's ID.
+    pub fn provider_id(&self) -> &str {
+        match self {
+            Self::Mattrax => MATTRAX_PROVIDER,
+            Self::Tenant(_, provider) => provider,
+        }
+    }
+}
+
 impl fmt::Display for Origin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

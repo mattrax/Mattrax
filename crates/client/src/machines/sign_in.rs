@@ -328,9 +328,9 @@ impl Machine for SignIn {
             (Some(SignInState::Granted { token, key }), SignInEvent::Identified(result)) => {
                 let save = match (result.map_err(SignInError::Failed)?, key) {
                     (Identity::Session(session), Some(key)) => Save::Session(StoredCredential {
-                        email: session.email.as_ref().map(ToString::to_string),
-                        provider: session.provider,
-                        subject: session.subject,
+                        email: session.actor.email.as_ref().map(ToString::to_string),
+                        provider: session.actor.provider,
+                        subject: session.actor.subject,
                         token: token.clone(),
                         key: StoredKey::from_key(key),
                     }),

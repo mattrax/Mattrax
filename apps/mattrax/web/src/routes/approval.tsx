@@ -4,13 +4,13 @@ import { useParams } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText, errorMessage } from "~/components/layout";
 import { api, isCode, signInForm } from "~/lib/api";
-import type { Approval, DeviceUser } from "~/lib/api";
+import type { Approval, DeviceOwnership } from "~/lib/api";
 
 type Outcome = "approved" | "denied" | "wrong-code";
 
 function requestLine(approval: Approval) {
-  if (approval.kind === "android") {
-    const details = [approval.device_model, approval.device_os].filter(Boolean).join(", ");
+  if (approval.subject.kind === "android") {
+    const details = [approval.subject.model, approval.subject.os].filter(Boolean).join(", ");
     const device = details ? ` (${details})` : "";
     return `Enroll a device${device}${approval.tenant ? ` in ${approval.tenant.name}` : ""}.`;
   }
@@ -22,7 +22,7 @@ export default function ApprovalPage() {
   const [approval, setApproval] = createSignal<Approval | null | undefined>(undefined);
   const [loadError, setLoadError] = createSignal<unknown>(null);
   const [code, setCode] = createSignal("");
-  const [deviceUser, setDeviceUser] = createSignal<DeviceUser>("self");
+  const [deviceUser, setDeviceUser] = createSignal<DeviceOwnership>("self");
   const [confirmShared, setConfirmShared] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<unknown>(null);
@@ -46,7 +46,7 @@ export default function ApprovalPage() {
       const result = await api.decideApproval(params.id, {
         decision,
         user_code: code().trim(),
-        device_user: approval()?.kind === "android" ? deviceUser() : undefined,
+        ownership: approval()?.subject.kind === "android" ? deviceUser() : undefined,
       });
       setOutcome(decision === "approve" && result === "denied" ? "wrong-code" : result);
     } catch (error_) {
@@ -126,7 +126,7 @@ export default function ApprovalPage() {
                             .
                           </p>
 
-                          <Show when={current().kind === "android"}>
+                          <Show when={current().subject.kind === "android"}>
                             <fieldset class="grid gap-2 text-sm">
                               <legend class="mb-1 text-xs font-medium text-foreground/90">
                                 Who uses this device?

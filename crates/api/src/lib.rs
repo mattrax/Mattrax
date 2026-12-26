@@ -10,13 +10,13 @@ use std::collections::BTreeMap;
 
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{
-    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email, FileInfo,
-    PartUpload, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
+    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, FileInfo, PartUpload,
+    SecretDetail, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
     UploadTarget,
 };
 use ruse::{
-    Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, Text,
-    With, codec, response,
+    Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Representations, Response,
+    StatusCode, With, Yaml, codec, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -70,13 +70,10 @@ pub struct Problem {
     /// Problems with individual fields, or warnings that must be acknowledged. Present on `422` responses and on approval conflicts.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub issues: Option<Vec<Issue>>,
-    /// Attempts left after a wrong sign-in code.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub attempts_left: Option<u8>,
     /// On `401 session-expired`, the tenant to send with `POST /auth/sso/start` to sign in again. Absent for `mattrax` outside a tenant.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tenant: Option<TenantId>,
-    /// On `401 session-expired`, the provider to send with `POST /auth/sso/start` to sign in again: `mattrax` or `<tenant_id>/<provider_id>`. Absent when no provider can renew the session.
+    /// On `401 session-expired`, the provider `id` to send with `POST /auth/sso/start` to sign in again: `mattrax` or a tenant provider's `id`. Absent when no provider can renew the session.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub provider: Option<String>,
 }
@@ -92,7 +89,6 @@ impl Problem {
             detail: detail.into(),
             code,
             issues: None,
-            attempts_left: None,
             tenant: None,
             provider: None,
         }
@@ -103,11 +99,7 @@ impl Problem {
         self
     }
 
-    pub fn with_attempts_left(mut self, attempts_left: u8) -> Self {
-        self.attempts_left = Some(attempts_left);
-        self
-    }
-
+    /// Names the tenant and the provider `id` the browser signs in again through.
     pub fn with_sign_in(mut self, tenant: Option<TenantId>, provider: Option<String>) -> Self {
         self.tenant = tenant;
         self.provider = provider;
@@ -309,16 +301,30 @@ pub struct TenantPath {
     pub tenant: TenantId,
 }
 
+/// Which records a list includes, by soft-delete state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ListState {
+    /// Records that are not deleted.
+    #[default]
+    Active,
+    /// Soft-deleted records only.
+    Deleted,
+    /// Active and soft-deleted records.
+    All,
+}
+
 /// Filters for listing tenants.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListTenantsQuery {
-    /// List soft-deleted tenants that can still be restored, instead of active ones. Defaults to `false`.
-    pub deleted: Option<bool>,
+    /// Which tenants to list. `deleted` lists soft-deleted tenants that can still be restored. Defaults to `active`.
+    pub state: Option<ListState>,
 }
 
 /// A tenant the caller can reach, with what the caller may do in it.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantEntry {
+    #[serde(flatten)]
     pub tenant: Tenant,
     /// The permission names the caller holds in this tenant, such as `deployments:approve`.
     pub permissions: Vec<String>,
@@ -348,24 +354,15 @@ pub struct CreateTenantRequest {
     pub config: Option<ResolvedConfig>,
 }
 
-/// The created tenant, activated with its genesis deployment.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateTenantResponse {
-    pub tenant: Tenant,
-}
-
 /// A tenant as its administrators see it.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantView {
+    #[serde(flatten)]
     pub tenant: Tenant,
-    /// The identity making the request.
-    pub actor: Actor,
     /// The permission names the caller holds in this tenant.
     pub permissions: Vec<String>,
     /// Problems with the tenant's current state.
     pub warnings: Vec<Issue>,
-    /// The URL people enroll devices at. Present when the caller has `devices:manage`.
-    pub enrollment_url: Option<String>,
     /// The tenant's use of Mattrax Cloud Services.
     pub services: TenantServices,
 }
@@ -377,26 +374,26 @@ pub const LIST_TENANTS: OkRoute<
 > = described(
     Endpoint::get("listTenants", "/tenants"),
     "List tenants",
-    "Lists the tenants the signed-in caller has any permission in, with those permissions. Soft-deleted tenants are listed only with `deleted=true`, evaluated under their last active configuration.",
+    "Lists the tenants the signed-in caller has any permission in, with those permissions. Soft-deleted tenants are listed only with `state=deleted` or `state=all`, evaluated under their last active configuration.",
     "The tenants.",
 );
 
 pub const CREATE_TENANT: CreatedRoute<
     Input<(), (), (), Json<CreateTenantRequest>>,
-    CreateTenantResponse,
+    Tenant,
     With<Tenants, (Public,)>,
 > = described(
     Endpoint::post("createTenant", "/tenants"),
     "Create a tenant",
     "Creates a tenant with a genesis deployment, authorised by the setup secret or creation grant in the body rather than a session. A setup secret needs `config`; a services grant defaults to granting its Mattrax account administrator. Retrying with the same `tenant_id` and creator returns the existing tenant. Returns `403 tenant-creation-off` when `MATTRAX_TENANT_CREATORS` is `none`, and `403 creator-not-allowed` when it doesn't allow a services grant's Mattrax account.",
-    "The tenant.",
+    "The created tenant.",
 );
 
 pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (TenantAdmin,)>> =
     described(
         Endpoint::get("getTenant", "/tenants/:tenant"),
         "Get a tenant",
-        "Returns the tenant, the caller's identity and permissions in it, its warnings, and the enrollment URL when the caller can manage devices.",
+        "Returns the tenant, the caller's permissions in it and its warnings.",
         "The tenant.",
     );
 
@@ -508,7 +505,7 @@ pub const CREATE_FILE_UPLOADS: OkRoute<
 > = described(
     Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads"),
     "Start file uploads",
-    "Checks which of the given files the server already has and returns an upload target for each missing one. Small files get a single presigned URL. Large files get a multipart upload.",
+    "Checks which of the given files the server already has and returns an upload target for each missing one. Small files get a single presigned URL. Large files get a multipart upload with presigned URLs for its first 100 parts.",
     "Upload targets for the missing files.",
 );
 
@@ -522,7 +519,7 @@ pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
         "/tenants/:tenant/files/uploads/:upload_id/parts",
     ),
     "Get multipart upload URLs",
-    "Returns presigned URLs for parts of a multipart upload. Call again to replace URLs that have expired.",
+    "Returns presigned URLs for parts of a multipart upload, such as those past the first 100 that `createFileUploads` presigns. Call again to replace URLs that have expired.",
     "Upload URLs for the parts.",
 );
 
@@ -612,8 +609,6 @@ pub struct ListDeploymentsQuery {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DeploymentList {
     pub items: Vec<Deployment>,
-    /// Version of the deployment currently rolled out to devices.
-    pub active: Option<DeploymentVersion>,
     /// Cursor for the next page. Absent on the last page.
     pub next_cursor: Option<DeploymentVersion>,
 }
@@ -658,9 +653,13 @@ pub const GET_DEPLOYMENT: OkRoute<
     "The deployment.",
 );
 
+/// A deployment's configuration as JSON, or as the YAML a tenant repository holds when the request
+/// accepts `application/yaml`.
+pub type DeploymentConfigBody = Representations<(Json<ResolvedConfig>, Yaml<serde_json::Value>)>;
+
 pub const GET_DEPLOYMENT_CONFIG: OkRoute<
     Input<DeploymentPath>,
-    ResolvedConfig,
+    DeploymentConfigBody,
     With<Deployments, (TenantPermission<DeploymentsRead>,)>,
 > = described(
     Endpoint::get(
@@ -668,22 +667,8 @@ pub const GET_DEPLOYMENT_CONFIG: OkRoute<
         "/tenants/:tenant/deployments/:version/config",
     ),
     "Get a deployment's configuration",
-    "Returns the resolved configuration stored in a deployment.",
-    "The resolved configuration.",
-);
-
-pub const GET_DEPLOYMENT_CONFIG_YAML: OkRoute<
-    Input<DeploymentPath>,
-    Text<String>,
-    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
-> = described(
-    Endpoint::get(
-        "getDeploymentConfigYaml",
-        "/tenants/:tenant/deployments/:version/config.yaml",
-    ),
-    "Export a deployment's configuration as YAML",
-    "Renders the deployment's configuration as the `mattrax.yaml` a tenant repository holds. Defaults and empty values are left out. The client adds `tenant.id` and `tenant.server`.",
-    "The configuration as YAML.",
+    "Returns the resolved configuration stored in a deployment as JSON. With `Accept: application/yaml` it returns the `mattrax.yaml` a tenant repository holds instead: defaults and empty values are left out, and `tenant.id` and `tenant.server` are removed, since the client writes those.",
+    "The resolved configuration, as JSON or, with `Accept: application/yaml`, as YAML.",
 );
 
 pub const APPROVE_DEPLOYMENT: OkRoute<
@@ -710,8 +695,8 @@ pub struct SecretPath {
 /// Filters for listing secrets.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListSecretsQuery {
-    /// Include soft-deleted secrets. Defaults to `false`.
-    pub include_deleted: Option<bool>,
+    /// Which secrets to list. `deleted` lists soft-deleted secrets only, `all` lists them with active ones. Defaults to `active`.
+    pub state: Option<ListState>,
 }
 
 /// The tenant's secrets. Values are never returned.
@@ -720,9 +705,9 @@ pub struct SecretList {
     pub items: Vec<SecretInfo>,
 }
 
-/// The value to store in a secret.
+/// The value to store in a new secret version.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct PutSecretRequest {
+pub struct CreateSecretVersionRequest {
     /// The secret value. It is encrypted at rest and cannot be read back.
     pub value: String,
 }
@@ -734,18 +719,32 @@ pub const LIST_SECRETS: OkRoute<
 > = described(
     Endpoint::get("listSecrets", "/tenants/:tenant/secrets"),
     "List secrets",
-    "Lists the tenant's secrets and their latest versions. Soft-deleted secrets are left out unless `include_deleted` is set. Values are never returned.",
+    "Lists the tenant's secrets and their latest versions. Soft-deleted secrets are left out unless `state` is `deleted` or `all`. Values are never returned.",
     "The secrets.",
 );
 
-pub const PUT_SECRET: CreatedRoute<
-    Input<SecretPath, (), (), Json<PutSecretRequest>>,
+pub const GET_SECRET: OkRoute<
+    Input<SecretPath>,
+    SecretDetail,
+    With<Secrets, (TenantPermission<SecretsRead>,)>,
+> = described(
+    Endpoint::get("getSecret", "/tenants/:tenant/secrets/:name"),
+    "Get a secret",
+    "Returns the secret with every version it has, when and by whom each was created and deleted, and the deployments that reference each version. Values are never returned.",
+    "The secret.",
+);
+
+pub const CREATE_SECRET_VERSION: CreatedRoute<
+    Input<SecretPath, (), (), Json<CreateSecretVersionRequest>>,
     SecretVersionInfo,
     With<Secrets, (TenantPermission<SecretsWrite>,)>,
 > = described(
-    Endpoint::put("putSecret", "/tenants/:tenant/secrets/:name"),
+    Endpoint::post(
+        "createSecretVersion",
+        "/tenants/:tenant/secrets/:name/versions",
+    ),
     "Create a secret version",
-    "Appends a new immutable version to a secret. Existing deployments keep using the versions they reference. The response identifies the new version to reference in configuration.",
+    "Appends a new immutable version to a secret, creating the secret if it does not exist. Existing deployments keep using the versions they reference. The response identifies the new version to reference in configuration.",
     "The new secret version.",
 );
 
@@ -761,7 +760,7 @@ pub const DELETE_SECRET: NoContentRoute<
 
 public_group!(Devices, "Devices", V1);
 
-public_group!(Enrollment, "Enrollment", V1);
+public_group!(Enrollments, "Enrollment", V1);
 
 /// The platform a device runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -784,7 +783,7 @@ pub enum DeviceMode {
 /// Where a device is in its management lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
-pub enum DeviceStatus {
+pub enum DeviceState {
     /// The device is still enrolling.
     Enrolling,
     /// The device is managed.
@@ -893,13 +892,33 @@ impl DeviceActionKind {
     }
 }
 
+/// Where a device action is in its lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceActionState {
+    /// Waiting for the device to check in.
+    Queued,
+    /// The device was woken for the action.
+    Delivered,
+    /// The device received the action and has not finished it.
+    Acknowledged,
+    /// The device finished the action.
+    Completed,
+    /// The action failed on the device or could not be delivered.
+    Failed,
+    /// The action was cancelled before it reached the device.
+    Cancelled,
+}
+
 /// A server-initiated action on a device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceAction {
     pub id: String,
     #[serde(flatten)]
     pub action_type: DeviceActionType,
-    pub requested_at: Option<Timestamp>,
+    /// Where the action is in its lifecycle. The timestamps below record when each stage happened.
+    pub state: DeviceActionState,
+    pub requested_at: Timestamp,
     pub requested_by: Actor,
     pub delivered_at: Option<Timestamp>,
     pub acknowledged_at: Option<Timestamp>,
@@ -947,26 +966,28 @@ pub struct DeclarationReport {
 pub struct DeviceSummary {
     pub id: String,
     pub platform: DevicePlatform,
-    /// How an Android device is managed. Absent for Apple devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<DeviceMode>,
     /// Where the device is in its management lifecycle.
-    pub state: DeviceStatus,
+    pub state: DeviceState,
     pub enrolled_at: Timestamp,
     pub last_check_in_at: Option<Timestamp>,
-    /// Manifest token the device reported on its last sync.
-    pub manifest_token: Option<Sha256>,
-    /// Manifest token of the active deployment. Absent when it has no Android policies.
-    pub desired_manifest_token: Option<Sha256>,
-    /// Whether the device has applied the active deployment. True when its manifest token matches and no declaration failed or is unsupported.
-    pub converged: bool,
-    /// Actions requested for the device, including completed and cancelled ones.
-    pub actions: Vec<DeviceAction>,
+    /// Whether the device has applied the active deployment, and why it has not.
+    pub compliance: Compliance,
+    /// Actions for the device that have not completed, failed or been cancelled.
+    pub pending_actions: u32,
     /// The most recent error the device reported.
     pub last_error: Option<String>,
     /// Display name. Absent when the device has not reported a name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+/// Whether a device has applied the active deployment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Compliance {
+    /// True when the device has applied the active deployment. Equivalent to `issues` being empty.
+    pub converged: bool,
+    /// Why the device has not converged. Empty when `converged` is true.
+    pub issues: Vec<Issue>,
 }
 
 /// The certificate a device uses to authenticate.
@@ -977,10 +998,6 @@ pub struct DeviceCertificateInfo {
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
     pub revoked_at: Option<Timestamp>,
-    /// When the certificate was replaced by a renewed one.
-    pub retired_at: Option<Timestamp>,
-    /// Identifier of a renewed certificate the device has not started using yet.
-    pub pending_certificate_id: Option<String>,
 }
 
 /// Everything about one device.
@@ -988,55 +1005,57 @@ pub struct DeviceCertificateInfo {
 pub struct DeviceDetail {
     #[serde(flatten)]
     pub summary: DeviceSummary,
-    /// Facts the device reported about itself.
-    pub facts: DeviceFactsReport,
+    /// Facts the device reported about itself. Shown for information only and never trusted for authorisation.
+    pub facts: DeviceFacts,
+    /// Details specific to the device's platform.
+    pub platform_details: DevicePlatformDetails,
     pub declarations: Vec<DeclarationReport>,
     pub certificate: Option<DeviceCertificateInfo>,
     /// The person the device is recorded against. Absent for shared devices.
-    pub user: Option<DeviceUserView>,
+    pub user: Option<Actor>,
     /// Actions this device currently supports.
     pub available_actions: Vec<DeviceActionKind>,
 }
 
-/// The person a device is recorded against.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct DeviceUserView {
-    pub provider: String,
-    pub subject: String,
-    pub email: Option<Email>,
-}
-
-/// Facts a device reported about itself. Shown for information only and never trusted for authorisation.
+/// Facts a device reported about itself, common to every platform.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct DeviceFactsReport {
-    /// The device name, when reported.
-    #[serde(default)]
-    pub name: Option<String>,
+pub struct DeviceFacts {
     /// The operating system family, such as `android`, `ios` or `macos`.
     #[serde(default)]
     pub os: Option<String>,
     /// The operating system version, such as `15` or `18.1`.
     #[serde(default)]
     pub os_version: Option<String>,
-    /// The Android API level.
-    #[serde(default)]
-    pub sdk_int: Option<u32>,
-    /// The management mode the device reported.
-    #[serde(default)]
-    pub management_mode: Option<String>,
-    /// Management features the device supports.
-    #[serde(default)]
-    pub capabilities: Vec<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub serial_number: Option<String>,
-    /// Apple device UDID.
-    #[serde(default)]
-    pub udid: Option<String>,
-    /// Whether an Apple device is supervised, when reported.
-    #[serde(default)]
-    pub supervised: Option<bool>,
+}
+
+/// Details specific to one platform.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DevicePlatformDetails {
+    Android {
+        /// How Mattrax manages the device.
+        mode: DeviceMode,
+        /// The Android API level the device reported.
+        sdk_int: Option<u32>,
+        /// The management mode the device reported.
+        management_mode: Option<String>,
+        /// Management features the device supports.
+        capabilities: Vec<String>,
+        /// Manifest token the device reported on its last sync.
+        manifest_token: Option<Sha256>,
+        /// Manifest token of the active deployment. Absent when it has no Android policies.
+        desired_manifest_token: Option<Sha256>,
+    },
+    Apple {
+        /// Apple device UDID.
+        udid: String,
+        /// Whether the device is supervised, when reported.
+        supervised: Option<bool>,
+    },
 }
 
 /// Filters and paging for listing devices.
@@ -1047,7 +1066,7 @@ pub struct ListDevicesQuery {
     /// Only return devices managed in this mode.
     pub mode: Option<DeviceMode>,
     /// Only return devices in this state.
-    pub state: Option<DeviceStatus>,
+    pub state: Option<DeviceState>,
     /// Only return devices whose identifier or reported facts contain this text, ignoring case.
     pub search: Option<String>,
     /// Maximum number of devices to return, from 1 to 100. Defaults to 20.
@@ -1071,6 +1090,25 @@ pub struct DevicePath {
     pub device: String,
 }
 
+/// Filters and paging for listing a device's actions.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct ListDeviceActionsQuery {
+    /// Only return actions in this state.
+    pub state: Option<DeviceActionState>,
+    /// Maximum number of actions to return, from 1 to 100. Defaults to 20.
+    pub limit: Option<u32>,
+    /// The `next_cursor` from the previous page.
+    pub cursor: Option<String>,
+}
+
+/// A page of a device's actions, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceActionList {
+    pub items: Vec<DeviceAction>,
+    /// Cursor for the next page. Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
 /// Path addressing one device action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceActionPath {
@@ -1088,6 +1126,20 @@ pub const LIST_DEVICES: OkRoute<
     "List devices",
     "Lists the tenant's managed devices, optionally filtered by mode, state or search text.",
     "A page of devices.",
+);
+
+pub const LIST_DEVICE_ACTIONS: OkRoute<
+    Input<DevicePath, ListDeviceActionsQuery>,
+    DeviceActionList,
+    With<Devices, (TenantPermission<DevicesRead>,)>,
+> = described(
+    Endpoint::get(
+        "listDeviceActions",
+        "/tenants/:tenant/devices/:device/actions",
+    ),
+    "List device actions",
+    "Lists a device's actions, newest first, optionally filtered by state. The macOS PIN is never included; get the action to read it.",
+    "A page of device actions.",
 );
 
 pub const GET_DEVICE: OkRoute<
@@ -1153,11 +1205,15 @@ pub const DELETE_DEVICE: NoContentRoute<
     "The device was removed.",
 );
 
-/// A tenant's enrollment URL. Give it to people to enroll their devices.
+/// A tenant's enrollment URL and the platforms it enrolls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct EnrollmentUrl {
-    /// The enrollment URL. Rotating the token makes earlier URLs stop working.
+pub struct Enrollment {
+    /// The enrollment URL. Give it to people to enroll their devices. Rotating the token makes earlier URLs stop working.
     pub url: String,
+    /// Whether Android enrollment is enabled in the tenant's active deployment.
+    pub android: bool,
+    /// Whether Apple enrollment is enabled in the tenant's active deployment.
+    pub apple: bool,
 }
 
 /// What an enrollment URL offers. Returned without signing in.
@@ -1182,15 +1238,29 @@ pub struct EnrollmentPath {
     pub token: String,
 }
 
+pub const GET_ENROLLMENT_SETTINGS: OkRoute<
+    Input<TenantPath>,
+    Enrollment,
+    With<Enrollments, (TenantPermission<DevicesManage>,)>,
+> = described(
+    Endpoint::get("getEnrollmentSettings", "/tenants/:tenant/enrollment"),
+    "Get the enrollment URL",
+    "Returns the tenant's enrollment URL and whether Android and Apple enrollment are enabled in the active deployment.",
+    "The enrollment URL and platforms.",
+);
+
 pub const ROTATE_ENROLLMENT_TOKEN: OkRoute<
     Input<TenantPath>,
-    EnrollmentUrl,
-    With<Enrollment, (TenantPermission<DevicesManage>,)>,
+    Enrollment,
+    With<Enrollments, (TenantPermission<DevicesManage>,)>,
 > = described(
-    Endpoint::post("rotateEnrollmentToken", "/tenants/:tenant/enrollment-token"),
+    Endpoint::post(
+        "rotateEnrollmentToken",
+        "/tenants/:tenant/enrollment/rotate",
+    ),
     "Rotate the enrollment URL",
     "Replaces the tenant's enrollment token. The previous enrollment URL stops working at once. Returns the new URL.",
-    "The new enrollment URL.",
+    "The new enrollment URL and platforms.",
 );
 
 public_group!(Auth, "Auth", V1);
@@ -1213,7 +1283,7 @@ pub enum SignInProtocol {
 /// One way to sign in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SignInProvider {
-    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`. Used in `POST /auth/sso/start`.
+    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`. Sent as `provider` in `POST /auth/sso/start`.
     pub id: String,
     /// Name shown on the sign-in screen.
     pub name: String,
@@ -1231,9 +1301,9 @@ pub struct SignInProvidersResponse {
 /// Starts a sign-in through one provider.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SsoStartRequest {
-    /// `mattrax`, or `<tenant_id>/<provider_id>` (the tenant's provider).
+    /// `mattrax`, or a tenant provider's `id` from `GET /api/v1/auth/providers`.
     pub provider: String,
-    /// The tenant whose start URL the sign-in began at. Required for every provider except `mattrax`.
+    /// The tenant. Required for a tenant provider. For `mattrax`, the tenant whose login page the sign-in began at, if any.
     pub tenant: Option<TenantId>,
     /// Path on this server to return to after signing in. Must be on the same origin.
     pub return_to: String,
@@ -1255,23 +1325,25 @@ pub struct SsoCallbackQuery {
 /// The signed-in browser or CLI session.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SessionInfo {
-    /// The identity key of the provider the session came through.
-    pub provider: String,
-    pub subject: String,
-    /// The verified email address, if the provider asserted one.
-    pub email: Option<Email>,
+    /// The identity the session signed in as.
+    pub actor: Actor,
     /// When the claims were last checked with the provider.
     pub claims_checked_at: Timestamp,
 }
 
-/// The kind of approval.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalKind {
+/// What an approval is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ApprovalSubject {
     /// A terminal running `mttx`.
     Cli,
     /// An Android device enrolling.
-    Android,
+    Android {
+        /// The device's model.
+        model: String,
+        /// The device's operating system.
+        os: String,
+    },
 }
 
 /// The tenant an approval is for.
@@ -1281,28 +1353,16 @@ pub struct ApprovalTenant {
     pub name: String,
 }
 
-/// The identity the approver signed in as, shown before they approve.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalIdentity {
-    pub provider: String,
-    pub subject: String,
-    pub email: Option<Email>,
-}
-
 /// What an approval page shows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct ApprovalContext {
-    pub kind: ApprovalKind,
+    pub subject: ApprovalSubject,
     /// The tenant the approval is for. Absent for a tenantless sign-in, such as `mttx init`.
     pub tenant: Option<ApprovalTenant>,
-    /// The device's model, for Android.
-    pub device_model: Option<String>,
-    /// The device's operating system, for Android.
-    pub device_os: Option<String>,
     /// Sign-in options for this approval.
     pub providers: Vec<SignInProvider>,
     /// The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
-    pub signed_in: Option<ApprovalIdentity>,
+    pub signed_in: Option<Actor>,
     /// When the approval request started.
     pub started_at: Timestamp,
     /// When the approval stops working.
@@ -1320,7 +1380,7 @@ pub enum ApprovalChoice {
 /// Which people may use an Android device, chosen on approval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
-pub enum DeviceUser {
+pub enum DeviceOwnership {
     /// The device belongs to the person who signed in.
     #[serde(rename = "self")]
     SelfOwned,
@@ -1335,7 +1395,7 @@ pub struct ApprovalDecision {
     /// The code shown by the terminal or the device.
     pub user_code: String,
     /// For Android, whether the device is the approver's or shared.
-    pub device_user: Option<DeviceUser>,
+    pub ownership: Option<DeviceOwnership>,
 }
 
 /// The result of an approval decision.
@@ -1421,7 +1481,7 @@ pub const GET_SSO_METADATA: OkRoute<Input, Body, With<Auth, (Public,)>> = descri
 pub const GET_SESSION: OkRoute<Input, SessionInfo, With<Auth, (Session,)>> = described(
     Endpoint::get("getSession", "/auth/session"),
     "Get the current session",
-    "Returns the identity of the session and whether it can create tenants.",
+    "Returns the identity the session signed in as, and when its claims were last checked with the provider.",
     "The session.",
 );
 
@@ -1451,13 +1511,16 @@ pub const POST_APPROVAL: OkRoute<
     "The decision.",
 );
 
-pub const GET_ENROLLMENT: OkRoute<Input<EnrollmentPath>, EnrollmentInfo, With<Auth, (Public,)>> =
-    described(
-        Endpoint::get("getEnrollment", "/auth/enrollments/:token"),
-        "Get an enrollment URL",
-        "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown token.",
-        "The enrollment's tenant and options.",
-    );
+pub const GET_ENROLLMENT: OkRoute<
+    Input<EnrollmentPath>,
+    EnrollmentInfo,
+    With<Enrollments, (Public,)>,
+> = described(
+    Endpoint::get("getEnrollment", "/enrollments/:token"),
+    "Get an enrollment URL",
+    "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown token.",
+    "The enrollment's tenant and options.",
+);
 
 public_group!(OAuth, "OAuth", V1);
 
@@ -1500,35 +1563,6 @@ pub struct StartAppleApnsResponse {
     pub plist: String,
 }
 
-/// Where an Apple APNs signing request is in its lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum AppleApnsRequestState {
-    /// Signed by Mattrax Cloud Services. Waiting for its certificate to be imported.
-    Signed,
-    /// The certificate was imported and the request was moved into the history.
-    Imported,
-}
-
-impl AppleApnsRequestState {
-    /// The wire name of the state.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Signed => "signed",
-            Self::Imported => "imported",
-        }
-    }
-
-    /// Parse a wire state name.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "signed" => Some(Self::Signed),
-            "imported" => Some(Self::Imported),
-            _ => None,
-        }
-    }
-}
-
 /// Request to import an Apple APNs certificate.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct ImportAppleApnsRequest {
@@ -1564,34 +1598,29 @@ pub struct AppleApnsCertificateSummary {
     pub imported_at: Timestamp,
 }
 
-/// A signed APNs signing request that has not been imported yet, shown in status.
+/// A signed APNs signing request that has not been imported yet.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AppleApnsPending {
+pub struct AppleApnsRequest {
     /// Identifier of the signing request.
     pub id: String,
     /// The Apple ID the certificate will be created with.
     pub apple_id: String,
-    /// Where the request is in its lifecycle.
-    pub state: AppleApnsRequestState,
     /// When the request was signed.
     pub created_at: Timestamp,
-    /// The signed plist, base64 encoded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plist: Option<String>,
+    /// The signed plist, base64 encoded. Upload it to Apple's push certificate portal.
+    pub plist: String,
 }
 
 /// A tenant's Apple APNs status.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsStatus {
-    /// The certificate the server pushes with: the most recently imported one.
-    pub active: Option<AppleApnsCertificateSummary>,
+    /// Every imported certificate, newest first. The first is the one the server pushes with.
+    pub certificates: Vec<AppleApnsCertificateSummary>,
     /// The latest signed request that has not been imported, if any.
-    pub pending: Option<AppleApnsPending>,
-    /// Every imported certificate, newest first.
-    pub history: Vec<AppleApnsCertificateSummary>,
+    pub request: Option<AppleApnsRequest>,
     /// Warnings about the active certificate.
     #[serde(default)]
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Issue>,
 }
 
 pub const START_APPLE_APNS_REQUEST: CreatedRoute<
@@ -1608,14 +1637,17 @@ pub const START_APPLE_APNS_REQUEST: CreatedRoute<
     "The signed plist.",
 );
 
-pub const IMPORT_APPLE_APNS: OkRoute<
+pub const IMPORT_APPLE_APNS_CERTIFICATE: CreatedRoute<
     Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
     AppleApnsCertificateSummary,
     With<Apple, (TenantPermission<ApnsWrite>,)>,
 > = described(
-    Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import"),
+    Endpoint::post(
+        "importAppleApnsCertificate",
+        "/tenants/:tenant/apple/apns/certificates",
+    ),
     "Import an Apple APNs certificate",
-    "Validates the certificate against the pending signing request's key, or against `private_key`, and makes it the active certificate immediately. Fails with `409 apns-topic-change` when the topic differs from the active certificate unless `force` is set.",
+    "Validates the certificate against the pending signing request's key, or against `private_key`, and makes it the active certificate immediately: it becomes the first of `certificates`. Fails with `409 apns-topic-change` when the topic differs from the active certificate unless `force` is set.",
     "The imported certificate.",
 );
 
@@ -1626,6 +1658,6 @@ pub const GET_APPLE_APNS: OkRoute<
 > = described(
     Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns"),
     "Get Apple APNs status",
-    "Returns the active APNs certificate, any pending signing request and every imported certificate. Polls the signing service on demand for the pending request and includes its signed plist once available.",
+    "Returns every imported APNs certificate, newest first (the first is the one in use), the latest signed request that hasn't been imported (with its signed plist) and warnings about the active certificate. Reads stored state only; nothing is sent to Mattrax Cloud Services.",
     "The APNs status.",
 );

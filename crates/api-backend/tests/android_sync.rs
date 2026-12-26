@@ -288,7 +288,9 @@ async fn sync_records_facts_statuses_and_check_in_time() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(detail["facts"]["os_version"], "15");
-    assert_eq!(detail["converged"], true);
+    assert_eq!(detail["compliance"]["converged"], true);
+    assert_eq!(detail["compliance"]["issues"], json!([]));
+    assert_eq!(detail["platform_details"]["type"], "android");
     assert_eq!(
         detail["declarations"].as_array().unwrap().len(),
         manifest.declarations.len()

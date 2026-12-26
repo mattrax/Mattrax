@@ -259,7 +259,8 @@ async fn concurrent_secret_creates_get_distinct_versions(depot: &dyn Depot) {
     let envelopes: Vec<_> = (0..RACERS)
         .map(|i| envelope(&format!("racer-{i}")))
         .collect();
-    let results = race(|i| depot.secret_create(&tenant, &name, &envelopes[i])).await;
+    let author = actor_for(email("secret-author"));
+    let results = race(|i| depot.secret_create(&tenant, &name, &envelopes[i], &author)).await;
     let mut versions: Vec<u32> = successes(results, "create secret")
         .into_iter()
         .map(|info| info.version)

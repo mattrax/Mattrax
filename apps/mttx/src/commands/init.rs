@@ -10,7 +10,6 @@ use std::path::Path;
 use std::str::FromStr as _;
 
 use lexopt::prelude::*;
-use mttx_api::CreateTenantResponse;
 use mttx_client::init::{AdministratorBy, GenesisProvider};
 use mttx_client::machines::{GenesisAnswer, Init, InitContext, InitEffect, InitEvent, InitState};
 use mttx_client::services::Services;
@@ -144,7 +143,7 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                             config.map(|config| *config),
                         )
                         .await;
-                    if let Ok(CreateTenantResponse { tenant }) = &result {
+                    if let Ok(tenant) = &result {
                         println!("Created tenant {} ({})", tenant.id, tenant.name);
                     }
                     InitEvent::TenantCreated(result)
@@ -277,13 +276,9 @@ async fn sign_in_to_tenant(server: &str, tenant: &TenantId) -> Result<(), Error>
         .await
         .map_err(crate::error::client)?;
     if view.permissions.is_empty() {
-        return Err(crate::error::msg(format!(
-            "signed in as {}, who has no permissions in the tenant",
-            view.actor
-                .email
-                .as_ref()
-                .map_or(view.actor.subject.clone(), ToString::to_string)
-        )));
+        return Err(crate::error::msg(
+            "signed in, but the sign-in has no permissions in the tenant".to_owned(),
+        ));
     }
     println!("Signed in to the tenant: {}", view.permissions.join(", "));
     Ok(())

@@ -790,7 +790,7 @@ impl World {
         let replica = self.replica(replica);
         let label = format!("{method} {path} on replica {replica} (CI bearer)");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&self.replicas[replica].router, method, path).bearer(token);
+            TestRequest::new(&*self.replicas[replica].router, method, path).bearer(token);
         if let Some(body) = body {
             request = request.json(body);
         }

@@ -6,7 +6,13 @@ import { EmptyState, ErrorText, Page, PageHeader, Panel } from "~/components/lay
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import CopyValue from "~/components/ui/copy-value";
 import { api, isStatus } from "~/lib/api";
-import type { ServicesState, TenantDetail, TenantServices } from "~/lib/api";
+import type {
+  Enrollment,
+  ServicesState,
+  Session,
+  TenantDetail,
+  TenantServices,
+} from "~/lib/api";
 import { servicesTenantUrl } from "~/lib/creation";
 import { shell } from "~/lib/shell";
 
@@ -91,7 +97,9 @@ export default function TenantOverviewPage() {
   const params = useParams<{ tenant: string }>();
   const navigate = useNavigate();
   const [detail, setDetail] = createSignal<TenantDetail | undefined>(undefined);
+  const [session, setSession] = createSignal<Session | undefined>(undefined);
   const [error, setError] = createSignal<unknown>(null);
+  const [enrollment, setEnrollment] = createSignal<Enrollment | undefined>(undefined);
   const [rotateOpen, setRotateOpen] = createSignal(false);
   const [rotating, setRotating] = createSignal(false);
   const [actionError, setActionError] = createSignal<unknown>(null);
@@ -99,10 +107,17 @@ export default function TenantOverviewPage() {
   const load = (id: string) => {
     setError(null);
     setDetail(undefined);
-    api.tenant(id).then(setDetail, (error_: unknown) => {
+    setEnrollment(undefined);
+    api.tenant(id).then((tenant) => {
+      setDetail(tenant);
+      if (tenant.permissions.includes("devices:manage")) {
+        api.enrollmentSettings(id).then(setEnrollment, setActionError);
+      }
+    }, (error_: unknown) => {
       if (isStatus(error_, 401)) navigate(`/login/${encodeURIComponent(id)}`, { replace: true });
       else setError(error_);
     });
+    api.session().then(setSession, setError);
   };
 
   createEffect(
@@ -116,10 +131,8 @@ export default function TenantOverviewPage() {
     setActionError(null);
     setRotating(true);
     try {
-      const { url } = await api.rotateEnrollmentToken(params.tenant);
+      setEnrollment(await api.rotateEnrollment(params.tenant));
       setRotateOpen(false);
-      const current = detail();
-      if (current) setDetail({ ...current, enrollment_url: url });
     } catch (error_) {
       setActionError(error_);
     } finally {
@@ -151,10 +164,10 @@ export default function TenantOverviewPage() {
             {(current) => (
               <>
                 <PageHeader
-                  title={current().tenant.name}
+                  title={current().name}
                   description={
                     <>
-                      Tenant ID <CopyValue value={current().tenant.id} label="tenant ID" />
+                      Tenant ID <CopyValue value={current().id} label="tenant ID" />
                     </>
                   }
                 />
@@ -166,11 +179,11 @@ export default function TenantOverviewPage() {
                   <dl class="grid gap-3 text-sm sm:grid-cols-2">
                     <div>
                       <dt class="text-xs text-muted-foreground">Signed in with</dt>
-                      <dd class="break-all font-mono text-xs">{current().actor.provider}</dd>
+                      <dd class="break-all font-mono text-xs">{session()?.actor.provider}</dd>
                     </div>
                     <div>
                       <dt class="text-xs text-muted-foreground">Account</dt>
-                      <dd>{current().actor.email ?? current().actor.subject}</dd>
+                      <dd>{session()?.actor.email ?? session()?.actor.subject}</dd>
                     </div>
                     <div class="sm:col-span-2">
                       <dt class="text-xs text-muted-foreground">Permissions</dt>
@@ -185,10 +198,10 @@ export default function TenantOverviewPage() {
                   </dl>
                 </Panel>
 
-                <ServicesPanel tenantId={current().tenant.id} services={current().services} />
+                <ServicesPanel tenantId={current().id} services={current().services} />
 
-                <Show when={has(current(), "devices:manage") && current().enrollment_url}>
-                  {(url) => (
+                <Show when={has(current(), "devices:manage") && enrollment()}>
+                  {(value) => (
                     <Panel
                       title="Enrollment URL"
                       description="Share this URL so people can enroll their own devices. Rotating it stops the old URL working at once."
@@ -198,7 +211,7 @@ export default function TenantOverviewPage() {
                         </Button>
                       }
                     >
-                      <CopyValue value={url()} label="enrollment URL" />
+                      <CopyValue value={value().url} label="enrollment URL" />
                     </Panel>
                   )}
                 </Show>

@@ -43,9 +43,9 @@ fn tenant_path(tenant: &TestTenant) -> String {
     format!("/api/v1/tenants/{}", tenant.id)
 }
 
-async fn list_tenant_ids(server: &TestServer, tenant: &TestTenant, deleted: bool) -> Vec<String> {
+async fn list_tenant_ids(server: &TestServer, tenant: &TestTenant, state: &str) -> Vec<String> {
     let list = server
-        .get_as(format!("/api/v1/tenants?deleted={deleted}"), &tenant.token)
+        .get_as(format!("/api/v1/tenants?state={state}"), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -54,7 +54,7 @@ async fn list_tenant_ids(server: &TestServer, tenant: &TestTenant, deleted: bool
         .as_array()
         .unwrap()
         .iter()
-        .map(|item| item["tenant"]["id"].as_str().unwrap().to_owned())
+        .map(|item| item["id"].as_str().unwrap().to_owned())
         .collect()
 }
 
@@ -71,9 +71,9 @@ async fn a_setup_secret_creates_the_tenant_its_genesis_configuration_describes()
         .await
         .assert_status(StatusCode::CREATED)
         .json_value();
-    assert_eq!(created["tenant"]["id"], tenant_id.as_str());
-    assert_eq!(created["tenant"]["name"], "Acme");
-    assert_eq!(created["tenant"]["active_deployment"], 1);
+    assert_eq!(created["id"], tenant_id.as_str());
+    assert_eq!(created["name"], "Acme");
+    assert_eq!(created["active_deployment"], 1);
 
     let creator = server
         .depot()
@@ -98,13 +98,17 @@ async fn a_setup_secret_creates_the_tenant_its_genesis_configuration_describes()
             .iter()
             .any(|permission| permission == "deployments:approve")
     );
-    assert!(
-        view["enrollment_url"]
-            .as_str()
-            .unwrap()
-            .contains("/enroll/")
-    );
     assert_eq!(view["warnings"], json!([]));
+    let enrollment = server
+        .get_as(
+            format!("/api/v1/tenants/{tenant_id}/enrollment"),
+            &credential,
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert!(enrollment["url"].as_str().unwrap().contains("/enroll/"));
 }
 
 #[tokio::test]
@@ -471,7 +475,7 @@ async fn tenant_name_must_be_between_1_and_200_characters() {
             .await
             .assert_status(StatusCode::CREATED)
             .json_value();
-        assert_eq!(created["tenant"]["name"], name.as_str());
+        assert_eq!(created["name"], name.as_str());
     }
 }
 #[tokio::test]
@@ -480,7 +484,7 @@ async fn list_tenants_shows_only_the_callers_tenants_with_their_permissions() {
     let acme = server.tenant_named("Acme").await;
     let globex = server.tenant_named("Globex").await;
 
-    let ids = list_tenant_ids(&server, &acme, false).await;
+    let ids = list_tenant_ids(&server, &acme, "active").await;
     assert_eq!(ids, [acme.id.to_string()]);
     assert!(!ids.contains(&globex.id.to_string()));
 
@@ -525,8 +529,8 @@ async fn deleted_tenant_is_inaccessible_until_restored() {
             .assert_status(StatusCode::NOT_FOUND);
     }
     server
-        .put_as(
-            format!("{}/secrets/db", tenant_path(&tenant)),
+        .post_as(
+            format!("{}/secrets/db/versions", tenant_path(&tenant)),
             &tenant.token,
         )
         .json(json!({ "value": "x" }))
@@ -534,9 +538,13 @@ async fn deleted_tenant_is_inaccessible_until_restored() {
         .await
         .assert_status(StatusCode::NOT_FOUND);
 
-    assert!(list_tenant_ids(&server, &tenant, false).await.is_empty());
+    assert!(list_tenant_ids(&server, &tenant, "active").await.is_empty());
     assert_eq!(
-        list_tenant_ids(&server, &tenant, true).await,
+        list_tenant_ids(&server, &tenant, "deleted").await,
+        [tenant.id.to_string()]
+    );
+    assert_eq!(
+        list_tenant_ids(&server, &tenant, "all").await,
         [tenant.id.to_string()]
     );
 
@@ -622,14 +630,26 @@ async fn enrollment_url_is_shown_only_to_callers_who_manage_devices() {
     );
     server.activate_config(&tenant.id, &config).await;
 
-    let view = server
+    server
         .get_as(tenant_path(&tenant), &viewer_credential)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    server
+        .get_as(
+            format!("{}/enrollment", tenant_path(&tenant)),
+            &viewer_credential,
+        )
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+    let session = server
+        .get_as("/api/v1/auth/session", &viewer_credential)
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert!(view["enrollment_url"].is_null());
-    assert_eq!(view["actor"]["email"], viewer.as_str());
+    assert_eq!(session["actor"]["email"], viewer.as_str());
 }
 
 #[tokio::test]
@@ -685,7 +705,7 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
     let kept = server.tenant_named("Kept").await;
     let purged = server.tenant_named("Purged").await;
     for tenant in [&kept, &purged] {
-        server.put_secret(tenant, "db", "hunter2").await;
+        server.create_secret_version(tenant, "db", "hunter2").await;
         server
             .upload_file(tenant, tenant.id.as_str().as_bytes())
             .await;
@@ -702,7 +722,11 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
 
     mttx_api_backend::purge::purge_due(&server.state, now.add_days(31)).await;
     assert!(stored_keys(&server, &purged).await.is_empty());
-    assert!(list_tenant_ids(&server, &purged, true).await.is_empty());
+    assert!(
+        list_tenant_ids(&server, &purged, "deleted")
+            .await
+            .is_empty()
+    );
     server
         .post_as(format!("{}/restore", tenant_path(&purged)), &purged.token)
         .send()

@@ -6,8 +6,8 @@
 
 use android_dm_policy::ManagementMode;
 use mttx_api::{
-    ApprovalChoice, ApprovalContext, ApprovalIdentity, ApprovalKind,
-    ApprovalState as DecisionState, ApprovalTenant, DeviceAuthorization, DeviceUser,
+    ApprovalChoice, ApprovalContext, ApprovalState as DecisionState, ApprovalSubject,
+    ApprovalTenant, DeviceAuthorization, DeviceOwnership,
 };
 use mttx_depot::EnrolledUser;
 use mttx_domain::{Permission, Sha256, TenantId, Timestamp};
@@ -245,7 +245,7 @@ pub async fn context(
         (ApprovalState::SignedIn(signed), Some(secret))
             if signed.binding == hex::encode(crypto::hash_secret(secret)) =>
         {
-            Some(ApprovalIdentity {
+            Some(mttx_domain::Actor {
                 provider: signed.identity.provider.clone(),
                 subject: signed.identity.subject.clone(),
                 email: signed
@@ -258,14 +258,14 @@ pub async fn context(
         _ => None,
     };
     Ok(ApprovalContext {
-        kind: if base.kind == "android" {
-            ApprovalKind::Android
-        } else {
-            ApprovalKind::Cli
+        subject: match base.android.as_ref() {
+            Some(device) => ApprovalSubject::Android {
+                model: device.model.clone(),
+                os: device.os.clone(),
+            },
+            None => ApprovalSubject::Cli,
         },
         tenant,
-        device_model: base.android.as_ref().map(|device| device.model.clone()),
-        device_os: base.android.as_ref().map(|device| device.os.clone()),
         providers,
         signed_in,
         started_at: timestamp_or_fallback(base.started_at, now),
@@ -337,7 +337,7 @@ pub async fn decide(
     binding: Option<&str>,
     decision: ApprovalChoice,
     typed_code: &str,
-    device_user: Option<DeviceUser>,
+    device_user: Option<DeviceOwnership>,
 ) -> Result<DecisionState, Errors<()>> {
     let (approval, raw) = load(state, id).await?.ok_or_else(|| {
         unauthorized_code(
@@ -347,8 +347,8 @@ pub async fn decide(
     })?;
     let binding_hash = binding.map(|secret| hex::encode(crypto::hash_secret(secret)));
     let requested_user = device_user.map(|user| match user {
-        DeviceUser::SelfOwned => "self".to_owned(),
-        DeviceUser::Shared => "shared".to_owned(),
+        DeviceOwnership::SelfOwned => "self".to_owned(),
+        DeviceOwnership::Shared => "shared".to_owned(),
     });
     let device_user_fact = match approval.signed_in() {
         Some(signed) if signed.base.android.is_some() => {
@@ -475,12 +475,12 @@ fn access_identity(stored: &StoredIdentity) -> Identity {
 async fn authorize_device_user(
     state: &ApiState,
     approval: &ApprovalState,
-    requested: Option<DeviceUser>,
+    requested: Option<DeviceOwnership>,
 ) -> Result<DeviceUserFact, Errors<()>> {
     if approval.base().android.is_none() {
         return Ok(DeviceUserFact::Allowed(requested.map(|user| match user {
-            DeviceUser::SelfOwned => "self".to_owned(),
-            DeviceUser::Shared => "shared".to_owned(),
+            DeviceOwnership::SelfOwned => "self".to_owned(),
+            DeviceOwnership::Shared => "shared".to_owned(),
         })));
     }
     let Some(signed) = approval.signed_in() else {
@@ -514,12 +514,14 @@ async fn authorize_device_user(
         });
     }
     match requested {
-        Some(DeviceUser::Shared) if !may_manage => Ok(DeviceUserFact::Refused {
+        Some(DeviceOwnership::Shared) if !may_manage => Ok(DeviceUserFact::Refused {
             code: "shared-needs-manage".to_owned(),
             detail: "only people who manage devices can enroll a shared device".to_owned(),
         }),
-        Some(DeviceUser::Shared) => Ok(DeviceUserFact::Allowed(Some("shared".to_owned()))),
-        Some(DeviceUser::SelfOwned) | None => Ok(DeviceUserFact::Allowed(Some("self".to_owned()))),
+        Some(DeviceOwnership::Shared) => Ok(DeviceUserFact::Allowed(Some("shared".to_owned()))),
+        Some(DeviceOwnership::SelfOwned) | None => {
+            Ok(DeviceUserFact::Allowed(Some("self".to_owned())))
+        }
     }
 }
 

@@ -222,18 +222,15 @@ async fn check_origin(
 }
 
 fn origin_expired(detail: impl Into<String>, origin: &Origin) -> Errors<()> {
-    let tenant = match origin {
-        Origin::Mattrax => None,
-        Origin::Tenant(tenant, _) => Some(tenant.clone()),
-    };
-    expired(detail, tenant, Some(origin.to_string()))
+    expired(
+        detail,
+        origin.tenant().cloned(),
+        Some(origin.provider_id().to_owned()),
+    )
 }
 
 fn session_expired(origin: &Origin) -> Errors<()> {
-    origin_expired(
-        format!("this sign-in has expired for origin '{origin}'; sign in again"),
-        origin,
-    )
+    origin_expired("this sign-in has expired; sign in again", origin)
 }
 
 /// Refreshes a session's claims with its IdP. Only the request that wins the

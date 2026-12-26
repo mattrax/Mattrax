@@ -1,6 +1,7 @@
 //! `mttx secret ...`: manage encrypted tenant secrets.
 
 use lexopt::prelude::*;
+use mttx_api::ListState;
 use mttx_domain::SecretName;
 
 use super::{Action, Command, print_action_help, with_tenant};
@@ -18,13 +19,13 @@ pub const COMMAND: Command = Command {
 const LIST: Action = Action {
     name: "list",
     about: "List secrets",
-    usage: "mttx secret list [--deleted]",
+    usage: "mttx secret list [--deleted | --all]",
     run: list,
 };
 const LS: Action = Action {
     name: "ls",
     about: "List secrets",
-    usage: "mttx secret ls [--deleted]",
+    usage: "mttx secret ls [--deleted | --all]",
     run: list,
 };
 const CREATE: Action = Action {
@@ -53,19 +54,20 @@ const RM: Action = Action {
 };
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut include_deleted = false;
+    let mut state = ListState::Active;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
                 return Ok(());
             }
-            Long("deleted") => include_deleted = true,
+            Long("deleted") => state = ListState::Deleted,
+            Long("all") => state = ListState::All,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
     with_tenant(async |client, tenant| {
-        let secrets = client.list_secrets(tenant, include_deleted).await?;
+        let secrets = client.list_secrets(tenant, state).await?;
         if secrets.items.is_empty() {
             println!("No secrets.");
         } else {
@@ -129,8 +131,9 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     };
 
     with_tenant(async |client, tenant| {
-        let info = client.put_secret(tenant, &name, &value).await?;
+        let info = client.create_secret_version(tenant, &name, &value).await?;
         println!("Created secret {}@{}", info.name, info.version);
+        println!("Created by {}", info.created_by);
         println!(
             "Update your configuration to reference !Secret {}@{}",
             info.name, info.version

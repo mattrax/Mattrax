@@ -17,7 +17,7 @@ use android_dm_declarations::{
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::{
-    Actor, Clock, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo,
+    Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, FileInfo,
     Identifier, Issue, SecretName, SecretRef, SessionId, Sha256, SystemClock, SystemEntropy,
     TenantId, Timestamp,
 };
@@ -30,9 +30,10 @@ use crate::apple::{
     NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 use crate::{
-    ActivationPlan, DeploymentApprove, DeploymentCreate, Depot, DeviceActionCancelOutcome,
-    DeviceActionCreateOutcome, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceFilter,
-    DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
+    ActivationPlan, CommandState, DeploymentApprove, DeploymentCreate, Depot,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
+    DeviceActionListFilter, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceFilter, DevicePlatform,
+    DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
     NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate, TenantDelete, TenantRestore,
 };
 
@@ -115,10 +116,12 @@ pub async fn run(depot: &dyn Depot) {
     test_tenant_lifecycle(depot).await;
     test_deployments(depot).await;
     test_secret_versions_are_never_reused(depot).await;
+    test_secret_detail(depot).await;
     test_android_policies_and_domains(depot).await;
     test_android_device_enrollment(depot).await;
     test_android_devices(depot).await;
     test_device_actions(depot).await;
+    test_device_action_pages(depot).await;
     test_device_delete(depot).await;
     test_android_pki_and_leases(depot).await;
     test_android_wake_rows(depot).await;
@@ -207,7 +210,7 @@ async fn test_tenants(depot: &dyn Depot) {
         ok(depot.deployment_get(&id, version(1)).await),
         "genesis deployment",
     );
-    assert_eq!(genesis.deployment.status, DeploymentStatus::Active);
+    assert_eq!(genesis.deployment.state, DeploymentState::Active);
     assert_eq!(genesis.deployment.base, None);
     assert_eq!(genesis.deployment.created_by, actor_for(owner.clone()));
     assert_eq!(genesis.deployment.activations.len(), 1);
@@ -292,11 +295,21 @@ async fn test_deployments(depot: &dyn Depot) {
     let secret1 = secret("secret-one");
     let secret2 = secret("secret-two");
     let info1 = ok(depot
-        .secret_create(&tenant_id, &secret1, &envelope("cipher-1"))
+        .secret_create(
+            &tenant_id,
+            &secret1,
+            &envelope("cipher-1"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!((info1.name.clone(), info1.version), (secret1.clone(), 1));
     ok(depot
-        .secret_create(&tenant_id, &secret2, &envelope("cipher-2"))
+        .secret_create(
+            &tenant_id,
+            &secret2,
+            &envelope("cipher-2"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     let ref1 = SecretRef {
         name: secret1.clone(),
@@ -363,7 +376,7 @@ async fn test_deployments(depot: &dyn Depot) {
         dep2,
         Deployment {
             version: version(2),
-            status: DeploymentStatus::Pending,
+            state: DeploymentState::Pending,
             base: Some(version(1)),
             message: Some("two".to_owned()),
             created_at: dep2.created_at,
@@ -393,7 +406,7 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("unexpected approve outcome: {other:?}"),
     };
-    assert_eq!(approved2.status, DeploymentStatus::Active);
+    assert_eq!(approved2.state, DeploymentState::Active);
     assert_eq!(approved2.activations.len(), 1);
     assert_eq!(approved2.activations[0].seq, 2);
     assert_eq!(approved2.activations[0].actor, actor_other);
@@ -470,7 +483,7 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("unexpected approve outcome: {other:?}"),
     };
-    assert_eq!(approved4.status, DeploymentStatus::Active);
+    assert_eq!(approved4.state, DeploymentState::Active);
     match ok(depot
         .deployment_approve(
             &tenant_id,
@@ -498,7 +511,7 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("unexpected forced approve outcome: {other:?}"),
     };
-    assert_eq!(approved3.status, DeploymentStatus::Active);
+    assert_eq!(approved3.state, DeploymentState::Active);
 
     // Rolling back to version 2 needs no force: it was activated before, so it is not stale.
     let rolled_back = match ok(depot
@@ -513,7 +526,7 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("a rollback needs no force: {other:?}"),
     };
-    assert_eq!(rolled_back.status, DeploymentStatus::Active);
+    assert_eq!(rolled_back.state, DeploymentState::Active);
     assert_eq!(rolled_back.activations.len(), 2);
     let page = ok(depot
         .deployment_list(
@@ -525,18 +538,18 @@ async fn test_deployments(depot: &dyn Depot) {
         )
         .await);
     assert_eq!(page.active, Some(version(2)));
-    let statuses: Vec<(u32, DeploymentStatus)> = page
+    let statuses: Vec<(u32, DeploymentState)> = page
         .items
         .iter()
-        .map(|deployment| (deployment.version.get(), deployment.status))
+        .map(|deployment| (deployment.version.get(), deployment.state))
         .collect();
     assert_eq!(
         statuses,
         vec![
-            (4, DeploymentStatus::Superseded),
-            (3, DeploymentStatus::Superseded),
-            (2, DeploymentStatus::Active),
-            (1, DeploymentStatus::Superseded),
+            (4, DeploymentState::Superseded),
+            (3, DeploymentState::Superseded),
+            (2, DeploymentState::Active),
+            (1, DeploymentState::Superseded),
         ]
     );
 
@@ -794,6 +807,68 @@ fn declaration_id(tag: &str) -> DeclarationId {
     }
 }
 
+/// A secret's detail lists each version with the deployments that reference
+/// it. Deleting the secret keeps the versions those deployments still use.
+async fn test_secret_detail(depot: &dyn Depot) {
+    let tenant_id = create_test_tenant(depot, "Secret detail").await;
+    let name = secret("detailed");
+    assert_eq!(ok(depot.secret_detail(&tenant_id, &name).await), None);
+    let first_by = actor_for(email("secret-first-author"));
+    let first = ok(depot
+        .secret_create(&tenant_id, &name, &envelope("one"), &first_by)
+        .await);
+    assert_eq!(first.created_by, first_by);
+    let actor = actor_for(email("secret-detail-owner"));
+    let created = match ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment {
+                config: sha("config-secret-detail"),
+                message: None,
+                secrets: vec![SecretRef {
+                    name: name.clone(),
+                    version: 1,
+                }],
+                files: vec![],
+                warnings: vec![],
+            },
+            &actor,
+        )
+        .await)
+    {
+        DeploymentCreate::Created(deployment) => deployment,
+        other => panic!("unexpected create outcome: {other:?}"),
+    };
+
+    let second_by = actor_for(email("secret-second-author"));
+    ok(depot
+        .secret_create(&tenant_id, &name, &envelope("two"), &second_by)
+        .await);
+    let detail = some(
+        ok(depot.secret_detail(&tenant_id, &name).await),
+        "secret detail",
+    );
+    assert_eq!(detail.secret.latest_version, 2);
+    assert_eq!(detail.versions.len(), 2);
+    assert_eq!(detail.versions[0].version, 1);
+    assert_eq!(detail.versions[0].deployments, vec![created.version]);
+    assert_eq!(detail.versions[0].deleted_at, None);
+    assert_eq!(detail.versions[0].created_by, Some(first_by));
+    assert_eq!(detail.versions[1].version, 2);
+    assert!(detail.versions[1].deployments.is_empty());
+    assert_eq!(detail.versions[1].created_by, Some(second_by));
+
+    assert!(ok(depot.secret_delete(&tenant_id, &name).await));
+    let deleted = some(
+        ok(depot.secret_detail(&tenant_id, &name).await),
+        "deleted secret detail",
+    );
+    assert!(deleted.secret.deleted_at.is_some());
+    assert_eq!(deleted.versions.len(), 1);
+    assert_eq!(deleted.versions[0].deployments, vec![created.version]);
+    assert!(deleted.versions[0].deleted_at.is_some());
+}
+
 /// Deleting a secret may remove its version rows, but a later create must
 /// not hand out one of their numbers again: \`name@version\` always refers to
 /// the same value.
@@ -803,7 +878,12 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
 
     for value in ["one", "two"] {
         ok(depot
-            .secret_create(&tenant_id, &name, &envelope(value))
+            .secret_create(
+                &tenant_id,
+                &name,
+                &envelope(value),
+                &actor_for(email("secret-author")),
+            )
             .await);
     }
     assert!(ok(depot.secret_delete(&tenant_id, &name).await));
@@ -813,7 +893,12 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
     );
 
     let recreated = ok(depot
-        .secret_create(&tenant_id, &name, &envelope("three"))
+        .secret_create(
+            &tenant_id,
+            &name,
+            &envelope("three"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!(recreated.version, 3);
     assert_eq!(
@@ -827,7 +912,12 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
 
     assert!(ok(depot.secret_delete(&tenant_id, &name).await));
     let again = ok(depot
-        .secret_create(&tenant_id, &name, &envelope("four"))
+        .secret_create(
+            &tenant_id,
+            &name,
+            &envelope("four"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!(again.version, 4);
     let listed = ok(depot.secret_list(&tenant_id, false).await);
@@ -835,12 +925,22 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
     assert_eq!(listed[0].latest_version, 4);
 
     let other = ok(depot
-        .secret_create(&tenant_id, &secret("other"), &envelope("x"))
+        .secret_create(
+            &tenant_id,
+            &secret("other"),
+            &envelope("x"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!(other.version, 1);
     let other_tenant = create_test_tenant(depot, "Other secret versions").await;
     let elsewhere = ok(depot
-        .secret_create(&other_tenant, &name, &envelope("x"))
+        .secret_create(
+            &other_tenant,
+            &name,
+            &envelope("x"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!(elsewhere.version, 1);
 }
@@ -2171,6 +2271,120 @@ async fn test_device_actions(depot: &dyn Depot) {
             .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(8))
             .await)
         .is_none()
+    );
+}
+
+async fn test_device_action_pages(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Device Action Pages").await;
+    let actor = actor_for(email("action-pages-actor"));
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device_id = device.id.to_string();
+    let other = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let other_id = other.id.to_string();
+    let now = test_now();
+    for (id, action_type, offset) in [
+        ("act-page-1", "wipe", 0),
+        ("act-page-2", "lock", 1),
+        ("act-page-3", "restart", 2),
+    ] {
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                id,
+                &device_id,
+                DevicePlatform::Android,
+                action_type,
+                now.add_seconds(offset),
+                &actor,
+            ))
+            .await);
+    }
+    let completed = ok(depot
+        .device_action_complete_pending(
+            &tenant,
+            &device_id,
+            DevicePlatform::Android,
+            "wipe",
+            now.add_seconds(3),
+        )
+        .await);
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].id, "act-page-1");
+
+    assert_eq!(
+        ok(depot
+            .device_action_pending_counts(&tenant, std::slice::from_ref(&device_id))
+            .await),
+        BTreeMap::from([(device_id.clone(), 2)])
+    );
+    assert_eq!(
+        ok(depot
+            .device_action_pending_counts(&tenant, &[device_id.clone(), other_id])
+            .await),
+        BTreeMap::from([(device_id.clone(), 2)])
+    );
+    assert!(ok(depot.device_action_pending_counts(&tenant, &[]).await).is_empty());
+
+    let page_filter = |state, cursor| DeviceActionListFilter {
+        state,
+        limit: 2,
+        cursor,
+    };
+    let first = ok(depot
+        .device_action_page(&tenant, &device_id, page_filter(None, None))
+        .await);
+    assert_eq!(
+        first
+            .items
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        ["act-page-3", "act-page-2"]
+    );
+    let cursor_id = some(first.next_cursor.clone(), "next cursor");
+    let cursor_action = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, &cursor_id)
+            .await),
+        "cursor action",
+    );
+    let second = ok(depot
+        .device_action_page(
+            &tenant,
+            &device_id,
+            page_filter(
+                None,
+                Some(DeviceActionCursor {
+                    requested_at: cursor_action.requested_at,
+                    id: cursor_action.id,
+                }),
+            ),
+        )
+        .await);
+    assert_eq!(
+        second
+            .items
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        ["act-page-1"]
+    );
+    assert_eq!(second.next_cursor, None);
+
+    let completed_only = ok(depot
+        .device_action_page(
+            &tenant,
+            &device_id,
+            page_filter(Some(CommandState::Completed), None),
+        )
+        .await);
+    assert_eq!(
+        completed_only
+            .items
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        ["act-page-1"]
     );
 }
 

@@ -131,7 +131,7 @@ function ContinueWithMattrax(props: {
     }
     setBusy(true);
     try {
-      const { tenant } = await api.createTenant({
+      const tenant = await api.createTenant({
         tenant_id: grant.tenantId,
         name: grant.name,
         grant: grant.grant,
@@ -217,17 +217,17 @@ function CreateWithSecret(props: { session: Session; mattrax: ProviderOption | n
   const [secret, setSecret] = createSignal("");
   const [error, setError] = createSignal<unknown>(null);
   const [busy, setBusy] = createSignal(false);
-  const mattraxAccount = () => props.mattrax?.identity === props.session.provider;
+  const mattraxAccount = () => props.mattrax?.identity === props.session.actor.provider;
 
   const create = async (trimmed: string) => {
     const tenantId = newTenantId();
     setBusy(true);
     try {
-      const { tenant } = await api.createTenant({
+      const tenant = await api.createTenant({
         tenant_id: tenantId,
         name: trimmed,
         setup_secret: secret().trim(),
-        config: accountGenesis(tenantId, trimmed, props.session.subject),
+        config: accountGenesis(tenantId, trimmed, props.session.actor.subject),
       });
       rememberTenant(tenant.id);
       await loadShell();

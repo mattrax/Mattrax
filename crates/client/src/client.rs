@@ -15,8 +15,8 @@ use http::{HeaderValue, Method, StatusCode};
 use mttx_api::*;
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
-    Deployment, DeploymentDetail, DeploymentVersion, FileInfo, SecretName, SecretVersionInfo,
-    Sha256, Tenant, TenantId,
+    Deployment, DeploymentDetail, DeploymentVersion, FileInfo, SecretDetail, SecretName,
+    SecretVersionInfo, Sha256, Tenant, TenantId,
 };
 use mttx_egress::{Policy, Request, Response};
 use ruse::client::{Args, Client as RuseClient, ClientError};
@@ -267,7 +267,7 @@ impl Client {
         let auth = self.stored_auth()?;
         call!(
             self,
-            self.server.clone(),
+            self.api_base(),
             auth,
             DELETE_SESSION,
             DeleteSessionError,
@@ -407,7 +407,7 @@ impl Client {
     async fn session_as(&self, auth: Auth) -> Result<Session, CallError<GetSessionError>> {
         call!(
             self,
-            self.server.clone(),
+            self.api_base(),
             auth,
             GET_SESSION,
             GetSessionError,
@@ -460,7 +460,7 @@ impl Client {
         };
         call!(
             self,
-            self.server.clone(),
+            self.api_base(),
             Auth::None,
             GET_AUTH_PROVIDERS,
             GetAuthProvidersError,
@@ -473,10 +473,8 @@ impl Client {
         .map_err(CallError::into_error)
     }
 
-    pub async fn list_tenants(&self, deleted: bool) -> Result<TenantList, Error> {
-        let query = ListTenantsQuery {
-            deleted: deleted.then_some(true),
-        };
+    pub async fn list_tenants(&self, state: ListState) -> Result<TenantList, Error> {
+        let query = ListTenantsQuery { state: Some(state) };
         api!(
             self,
             LIST_TENANTS,
@@ -497,7 +495,7 @@ impl Client {
         name: &str,
         credential: &CreationCredential,
         config: Option<ResolvedConfig>,
-    ) -> Result<CreateTenantResponse, CallError<CreateTenantError>> {
+    ) -> Result<Tenant, CallError<CreateTenantError>> {
         let (grant, setup_secret) = match credential {
             CreationCredential::Grant(grant) => (Some(grant.clone()), None),
             CreationCredential::Secret(secret) => (None, Some(secret.expose().to_owned())),
@@ -550,11 +548,9 @@ impl Client {
     pub async fn list_secrets(
         &self,
         tenant: &TenantId,
-        include_deleted: bool,
+        state: ListState,
     ) -> Result<SecretList, Error> {
-        let query = ListSecretsQuery {
-            include_deleted: include_deleted.then_some(true),
-        };
+        let query = ListSecretsQuery { state: Some(state) };
         api!(
             self,
             LIST_SECRETS,
@@ -567,7 +563,21 @@ impl Client {
         .map_err(CallError::into_error)
     }
 
-    pub async fn put_secret(
+    pub async fn get_secret(
+        &self,
+        tenant: &TenantId,
+        name: &SecretName,
+    ) -> Result<SecretDetail, Error> {
+        let path = SecretPath {
+            tenant: tenant.clone(),
+            name: name.clone(),
+        };
+        api!(self, GET_SECRET, GetSecretError, path)
+            .and_then(take)
+            .map_err(CallError::into_error)
+    }
+
+    pub async fn create_secret_version(
         &self,
         tenant: &TenantId,
         name: &SecretName,
@@ -577,12 +587,19 @@ impl Client {
             tenant: tenant.clone(),
             name: name.clone(),
         };
-        let payload = PutSecretRequest {
+        let payload = CreateSecretVersionRequest {
             value: value.to_owned(),
         };
-        api!(self, PUT_SECRET, PutSecretError, path, (), payload)
-            .and_then(take)
-            .map_err(CallError::into_error)
+        api!(
+            self,
+            CREATE_SECRET_VERSION,
+            CreateSecretVersionError,
+            path,
+            (),
+            payload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn delete_secret(&self, tenant: &TenantId, name: &SecretName) -> Result<(), Error> {
@@ -653,14 +670,23 @@ impl Client {
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<ResolvedConfig, Error> {
-        api!(
-            self,
-            GET_DEPLOYMENT_CONFIG,
-            GetDeploymentConfigError,
-            deployment_path(tenant, version)
-        )
-        .and_then(take)
-        .map_err(CallError::into_error)
+        let auth = self.current_auth().await?;
+        let transport = RuseTransport {
+            context: self.context.clone(),
+            auth,
+        };
+        let client = platform_ruse_client!(transport, self.api_base());
+        GET_DEPLOYMENT_CONFIG
+            .call(
+                &client,
+                Args::new(deployment_path(tenant, version), (), (), ruse::NoPayload)
+                    .accept::<ruse::codec::Json>(),
+            )
+            .await
+            .map_err(map_ruse_error::<GetDeploymentConfigError, _>)
+            .map_err(CallError::into_error)?
+            .take_representation::<ruse::codec::Json, _>()
+            .map_err(|_| Error::Other("the server returned an unexpected response".to_owned()))
     }
 
     /// The deployment's configuration as the YAML a tenant repository holds.
@@ -669,14 +695,38 @@ impl Client {
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<String, CallError<GetDeploymentConfigYamlError>> {
-        api!(
-            self,
-            GET_DEPLOYMENT_CONFIG_YAML,
-            GetDeploymentConfigYamlError,
-            deployment_path(tenant, version)
-        )
-        .and_then(take)
+    ) -> Result<String, CallError<GetDeploymentConfigError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
+        let transport = RuseTransport {
+            context: self.context.clone(),
+            auth,
+        };
+        let client = platform_ruse_client!(transport, self.api_base());
+        let value = GET_DEPLOYMENT_CONFIG
+            .call(
+                &client,
+                Args::new(deployment_path(tenant, version), (), (), ruse::NoPayload)
+                    .accept::<ruse::codec::Yaml>(),
+            )
+            .await
+            .map_err(map_ruse_error::<GetDeploymentConfigError, _>)?
+            .take_representation::<ruse::codec::Yaml, _>()
+            .map_err(|_| {
+                CallError::Other(Error::Other(
+                    "the server returned an unexpected response".to_owned(),
+                ))
+            })?;
+        let bytes = <ruse::codec::Yaml as ruse::codec::Encoder<serde_json::Value>>::encode(value)
+            .map_err(|error| {
+            CallError::Other(Error::Other(format!(
+                "could not write the configuration as YAML: {error}"
+            )))
+        })?;
+        String::from_utf8(bytes.to_vec()).map_err(|_| {
+            CallError::Other(Error::Other(
+                "the configuration YAML is not UTF-8".to_owned(),
+            ))
+        })
     }
 
     /// The deployment's configuration as YAML.
@@ -824,7 +874,7 @@ impl Client {
         tenant: &TenantId,
         platform: Option<DevicePlatform>,
         mode: Option<DeviceMode>,
-        state: Option<DeviceStatus>,
+        state: Option<DeviceState>,
         search: Option<String>,
         limit: Option<u32>,
         cursor: Option<String>,
@@ -894,6 +944,31 @@ impl Client {
         .map_err(CallError::into_error)
     }
 
+    pub async fn list_device_actions(
+        &self,
+        tenant: &TenantId,
+        device: &str,
+        state: Option<DeviceActionState>,
+        limit: Option<u32>,
+        cursor: Option<String>,
+    ) -> Result<DeviceActionList, Error> {
+        let query = ListDeviceActionsQuery {
+            state,
+            limit,
+            cursor,
+        };
+        api!(
+            self,
+            LIST_DEVICE_ACTIONS,
+            ListDeviceActionsError,
+            device_path(tenant, device),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
+    }
+
     pub async fn cancel_device_action(
         &self,
         tenant: &TenantId,
@@ -948,8 +1023,8 @@ impl Client {
     ) -> Result<AppleApnsCertificateSummary, Error> {
         api!(
             self,
-            IMPORT_APPLE_APNS,
-            ImportAppleApnsError,
+            IMPORT_APPLE_APNS_CERTIFICATE,
+            ImportAppleApnsCertificateError,
             tenant_path(tenant),
             (),
             request.clone()
@@ -964,7 +1039,18 @@ impl Client {
             .map_err(CallError::into_error)
     }
 
-    pub async fn rotate_enrollment_url(&self, tenant: &TenantId) -> Result<EnrollmentUrl, Error> {
+    pub async fn get_enrollment(&self, tenant: &TenantId) -> Result<Enrollment, Error> {
+        api!(
+            self,
+            GET_ENROLLMENT_SETTINGS,
+            GetEnrollmentSettingsError,
+            tenant_path(tenant)
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
+    }
+
+    pub async fn rotate_enrollment(&self, tenant: &TenantId) -> Result<Enrollment, Error> {
         api!(
             self,
             ROTATE_ENROLLMENT_TOKEN,
@@ -1025,18 +1111,21 @@ fn map_ruse_error<E: DeserializeOwned, L: ruse::ResponseSet>(
     error: ClientError<ruse::Errors<L>>,
 ) -> CallError<E> {
     match error {
-        ClientError::Unexpected { status, body, .. } => {
-            let problem = parse_problem_bytes(status, &body);
-            match serde_json::from_slice::<E>(&body) {
-                Ok(error) => CallError::Api(Box::new(ApiFailure {
-                    status,
-                    problem,
-                    error,
-                })),
-                Err(_) => CallError::Other(Error::Api(Box::new(ApiError { status, problem }))),
-            }
-        }
+        ClientError::Unexpected { status, body, .. } => typed_failure(status, &body),
         other => map_ruse_error_other(other),
+    }
+}
+
+/// A failed response's typed error, or the problem alone when the body isn't one of the endpoint's errors.
+fn typed_failure<E: DeserializeOwned>(status: StatusCode, body: &[u8]) -> CallError<E> {
+    let problem = parse_problem_bytes(status, body);
+    match serde_json::from_slice::<E>(body) {
+        Ok(error) => CallError::Api(Box::new(ApiFailure {
+            status,
+            problem,
+            error,
+        })),
+        Err(_) => CallError::Other(Error::Api(Box::new(ApiError { status, problem }))),
     }
 }
 
@@ -1052,6 +1141,9 @@ fn map_ruse_error_other<L: ruse::ResponseSet, E>(
             Ok(error) => CallError::Other(Error::Http(*error)),
             Err(error) => CallError::Other(Error::Other(format!("request failed: {error}"))),
         },
+        ClientError::Layer(error) => {
+            CallError::Other(Error::Other(format!("request failed: {error}")))
+        }
         ClientError::Encode(message)
         | ClientError::Decode(message)
         | ClientError::Route(message) => CallError::Other(Error::Other(message)),

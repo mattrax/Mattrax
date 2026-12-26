@@ -4,7 +4,7 @@
 //! references anywhere the schema allows them:
 //!
 //! ```ignore
-//! let password = server.put_secret(&tenant, "wifi-password", "hunter2").await;
+//! let password = server.create_secret_version(&tenant, "wifi-password", "hunter2").await;
 //! let mut config = config_json(&tenant);
 //! config["tenant"]["domain"] = secret_ref(&password.name, password.version);
 //! let deployment = server.deploy(&tenant, &config).await;
@@ -45,14 +45,14 @@ pub fn file_ref(file: &FileInfo) -> Value {
 }
 
 impl TestServer {
-    pub async fn put_secret(
+    pub async fn create_secret_version(
         &self,
         tenant: &TestTenant,
         name: &str,
         value: &str,
     ) -> SecretVersionInfo {
-        self.put_as(
-            format!("/api/v1/tenants/{}/secrets/{name}", tenant.id),
+        self.post_as(
+            format!("/api/v1/tenants/{}/secrets/{name}/versions", tenant.id),
             &tenant.token,
         )
         .json(json!({ "value": value }))

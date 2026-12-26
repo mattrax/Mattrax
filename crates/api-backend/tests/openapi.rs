@@ -18,7 +18,7 @@ async fn internal_endpoints_are_excluded_from_openapi() {
     let paths = document["paths"].as_object().unwrap();
 
     assert!(paths.contains_key("/api/v1/health"));
-    assert!(paths.contains_key("/api/v1/tenants/{tenant}/enrollment-token"));
+    assert!(paths.contains_key("/api/v1/tenants/{tenant}/enrollment/rotate"));
     assert!(paths.contains_key("/oauth/token"));
 
     let internal: Vec<&String> = paths

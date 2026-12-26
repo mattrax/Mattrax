@@ -42,22 +42,22 @@ export default function AccountPage() {
                 <dl class="grid gap-3 text-sm sm:grid-cols-2">
                   <div>
                     <dt class="text-xs text-muted-foreground">Account</dt>
-                    <dd>{displayName(current().session)}</dd>
+                    <dd>{displayName(current().session.actor)}</dd>
                   </div>
                   <div>
                     <dt class="text-xs text-muted-foreground">Email</dt>
-                    <dd>{current().session.email ?? "Not shared by your provider"}</dd>
+                    <dd>{current().session.actor.email ?? "Not shared by your provider"}</dd>
                   </div>
                   <div>
                     <dt class="text-xs text-muted-foreground">Sign-in provider</dt>
-                    <dd>{signInLabel(current().session, current().mattrax)}</dd>
+                    <dd>{signInLabel(current().session.actor, current().mattrax)}</dd>
                     <dd class="break-all font-mono text-xs text-muted-foreground">
-                      {current().session.provider}
+                      {current().session.actor.provider}
                     </dd>
                   </div>
                   <div>
                     <dt class="text-xs text-muted-foreground">Subject</dt>
-                    <dd class="break-all font-mono text-xs">{current().session.subject}</dd>
+                    <dd class="break-all font-mono text-xs">{current().session.actor.subject}</dd>
                   </div>
                   <div>
                     <dt class="text-xs text-muted-foreground">Access last checked</dt>
@@ -66,7 +66,7 @@ export default function AccountPage() {
                 </dl>
                 <Show
                   when={
-                    current().session.provider === current().mattrax?.identity &&
+                    current().session.actor.provider === current().mattrax?.identity &&
                     current().servicesUrl
                   }
                 >
@@ -133,7 +133,7 @@ export default function AccountPage() {
                   </label>
                   <div class="grid gap-1.5 text-sm">
                     <span class="text-xs font-medium text-foreground/90">Theme</span>
-                    <ThemeSwitcher userId={current().session.subject} />
+                    <ThemeSwitcher userId={current().session.actor.subject} />
                   </div>
                 </div>
               </Panel>

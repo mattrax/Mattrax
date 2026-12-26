@@ -4,7 +4,7 @@ import { RENEW_COOLDOWN_MS, renewFields } from "~/lib/reauth";
 const expired = {
   status: 401,
   code: "session-expired",
-  signIn: { provider: "tnt_1/entra", tenant: "tnt_1" },
+  signIn: { provider: "entra", tenant: "tnt_1" },
   pathname: "/t/tnt_1",
   search: "?tab=devices",
   lastAttempt: undefined,
@@ -14,15 +14,15 @@ const expired = {
 describe("renewFields", () => {
   it("signs in again through the named provider and returns to the current page", () => {
     expect(renewFields(expired)).toEqual({
-      provider: "tnt_1/entra",
+      provider: "entra",
       tenant: "tnt_1",
       return_to: "/t/tnt_1?tab=devices",
     });
   });
 
-  it("omits the tenant for the server's provider", () => {
-    expect(renewFields({ ...expired, signIn: { provider: "server" } })).toEqual({
-      provider: "server",
+  it("omits the tenant for Mattrax SSO", () => {
+    expect(renewFields({ ...expired, signIn: { provider: "mattrax" } })).toEqual({
+      provider: "mattrax",
       tenant: undefined,
       return_to: "/t/tnt_1?tab=devices",
     });

@@ -2,13 +2,14 @@ use std::sync::Arc;
 
 use mttx_api::{
     APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
-    DeploymentList, DeploymentPath, Deployments, DeploymentsRead, DeploymentsWrite, GET_DEPLOYMENT,
-    GET_DEPLOYMENT_CONFIG, GET_DEPLOYMENT_CONFIG_YAML, Issue, LIST_DEPLOYMENTS,
+    DeploymentConfigBody, DeploymentList, DeploymentPath, Deployments, DeploymentsRead,
+    DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue, LIST_DEPLOYMENTS,
     ListDeploymentsQuery, TenantCaller,
 };
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
 use mttx_domain::{FileInfo, SecretName, SecretRef, Sha256, TenantId};
+use ruse::one_of::Two;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
@@ -32,7 +33,6 @@ pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
         .with(list_deployments(Arc::clone(&state)))
         .with(get_deployment(Arc::clone(&state)))
         .with(get_deployment_config(Arc::clone(&state)))
-        .with(get_deployment_config_yaml(Arc::clone(&state)))
         .with(approve_deployment(state))
 }
 
@@ -455,7 +455,6 @@ fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
                 .or_internal()?;
             Ok(Responses::new(DeploymentList {
                 items: page.items,
-                active: page.active,
                 next_cursor: page.next_cursor,
             }))
         }
@@ -502,21 +501,27 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
                         "deployment configuration not found",
                     )
                 })?;
-            Ok(Responses::new(config.config.clone()))
+            match req.negotiated::<DeploymentConfigBody>().index() {
+                0 => Ok(Responses::new(Two::A(config.config.clone()))),
+                _ => {
+                    let yaml = render_yaml(&config.config).map_err(internal)?;
+                    Ok(Responses::new(Two::B(yaml)))
+                }
+            }
         }
     })
 }
 
-/// Lists the deployment's configuration as YAML: defaults and empty values left out, and
-/// `tenant.id` and `tenant.server` removed, since the client writes those.
-pub fn render_yaml(config: &ResolvedConfig) -> Result<String, String> {
+/// The deployment's configuration as the YAML a tenant repository holds: defaults and empty values
+/// left out, and `tenant.id` and `tenant.server` removed, since the client writes those.
+pub fn render_yaml(config: &ResolvedConfig) -> Result<Value, String> {
     let mut value = serde_json::to_value(config).map_err(|error| error.to_string())?;
     if let Some(tenant) = value.get_mut("tenant").and_then(Value::as_object_mut) {
         tenant.remove("id");
         tenant.remove("server");
     }
     prune(&mut value);
-    serde_norway::to_string(&value).map_err(|error| error.to_string())
+    Ok(value)
 }
 
 fn prune(value: &mut Value) {
@@ -544,29 +549,6 @@ fn is_empty(value: &Value) -> bool {
         Value::Object(map) => map.is_empty(),
         _ => false,
     }
-}
-
-fn get_deployment_config_yaml(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
-    GET_DEPLOYMENT_CONFIG_YAML.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let DeploymentPath { tenant, version } = &req.path;
-            let config = state
-                .active_config(tenant, *version)
-                .await
-                .or_internal()?
-                .ok_or_else(|| {
-                    problem(
-                        StatusCode::NOT_FOUND,
-                        "deployment-not-found",
-                        "deployment configuration not found",
-                    )
-                })?;
-            let yaml = render_yaml(&config.config).map_err(internal)?;
-            Ok(Responses::new(yaml))
-        }
-    })
 }
 
 /// Whether the tenant's domain has a `_mattrax.<domain>` TXT record naming the tenant.

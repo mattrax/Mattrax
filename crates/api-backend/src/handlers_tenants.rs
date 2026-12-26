@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use mttx_api::access::{TenantCaller, TenantsWrite};
 use mttx_api::{
-    CREATE_TENANT, CreateTenantRequest, CreateTenantResponse, DELETE_TENANT, GET_TENANT, Issue,
-    LIST_TENANTS, Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView,
-    Tenants,
+    CREATE_TENANT, CreateTenantRequest, DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, ListState,
+    Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView, Tenants,
 };
 use mttx_config_schema::{MATTRAX_PROVIDER, PolicyEntry, ResolvedConfig};
 use mttx_depot::{NewDeployment, NewTenant, TenantCreate, TenantDelete, TenantRestore};
@@ -20,7 +19,7 @@ use serde_json::json;
 use crate::android_deploy::{prepare_android_compilation, store_android_compilation};
 use crate::auth::{
     PublicLayer, SessionLayer, TenantAdminLayer, TenantPermissionIncludingDeletedLayer,
-    TenantPermissionLayer, invalid_config, problem, problem_with, tenant_not_found,
+    TenantPermissionLayer, internal, invalid_config, problem, problem_with, tenant_not_found,
 };
 use crate::creation::{self, Creator, GrantError, VerifiedGrant};
 use crate::handlers_deployments::collect_config;
@@ -45,7 +44,7 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
     LIST_TENANTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let deleted = req.query.deleted.unwrap_or(false);
+            let list_state = req.query.state.unwrap_or_default();
             let who = state.who(req.raw()).await?;
             let hashes = crate::access::lookup_hashes(&who.identity);
             let candidates = state
@@ -56,7 +55,12 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
             let mut items = Vec::new();
             for id in candidates {
                 let context = state.tenant_context(&id, true).await?;
-                if context.tenant.deleted_at.is_some() != deleted {
+                let included = match list_state {
+                    ListState::Active => context.tenant.deleted_at.is_none(),
+                    ListState::Deleted => context.tenant.deleted_at.is_some(),
+                    ListState::All => true,
+                };
+                if !included {
                     continue;
                 }
                 if !context.access.accepts(&who, state.now()) {
@@ -123,11 +127,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     "services-unavailable",
                     error.to_string(),
                 ),
-                GrantError::Internal(_) => problem(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal",
-                    error.to_string(),
-                ),
+                GrantError::Internal(_) => internal(error),
                 GrantError::NotAllowed => problem(
                     StatusCode::FORBIDDEN,
                     "creator-not-allowed",
@@ -161,9 +161,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             };
 
             match create_genesis(&state, &grant, &name, config).await? {
-                TenantCreated::Created(tenant) => {
-                    Ok(Responses::new(CreateTenantResponse { tenant }))
-                }
+                TenantCreated::Created(tenant) => Ok(Responses::new(tenant)),
                 TenantCreated::Exists { created_by } => {
                     existing_tenant(&state, &tenant_id, &created_by, &creator).await
                 }
@@ -180,7 +178,7 @@ async fn existing_tenant(
     tenant: &TenantId,
     created_by: &Actor,
     creator: &Actor,
-) -> Result<Responses<Created<CreateTenantResponse>>, Errors<()>> {
+) -> Result<Responses<Created<Tenant>>, Errors<()>> {
     if !same_requester(created_by, creator) {
         return Err(problem(
             StatusCode::CONFLICT,
@@ -195,7 +193,7 @@ async fn existing_tenant(
         .await
         .or_internal()?
         .ok_or_else(tenant_not_found)?;
-    Ok(Responses::new(CreateTenantResponse { tenant }))
+    Ok(Responses::new(tenant))
 }
 
 /// Compiles and stores the genesis deployment's Android declarations when it
@@ -404,20 +402,6 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
-            let enrollment_url = if caller.has(Permission::DevicesManage) {
-                let token = state
-                    .depot
-                    .tenant_enrollment_token(tenant)
-                    .await
-                    .or_internal()?
-                    .ok_or_else(tenant_not_found)?;
-                Some(format!(
-                    "{}/enroll/{token}",
-                    state.base_url().trim_end_matches('/')
-                ))
-            } else {
-                None
-            };
             let warnings = crate::warnings::warnings(&state, tenant)
                 .await
                 .or_internal()?;
@@ -440,10 +424,8 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             };
             Ok(Responses::new(TenantView {
                 tenant: record,
-                actor: caller.actor().clone(),
                 permissions: permission_names(caller.permissions().iter().copied()),
                 warnings,
-                enrollment_url,
                 services,
             }))
         }

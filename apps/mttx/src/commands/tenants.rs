@@ -2,6 +2,7 @@
 //! every session on the server and the Mattrax account.
 
 use lexopt::prelude::*;
+use mttx_api::ListState;
 
 use super::{Action, Command, block_on, print_action_help, target_server};
 use crate::error::{Error, Usage};
@@ -16,19 +17,19 @@ pub const COMMAND: Command = Command {
 const LIST: Action = Action {
     name: "list",
     about: "List tenants you can reach",
-    usage: "mttx tenants list [--deleted] [--server <url>]",
+    usage: "mttx tenants list [--deleted | --all] [--server <url>]",
     run: list,
 };
 
 const LS: Action = Action {
     name: "ls",
     about: "List tenants you can reach",
-    usage: "mttx tenants ls [--deleted] [--server <url>]",
+    usage: "mttx tenants ls [--deleted | --all] [--server <url>]",
     run: list,
 };
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut deleted = false;
+    let mut state = ListState::Active;
     let mut server = None;
     while let Some(arg) = parser.next()? {
         match arg {
@@ -36,7 +37,8 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 print_action_help(action);
                 return Ok(());
             }
-            Long("deleted") => deleted = true,
+            Long("deleted") => state = ListState::Deleted,
+            Long("all") => state = ListState::All,
             Long("server") => server = Some(parser.value()?.string()?),
             arg => return Err(Usage::unexpected(arg).into()),
         }
@@ -44,7 +46,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     let server = target_server(server)?;
     block_on(async {
         let context = crate::host::context()?;
-        let listed = mttx_client::tenants::list_all(&context, &server, deleted)
+        let listed = mttx_client::tenants::list_all(&context, &server, state)
             .await
             .map_err(crate::error::client)?;
         for (provider, error) in &listed.skipped {

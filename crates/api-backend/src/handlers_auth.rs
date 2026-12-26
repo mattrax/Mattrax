@@ -1,5 +1,6 @@
 //! The Auth and OAuth routes (part 02): sign-in, sessions, approvals and the
-//! device-code grant.
+//! device-code grant. The sign-in protocol endpoints sit at the origin root;
+//! the JSON routes are mounted under `/api/v1`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,15 +29,23 @@ use crate::sso::{self, BINDING_COOKIE, SignedIn};
 use crate::state::ApiState;
 use mttx_api::access::Caller;
 
-pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
+pub fn sso_protocol(state: Arc<ApiState>) -> Group<Auth> {
     Group::<Auth>::new()
-        .annotate(OpenAPI::Description("Sign-in, sessions and approvals."))
-        .with(get_providers(Arc::clone(&state)))
-        .with(crate::enrollment::enrollment_info(Arc::clone(&state)))
+        .annotate(OpenAPI::Description(
+            "Sign-in protocol endpoints for browsers and identity providers.",
+        ))
         .with(start_sign_in(Arc::clone(&state)))
         .with(callback(Arc::clone(&state)))
         .with(acs(Arc::clone(&state)))
-        .with(metadata(Arc::clone(&state)))
+        .with(metadata(state))
+}
+
+pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
+    Group::<Auth>::new()
+        .annotate(OpenAPI::Description(
+            "Sign-in options, sessions and approvals.",
+        ))
+        .with(get_providers(Arc::clone(&state)))
         .with(get_session(Arc::clone(&state)))
         .with(delete_session(Arc::clone(&state)))
         .with(get_approval(Arc::clone(&state)))
@@ -155,19 +164,18 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Auth> {
                     bad_request("tenant-required", "a tenant provider needs the tenant")
                 })?;
                 let context = state.tenant_context(&tenant, false).await?;
-                let id = body
-                    .provider
-                    .split_once('/')
-                    .map(|(_, id)| id.to_owned())
-                    .unwrap_or_else(|| body.provider.clone());
-                let provider = sso::tenant_provider(&context, &id).ok_or_else(|| {
+                let provider = sso::tenant_provider(&context, &body.provider).ok_or_else(|| {
                     problem(
                         StatusCode::NOT_FOUND,
                         "provider-not-found",
                         "the tenant has no such provider",
                     )
                 })?;
-                (provider, Origin::Tenant(tenant.clone(), id), Some(tenant))
+                (
+                    provider,
+                    Origin::Tenant(tenant.clone(), body.provider.clone()),
+                    Some(tenant),
+                )
             };
             let started = sso::start(
                 &state,
@@ -297,13 +305,7 @@ fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
                 unauthorized_code("session-required", "this endpoint needs a session")
             })?;
             Ok(Responses::new(SessionInfo {
-                provider: who.identity.provider,
-                subject: who.identity.subject,
-                email: who
-                    .identity
-                    .email
-                    .as_deref()
-                    .and_then(|email| mttx_domain::Email::parse(email).ok()),
+                actor: who.identity.actor(),
                 claims_checked_at: session.claims_checked_at,
             }))
         }
@@ -355,7 +357,7 @@ fn post_approval(state: Arc<ApiState>) -> Handled<Auth> {
                 approval_secret(&headers).as_deref(),
                 decision.decision,
                 &decision.user_code,
-                decision.device_user,
+                decision.ownership,
             )
             .await?;
             Ok(Responses::new(outcome))

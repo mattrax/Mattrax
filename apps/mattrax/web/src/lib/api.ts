@@ -24,13 +24,15 @@ export type TenantCreation = {
   secret: boolean;
 };
 
-export type Identity = {
+/** The identity a session or token came from: its provider's identity key, subject and verified email. */
+export type Actor = {
   provider: string;
   subject: string;
   email?: string | null;
 };
 
-export type Session = Identity & {
+export type Session = {
+  actor: Actor;
   claims_checked_at: string;
 };
 
@@ -57,7 +59,7 @@ export type TenantSummary = {
   permissions: string[];
 };
 
-type TenantList = { items: { tenant: Tenant; permissions: string[] }[] };
+type TenantList = { items: (Tenant & { permissions: string[] })[] };
 
 export type Issue = { code: string; pointer: string; message: string };
 
@@ -72,34 +74,38 @@ export type TenantServices = {
   allowance: DeviceAllowance | null;
 };
 
-export type TenantDetail = {
-  tenant: Tenant;
-  actor: Identity;
+export type TenantDetail = Tenant & {
   permissions: string[];
   warnings: Issue[];
-  enrollment_url: string | null;
   services: TenantServices;
 };
 
-export type ApprovalKind = "cli" | "android";
+/** A tenant's enrollment URL and the platforms its active deployment enrolls. */
+export type Enrollment = {
+  url: string;
+  android: boolean;
+  apple: boolean;
+};
+
+export type ApprovalSubject =
+  | { kind: "cli" }
+  | { kind: "android"; model: string; os: string };
 
 export type Approval = {
-  kind: ApprovalKind;
+  subject: ApprovalSubject;
   tenant: { id: string; name: string } | null;
-  device_model: string | null;
-  device_os: string | null;
   providers: ProviderOption[];
-  signed_in: Identity | null;
+  signed_in: Actor | null;
   started_at: string;
   expires_at: string;
 };
 
-export type DeviceUser = "self" | "shared";
+export type DeviceOwnership = "self" | "shared";
 
 export type ApprovalDecision = {
   decision: "approve" | "deny";
   user_code: string;
-  device_user?: DeviceUser;
+  ownership?: DeviceOwnership;
 };
 
 export type ApprovalOutcome = "approved" | "denied";
@@ -193,13 +199,13 @@ async function request<T>(
   options: {
     method?: string;
     body?: unknown;
-    text?: boolean;
+    accept?: "text/plain" | "application/yaml";
     bodyOn?: number[];
     renew?: boolean;
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
-    accept: options.text ? "text/plain" : "application/json",
+    accept: options.accept ?? "application/json",
   };
   if (options.body !== undefined) headers["content-type"] = "application/json";
   const response = await fetch(path, {
@@ -215,7 +221,7 @@ async function request<T>(
     if (options.renew !== false && renewSession(error)) return new Promise<T>(() => {});
     throw error;
   }
-  if (options.text) return text as T;
+  if (options.accept) return text as T;
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
@@ -232,19 +238,15 @@ const tenantPath = (id: string) => `/api/v1/tenants/${encodeURIComponent(id)}`;
 
 export const api = {
   health: () => request<Health>("/api/v1/health", { bodyOn: [503] }),
-  session: () => request<Session>("/auth/session"),
-  endSession: () => request<void>("/auth/session", { method: "DELETE", renew: false }),
+  session: () => request<Session>("/api/v1/auth/session"),
+  endSession: () => request<void>("/api/v1/auth/session", { method: "DELETE", renew: false }),
   providers: (tenant?: string) =>
     request<{ providers: ProviderOption[] }>(
-      tenant ? `/auth/providers?tenant=${encodeURIComponent(tenant)}` : "/auth/providers",
+      tenant ? `/api/v1/auth/providers?tenant=${encodeURIComponent(tenant)}` : "/api/v1/auth/providers",
     ),
   tenants: async (): Promise<TenantSummary[]> => {
     const list = await request<TenantList>("/api/v1/tenants");
-    return list.items.map(({ tenant, permissions }) => ({
-      id: tenant.id,
-      name: tenant.name,
-      permissions,
-    }));
+    return list.items.map(({ id, name, permissions }) => ({ id, name, permissions }));
   },
   tenant: (id: string) => request<TenantDetail>(tenantPath(id)),
   createTenant: (body: {
@@ -253,17 +255,18 @@ export const api = {
     grant?: string;
     setup_secret?: string;
     config?: unknown;
-  }) => request<{ tenant: Tenant }>("/api/v1/tenants", { method: "POST", body }),
+  }) => request<Tenant>("/api/v1/tenants", { method: "POST", body }),
   genesisYaml: (id: string) =>
-    request<string>(`${tenantPath(id)}/deployments/1/config.yaml`, { text: true }),
-  rotateEnrollmentToken: (id: string) =>
-    request<{ url: string }>(`${tenantPath(id)}/enrollment-token`, { method: "POST" }),
-  approval: (id: string) => request<Approval>(`/auth/approvals/${encodeURIComponent(id)}`),
+    request<string>(`${tenantPath(id)}/deployments/1/config`, { accept: "application/yaml" }),
+  enrollmentSettings: (id: string) => request<Enrollment>(`${tenantPath(id)}/enrollment`),
+  rotateEnrollment: (id: string) =>
+    request<Enrollment>(`${tenantPath(id)}/enrollment/rotate`, { method: "POST" }),
+  approval: (id: string) => request<Approval>(`/api/v1/auth/approvals/${encodeURIComponent(id)}`),
   decideApproval: (id: string, body: ApprovalDecision) =>
-    request<ApprovalOutcome>(`/auth/approvals/${encodeURIComponent(id)}`, {
+    request<ApprovalOutcome>(`/api/v1/auth/approvals/${encodeURIComponent(id)}`, {
       method: "POST",
       body,
     }),
   enrollment: (token: string) =>
-    request<EnrollmentInfo>(`/auth/enrollments/${encodeURIComponent(token)}`),
+    request<EnrollmentInfo>(`/api/v1/enrollments/${encodeURIComponent(token)}`),
 };

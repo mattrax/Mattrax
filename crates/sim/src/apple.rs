@@ -795,7 +795,7 @@ impl World {
         let replica = self.replica(replica);
         let label = format!("{method} {path} on replica {replica}");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&self.replicas[replica].router, method, path);
+            TestRequest::new(&*self.replicas[replica].router, method, path);
         for (name, value) in headers {
             request = request.header(name, value);
         }

@@ -22,8 +22,7 @@ fn decode(part: &str) -> serde_json::Value {
 fn a_proof_verifies_under_its_key_and_binds_the_request() {
     for seed in 1..=32u8 {
         let key = DpopKey::generate(&FixedEntropy(seed)).unwrap();
-        let url =
-            Url::parse("https://mdm.example.com/api/v1/tenants?include_deleted=true#top").unwrap();
+        let url = Url::parse("https://mdm.example.com/api/v1/tenants?state=all#top").unwrap();
         let proof = dpop::proof(
             &key,
             &FixedEntropy(seed),

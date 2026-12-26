@@ -62,13 +62,13 @@ mttx-storage-s3 = { path = "crates/storage-s3" }
 mttx-testkit = { path = "crates/testkit" }
 mttx-version = { path = "crates/version" }
 
-ruse = { version = "0.2.11", default-features = false }
-ruse-hyper = { version = "0.2.11", default-features = false }
-ruse-openapi = { version = "0.2.11", features = ["scalar-bundled"] }
-ruse-restart = "0.2.11"
-ruse-static = "0.2.11"
-ruse-static-build = "0.2.11"
-ruse-tracing = "0.2.11"
+ruse = { version = "0.2.12", default-features = false, features = ["yaml"] }
+ruse-hyper = { version = "0.2.12", default-features = false }
+ruse-openapi = { version = "0.2.12", features = ["scalar-bundled"] }
+ruse-restart = "0.2.12"
+ruse-static = "0.2.12"
+ruse-static-build = "0.2.12"
+ruse-tracing = "0.2.12"
 
 [patch.crates-io]
 # Specta main + syn 3 update for specta-macros.

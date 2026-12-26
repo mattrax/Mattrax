@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use mttx_api::DeploymentList;
+use mttx_api::{DeploymentList, ListState};
 use mttx_config::Diagnostics;
 use mttx_config::{AssetFile, Resolved};
 use mttx_domain::{Deployment, DeploymentVersion, Issue, Sha256, TenantId};
@@ -19,7 +19,7 @@ pub async fn check_secrets(
     tenant: &TenantId,
     resolved: &Resolved,
 ) -> Result<Diagnostics, Error> {
-    let known = client.list_secrets(tenant, false).await?.items;
+    let known = client.list_secrets(tenant, ListState::Active).await?.items;
     Ok(resolved.check_secrets(&known))
 }
 
@@ -45,7 +45,6 @@ pub async fn create(
 /// List every deployment for a tenant, following pagination.
 pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentList, Error> {
     let first = client.list_deployments(tenant, Some(100), None).await?;
-    let active = first.active;
     let mut items = first.items;
     let mut cursor = first.next_cursor;
     while let Some(next) = cursor {
@@ -57,7 +56,6 @@ pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentLi
     }
     Ok(DeploymentList {
         items,
-        active,
         next_cursor: None,
     })
 }
@@ -66,7 +64,7 @@ pub async fn active_deployment(
     client: &mut Client,
     tenant: &TenantId,
 ) -> Result<Option<DeploymentVersion>, Error> {
-    Ok(client.list_deployments(tenant, Some(1), None).await?.active)
+    Ok(client.get_tenant(tenant).await?.tenant.active_deployment)
 }
 
 pub async fn latest_pending(
@@ -77,7 +75,7 @@ pub async fn latest_pending(
         .await?
         .items
         .into_iter()
-        .filter(|deployment| deployment.status == mttx_domain::DeploymentStatus::Pending)
+        .filter(|deployment| deployment.state == mttx_domain::DeploymentState::Pending)
         .map(|deployment| deployment.version)
         .max())
 }

@@ -12,12 +12,11 @@ use mttx_api::access::{
     Caller, DeploymentsApprove, PermissionMarker, Public, Session, TenantAdmin, TenantCaller,
     TenantPermission, TenantPermissionIncludingDeleted,
 };
-use mttx_config_schema::MATTRAX_PROVIDER;
 use mttx_domain::{DeploymentVersion, Permission, PermissionSet, Tenant, TenantId};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
-use crate::access::{CompiledAccess, Origin, Who};
+use crate::access::{CompiledAccess, Who};
 use crate::config_cache::CachedConfig;
 use crate::http_util::build;
 use crate::sessions;
@@ -32,10 +31,6 @@ pub fn bad_request<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) 
 
 pub fn unauthorized_code<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::UNAUTHORIZED, code, detail)
-}
-
-pub fn internal_code<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::INTERNAL_SERVER_ERROR, code, detail)
 }
 
 pub fn forbidden<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
@@ -93,18 +88,12 @@ fn tenant_session_expired<L: ruse::ResponseSet>(context: &TenantContext, who: &W
             .providers
             .iter()
             .find(|provider| !provider.token && provider.identity == who.identity.provider)
-            .map(|provider| {
-                if provider.id == MATTRAX_PROVIDER {
-                    Origin::Mattrax
-                } else {
-                    Origin::Tenant(tenant.clone(), provider.id.clone())
-                }
-            })
+            .map(|provider| provider.id.clone())
     });
     session_expired(
         "this sign-in has expired for this tenant; sign in again",
         Some(tenant.clone()),
-        provider.map(|origin| origin.to_string()),
+        provider,
     )
 }
 
@@ -334,10 +323,10 @@ impl ApiState {
         {
             Some((config, _)) => {
                 let access = self.cached_access(&config).await.map_err(|issues| {
-                    internal_code(
-                        "invalid-config",
-                        format!("{} issue(s) in the active configuration", issues.len()),
-                    )
+                    internal(format!(
+                        "{} issue(s) in the active configuration",
+                        issues.len()
+                    ))
                 })?;
                 (access, Some(config))
             }
@@ -459,12 +448,11 @@ impl ruse::Layer for ApprovalLayer {
             .await
             .map_err(internal)?
             .ok_or_else(|| not_found("deployment-not-found", "deployment not found"))?;
-        let target_access = self.state.cached_access(&target).await.map_err(|_| {
-            internal_code(
-                "invalid-config",
-                "the deployment's configuration does not compile",
-            )
-        })?;
+        let target_access = self
+            .state
+            .cached_access(&target)
+            .await
+            .map_err(|_| internal("the deployment's configuration does not compile"))?;
         if !target_access.accepts(who, now)
             || !target_access
                 .permissions(who)

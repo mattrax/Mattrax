@@ -3,7 +3,7 @@
 use lexopt::prelude::*;
 use mttx_api::{
     DeclarationState, DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceMode,
-    DevicePlatform, DeviceStatus,
+    DevicePlatform, DevicePlatformDetails, DeviceState,
 };
 use mttx_client::Client;
 use mttx_domain::TenantId;
@@ -213,11 +213,11 @@ fn is_removable(device: &DeviceDetail) -> bool {
     match device.summary.platform {
         DevicePlatform::Android => matches!(
             device.summary.state,
-            DeviceStatus::Unenrolled | DeviceStatus::UnenrollUnconfirmed | DeviceStatus::Revoked
+            DeviceState::Unenrolled | DeviceState::UnenrollUnconfirmed | DeviceState::Revoked
         ),
         DevicePlatform::Apple => matches!(
             device.summary.state,
-            DeviceStatus::Enrolling | DeviceStatus::Unenrolled | DeviceStatus::Revoked
+            DeviceState::Enrolling | DeviceState::Unenrolled | DeviceState::Revoked
         ),
     }
 }
@@ -235,11 +235,12 @@ fn confirmation_target(devices: &[ConfirmTarget<'_>]) -> String {
 }
 
 fn device_display_name(device: &DeviceDetail) -> Option<&str> {
-    [device.summary.name.as_deref(), device.facts.name.as_deref()]
-        .into_iter()
-        .flatten()
+    device
+        .summary
+        .name
+        .as_deref()
         .map(str::trim)
-        .find(|name| !name.is_empty())
+        .filter(|name| !name.is_empty())
 }
 
 fn device_display(device: &DeviceDetail) -> String {
@@ -336,23 +337,22 @@ fn describe_action(action_type: &DeviceActionType) -> String {
     }
 }
 
-fn parse_state(value: &str) -> Result<DeviceStatus, Error> {
+fn parse_state(value: &str) -> Result<DeviceState, Error> {
     match value {
-        "enrolling" => Ok(DeviceStatus::Enrolling),
-        "enrolled" => Ok(DeviceStatus::Enrolled),
-        "unenrolling" => Ok(DeviceStatus::Unenrolling),
-        "unenrolled" => Ok(DeviceStatus::Unenrolled),
-        "unenroll_unconfirmed" => Ok(DeviceStatus::UnenrollUnconfirmed),
-        "revoked" => Ok(DeviceStatus::Revoked),
+        "enrolling" => Ok(DeviceState::Enrolling),
+        "enrolled" => Ok(DeviceState::Enrolled),
+        "unenrolling" => Ok(DeviceState::Unenrolling),
+        "unenrolled" => Ok(DeviceState::Unenrolled),
+        "unenroll_unconfirmed" => Ok(DeviceState::UnenrollUnconfirmed),
+        "revoked" => Ok(DeviceState::Revoked),
         other => Err(Usage::new(format!("unknown state '{other}'")).into()),
     }
 }
 
-fn mode_text(mode: Option<DeviceMode>) -> &'static str {
+fn mode_text(mode: DeviceMode) -> &'static str {
     match mode {
-        Some(DeviceMode::DeviceOwner) => "device_owner",
-        Some(DeviceMode::WorkProfile) => "work_profile",
-        None => "-",
+        DeviceMode::DeviceOwner => "device_owner",
+        DeviceMode::WorkProfile => "work_profile",
     }
 }
 
@@ -374,14 +374,14 @@ fn declaration_state_text(state: DeclarationState) -> &'static str {
     }
 }
 
-fn state_text(state: DeviceStatus) -> &'static str {
+fn state_text(state: DeviceState) -> &'static str {
     match state {
-        DeviceStatus::Enrolling => "enrolling",
-        DeviceStatus::Enrolled => "enrolled",
-        DeviceStatus::Unenrolling => "unenrolling",
-        DeviceStatus::Unenrolled => "unenrolled",
-        DeviceStatus::UnenrollUnconfirmed => "unenroll_unconfirmed",
-        DeviceStatus::Revoked => "revoked",
+        DeviceState::Enrolling => "enrolling",
+        DeviceState::Enrolled => "enrolled",
+        DeviceState::Unenrolling => "unenrolling",
+        DeviceState::Unenrolled => "unenrolled",
+        DeviceState::UnenrollUnconfirmed => "unenroll_unconfirmed",
+        DeviceState::Revoked => "revoked",
     }
 }
 
@@ -424,31 +424,30 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             return Ok(());
         }
         println!(
-            "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<12} NAME",
-            "ID", "PLATFORM", "MODE", "STATE", "LAST CHECK-IN", "CONVERGED", "LAST ERROR"
+            "{:<32} {:<8} {:<14} {:<20} {:<14} {:<12} NAME",
+            "ID", "PLATFORM", "STATE", "LAST CHECK-IN", "CONVERGED", "LAST ERROR"
         );
         for device in &page.items {
             let check_in = device
                 .last_check_in_at
                 .map(|at| at.to_string())
                 .unwrap_or_else(|| "never".to_owned());
-            let state_label = if device.actions.iter().any(|action| {
-                action.delivered_at.is_none()
-                    && action.completed_at.is_none()
-                    && action.cancelled_at.is_none()
-            }) {
+            let state_label = if device.pending_actions > 0 {
                 "action pending"
             } else {
                 state_text(device.state)
             };
             println!(
-                "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<12} {}",
+                "{:<32} {:<8} {:<14} {:<20} {:<14} {:<12} {}",
                 device.id,
                 platform_text(device.platform),
-                mode_text(device.mode),
                 state_label,
                 check_in,
-                if device.converged { "yes" } else { "no" },
+                if device.compliance.converged {
+                    "yes"
+                } else {
+                    "no"
+                },
                 device.last_error.clone().unwrap_or_default(),
                 device.name.clone().unwrap_or_default(),
             );
@@ -460,10 +459,9 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     })
 }
 
-fn print_detail(device: &DeviceDetail) {
+fn print_detail(device: &DeviceDetail, actions: &[DeviceAction]) {
     println!("Device: {}", device.summary.id);
     println!("Platform: {}", platform_text(device.summary.platform));
-    println!("Mode: {}", mode_text(device.summary.mode));
     println!("State: {}", state_text(device.summary.state));
     println!("Enrolled: {}", device.summary.enrolled_at);
     println!(
@@ -476,41 +474,28 @@ fn print_detail(device: &DeviceDetail) {
     );
     println!(
         "Converged: {}",
-        if device.summary.converged {
+        if device.summary.compliance.converged {
             "yes"
         } else {
             "no"
         }
     );
-    println!(
-        "Reported manifest: {}",
-        device
-            .summary
-            .manifest_token
-            .clone()
-            .map(|token| token.to_string())
-            .unwrap_or_else(|| "none".to_owned())
-    );
-    println!(
-        "Desired manifest: {}",
-        device
-            .summary
-            .desired_manifest_token
-            .clone()
-            .map(|token| token.to_string())
-            .unwrap_or_else(|| "none".to_owned())
-    );
-    if !device.summary.actions.is_empty() {
+    for issue in &device.summary.compliance.issues {
+        let pointer = if issue.pointer.is_empty() {
+            "device"
+        } else {
+            issue.pointer.as_str()
+        };
+        println!("  {} at {pointer}: {}", issue.code, issue.message);
+    }
+    if !actions.is_empty() {
         println!("Actions:");
-        for action in &device.summary.actions {
+        for action in actions {
             println!(
                 "  {} {} requested {}, delivered {}, acknowledged {}, completed {}, cancelled {}",
                 action.id,
                 action_type_text(&action.action_type),
-                action
-                    .requested_at
-                    .map(|at| at.to_string())
-                    .unwrap_or_else(|| "-".to_owned()),
+                action.requested_at,
                 action
                     .delivered_at
                     .map(|at| at.to_string())
@@ -533,11 +518,8 @@ fn print_detail(device: &DeviceDetail) {
     if let Some(error) = &device.summary.last_error {
         println!("Last error: {error}");
     }
-    if let Some(name) = &device.facts.name {
+    if let Some(name) = &device.summary.name {
         println!("Name: {name}");
-    }
-    if let Some(udid) = &device.facts.udid {
-        println!("UDID: {udid}");
     }
     if let Some(serial) = &device.facts.serial_number {
         println!("Serial: {serial}");
@@ -557,48 +539,65 @@ fn print_detail(device: &DeviceDetail) {
                 .unwrap_or_default()
         );
     }
-    if device.summary.platform == DevicePlatform::Apple {
-        println!(
-            "Supervised: {}",
-            match device.facts.supervised {
-                Some(true) => "yes",
-                Some(false) => "no",
-                None => "unknown",
-            }
-        );
-    }
-    println!(
-        "Facts: android {}, sdk {}, mode {}, capabilities {}",
-        device
-            .facts
-            .os_version
-            .clone()
-            .unwrap_or_else(|| "?".to_owned()),
-        device
-            .facts
-            .sdk_int
-            .map(|sdk| sdk.to_string())
-            .unwrap_or_else(|| "?".to_owned()),
-        device
-            .facts
-            .management_mode
-            .clone()
-            .unwrap_or_else(|| "?".to_owned()),
-        if device.facts.capabilities.is_empty() {
-            "none".to_owned()
-        } else {
-            device.facts.capabilities.join(", ")
+    match &device.platform_details {
+        DevicePlatformDetails::Android {
+            mode,
+            sdk_int,
+            management_mode,
+            capabilities,
+            manifest_token,
+            desired_manifest_token,
+        } => {
+            println!("Mode: {}", mode_text(*mode));
+            println!(
+                "SDK: {}",
+                sdk_int
+                    .map(|sdk| sdk.to_string())
+                    .unwrap_or_else(|| "?".to_owned())
+            );
+            println!(
+                "Management mode: {}",
+                management_mode.as_deref().unwrap_or("?")
+            );
+            println!(
+                "Capabilities: {}",
+                if capabilities.is_empty() {
+                    "none".to_owned()
+                } else {
+                    capabilities.join(", ")
+                }
+            );
+            println!(
+                "Reported manifest: {}",
+                manifest_token
+                    .as_ref()
+                    .map(|token| token.to_string())
+                    .unwrap_or_else(|| "none".to_owned())
+            );
+            println!(
+                "Desired manifest: {}",
+                desired_manifest_token
+                    .as_ref()
+                    .map(|token| token.to_string())
+                    .unwrap_or_else(|| "none".to_owned())
+            );
         }
-    );
+        DevicePlatformDetails::Apple { udid, supervised } => {
+            println!("UDID: {udid}");
+            println!(
+                "Supervised: {}",
+                match supervised {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "unknown",
+                }
+            );
+        }
+    }
     if let Some(cert) = &device.certificate {
         println!(
-            "Certificate: {} serial {} expires {} (pending: {})",
-            cert.certificate_id,
-            cert.serial,
-            cert.expires_at,
-            cert.pending_certificate_id
-                .clone()
-                .unwrap_or_else(|| "none".to_owned())
+            "Certificate: {} serial {} expires {}",
+            cert.certificate_id, cert.serial, cert.expires_at
         );
     }
     if !device.declarations.is_empty() {
@@ -630,7 +629,10 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
         .ok_or_else(|| Usage::new("a device id is required"))?;
     with_tenant(async |client, tenant| {
         let device = client.get_device(tenant, &id).await?;
-        print_detail(&device);
+        let actions = client
+            .list_device_actions(tenant, &id, None, None, None)
+            .await?;
+        print_detail(&device, &actions.items);
         Ok::<(), Error>(())
     })
 }
@@ -954,11 +956,7 @@ fn print_action(device_id: &str, device_action: &DeviceAction) {
     println!("Type: {}", describe_action(&device_action.action_type));
     println!(
         "Requested: {} by {}",
-        device_action
-            .requested_at
-            .map(|at| at.to_string())
-            .unwrap_or_else(|| "-".to_owned()),
-        device_action.requested_by
+        device_action.requested_at, device_action.requested_by
     );
     println!(
         "Delivered: {}",

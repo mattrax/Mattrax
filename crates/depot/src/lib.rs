@@ -4,14 +4,15 @@
 //! one domain operation executed as a single transaction. Backends live in
 //! mttx-depot-sqlite and mttx-depot-mysql.
 
+use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::fmt;
 
 use async_trait::async_trait;
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, Issue,
-    SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256, Tenant, TenantId,
-    Timestamp,
+    SecretDetail, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256, Tenant,
+    TenantId, Timestamp,
 };
 
 pub mod actions;
@@ -26,7 +27,8 @@ pub mod sql;
 mod sql_impl;
 
 pub use actions::{
-    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
+    DeviceActionListFilter, DeviceActionPage, DeviceActionRecord, DeviceDeleteOutcome,
     DevicePlatform, NewDeviceAction,
 };
 pub use admission::admit;
@@ -147,9 +149,17 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         name: &SecretName,
         envelope: &Envelope,
+        created_by: &Actor,
     ) -> Result<SecretVersionInfo, Error>;
     /// Soft-delete a secret. Versions still referenced by a deployment are kept.
     async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error>;
+    /// One secret with each of its versions, oldest first, and the deployments
+    /// that reference each version. `None` when the name was never created.
+    async fn secret_detail(
+        &self,
+        tenant: &TenantId,
+        name: &SecretName,
+    ) -> Result<Option<SecretDetail>, Error>;
 
     /// The stored envelope for an exact secret version, including soft-deleted
     /// secrets whose version is still kept.
@@ -397,6 +407,26 @@ pub trait Depot: Send + Sync {
     ) -> Result<Vec<DeviceActionRecord>, Error> {
         let _ = (tenant, device_id);
         Err(unsupported("device action list"))
+    }
+
+    async fn device_action_page(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        filter: DeviceActionListFilter,
+    ) -> Result<DeviceActionPage, Error> {
+        let _ = (tenant, device_id, filter);
+        Err(unsupported("device action page"))
+    }
+
+    /// Count the actions of each device that have not reached a final state. Devices with none are absent.
+    async fn device_action_pending_counts(
+        &self,
+        tenant: &TenantId,
+        device_ids: &[String],
+    ) -> Result<BTreeMap<String, u32>, Error> {
+        let _ = (tenant, device_ids);
+        Err(unsupported("device action pending counts"))
     }
 
     async fn device_action_cancel(

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use lexopt::prelude::*;
-use mttx_domain::{DeploymentDetail, DeploymentStatus, DeploymentVersion};
+use mttx_domain::{DeploymentDetail, DeploymentState, DeploymentVersion};
 
 use super::{
     Action, Command, block_on, print_action_help, print_config_warnings, selected_config,
@@ -109,9 +109,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         if super::apple::uses_apple(&resolved.config)
             && let Ok(status) = client.get_apple_apns(&tenant).await
         {
-            for warning in status.warnings {
-                eprintln!("warning: {warning}");
-            }
+            print_warnings(&status.warnings);
         }
         let deployment = deployment::create(client, &tenant, &resolved, message.clone(), jobs)
             .await
@@ -136,6 +134,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         return Ok(());
     }
     with_tenant(async |client, tenant| {
+        let active = deployment::active_deployment(client, tenant).await?;
         let page = deployment::list(client, tenant).await?;
         let rows = page.items;
         if rows.is_empty() {
@@ -144,19 +143,19 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         }
         println!(
             "{:<8} {:<10} {:<20} {:<24} MESSAGE",
-            "VERSION", "STATUS", "CREATED", "BY"
+            "VERSION", "STATE", "CREATED", "BY"
         );
         for at in rows {
-            let status = match at.status {
-                DeploymentStatus::Pending if at.base != page.active => "stale".to_owned(),
-                DeploymentStatus::Pending => "pending".to_owned(),
-                DeploymentStatus::Active => "active".to_owned(),
-                DeploymentStatus::Superseded => "superseded".to_owned(),
+            let state = match at.state {
+                DeploymentState::Pending if at.base != active => "stale".to_owned(),
+                DeploymentState::Pending => "pending".to_owned(),
+                DeploymentState::Active => "active".to_owned(),
+                DeploymentState::Superseded => "superseded".to_owned(),
             };
             println!(
                 "{:<8} {:<10} {:<20} {:<24} {}",
                 at.version,
-                status,
+                state,
                 at.created_at.to_string(),
                 at.created_by.to_string(),
                 at.message.clone().unwrap_or_default()
@@ -191,11 +190,11 @@ fn print_detail(detail: &DeploymentDetail) {
     let deployment = &detail.deployment;
     println!("Version:    {}", deployment.version);
     println!(
-        "Status:     {}",
-        match deployment.status {
-            DeploymentStatus::Pending => "pending",
-            DeploymentStatus::Active => "active",
-            DeploymentStatus::Superseded => "superseded",
+        "State:      {}",
+        match deployment.state {
+            DeploymentState::Pending => "pending",
+            DeploymentState::Active => "active",
+            DeploymentState::Superseded => "superseded",
         }
     );
     println!(

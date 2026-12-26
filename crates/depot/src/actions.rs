@@ -53,6 +53,29 @@ pub struct DeviceActionRecord {
     pub version: u64,
 }
 
+/// Position of the last item on a page of device actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceActionCursor {
+    pub requested_at: Timestamp,
+    pub id: String,
+}
+
+/// Filters and paging for one device's actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceActionListFilter {
+    pub state: Option<CommandState>,
+    pub limit: u32,
+    pub cursor: Option<DeviceActionCursor>,
+}
+
+/// One page of a device's actions, newest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceActionPage {
+    pub items: Vec<DeviceActionRecord>,
+    /// Id of the last item, to pass back as the cursor. Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
 /// Details for creating a device action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewDeviceAction {

@@ -214,7 +214,7 @@ impl World {
             }
             Action::RestoreTenant { .. } => prepared.path = format!("{base}/restore"),
             Action::RotateEnrollmentToken { .. } => {
-                prepared.path = format!("{base}/enrollment-token");
+                prepared.path = format!("{base}/enrollment/rotate");
                 prepared.token_before = self.enrollment_token(tenant).await?;
             }
             Action::QueueDeviceAction { device, kind, .. } => {

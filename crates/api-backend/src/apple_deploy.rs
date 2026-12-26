@@ -634,18 +634,20 @@ pub async fn active_manifest_for_device(
 }
 
 /// Device facts for an Apple device record.
-pub fn device_facts_report(record: &AppleDeviceRecord) -> mttx_api::DeviceFactsReport {
+pub fn device_facts(record: &AppleDeviceRecord) -> mttx_api::DeviceFacts {
     let facts = facts_from_record(record);
-    mttx_api::DeviceFactsReport {
-        name: record.device_name.clone(),
+    mttx_api::DeviceFacts {
         os: facts.os.clone(),
         os_version: facts.os_version.clone(),
-        sdk_int: None,
-        management_mode: None,
-        capabilities: Vec::new(),
         model: facts.model.clone(),
         serial_number: facts.serial_number.clone(),
-        udid: facts.udid.clone(),
+    }
+}
+
+/// Platform details for an Apple device record.
+pub fn device_platform_details(record: &AppleDeviceRecord) -> mttx_api::DevicePlatformDetails {
+    mttx_api::DevicePlatformDetails::Apple {
+        udid: record.udid.clone(),
         supervised: record.supervised,
     }
 }

@@ -42,7 +42,7 @@ async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
     let tenant = server.android_tenant().await;
     let token = server.enrollment_token(&tenant.id).await;
     let info = server
-        .get(format!("/auth/enrollments/{token}"))
+        .get(format!("/api/v1/enrollments/{token}"))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -56,10 +56,10 @@ async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
         json!(envelope::spki_pin_b64(&key.public_key_spki_b64).unwrap())
     );
     server
-        .get("/auth/enrollments/mtenr_unknown")
+        .get("/api/v1/enrollments/mtenr_unknown")
         .send()
         .await
-        .assert_status(StatusCode::NOT_FOUND);
+        .assert_error(StatusCode::NOT_FOUND, "enrollment-not-found");
 }
 
 async fn discover(server: &TestServer, query: &str) -> mttx_testkit::MdmResponse {
@@ -77,7 +77,7 @@ async fn the_enrollment_url_token_discovers_the_server_key_and_the_tenants_mode(
     server.deploy(&tenant, &config).await;
     let token = server.enrollment_token(&tenant.id).await;
     let info = server
-        .get(format!("/auth/enrollments/{token}"))
+        .get(format!("/api/v1/enrollments/{token}"))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -123,7 +123,7 @@ async fn discovery_refuses_unknown_tokens_disabled_tenants_and_ambiguous_queries
         .await
         .assert_error(StatusCode::CONFLICT, "android-enrollment-disabled");
     let info = server
-        .get(format!("/auth/enrollments/{disabled_token}"))
+        .get(format!("/api/v1/enrollments/{disabled_token}"))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -144,7 +144,7 @@ async fn rotating_the_token_stops_the_old_enrollment_url() {
     let old = server.enrollment_token(&tenant.id).await;
     let rotated = server
         .post_as(
-            format!("/api/v1/tenants/{}/enrollment-token", tenant.id),
+            format!("/api/v1/tenants/{}/enrollment/rotate", tenant.id),
             &tenant.token,
         )
         .send()
@@ -160,12 +160,12 @@ async fn rotating_the_token_stops_the_old_enrollment_url() {
         .to_owned();
     assert_ne!(new, old);
     server
-        .get(format!("/auth/enrollments/{old}"))
+        .get(format!("/api/v1/enrollments/{old}"))
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
     server
-        .get(format!("/auth/enrollments/{new}"))
+        .get(format!("/api/v1/enrollments/{new}"))
         .send()
         .await
         .assert_status(StatusCode::OK);

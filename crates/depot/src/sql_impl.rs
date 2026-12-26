@@ -1183,16 +1183,16 @@ fn deployment_from_row(
 ) -> Result<Deployment, Error> {
     let (version, base, message, created_at, created_by, warnings) = row;
     let version = parse_version(version, operation)?;
-    let status = if active_version == Some(version) {
-        DeploymentStatus::Active
+    let state = if active_version == Some(version) {
+        DeploymentState::Active
     } else if activations.is_empty() {
-        DeploymentStatus::Pending
+        DeploymentState::Pending
     } else {
-        DeploymentStatus::Superseded
+        DeploymentState::Superseded
     };
     Ok(Deployment {
         version,
-        status,
+        state,
         base: opt_version(base, operation)?,
         message,
         created_at: decode_ts(&created_at, operation)?,
@@ -1539,8 +1539,9 @@ impl Depot for $depot {
         tenant: &TenantId,
         name: &SecretName,
         envelope: &Envelope,
+        created_by: &Actor,
     ) -> Result<SecretVersionInfo, Error> {
-        backend_secret_create(&self.pool, self.clock.as_ref(), tenant, name, envelope).await
+        backend_secret_create(&self.pool, self.clock.as_ref(), tenant, name, envelope, created_by).await
     }
 
     async fn apple_command_next(
@@ -2258,6 +2259,66 @@ impl Depot for $depot {
         Ok(true)
     }
 
+        async fn secret_detail(
+        &self,
+        tenant: &TenantId,
+        name: &SecretName,
+    ) -> Result<Option<SecretDetail>, Error> {
+        const OP: &str = "get secret";
+        let Some(secret) = self
+            .secret_list(tenant, true)
+            .await?
+            .into_iter()
+            .find(|secret| &secret.name == name)
+        else {
+            return Ok(None);
+        };
+        let rows: Vec<(i64, String, Option<String>, Option<String>)> = mttx_sql::query_as(
+            "SELECT version, created_at, created_by, deleted_at FROM secret_versions
+             WHERE tenant_id = ? AND name = ?
+             ORDER BY version",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        let references: Vec<(i64, i64)> = mttx_sql::query_as(
+            "SELECT version, deployment FROM deployment_secret_refs
+             WHERE tenant_id = ? AND name = ?
+             ORDER BY version, deployment",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        let mut versions = Vec::with_capacity(rows.len());
+        for (version, created_at, created_by, deleted_at) in rows {
+            let number = u32::try_from(version)
+                .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
+            let mut deployments = Vec::new();
+            for (_, deployment) in references.iter().filter(|(referenced, _)| *referenced == version) {
+                let deployment = u32::try_from(*deployment)
+                    .map_err(|_| data_error(OP, format!("invalid deployment version {deployment}")))?;
+                deployments.push(
+                    DeploymentVersion::new(deployment)
+                        .map_err(|error| data_error(OP, error.to_string()))?,
+                );
+            }
+            versions.push(SecretVersionDetail {
+                version: number,
+                created_at: decode_ts(&created_at, OP)?,
+                created_by: created_by
+                    .map(|created_by| decode_actor(&created_by, OP))
+                    .transpose()?,
+                deleted_at: opt_ts(deleted_at, OP)?,
+                deployments,
+            });
+        }
+        Ok(Some(SecretDetail { secret, versions }))
+    }
+
         async fn secret_version_get(
         &self,
         tenant: &TenantId,
@@ -2440,7 +2501,7 @@ impl Depot for $depot {
         tx.commit().await.db(OP)?;
         Ok(DeploymentCreate::Created(Deployment {
             version,
-            status: DeploymentStatus::Pending,
+            state: DeploymentState::Pending,
             base,
             message,
             created_at,
@@ -3431,6 +3492,88 @@ impl Depot for $depot {
         rows.iter()
             .map(|row| device_action_from_row(row, OP))
             .collect()
+    }
+
+        async fn device_action_page(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        filter: DeviceActionListFilter,
+    ) -> Result<DeviceActionPage, Error> {
+        const OP: &str = "list device action page";
+        let limit = i64::from(filter.limit.clamp(1, 100));
+        let mut sql = format!(
+            "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions WHERE tenant_id = ? AND device_id = ?"
+        );
+        if filter.state.is_some() {
+            sql.push_str(" AND state = ?");
+        }
+        if filter.cursor.is_some() {
+            sql.push_str(" AND (requested_at < ? OR (requested_at = ? AND id < ?))");
+        }
+        sql.push_str(" ORDER BY requested_at DESC, id DESC LIMIT ?");
+        let mut query = mttx_sql::query(sql.as_str())
+            .bind(tenant.as_str())
+            .bind(device_id);
+        if let Some(state) = filter.state {
+            query = query.bind(state.as_str());
+        }
+        if let Some(cursor) = &filter.cursor {
+            let requested_at = encode_ts(cursor.requested_at);
+            query = query
+                .bind(requested_at.clone())
+                .bind(requested_at)
+                .bind(cursor.id.as_str());
+        }
+        query = query.bind(limit + 1);
+        let rows = query.fetch_all(&self.pool).await.db(OP)?;
+        let mut items = Vec::new();
+        let mut has_more = false;
+        for row in &rows {
+            if items.len() == limit as usize {
+                has_more = true;
+                break;
+            }
+            items.push(device_action_from_row(row, OP)?);
+        }
+        let next_cursor = if has_more {
+            items.last().map(|record: &DeviceActionRecord| record.id.clone())
+        } else {
+            None
+        };
+        Ok(DeviceActionPage { items, next_cursor })
+    }
+
+        async fn device_action_pending_counts(
+        &self,
+        tenant: &TenantId,
+        device_ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, u32>, Error> {
+        const OP: &str = "count pending device actions";
+        if device_ids.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        let placeholders = vec!["?"; device_ids.len()].join(", ");
+        let sql = format!(
+            "SELECT device_id, COUNT(*) FROM device_actions
+             WHERE tenant_id = ? AND device_id IN ({placeholders})
+               AND state IN ('queued', 'delivered', 'acknowledged')
+             GROUP BY device_id"
+        );
+        let mut query = mttx_sql::query(sql.as_str()).bind(tenant.as_str());
+        for device_id in device_ids {
+            query = query.bind(device_id.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await.db(OP)?;
+        let mut counts = std::collections::BTreeMap::new();
+        for row in &rows {
+            let device_id = row_text(row, 0, OP)?.to_owned();
+            let count: i64 = row.get(1).db(OP)?;
+            let count = u32::try_from(count)
+                .map_err(|_| data_error(OP, format!("invalid pending action count {count}")))?;
+            counts.insert(device_id, count);
+        }
+        Ok(counts)
     }
 
         async fn device_action_cancel(

@@ -1,11 +1,10 @@
 use std::path::PathBuf;
 
 use mttx_api::{
-    CommonError, CreateTenantError, CreateTenantResponse, GetDeploymentConfigYamlError, Health,
-    HealthStatus, ServicesState,
+    CommonError, CreateTenantError, GetDeploymentConfigError, Health, HealthStatus, ServicesState,
 };
 use mttx_config::ResolvedConfig;
-use mttx_domain::{Email, TenantId};
+use mttx_domain::{Email, Tenant, TenantId};
 use mttx_machine::{Cx, Kind, Machine, Next};
 
 use crate::client::CLOUD_URL;
@@ -124,9 +123,9 @@ pub enum InitEvent {
     NameEntered(String),
     GenesisEntered(GenesisAnswer),
     Granted(Result<String, String>),
-    TenantCreated(Result<CreateTenantResponse, CallError<CreateTenantError>>),
+    TenantCreated(Result<Tenant, CallError<CreateTenantError>>),
     SignedIn(Result<(), String>),
-    ConfigExported(Result<String, CallError<GetDeploymentConfigYamlError>>),
+    ConfigExported(Result<String, CallError<GetDeploymentConfigError>>),
     Written(Result<(), String>),
 }
 
@@ -514,7 +513,6 @@ impl Machine for Init {
             (Some(InitState::Creating { context }), InitEvent::TenantCreated(result)) => {
                 let tenant_id = result
                     .map_err(|error| create_error(&context.server, error))?
-                    .tenant
                     .id;
                 Ok(Next::new(
                     Some(InitState::SigningIn {

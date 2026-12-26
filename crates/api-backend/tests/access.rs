@@ -251,7 +251,7 @@ async fn the_tenant_list_shows_exactly_the_tenants_whose_rules_grant_access() {
         .as_array()
         .expect("items")
         .iter()
-        .map(|entry| entry["tenant"]["id"].as_str().expect("id").to_owned())
+        .map(|entry| entry["id"].as_str().expect("id").to_owned())
         .collect();
     listed.sort();
     let mut expected = vec![first.id.to_string(), third.id.to_string()];

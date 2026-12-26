@@ -747,7 +747,7 @@ impl World {
             tenant.or(self.home.as_ref().map(TenantId::as_str)),
         ) {
             (Provider::Tenant, Some(tenant)) => json!({
-                "provider": format!("{tenant}/{}", idp::PROVIDER_ID),
+                "provider": idp::PROVIDER_ID,
                 "tenant": tenant,
                 "return_to": "/",
             }),
@@ -969,7 +969,7 @@ impl World {
         let replica = self.replica(replica);
         let url = format!("{PUBLIC_URL}{path}");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&self.replicas[replica].router, method.clone(), path);
+            TestRequest::new(&*self.replicas[replica].router, method.clone(), path);
         let label = format!("{method} {path} on replica {replica}");
         match auth {
             Auth::Bearer(credential) => {
@@ -1008,7 +1008,7 @@ impl World {
         let replica = self.replica(replica);
         let label = format!("{method} {path} on replica {replica}");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&self.replicas[replica].router, method, path);
+            TestRequest::new(&*self.replicas[replica].router, method, path);
         for (name, value) in headers {
             request = request.header(name, value.clone());
         }
@@ -1150,11 +1150,11 @@ impl World {
             origin,
             ("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}")),
         ];
-        let path = format!("/auth/approvals/{approval}");
+        let path = format!("/api/v1/auth/approvals/{approval}");
         let decide = |code: String| {
             let mut body = json!({ "decision": "approve", "user_code": code });
-            if let Some(device_user) = device_user {
-                body["device_user"] = json!(device_user);
+            if let Some(ownership) = device_user {
+                body["ownership"] = json!(ownership);
             }
             body
         };
@@ -1534,9 +1534,10 @@ impl World {
         let session_ok = self.cli_session_usable(actor);
         let sees = session_ok || (mattrax && account);
         let context = self.cli_context(actor, replica);
-        let listed = mttx_client::tenants::list_all(&context, PUBLIC_URL, false)
-            .await
-            .map(|listed| listed.list);
+        let listed =
+            mttx_client::tenants::list_all(&context, PUBLIC_URL, mttx_api::ListState::Active)
+                .await
+                .map(|listed| listed.list);
         self.cli_errors()?;
         let listed: BTreeSet<String> = listed
             .map_err(|error| Failure::new("cli", format!("listing tenants: {error}")))?
@@ -2128,7 +2129,7 @@ impl World {
             .call(
                 replica,
                 Method::DELETE,
-                "/auth/session",
+                "/api/v1/auth/session",
                 Auth::Bearer(&credential),
                 None,
             )
@@ -2636,7 +2637,7 @@ impl World {
         expect(&reply, "activation-atomic", |status| status == 200)?;
         Ok(reply
             .body
-            .pointer("/tenant/active_deployment")
+            .pointer("/active_deployment")
             .and_then(Value::as_u64)
             .and_then(|version| u32::try_from(version).ok()))
     }

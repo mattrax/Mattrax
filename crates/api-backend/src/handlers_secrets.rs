@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    DELETE_SECRET, LIST_SECRETS, PUT_SECRET, PutSecretRequest, SecretList, Secrets, SecretsRead,
-    SecretsWrite,
+    CREATE_SECRET_VERSION, CreateSecretVersionRequest, DELETE_SECRET, GET_SECRET, LIST_SECRETS,
+    ListState, SecretList, Secrets, SecretsRead, SecretsWrite,
 };
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -19,7 +19,8 @@ pub fn secrets(state: Arc<ApiState>) -> Group<Secrets> {
             "Manage the encrypted secrets that configuration refers to by name.",
         ))
         .with(list_secrets(Arc::clone(&state)))
-        .with(put_secret(Arc::clone(&state)))
+        .with(get_secret(Arc::clone(&state)))
+        .with(create_secret_version(Arc::clone(&state)))
         .with(delete_secret(state))
 }
 
@@ -30,26 +31,58 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
         async move {
             let tenant = &req.path.tenant;
             let _caller: &mttx_api::TenantCaller = req.provided.get();
-            let include_deleted = req.query.include_deleted.unwrap_or(false);
+            let list_state = req.query.state.unwrap_or_default();
             let items = state
                 .depot
-                .secret_list(tenant, include_deleted)
+                .secret_list(tenant, list_state != ListState::Active)
                 .await
-                .or_internal()?;
+                .or_internal()?
+                .into_iter()
+                .filter(|secret| match list_state {
+                    ListState::Active => secret.deleted_at.is_none(),
+                    ListState::Deleted => secret.deleted_at.is_some(),
+                    ListState::All => true,
+                })
+                .collect();
             Ok(Responses::new(SecretList { items }))
         }
     })
 }
 
-fn put_secret(state: Arc<ApiState>) -> Handled<Secrets> {
-    let layer = TenantPermissionLayer::<SecretsWrite>::new(&state);
-    PUT_SECRET.handle_with((layer,), move |req| {
+fn get_secret(state: Arc<ApiState>) -> Handled<Secrets> {
+    let layer = TenantPermissionLayer::<SecretsRead>::new(&state);
+    GET_SECRET.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
             let name = req.path.name.clone();
             let _caller: &mttx_api::TenantCaller = req.provided.get();
-            let PutSecretRequest { value } = req.payload;
+            let detail = state
+                .depot
+                .secret_detail(&tenant, &name)
+                .await
+                .or_internal()?
+                .ok_or_else(|| {
+                    problem(
+                        StatusCode::NOT_FOUND,
+                        "secret-not-found",
+                        "secret not found",
+                    )
+                })?;
+            Ok(Responses::new(detail))
+        }
+    })
+}
+
+fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
+    let layer = TenantPermissionLayer::<SecretsWrite>::new(&state);
+    CREATE_SECRET_VERSION.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let tenant = req.path.tenant.clone();
+            let name = req.path.name.clone();
+            let caller: &mttx_api::TenantCaller = req.provided.get();
+            let CreateSecretVersionRequest { value } = req.payload;
             if value.len() > MAX_SECRET_BYTES {
                 return Err(problem(
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -67,7 +100,7 @@ fn put_secret(state: Arc<ApiState>) -> Handled<Secrets> {
             let envelope = state.crypto.encrypt(&tenant, &name, &value).or_internal()?;
             let info = state
                 .depot
-                .secret_create(&tenant, &name, &envelope)
+                .secret_create(&tenant, &name, &envelope, caller.actor())
                 .await
                 .or_internal()?;
             Ok(Responses::new(info))

@@ -24,19 +24,25 @@ use mttx_depot::apple::{
 use mttx_depot::lifecycle::{CommandState, apply_sync_metadata};
 use mttx_depot::{
     ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, Depot,
-    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession, NewTenant, Page,
-    SessionRecord, TenantCreate, TenantDelete, TenantRestore,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionListFilter, DeviceActionPage,
+    DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
+    NewSession, NewTenant, Page, SessionRecord, TenantCreate, TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{
-    Activation, Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email,
-    Envelope, FileInfo, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
-    Tenant, TenantId, Timestamp,
+    Activation, Actor, Deployment, DeploymentDetail, DeploymentState, DeploymentVersion, Email,
+    Envelope, FileInfo, SecretDetail, SecretInfo, SecretName, SecretRef, SecretVersionDetail,
+    SecretVersionInfo, SessionId, Sha256, Tenant, TenantId, Timestamp,
 };
 use mttx_sql::sqlite::{SqliteOptions, SqlitePool, SqliteTransaction};
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (
+        2,
+        include_str!("../migrations/0002_secret_version_creator.sql"),
+    ),
+];
 
 use mttx_depot::sql::*;
 
@@ -287,10 +293,12 @@ async fn backend_secret_create(
     tenant: &TenantId,
     name: &SecretName,
     envelope: &Envelope,
+    created_by: &Actor,
 ) -> Result<SecretVersionInfo, Error> {
     const OP: &str = "create secret";
     let now = clock.now();
     let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
+    let created_by_json = serde_json::to_string(created_by).db(OP)?;
     let mut tx = pool.begin().await.db(OP)?;
     // Allocate from the high-water mark, not MAX(version): deleting a
     // secret can remove its version rows, and a version number must never
@@ -309,14 +317,15 @@ async fn backend_secret_create(
     let version_u32 = u32::try_from(version)
         .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
     mttx_sql::query(
-        "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, NULL)",
+        "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, created_by, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL)",
     )
     .bind(tenant.as_str())
     .bind(name.as_str())
     .bind(version)
     .bind(envelope_bytes)
     .bind(encode_ts(now))
+    .bind(&created_by_json)
     .execute(&mut *tx)
     .await
     .db(OP)?;
@@ -325,6 +334,7 @@ async fn backend_secret_create(
         name: name.clone(),
         version: version_u32,
         created_at: now,
+        created_by: created_by.clone(),
     })
 }
 
@@ -795,6 +805,100 @@ mod tests {
         .await
         .expect("read schema");
         assert!(index.is_some());
+        drop(depot);
+        remove_database(&path);
+    }
+
+    /// A database from before migration 2 reads its old versions without a
+    /// creator, and versions written after the upgrade record theirs.
+    #[tokio::test]
+    async fn versions_from_before_creator_was_recorded_read_without_creator() {
+        let path = temp_database_path();
+        let url = format!("sqlite://{}", path.display());
+        let clock = system_clock();
+        let depot = SqliteDepot::connect(&url, clock.clone())
+            .await
+            .expect("connect file sqlite depot");
+        let tenant: TenantId = new_id();
+        let owner = Email::parse("upgrade-owner@example.test").expect("parse email");
+        let owner_actor = Actor {
+            provider: "oidc:https://idp.example.test#upgrade".to_owned(),
+            subject: owner.as_str().to_owned(),
+            email: Some(owner.clone()),
+        };
+        depot
+            .tenant_create(
+                NewTenant {
+                    id: tenant.clone(),
+                    name: "Upgrade".to_owned(),
+                    enrollment_token: "upgrade-token".to_owned(),
+                    created_at: clock.now(),
+                },
+                genesis_for_test(),
+                &owner_actor,
+                &[],
+            )
+            .await
+            .expect("create tenant");
+
+        mttx_sql::query("ALTER TABLE secret_versions DROP COLUMN created_by")
+            .execute(&depot.pool)
+            .await
+            .expect("drop creator column");
+        mttx_sql::query("DELETE FROM schema_migrations WHERE version = 2")
+            .execute(&depot.pool)
+            .await
+            .expect("forget migration 2");
+        let name = SecretName::parse("legacy").expect("parse secret name");
+        let envelope = Envelope {
+            v: 1,
+            kid: "01234567".to_owned(),
+            nonce: "legacy-nonce".to_owned(),
+            ciphertext: "legacy".to_owned(),
+        };
+        mttx_sql::query(
+            "INSERT INTO secret_names (tenant_id, name, last_version) VALUES (?, ?, 1)",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .execute(&depot.pool)
+        .await
+        .expect("insert secret name");
+        mttx_sql::query(
+            "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, deleted_at)
+             VALUES (?, ?, 1, ?, ?, NULL)",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .bind(serde_json::to_vec(&envelope).expect("encode envelope"))
+        .bind(encode_ts(clock.now()))
+        .execute(&depot.pool)
+        .await
+        .expect("insert version without creator");
+        drop(depot);
+
+        let depot = SqliteDepot::connect(&url, clock.clone())
+            .await
+            .expect("reconnect after upgrade");
+        let legacy = depot
+            .secret_detail(&tenant, &name)
+            .await
+            .expect("read legacy secret")
+            .expect("legacy secret exists");
+        assert_eq!(legacy.versions.len(), 1);
+        assert_eq!(legacy.versions[0].created_by, None);
+
+        depot
+            .secret_create(&tenant, &name, &envelope, &owner_actor)
+            .await
+            .expect("create version after upgrade");
+        let upgraded = depot
+            .secret_detail(&tenant, &name)
+            .await
+            .expect("read upgraded secret")
+            .expect("upgraded secret exists");
+        assert_eq!(upgraded.versions[0].created_by, None);
+        assert_eq!(upgraded.versions[1].created_by, Some(owner_actor));
         drop(depot);
         remove_database(&path);
     }

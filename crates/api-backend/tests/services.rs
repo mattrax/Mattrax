@@ -181,7 +181,7 @@ async fn a_presented_mattrax_id_token_signs_in_only_with_its_bound_key() {
         key,
     };
     server
-        .get_as("/auth/session", &bound)
+        .get_as("/api/v1/auth/session", &bound)
         .send()
         .await
         .assert_status(StatusCode::OK);
@@ -190,7 +190,7 @@ async fn a_presented_mattrax_id_token_signs_in_only_with_its_bound_key() {
         key: DpopKey::generate(),
     };
     server
-        .get_as("/auth/session", &stolen)
+        .get_as("/api/v1/auth/session", &stolen)
         .send()
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
