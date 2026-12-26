@@ -1,0 +1,17 @@
+{
+  "providerId": "mattrax.app",
+  "providerName": "Mattrax",
+  "serviceId": "management-host",
+  "serviceName": "Mattrax management host",
+  "version": 1,
+  "warnPhishing": true,
+  "hostRequired": true,
+  "records": [
+    {
+      "type": "CNAME",
+      "host": "@",
+      "pointsTo": "%target%",
+      "ttl": 3600
+    }
+  ]
+}

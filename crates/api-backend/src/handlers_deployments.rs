@@ -3,8 +3,8 @@ use std::sync::Arc;
 use mttx_api::{
     APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
     DeploymentConfigBody, DeploymentList, DeploymentPath, Deployments, DeploymentsRead,
-    DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue, LIST_DEPLOYMENTS,
-    ListDeploymentsQuery, TenantCaller,
+    DeploymentsWrite, DnsRecordType, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
+    LIST_DEPLOYMENTS, ListDeploymentsQuery, TenantCaller,
 };
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
@@ -196,6 +196,16 @@ async fn ensure_files_present<L: ruse::ResponseSet>(
     Ok(unresolved)
 }
 
+/// The configuration's plain `tenant.management_host`, normalised.
+fn management_host_of(config: &ResolvedConfig) -> Option<String> {
+    config
+        .tenant
+        .management_host
+        .as_ref()
+        .and_then(|text| text.as_plain())
+        .and_then(normalize_domain)
+}
+
 fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     let layer = TenantPermissionLayer::<DeploymentsWrite>::new(&state);
     CREATE_DEPLOYMENT.handle_with((layer,), move |req| {
@@ -204,8 +214,8 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let caller: &TenantCaller = req.provided.get();
             let actor = caller.actor().clone();
             let tenant = req.path.tenant.clone();
-            let origin = state.base_url();
             let CreateDeploymentRequest { config, message } = req.payload;
+            let origin = state.hosts().management_origin_for(&tenant, management_host_of(&config).as_deref());
 
             let mut issues = Vec::new();
             if let Some(issue) = validate_tenant_id(&config, &tenant) {
@@ -324,7 +334,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 Ok(prepared) => prepared,
                 Err(issues) => return Err(invalid_config(issues)),
             };
-            let prepared_apple = match prepare_apple_compilation(&state, &tenant, &config, origin).await {
+            let prepared_apple = match prepare_apple_compilation(&state, &tenant, &config, &origin).await {
                 Ok(prepared) => prepared,
                 Err(issues) => return Err(invalid_config(issues)),
             };
@@ -558,7 +568,7 @@ async fn verify_domain(
     domain: &str,
 ) -> Result<(), Errors<()>> {
     let name = format!("_mattrax.{domain}");
-    let records = crate::dns::txt_records(state, &name)
+    let records = crate::dns::records(state, &name, DnsRecordType::Txt)
         .await
         .map_err(|error| {
             problem(
@@ -578,6 +588,18 @@ async fn verify_domain(
         "domain-unverified",
         format!("add a TXT record at {name} containing the tenant ID {tenant}"),
     ))
+}
+
+/// The warning for changing a tenant's management host while devices are enrolled: Apple
+/// devices keep the URL they enrolled with, so they stay on the old host.
+fn management_host_changed(enrolled: u32) -> Issue {
+    Issue {
+        code: "management-host-changed".to_owned(),
+        pointer: "/tenant/management_host".to_owned(),
+        message: format!(
+            "{enrolled} enrolled devices would be left on the old management host: Apple devices keep the management URL they enrolled with and can't move without re-enrolling. Approve with force to continue."
+        ),
+    }
 }
 
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
@@ -613,10 +635,23 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .as_ref()
                 .and_then(|text| text.as_plain())
                 .and_then(normalize_domain);
+            let management_host = management_host_of(&target.config);
             if let Some(domain) = &domain
+                && !state.hosts().is_trusted(domain)
                 && current.domain.as_deref() != Some(domain.as_str())
             {
                 verify_domain(&state, tenant, domain).await?;
+            }
+            let mut warnings = Vec::new();
+            if current.management_host != management_host {
+                let enrolled = state
+                    .depot
+                    .tenant_enrolled_device_count(tenant)
+                    .await
+                    .or_internal()?;
+                if enrolled > 0 {
+                    warnings.push(management_host_changed(enrolled));
+                }
             }
             let access = state
                 .cached_access(&target)
@@ -626,6 +661,8 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 force: force.unwrap_or(false),
                 grants: access.index_rows(),
                 domain,
+                management_host,
+                warnings,
             };
             match state
                 .depot
@@ -663,7 +700,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 DeploymentApprove::DomainTaken => Err(problem(
                     StatusCode::CONFLICT,
                     "domain-taken",
-                    "another tenant already uses this domain",
+                    "another tenant already uses this domain or management host",
                 )),
                 DeploymentApprove::Conflict => Err(problem(
                     StatusCode::CONFLICT,

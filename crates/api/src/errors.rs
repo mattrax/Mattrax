@@ -229,6 +229,10 @@ endpoint_error!(CreateDeploymentError [tenant] {
     "missing-secrets" => MissingSecrets { issues: Vec<Issue> } @ 422,
     "stale-secrets" => StaleSecrets { issues: Vec<Issue> } @ 422,
 });
+endpoint_error!(GetDomainsError [tenant] {});
+endpoint_error!(GetDomainStatusError [tenant] {
+    "invalid-domain" => InvalidDomain { issues: Vec<Issue> } @ 400,
+});
 endpoint_error!(ListDeploymentsError [tenant] {});
 endpoint_error!(GetDeploymentError [tenant] {
     "deployment-not-found" => DeploymentNotFound {} @ 404,
@@ -412,6 +416,8 @@ error_operations! {
     "downloadBlob" => DownloadBlobError,
     "createDeployment" => CreateDeploymentError,
     "listDeployments" => ListDeploymentsError,
+    "getDomains" => GetDomainsError,
+    "getDomainStatus" => GetDomainStatusError,
     "getDeployment" => GetDeploymentError,
     "getDeploymentConfig" => GetDeploymentConfigError,
     "approveDeployment" => ApproveDeploymentError,

@@ -680,6 +680,9 @@ impl Clock for SystemClock {
     }
 }
 
+/// The prefix of the Windows discovery hostname of a domain: `enterpriseenrollment.<domain>`.
+pub const WINDOWS_DISCOVERY_HOST_PREFIX: &str = "enterpriseenrollment.";
+
 /// An organisation managed by Mattrax.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Tenant {
@@ -687,6 +690,8 @@ pub struct Tenant {
     pub name: String,
     /// The domain whose `_mattrax.<domain>` TXT record names this tenant. Set by an activation.
     pub domain: Option<String>,
+    /// The hostname device management traffic uses, when not the tenant's default. Set by an activation.
+    pub management_host: Option<String>,
     pub created_at: Timestamp,
     /// Version of the deployment rolled out to devices.
     pub active_deployment: Option<DeploymentVersion>,

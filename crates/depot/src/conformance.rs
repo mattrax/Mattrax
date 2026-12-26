@@ -118,6 +118,7 @@ pub async fn run(depot: &dyn Depot) {
     test_secret_versions_are_never_reused(depot).await;
     test_secret_detail(depot).await;
     test_android_policies_and_domains(depot).await;
+    test_management_hosts(depot).await;
     test_android_device_enrollment(depot).await;
     test_android_devices(depot).await;
     test_device_actions(depot).await;
@@ -173,6 +174,8 @@ fn plan(force: bool, grants: Vec<[u8; 32]>, domain: Option<&str>) -> ActivationP
         force,
         grants,
         domain: domain.map(str::to_owned),
+        management_host: None,
+        warnings: Vec::new(),
     }
 }
 
@@ -1103,6 +1106,121 @@ async fn test_android_policies_and_domains(depot: &dyn Depot) {
     assert!(ok(depot.tenant_find_by_domain(&domain2).await).is_some());
     activate_with_domain(depot, &tenant, &owner, "android-domain-3", None).await;
     assert_eq!(ok(depot.tenant_find_by_domain(&domain2).await), None);
+}
+
+async fn create_deployment(
+    depot: &dyn Depot,
+    tenant: &TenantId,
+    owner: &Email,
+    tag: &str,
+) -> DeploymentVersion {
+    match ok(depot
+        .deployment_create(
+            tenant,
+            NewDeployment {
+                config: sha(tag),
+                message: None,
+                secrets: Vec::new(),
+                files: Vec::new(),
+                warnings: Vec::new(),
+            },
+            &account(owner),
+        )
+        .await)
+    {
+        DeploymentCreate::Created(deployment) => deployment.version,
+        other => panic!("unexpected create outcome: {other:?}"),
+    }
+}
+
+async fn test_management_hosts(depot: &dyn Depot) {
+    let owner = email("management-host-owner");
+    let tenant = create_test_tenant(depot, "Management Hosts").await;
+    let domain = format!(
+        "{}.management.example.test",
+        new_id::<TenantId>().as_str().to_lowercase()
+    );
+    let management = format!("mdm.{domain}");
+    let discovery = format!("{}{domain}", mttx_domain::WINDOWS_DISCOVERY_HOST_PREFIX);
+    assert_eq!(ok(depot.tenant_find_by_host(&management).await), None);
+
+    let first = create_deployment(depot, &tenant, &owner, "management-host-1").await;
+    let mut hosted = plan(false, Vec::new(), Some(&domain));
+    hosted.management_host = Some(management.clone());
+    assert!(matches!(
+        ok(depot
+            .deployment_approve(&tenant, first, &account(&owner), hosted)
+            .await),
+        DeploymentApprove::Approved(_)
+    ));
+    let by_management = some(
+        ok(depot.tenant_find_by_host(&management).await),
+        "tenant by management host",
+    );
+    assert_eq!(by_management.id, tenant);
+    assert_eq!(
+        by_management.management_host.as_deref(),
+        Some(management.as_str())
+    );
+    let by_discovery = some(
+        ok(depot.tenant_find_by_host(&discovery).await),
+        "tenant by Windows discovery host",
+    );
+    assert_eq!(by_discovery.id, tenant);
+
+    let rival = create_test_tenant(depot, "Management Rival").await;
+    let rival_version = create_deployment(depot, &rival, &owner, "management-host-rival").await;
+    let mut taken = plan(false, Vec::new(), None);
+    taken.management_host = Some(management.clone());
+    assert_eq!(
+        ok(depot
+            .deployment_approve(&rival, rival_version, &account(&owner), taken)
+            .await),
+        DeploymentApprove::DomainTaken
+    );
+    assert_eq!(
+        some(ok(depot.tenant_get(&rival).await), "rival").management_host,
+        None
+    );
+
+    let second = create_deployment(depot, &tenant, &owner, "management-host-2").await;
+    let mut changed = plan(false, Vec::new(), Some(&domain));
+    changed.warnings = vec![Issue {
+        code: "management-host-changed".to_owned(),
+        pointer: "/tenant/management_host".to_owned(),
+        message: "devices enrolled with the old host".to_owned(),
+    }];
+    match ok(depot
+        .deployment_approve(&tenant, second, &account(&owner), changed.clone())
+        .await)
+    {
+        DeploymentApprove::Warnings(issues) => assert_eq!(issues, changed.warnings),
+        other => panic!("unacknowledged warning was not refused: {other:?}"),
+    }
+    assert_eq!(
+        some(ok(depot.tenant_get(&tenant).await), "tenant").management_host,
+        Some(management.clone())
+    );
+    changed.force = true;
+    assert!(matches!(
+        ok(depot
+            .deployment_approve(&tenant, second, &account(&owner), changed)
+            .await),
+        DeploymentApprove::Approved(_)
+    ));
+    assert_eq!(
+        some(ok(depot.tenant_get(&tenant).await), "tenant").management_host,
+        None
+    );
+    assert_eq!(ok(depot.tenant_find_by_host(&management).await), None);
+    assert_eq!(
+        some(
+            ok(depot.tenant_find_by_host(&discovery).await),
+            "tenant by Windows discovery host after clearing"
+        )
+        .id,
+        tenant
+    );
 }
 
 async fn create_enrolled_device(

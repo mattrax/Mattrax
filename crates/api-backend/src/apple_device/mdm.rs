@@ -457,17 +457,20 @@ pub(super) async fn declarative_management(
     let manifest = match active_manifest_for_device(state, tenant, device).await {
         Ok(Some(manifest)) => manifest,
         Ok(None) => {
-            let tenant_name = state
-                .depot
-                .tenant_get(tenant)
-                .await
-                .ok()
-                .flatten()
-                .map(|tenant| tenant.name)
-                .unwrap_or_default();
+            let tenant_record = match state.depot.tenant_get(tenant).await {
+                Ok(Some(record)) => record,
+                Ok(None) => {
+                    return problem(
+                        StatusCode::NOT_FOUND,
+                        "tenant-not-found",
+                        "tenant not found",
+                    );
+                }
+                Err(error) => return internal_error(error),
+            };
             let facts = facts_from_record(device);
-            let origin = state.base_url();
-            build_manifest(&Default::default(), &facts, &tenant_name, origin)
+            let origin = state.management_url(&tenant_record);
+            build_manifest(&Default::default(), &facts, &tenant_record.name, &origin)
         }
         Err(error) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error);
@@ -702,17 +705,20 @@ pub(super) async fn handle_command_results(
     let manifest = match active_manifest_for_device(&state, &tenant, &device).await {
         Ok(Some(manifest)) => manifest,
         _ => {
-            let tenant_name = state
-                .depot
-                .tenant_get(&tenant)
-                .await
-                .ok()
-                .flatten()
-                .map(|tenant| tenant.name)
-                .unwrap_or_default();
+            let tenant_record = match state.depot.tenant_get(&tenant).await {
+                Ok(Some(record)) => record,
+                Ok(None) => {
+                    return problem(
+                        StatusCode::NOT_FOUND,
+                        "tenant-not-found",
+                        "tenant not found",
+                    );
+                }
+                Err(error) => return internal_error(error),
+            };
             let facts = facts_from_record(&device);
-            let origin = state.base_url();
-            build_manifest(&Default::default(), &facts, &tenant_name, origin)
+            let origin = state.management_url(&tenant_record);
+            build_manifest(&Default::default(), &facts, &tenant_record.name, &origin)
         }
     };
     let payload = serde_json::json!({

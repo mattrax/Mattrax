@@ -279,6 +279,7 @@ fn created() -> InitEvent {
         id: tenant_id(),
         name: "Acme".to_owned(),
         domain: None,
+        management_host: None,
         created_at: timestamp(1),
         active_deployment: None,
         deleted_at: None,
