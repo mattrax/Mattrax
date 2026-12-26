@@ -19,6 +19,7 @@ use sha2::Digest as _;
 use crate::auth::Credential;
 use crate::oidc::OidcIssuer;
 use crate::util::{TestDir, minimal_config};
+use crate::web::{DNS_URL, FakeWeb, WebEgress};
 
 pub const PUBLIC_URL: &str = "http://mattrax.test";
 
@@ -43,6 +44,7 @@ pub struct TestServerBuilder {
     listen: bool,
     management_url: Option<String>,
     trusted_domains: Vec<String>,
+    web: Arc<FakeWeb>,
 }
 
 impl TestServerBuilder {
@@ -157,10 +159,15 @@ impl TestServerBuilder {
                 .expect("a valid management URL template")
         });
         settings.trusted_domains = self.trusted_domains;
-        let egress: Arc<dyn Egress> = match &self.cloud {
+        settings.dns_url = DNS_URL.to_owned();
+        let inner: Arc<dyn Egress> = match &self.cloud {
             Some(cloud) => Arc::new(cloud.clone()),
             None => Arc::new(ReqwestEgress::new("mattrax-test").expect("egress")),
         };
+        let egress: Arc<dyn Egress> = Arc::new(WebEgress {
+            web: Arc::clone(&self.web),
+            inner,
+        });
         let seams = Seams {
             clock: Arc::clone(&clock),
             ..Seams::production(Arc::clone(&egress))
@@ -208,6 +215,7 @@ impl TestServerBuilder {
             public_url,
             listening,
             oidc,
+            web: self.web,
             _connection: connection,
             _dir: dir,
         }
@@ -243,6 +251,8 @@ pub struct TestServer {
     listening: Option<Listening>,
     /// The fake OIDC issuer, if the server was built with [`TestServerBuilder::fake_oidc`].
     pub(crate) oidc: Option<OidcIssuer>,
+    /// The DNS answers and web pages the server reaches, which a test can change at any time.
+    pub web: Arc<FakeWeb>,
     _connection: Option<Background>,
     _dir: TestDir,
 }
@@ -284,6 +294,7 @@ impl TestServer {
             listen: false,
             management_url: None,
             trusted_domains: Vec::new(),
+            web: Arc::new(FakeWeb::default()),
         }
     }
 

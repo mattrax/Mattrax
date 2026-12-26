@@ -91,7 +91,7 @@ export type DnsRecordStatus = {
   name: string;
   record_type: "TXT" | "CNAME";
   value: string;
-  purpose: "verification" | "windows-discovery" | "management";
+  purpose: "verification" | "windows-discovery" | "android-discovery" | "management";
   status: "ok" | "missing" | "mismatch" | "unknown";
   found: string[];
 };

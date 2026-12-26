@@ -3,8 +3,8 @@ use std::sync::Arc;
 use mttx_api::{
     APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
     DeploymentConfigBody, DeploymentList, DeploymentPath, Deployments, DeploymentsRead,
-    DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue, LIST_DEPLOYMENTS,
-    ListDeploymentsQuery, TenantCaller,
+    DeploymentsWrite, DnsRecordType, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
+    LIST_DEPLOYMENTS, ListDeploymentsQuery, TenantCaller,
 };
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
@@ -568,7 +568,7 @@ async fn verify_domain(
     domain: &str,
 ) -> Result<(), Errors<()>> {
     let name = format!("_mattrax.{domain}");
-    let records = crate::dns::txt_records(state, &name)
+    let records = crate::dns::records(state, &name, DnsRecordType::Txt)
         .await
         .map_err(|error| {
             problem(

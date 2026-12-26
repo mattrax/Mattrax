@@ -97,6 +97,15 @@ impl Hosts {
         }
     }
 
+    /// The hostname devices reach a tenant on: the given custom management host, or the host of
+    /// the tenant's default management origin.
+    pub fn management_hostname(&self, tenant: &TenantId, management_host: Option<&str>) -> String {
+        match management_host {
+            Some(host) => host.to_owned(),
+            None => host_of(&self.default_management_origin(tenant)).unwrap_or_default(),
+        }
+    }
+
     /// The hostname custom hostnames point at with a CNAME.
     pub fn domain_target(&self) -> &str {
         &self.domain_target

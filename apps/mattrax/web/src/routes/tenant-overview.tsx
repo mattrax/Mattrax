@@ -120,6 +120,7 @@ const DNS_STATUS: Record<
 const DNS_PURPOSE: Record<DnsRecordStatus["purpose"], string> = {
   verification: "Proves ownership",
   "windows-discovery": "Windows enrollment",
+  "android-discovery": "Android enrollment",
   management: "Device management",
 };
 
