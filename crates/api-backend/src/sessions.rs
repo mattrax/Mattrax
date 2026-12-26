@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use mttx_config_schema::MATTRAX_PROVIDER;
 
-use crate::access::Origin;
+use crate::access::{CompiledProvider, Origin};
 use crate::auth::{
     TenantContext, internal, problem, problem_with, session_expired as expired, unauthorized,
     unauthorized_code,
@@ -371,7 +371,23 @@ pub async fn bearer(
 ) -> Result<Caller, Errors<()>> {
     let issuer = oidc::unverified_issuer(token)
         .ok_or_else(|| unauthorized("the bearer token is malformed"))?;
-    let providers = sso::token_providers(state, context, &issuer)?;
+    let wanted = mttx_config_schema::normalise_issuer(&issuer);
+    let providers: Vec<(&str, &str)> = context
+        .access
+        .providers
+        .iter()
+        .filter_map(|provider| match provider {
+            CompiledProvider::Token {
+                issuer: accepted,
+                audience,
+                identity,
+                ..
+            } if mttx_config_schema::normalise_issuer(accepted) == wanted => {
+                Some((audience.as_str(), identity.as_str()))
+            }
+            CompiledProvider::Token { .. } | CompiledProvider::SignIn(_) => None,
+        })
+        .collect();
     if providers.is_empty() {
         return Err(unauthorized(
             "no token provider of this tenant accepts this token",
@@ -387,7 +403,7 @@ pub async fn bearer(
             mttx_egress::Policy::Safe,
             &issuer,
             token,
-            oidc::Check::bearer(&audience),
+            oidc::Check::bearer(audience),
         )
         .await
         {
@@ -397,7 +413,7 @@ pub async fn bearer(
                     .and_then(Value::as_str)
                     .ok_or_else(|| unauthorized("the bearer token has no subject"))?
                     .to_owned();
-                let identity = identity_from_claims(&identity_key, &subject, &claims);
+                let identity = identity_from_claims(identity_key, &subject, &claims);
                 return Ok(Caller::__new(identity, None));
             }
             Err(BearerError::Unreachable(message)) => {

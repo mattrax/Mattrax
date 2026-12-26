@@ -14,7 +14,6 @@ use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
 use crate::access::CompiledAccess;
-use crate::config_cache::CachedConfig;
 use crate::http_util::build;
 use crate::sessions;
 use crate::state::ApiState;
@@ -87,8 +86,12 @@ fn tenant_session_expired<L: ruse::ResponseSet>(
             .access
             .providers
             .iter()
-            .find(|provider| !provider.token && provider.identity == caller.actor().provider)
-            .map(|provider| provider.id.clone())
+            .find(|provider| {
+                provider
+                    .sign_in()
+                    .is_some_and(|runtime| runtime.identity == caller.actor().provider)
+            })
+            .map(|provider| provider.id().to_owned())
     });
     session_expired(
         "this sign-in has expired for this tenant; sign in again",
@@ -238,8 +241,6 @@ pub fn present(
 pub struct TenantContext {
     pub tenant: Tenant,
     pub access: Arc<CompiledAccess>,
-    /// The active configuration and its secrets, if the tenant has a deployment.
-    pub config: Option<Arc<CachedConfig>>,
 }
 
 impl ApiState {
@@ -286,26 +287,22 @@ impl ApiState {
         if record.deleted_at.is_some() && !include_deleted {
             return Err(tenant_not_found());
         }
-        let (access, config) = match self
+        let access = match self
             .active_config_and_version(tenant)
             .await
             .map_err(internal)?
         {
-            Some((config, _)) => {
-                let access = self.cached_access(&config).await.map_err(|issues| {
-                    internal(format!(
-                        "{} issue(s) in the active configuration",
-                        issues.len()
-                    ))
-                })?;
-                (access, Some(config))
-            }
-            None => (Arc::new(self.no_access()), None),
+            Some((config, _)) => self.cached_access(&config).await.map_err(|issues| {
+                internal(format!(
+                    "{} issue(s) in the active configuration",
+                    issues.len()
+                ))
+            })?,
+            None => Arc::new(self.no_access()),
         };
         Ok(TenantContext {
             tenant: record,
             access,
-            config,
         })
     }
 }

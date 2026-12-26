@@ -68,18 +68,6 @@ pub struct MattraxSso {
     pub key_id: String,
 }
 
-impl ServerContext {
-    /// The identity key of the built-in `mattrax` provider, when it's available.
-    pub fn mattrax_identity(&self) -> Option<String> {
-        match self {
-            Self::Known {
-                mattrax: Some(sso), ..
-            } => Some(mattrax_identity(&sso.services_url, &sso.key_id)),
-            _ => None,
-        }
-    }
-}
-
 /// The built-in provider every tenant may name when Cloud Services is on: Mattrax SSO.
 pub const MATTRAX_PROVIDER: &str = "mattrax";
 

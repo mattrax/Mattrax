@@ -39,7 +39,9 @@ use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use mttx_api::access::{Caller, Identity};
 
-use crate::access::{CompiledAccess, DEFAULT_MAX_SESSION_AGE, Origin, max_session_age};
+use crate::access::{
+    CompiledAccess, CompiledProvider, DEFAULT_MAX_SESSION_AGE, Origin, max_session_age,
+};
 use crate::auth::{TenantContext, bad_request, internal, problem, unauthorized_code};
 use crate::crypto;
 use crate::fetch_cache::FetchCache;
@@ -178,7 +180,7 @@ fn saml_inline(xml: &str, now: SystemTime) -> Result<(IdpDescriptor, String), St
     Ok((descriptor, identity))
 }
 
-fn resolve_text(text: &Text, secrets: &BTreeMap<SecretRef, String>) -> Result<String, String> {
+pub fn resolve_text(text: &Text, secrets: &BTreeMap<SecretRef, String>) -> Result<String, String> {
     match text {
         Text::Plain(value) => Ok(value.clone()),
         Text::Secret { name, version } => {
@@ -272,41 +274,9 @@ pub fn tenant_provider(context: &TenantContext, id: &str) -> Option<ProviderRunt
         .access
         .providers
         .iter()
-        .find(|provider| provider.id == id)
-        .and_then(|provider| provider.runtime.clone())
-}
-/// The token providers of a tenant whose issuer matches, as `(audience, identity)`.
-pub fn token_providers(
-    state: &ApiState,
-    context: &TenantContext,
-    issuer: &str,
-) -> Result<Vec<(String, String)>, Errors<()>> {
-    let Some(config) = &context.config else {
-        return Ok(Vec::new());
-    };
-    let public = state.settings.public_url.trim_end_matches('/');
-    let mut found = Vec::new();
-    for provider in &config.config.tenant.providers {
-        if !provider.is_token_provider() {
-            continue;
-        }
-        let Some(oidc) = &provider.oidc else { continue };
-        let provider_issuer = oidc.issuer.as_plain().unwrap_or_default();
-        if mttx_config_schema::normalise_issuer(provider_issuer)
-            != mttx_config_schema::normalise_issuer(issuer)
-        {
-            continue;
-        }
-        let audience = match &oidc.audience {
-            Some(text) => resolve_text(text, &config.secrets).map_err(internal)?,
-            None => public.to_owned(),
-        };
-        found.push((
-            audience.clone(),
-            mttx_config_schema::oidc_token_identity(provider_issuer, &audience),
-        ));
-    }
-    Ok(found)
+        .find(|provider| provider.id() == id)
+        .and_then(CompiledProvider::sign_in)
+        .cloned()
 }
 
 /// The sign-in options without a tenant (`mattrax`, when Cloud Services is
@@ -317,21 +287,13 @@ pub fn sign_in_providers(
 ) -> SignInProvidersResponse {
     let providers = match tenant {
         None => state.mattrax.iter().map(sign_in_option).collect(),
-        Some(context) => {
-            let mut providers: Vec<SignInProvider> = context
-                .access
-                .providers
-                .iter()
-                .filter_map(|provider| provider.runtime.as_ref())
-                .map(sign_in_option)
-                .collect();
-            if context.access.offers_mattrax()
-                && let Some(mattrax) = &state.mattrax
-            {
-                providers.push(sign_in_option(mattrax));
-            }
-            providers
-        }
+        Some(context) => context
+            .access
+            .providers
+            .iter()
+            .filter_map(CompiledProvider::sign_in)
+            .map(sign_in_option)
+            .collect(),
     };
     SignInProvidersResponse { providers }
 }

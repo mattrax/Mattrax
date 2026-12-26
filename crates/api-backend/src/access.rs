@@ -12,8 +12,8 @@ use std::time::SystemTime;
 
 use mttx_api::access::{Caller, Identity};
 use mttx_config_schema::{
-    AccessEntry, ClaimValue, ConfigIssue, MATTRAX_PROVIDER, Provider, ResolvedConfig,
-    ServerContext, parse_max_session_age,
+    AccessEntry, ClaimValue, ConfigIssue, MATTRAX_PROVIDER, OidcConfig, Provider, ResolvedConfig,
+    ServerContext, oidc_token_identity, parse_max_session_age,
 };
 use mttx_domain::{Permission, PermissionSet, Timestamp, is_administrator};
 use mttx_domain::{SecretRef, Tenant, TenantId};
@@ -103,16 +103,66 @@ impl From<Origin> for String {
     }
 }
 
-/// A provider a tenant accepts, compiled to its identity key: one of its own, or `mattrax` when an access entry names it.
+/// A provider a tenant accepts, compiled. A token provider accepts bearer
+/// tokens and never sessions; a sign-in provider signs people in, `mattrax`
+/// included when an access entry names it.
 #[derive(Clone, Debug)]
-pub struct CompiledProvider {
-    pub id: String,
-    pub identity: String,
-    /// Token providers accept bearer tokens and never sessions.
-    pub token: bool,
-    pub max_session_age: u64,
-    /// How a sign-in provider signs in. `None` for token providers and for `mattrax`, whose runtime the server holds.
-    pub runtime: Option<ProviderRuntime>,
+pub enum CompiledProvider {
+    Token {
+        id: String,
+        identity: String,
+        /// The issuer as configured; bearer tokens name it and are matched without a trailing `/`.
+        issuer: String,
+        /// The audience bearer tokens must carry.
+        audience: String,
+    },
+    SignIn(ProviderRuntime),
+}
+
+impl CompiledProvider {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Token { id, .. } => id,
+            Self::SignIn(runtime) => &runtime.id,
+        }
+    }
+
+    pub fn identity(&self) -> &str {
+        match self {
+            Self::Token { identity, .. } => identity,
+            Self::SignIn(runtime) => &runtime.identity,
+        }
+    }
+
+    /// The sign-in runtime, for a sign-in provider.
+    pub fn sign_in(&self) -> Option<&ProviderRuntime> {
+        match self {
+            Self::SignIn(runtime) => Some(runtime),
+            Self::Token { .. } => None,
+        }
+    }
+}
+
+/// A token provider compiled: its audience is `oidc.audience`, or the server's
+/// origin, and its identity is derived from the issuer and that audience.
+fn token_provider(
+    provider: &Provider,
+    oidc: &OidcConfig,
+    public_url: Option<&str>,
+    secrets: &BTreeMap<SecretRef, String>,
+) -> Result<CompiledProvider, String> {
+    let incomplete = || "the provider's settings are incomplete".to_owned();
+    let issuer = oidc.issuer.as_plain().ok_or_else(incomplete)?.to_owned();
+    let audience = match &oidc.audience {
+        Some(text) => sso::resolve_text(text, secrets)?,
+        None => public_url.ok_or_else(incomplete)?.to_owned(),
+    };
+    Ok(CompiledProvider::Token {
+        id: provider.id.clone(),
+        identity: oidc_token_identity(&issuer, &audience),
+        issuer,
+        audience,
+    })
 }
 
 /// One access entry, compiled.
@@ -172,27 +222,15 @@ impl CompiledAccess {
                     warning: false,
                 }]
             };
-            let compiled = if provider.is_token_provider() {
-                let identity = provider.identity_key(public_url).ok_or_else(|| {
-                    settings_issue("the provider's settings are incomplete".to_owned())
-                })?;
-                CompiledProvider {
-                    id: provider.id.clone(),
-                    identity,
-                    token: true,
-                    max_session_age: max_session_age(provider),
-                    runtime: None,
+            let compiled = match &provider.oidc {
+                Some(oidc) if oidc.client_id.is_none() => {
+                    token_provider(provider, oidc, public_url, secrets).map_err(settings_issue)?
                 }
-            } else {
-                let (runtime, until) =
-                    sso::tenant_runtime(provider, secrets, now).map_err(settings_issue)?;
-                valid_until = until.into_iter().chain(valid_until).min();
-                CompiledProvider {
-                    id: provider.id.clone(),
-                    identity: runtime.identity.clone(),
-                    token: false,
-                    max_session_age: runtime.max_session_age,
-                    runtime: Some(runtime),
+                _ => {
+                    let (runtime, until) =
+                        sso::tenant_runtime(provider, secrets, now).map_err(settings_issue)?;
+                    valid_until = until.into_iter().chain(valid_until).min();
+                    CompiledProvider::SignIn(runtime)
                 }
             };
             providers.push(compiled);
@@ -204,38 +242,38 @@ impl CompiledAccess {
             .iter()
             .any(|entry| entry.provider == MATTRAX_PROVIDER)
         {
-            let identity = server.mattrax_identity().ok_or_else(|| {
-                vec![ConfigIssue {
+            let ServerContext::Known {
+                mattrax: Some(mattrax),
+                ..
+            } = server
+            else {
+                return Err(vec![ConfigIssue {
                     code: "mattrax-unavailable",
                     pointer: "/tenant/access".to_owned(),
                     message: "`provider: mattrax` needs Mattrax Cloud Services".to_owned(),
                     warning: false,
-                }]
-            })?;
-            providers.push(CompiledProvider {
-                id: MATTRAX_PROVIDER.to_owned(),
-                identity,
-                token: false,
-                max_session_age: DEFAULT_MAX_SESSION_AGE,
-                runtime: None,
-            });
+                }]);
+            };
+            providers.push(CompiledProvider::SignIn(sso::mattrax_runtime(
+                &mattrax.services_url,
+                &mattrax.key_id,
+            )));
         }
         let mut entries = Vec::new();
         for entry in &config.tenant.access {
-            let provider = {
-                let found = providers
-                    .iter()
-                    .find(|candidate| candidate.id == entry.provider)
-                    .ok_or_else(|| {
-                        vec![ConfigIssue {
-                            code: "access-unknown-provider",
-                            pointer: format!("/tenant/access/{}", entries.len()),
-                            message: format!("access names unknown provider `{}`", entry.provider),
-                            warning: false,
-                        }]
-                    })?;
-                found.identity.clone()
-            };
+            let provider = providers
+                .iter()
+                .find(|candidate| candidate.id() == entry.provider)
+                .ok_or_else(|| {
+                    vec![ConfigIssue {
+                        code: "access-unknown-provider",
+                        pointer: format!("/tenant/access/{}", entries.len()),
+                        message: format!("access names unknown provider `{}`", entry.provider),
+                        warning: false,
+                    }]
+                })?
+                .identity()
+                .to_owned();
             let (permissions, administrator) = entry_permissions(config, entry);
             entries.push(CompiledEntry {
                 provider,
@@ -264,19 +302,21 @@ impl CompiledAccess {
     pub fn accepts(&self, caller: &Caller, now: Timestamp) -> bool {
         let identity = caller.identity();
         match caller.session() {
-            None => self
-                .providers
-                .iter()
-                .any(|provider| provider.token && provider.identity == identity.actor.provider),
+            None => self.providers.iter().any(|provider| match provider {
+                CompiledProvider::Token { identity: key, .. } => key == &identity.actor.provider,
+                CompiledProvider::SignIn(_) => false,
+            }),
             Some(session) => {
                 let age = now.unix_timestamp() - session.claims_checked_at.unix_timestamp();
                 if age < 0 {
                     return false;
                 }
-                self.providers.iter().any(|provider| {
-                    !provider.token
-                        && provider.identity == identity.actor.provider
-                        && u64::try_from(age).is_ok_and(|age| age <= provider.max_session_age)
+                self.providers.iter().any(|provider| match provider {
+                    CompiledProvider::SignIn(runtime) => {
+                        runtime.identity == identity.actor.provider
+                            && u64::try_from(age).is_ok_and(|age| age <= runtime.max_session_age)
+                    }
+                    CompiledProvider::Token { .. } => false,
                 })
             }
         }
@@ -295,7 +335,7 @@ impl CompiledAccess {
     pub fn offers_mattrax(&self) -> bool {
         self.providers
             .iter()
-            .any(|provider| provider.id == MATTRAX_PROVIDER)
+            .any(|provider| provider.id() == MATTRAX_PROVIDER)
     }
 
     /// The permissions the caller holds here: the union over every entry that matches them.
