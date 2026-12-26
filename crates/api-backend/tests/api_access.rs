@@ -19,9 +19,17 @@ use serde_json::{Value, json};
 async fn cookie_session(server: &TestServer, email: &str) -> String {
     let claims = json!({ "sub": email, "email": email, "email_verified": true });
     let identity = sessions::identity_from_claims(&server.mattrax_identity(), email, &claims);
-    sessions::create(&server.state, &identity, &Origin::Mattrax, None, None)
-        .await
-        .expect("session")
+    sessions::create(
+        &server.state,
+        &sessions::SignIn {
+            identity,
+            origin: Origin::Mattrax,
+            idp_refresh_token: None,
+        },
+        None,
+    )
+    .await
+    .expect("session")
 }
 
 fn fill_path(template: &str, tenant: &TenantId) -> String {

@@ -154,14 +154,6 @@ pub struct CommandRow {
     pub detail: Option<String>,
 }
 
-/// A PKI metadata entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PkiStateRecord {
-    pub key: String,
-    pub value: String,
-    pub updated_at: Timestamp,
-}
-
 /// Cleanup counters returned by the background cleanup routine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CleanupCounts {

@@ -4,9 +4,7 @@
 
 use mttx_sql::{Encode, Error, FromValue, Value};
 
-use crate::{
-    DeploymentVersion, Email, ParseError, SecretName, SessionId, Sha256, TenantId, Timestamp,
-};
+use crate::{DeploymentVersion, Email, ParseError, SecretName, Sha256, TenantId, Timestamp};
 
 fn decode_error(error: ParseError) -> Error {
     Error::decode(error.to_string())
@@ -29,7 +27,7 @@ macro_rules! sql_text {
     )*};
 }
 
-sql_text!(TenantId, SessionId, Email, SecretName);
+sql_text!(TenantId, Email, SecretName);
 
 macro_rules! sql_by_ref {
     ($($ty:ty),*) => {$(
@@ -43,7 +41,6 @@ macro_rules! sql_by_ref {
 
 sql_by_ref!(
     TenantId,
-    SessionId,
     Email,
     SecretName,
     Sha256,

@@ -286,6 +286,7 @@ async fn a_typed_code_approves_and_the_terminal_gets_one_dpop_session() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(token["token_type"], json!("DPoP"));
+    assert_eq!(token["actor"]["email"], json!(owner.as_str()));
     let credential = Credential {
         secret: token["access_token"].as_str().unwrap().to_owned(),
         key,

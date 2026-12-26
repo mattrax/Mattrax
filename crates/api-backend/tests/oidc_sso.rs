@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used)]
 
 use http::StatusCode;
+use mttx_api_backend::sessions::{self, StoredSession};
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Clock, Email};
 use mttx_testkit::TestClock;
@@ -58,6 +59,20 @@ async fn sign_in(server: &TestServer, fake: &OidcIssuer, email: &str) -> String 
         .await
         .assert_status(StatusCode::SEE_OTHER);
     finished.cookie(SESSION_COOKIE).expect("session cookie")
+}
+
+async fn stored_session(server: &TestServer, secret: &str) -> StoredSession {
+    let raw = server
+        .depot()
+        .ephemeral_get(
+            "session",
+            &sessions::session_key(secret),
+            server.state.now(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::from_slice(&raw).unwrap()
 }
 
 fn session_request<'a>(server: &'a TestServer, secret: &'a str) -> mttx_testkit::TestRequest<'a> {
@@ -433,22 +448,29 @@ async fn a_request_that_finds_the_refresh_claimed_never_uses_stale_claims() {
     fake.set_refresh_token(Some("refresh-1"));
     let server = builder(&fake).clock(clock.clone()).build().await;
     let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
-    let session = server
-        .depot()
-        .session_by_secret(&mttx_api_backend::crypto::hash_secret(&secret))
-        .await
-        .unwrap()
-        .unwrap();
+    let key = sessions::session_key(&secret);
     let issued = fake.token_forms().len();
 
     clock.advance(301);
+    let raw = server
+        .depot()
+        .ephemeral_get("session", &key, clock.now())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut claim: StoredSession = serde_json::from_slice(&raw).unwrap();
+    let expires_at = claim
+        .claims_checked_at
+        .add_seconds(sessions::PURGE_AFTER_SECONDS);
+    claim.refreshing_until = Some(clock.now().add_seconds(30));
+    let bytes = serde_json::to_vec(&claim).unwrap();
     let claimed = server
         .depot()
-        .ephemeral_insert(
-            "session-refresh",
-            session.id.as_str(),
-            &[],
-            clock.now().add_seconds(30),
+        .ephemeral_put(
+            "session",
+            &key,
+            mttx_depot::Expect::Unchanged(&raw),
+            Some((bytes.as_slice(), expires_at)),
             clock.now(),
         )
         .await
@@ -543,13 +565,7 @@ async fn a_refresh_that_fails_on_the_network_twice_is_503_and_writes_nothing() {
     fake.set_refresh_token(Some("refresh-1"));
     let server = builder(&fake).clock(clock.clone()).build().await;
     let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
-    let hash = mttx_api_backend::crypto::hash_secret(&secret);
-    let before = server
-        .depot()
-        .session_by_secret(&hash)
-        .await
-        .unwrap()
-        .unwrap();
+    let before = stored_session(&server, &secret).await;
     let issued = fake.token_forms().len();
 
     fake.disconnect_token_requests(2);
@@ -559,16 +575,16 @@ async fn a_refresh_that_fails_on_the_network_twice_is_503_and_writes_nothing() {
         .await
         .assert_error(StatusCode::SERVICE_UNAVAILABLE, "idp-unavailable");
     assert_eq!(fake.token_forms().len(), issued + 2, "one retry, no more");
-    let after = server
-        .depot()
-        .session_by_secret(&hash)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(after.claims, before.claims);
+    let after = stored_session(&server, &secret).await;
+    assert_eq!(
+        after.sign_in.identity.claims,
+        before.sign_in.identity.claims
+    );
     assert_eq!(after.claims_checked_at, before.claims_checked_at);
-    assert_eq!(after.idp_refresh_token, before.idp_refresh_token);
-    assert_eq!(after.revoked_at, None);
+    assert_eq!(
+        after.sign_in.idp_refresh_token,
+        before.sign_in.idp_refresh_token
+    );
 
     clock.advance(31);
     session_request(&server, &secret)
@@ -668,17 +684,11 @@ async fn a_userinfo_refusal_ends_the_session_and_a_userinfo_outage_keeps_it() {
         .send()
         .await
         .assert_error(StatusCode::SERVICE_UNAVAILABLE, "idp-unavailable");
-    let stored = server
-        .depot()
-        .session_by_secret(&mttx_api_backend::crypto::hash_secret(&secret))
-        .await
-        .unwrap()
-        .unwrap();
+    let stored = stored_session(&server, &secret).await;
     assert_eq!(
         stored.claims_checked_at, signed_in_at,
         "only success writes"
     );
-    assert_eq!(stored.revoked_at, None);
 
     fake.set_userinfo(401, json!({ "error": "invalid_token" }));
     clock.advance(31);

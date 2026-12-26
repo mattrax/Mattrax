@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use mttx_depot::Depot;
+use mttx_depot::{Depot, Expect};
 use mttx_domain::{Clock, Entropy};
 
 /// Takes lease `name` for `duration_seconds` from the injected clock. Returns
@@ -22,7 +22,15 @@ pub(crate) async fn try_acquire(
     let holder = format!("{label}-{}", mttx_domain::new_ulid(clock, entropy));
     let now = clock.now();
     let expires_at = now.add_seconds(duration_seconds);
-    depot.lease_acquire(name, &holder, now, expires_at).await
+    depot
+        .ephemeral_put(
+            "depot-lease",
+            name,
+            Expect::Absent,
+            Some((holder.as_bytes(), expires_at)),
+            now,
+        )
+        .await
 }
 
 /// Polls `check` until it yields a value or `timeout` runs out, for work that

@@ -389,7 +389,7 @@ pub const CREATE_TENANT: CreatedRoute<
     "The created tenant.",
 );
 
-pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (TenantAdmin,)>> =
+pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (InTenant<Admin>,)>> =
     described(
         Endpoint::get("getTenant", "/tenants/:tenant"),
         "Get a tenant",
@@ -400,7 +400,7 @@ pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (Tena
 pub const DELETE_TENANT: OkRoute<
     Input<TenantPath>,
     Tenant,
-    With<Tenants, (TenantPermission<TenantsWrite>,)>,
+    With<Tenants, (InTenant<TenantsWrite>,)>,
 > = described(
     Endpoint::delete("deleteTenant", "/tenants/:tenant"),
     "Delete a tenant",
@@ -411,7 +411,7 @@ pub const DELETE_TENANT: OkRoute<
 pub const RESTORE_TENANT: OkRoute<
     Input<TenantPath>,
     Tenant,
-    With<Tenants, (TenantPermissionIncludingDeleted<TenantsWrite>,)>,
+    With<Tenants, (InTenant<Restore<TenantsWrite>>,)>,
 > = described(
     Endpoint::post("restoreTenant", "/tenants/:tenant/restore"),
     "Restore a tenant",
@@ -501,7 +501,7 @@ pub struct BlobPath {
 pub const CREATE_FILE_UPLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileUploadsRequest>>,
     CreateFileUploadsResponse,
-    With<Files, (TenantPermission<DeploymentsWrite>,)>,
+    With<Files, (InTenant<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads"),
     "Start file uploads",
@@ -512,7 +512,7 @@ pub const CREATE_FILE_UPLOADS: OkRoute<
 pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
     Input<UploadPath, (), (), Json<CreateFileUploadPartsRequest>>,
     CreateFileUploadPartsResponse,
-    With<Files, (TenantPermission<DeploymentsWrite>,)>,
+    With<Files, (InTenant<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post(
         "createFileUploadParts",
@@ -526,7 +526,7 @@ pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
 pub const COMPLETE_FILE_UPLOAD: OkRoute<
     Input<UploadPath, (), (), Json<CompleteFileUploadRequest>>,
     FileInfo,
-    With<Files, (TenantPermission<DeploymentsWrite>,)>,
+    With<Files, (InTenant<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post(
         "completeFileUpload",
@@ -539,7 +539,7 @@ pub const COMPLETE_FILE_UPLOAD: OkRoute<
 
 pub const ABORT_FILE_UPLOAD: NoContentRoute<
     Input<UploadPath>,
-    With<Files, (TenantPermission<DeploymentsWrite>,)>,
+    With<Files, (InTenant<DeploymentsWrite>,)>,
 > = described(
     Endpoint::delete(
         "abortFileUpload",
@@ -553,7 +553,7 @@ pub const ABORT_FILE_UPLOAD: NoContentRoute<
 pub const CREATE_FILE_DOWNLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileDownloadsRequest>>,
     CreateFileDownloadsResponse,
-    With<Files, (TenantPermission<DeploymentsRead>,)>,
+    With<Files, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads"),
     "Get file download URLs",
@@ -623,7 +623,7 @@ pub struct ApproveDeploymentRequest {
 pub const CREATE_DEPLOYMENT: CreatedRoute<
     Input<TenantPath, (), (), Json<CreateDeploymentRequest>>,
     Deployment,
-    With<Deployments, (TenantPermission<DeploymentsWrite>,)>,
+    With<Deployments, (InTenant<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post("createDeployment", "/tenants/:tenant/deployments"),
     "Create a deployment",
@@ -634,7 +634,7 @@ pub const CREATE_DEPLOYMENT: CreatedRoute<
 pub const LIST_DEPLOYMENTS: OkRoute<
     Input<TenantPath, ListDeploymentsQuery>,
     DeploymentList,
-    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
+    With<Deployments, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("listDeployments", "/tenants/:tenant/deployments"),
     "List deployments",
@@ -645,7 +645,7 @@ pub const LIST_DEPLOYMENTS: OkRoute<
 pub const GET_DEPLOYMENT: OkRoute<
     Input<DeploymentPath>,
     DeploymentDetail,
-    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
+    With<Deployments, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version"),
     "Get a deployment",
@@ -660,7 +660,7 @@ pub type DeploymentConfigBody = Representations<(Json<ResolvedConfig>, Yaml<serd
 pub const GET_DEPLOYMENT_CONFIG: OkRoute<
     Input<DeploymentPath>,
     DeploymentConfigBody,
-    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
+    With<Deployments, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::get(
         "getDeploymentConfig",
@@ -674,7 +674,7 @@ pub const GET_DEPLOYMENT_CONFIG: OkRoute<
 pub const APPROVE_DEPLOYMENT: OkRoute<
     Input<DeploymentPath, (), (), Json<ApproveDeploymentRequest>>,
     Deployment,
-    With<Deployments, (TenantPermission<DeploymentsApprove>,)>,
+    With<Deployments, (InTenant<DeploymentsApprove>,)>,
 > = described(
     Endpoint::post(
         "approveDeployment",
@@ -715,7 +715,7 @@ pub struct CreateSecretVersionRequest {
 pub const LIST_SECRETS: OkRoute<
     Input<TenantPath, ListSecretsQuery>,
     SecretList,
-    With<Secrets, (TenantPermission<SecretsRead>,)>,
+    With<Secrets, (InTenant<SecretsRead>,)>,
 > = described(
     Endpoint::get("listSecrets", "/tenants/:tenant/secrets"),
     "List secrets",
@@ -726,7 +726,7 @@ pub const LIST_SECRETS: OkRoute<
 pub const GET_SECRET: OkRoute<
     Input<SecretPath>,
     SecretDetail,
-    With<Secrets, (TenantPermission<SecretsRead>,)>,
+    With<Secrets, (InTenant<SecretsRead>,)>,
 > = described(
     Endpoint::get("getSecret", "/tenants/:tenant/secrets/:name"),
     "Get a secret",
@@ -737,7 +737,7 @@ pub const GET_SECRET: OkRoute<
 pub const CREATE_SECRET_VERSION: CreatedRoute<
     Input<SecretPath, (), (), Json<CreateSecretVersionRequest>>,
     SecretVersionInfo,
-    With<Secrets, (TenantPermission<SecretsWrite>,)>,
+    With<Secrets, (InTenant<SecretsWrite>,)>,
 > = described(
     Endpoint::post(
         "createSecretVersion",
@@ -750,7 +750,7 @@ pub const CREATE_SECRET_VERSION: CreatedRoute<
 
 pub const DELETE_SECRET: NoContentRoute<
     Input<SecretPath>,
-    With<Secrets, (TenantPermission<SecretsWrite>,)>,
+    With<Secrets, (InTenant<SecretsWrite>,)>,
 > = described(
     Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name"),
     "Delete a secret",
@@ -1120,7 +1120,7 @@ pub struct DeviceActionPath {
 pub const LIST_DEVICES: OkRoute<
     Input<TenantPath, ListDevicesQuery>,
     DeviceList,
-    With<Devices, (TenantPermission<DevicesRead>,)>,
+    With<Devices, (InTenant<DevicesRead>,)>,
 > = described(
     Endpoint::get("listDevices", "/tenants/:tenant/devices"),
     "List devices",
@@ -1131,7 +1131,7 @@ pub const LIST_DEVICES: OkRoute<
 pub const LIST_DEVICE_ACTIONS: OkRoute<
     Input<DevicePath, ListDeviceActionsQuery>,
     DeviceActionList,
-    With<Devices, (TenantPermission<DevicesRead>,)>,
+    With<Devices, (InTenant<DevicesRead>,)>,
 > = described(
     Endpoint::get(
         "listDeviceActions",
@@ -1145,7 +1145,7 @@ pub const LIST_DEVICE_ACTIONS: OkRoute<
 pub const GET_DEVICE: OkRoute<
     Input<DevicePath>,
     DeviceDetail,
-    With<Devices, (TenantPermission<DevicesRead>,)>,
+    With<Devices, (InTenant<DevicesRead>,)>,
 > = described(
     Endpoint::get("getDevice", "/tenants/:tenant/devices/:device"),
     "Get a device",
@@ -1156,7 +1156,7 @@ pub const GET_DEVICE: OkRoute<
 pub const CREATE_DEVICE_ACTION: CreatedRoute<
     Input<DevicePath, (), (), Json<DeviceActionType>>,
     DeviceAction,
-    With<Devices, (TenantPermission<DevicesManage>,)>,
+    With<Devices, (InTenant<DevicesManage>,)>,
 > = described(
     Endpoint::post(
         "createDeviceAction",
@@ -1170,7 +1170,7 @@ pub const CREATE_DEVICE_ACTION: CreatedRoute<
 pub const GET_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
     DeviceAction,
-    With<Devices, (TenantPermission<DevicesManage>,)>,
+    With<Devices, (InTenant<DevicesManage>,)>,
 > = described(
     Endpoint::get(
         "getDeviceAction",
@@ -1184,7 +1184,7 @@ pub const GET_DEVICE_ACTION: OkRoute<
 pub const CANCEL_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
     DeviceAction,
-    With<Devices, (TenantPermission<DevicesManage>,)>,
+    With<Devices, (InTenant<DevicesManage>,)>,
 > = described(
     Endpoint::delete(
         "cancelDeviceAction",
@@ -1197,7 +1197,7 @@ pub const CANCEL_DEVICE_ACTION: OkRoute<
 
 pub const DELETE_DEVICE: NoContentRoute<
     Input<DevicePath>,
-    With<Devices, (TenantPermission<DevicesManage>,)>,
+    With<Devices, (InTenant<DevicesManage>,)>,
 > = described(
     Endpoint::delete("deleteDevice", "/tenants/:tenant/devices/:device"),
     "Remove a device",
@@ -1377,6 +1377,18 @@ pub struct DeviceAuthorizationRequest {
     pub tenant: Option<TenantId>,
 }
 
+/// The token response for a granted device sign-in: a DPoP-bound access token
+/// and the identity it was issued for, so the caller needs no session lookup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TokenResponse {
+    /// The access token, bound to the DPoP key that polled for it.
+    pub access_token: String,
+    /// Always `DPoP`.
+    pub token_type: String,
+    /// The identity the session was issued for.
+    pub actor: Actor,
+}
+
 /// The device authorization response (RFC 8628).
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DeviceAuthorization {
@@ -1495,7 +1507,7 @@ pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (
         Endpoint::post("oauthToken", "/oauth/token"),
         "Poll for a token",
         "Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
-        "The issued token.",
+        "The issued token and the identity it was issued for.",
     );
 
 public_group!(Apple, "Apple", V1);
@@ -1581,7 +1593,7 @@ pub struct AppleApnsStatus {
 pub const START_APPLE_APNS_REQUEST: CreatedRoute<
     Input<TenantPath, (), (), Json<StartAppleApnsRequest>>,
     StartAppleApnsResponse,
-    With<Apple, (TenantPermission<ApnsWrite>,)>,
+    With<Apple, (InTenant<ApnsWrite>,)>,
 > = described(
     Endpoint::post(
         "startAppleApnsRequest",
@@ -1595,7 +1607,7 @@ pub const START_APPLE_APNS_REQUEST: CreatedRoute<
 pub const IMPORT_APPLE_APNS_CERTIFICATE: CreatedRoute<
     Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
     AppleApnsCertificateSummary,
-    With<Apple, (TenantPermission<ApnsWrite>,)>,
+    With<Apple, (InTenant<ApnsWrite>,)>,
 > = described(
     Endpoint::post(
         "importAppleApnsCertificate",
@@ -1609,7 +1621,7 @@ pub const IMPORT_APPLE_APNS_CERTIFICATE: CreatedRoute<
 pub const GET_APPLE_APNS: OkRoute<
     Input<TenantPath>,
     AppleApnsStatus,
-    With<Apple, (TenantPermission<ApnsRead>,)>,
+    With<Apple, (InTenant<ApnsRead>,)>,
 > = described(
     Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns"),
     "Get Apple APNs status",

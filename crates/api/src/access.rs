@@ -1,20 +1,69 @@
 //! Access declarations: the middleware each endpoint names, and the callers they provide.
 //!
-//! Every `/api/v1` endpoint names exactly one of [`Public`], [`Session`],
-//! [`TenantAdmin`], [`TenantPermission`] or
-//! [`TenantPermissionIncludingDeleted`]. The [`V1`] API's policy makes the
+//! Every `/api/v1` endpoint names exactly one of [`Public`], [`Session`] or
+//! [`InTenant`] with a [`Requirement`]. The [`V1`] API's policy makes the
 //! compiler reject an endpoint without one.
 
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use mttx_domain::{Actor, Email, Permission, PermissionSet, SessionId};
+use mttx_domain::{Actor, Email, Permission, PermissionSet, Timestamp};
 use ruse::middleware::list::{Cons, Nil};
 use ruse::security::{ApiKey, ApiKeyIn, ApiKeyName, Bearer, Name};
 use ruse::{ApiDef, Middleware};
+use serde::{Deserialize, Serialize};
 
 /// A permission as a type, so a route can name it.
 pub trait PermissionMarker: 'static {
     const PERMISSION: Permission;
+}
+
+/// Why a caller's permissions don't meet a [`Requirement`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denied {
+    /// The caller holds only `devices:self-enroll`.
+    SelfEnrollOnly,
+    /// The caller lacks this permission.
+    Missing(Permission),
+}
+
+/// What a tenant route demands of its caller's permissions.
+pub trait Requirement: 'static {
+    /// Whether the route also finds soft-deleted tenants. Only restore does.
+    const INCLUDE_DELETED: bool = false;
+
+    fn check(granted: &PermissionSet) -> Result<(), Denied>;
+}
+
+fn require<P: PermissionMarker>(granted: &PermissionSet) -> Result<(), Denied> {
+    granted
+        .contains(&P::PERMISSION)
+        .then_some(())
+        .ok_or(Denied::Missing(P::PERMISSION))
+}
+
+/// Any permission in the tenant except `devices:self-enroll` alone.
+pub struct Admin;
+
+impl Requirement for Admin {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        granted
+            .iter()
+            .any(|permission| *permission != Permission::DevicesSelfEnroll)
+            .then_some(())
+            .ok_or(Denied::SelfEnrollOnly)
+    }
+}
+
+/// A soft-deleted tenant, for `P`. Only restore uses it.
+pub struct Restore<P: PermissionMarker>(PhantomData<fn() -> P>);
+
+impl<P: PermissionMarker> Requirement for Restore<P> {
+    const INCLUDE_DELETED: bool = true;
+
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<P>(granted)
+    }
 }
 
 macro_rules! define_permissions {
@@ -25,6 +74,12 @@ macro_rules! define_permissions {
 
             impl PermissionMarker for $ty {
                 const PERMISSION: Permission = Permission::$variant;
+            }
+
+            impl Requirement for $ty {
+                fn check(granted: &PermissionSet) -> Result<(), Denied> {
+                    require::<$ty>(granted)
+                }
             }
         )+
 
@@ -98,44 +153,60 @@ pub type TenantSecurity = (
     Bearer<BearerToken>,
 );
 
-/// One caller, as the request's credential showed it. Built only by the auth guards.
+/// Who signed in or presented a token: the provider's identity and its verified claims.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    #[serde(flatten)]
+    pub actor: Actor,
+    /// The verified claims, as JSON.
+    #[serde(default)]
+    pub claims: BTreeMap<String, serde_json::Value>,
+}
+
+/// The stored session a request used, as the server keys it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionKey(pub String);
+
+/// A caller's sign-in: its session and when the session's claims were last
+/// checked with the provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRef {
+    /// The stored session. `None` for a Mattrax SSO ID token, which has none.
+    pub key: Option<SessionKey>,
+    pub claims_checked_at: Timestamp,
+}
+
+/// One caller, as the request's credential showed it: who it is, and the
+/// session it came through, if any. Built only by the auth guards.
 #[derive(Clone, Debug)]
 pub struct Caller {
-    actor: Actor,
-    session: Option<SessionId>,
+    identity: Identity,
+    session: Option<SessionRef>,
 }
 
 impl Caller {
-    /// A caller from a browser cookie or DPoP session.
     #[doc(hidden)]
-    pub fn __from_session(actor: Actor, session: SessionId) -> Self {
-        Self {
-            actor,
-            session: Some(session),
-        }
-    }
-
-    /// A caller from a bearer token. Tokens have no session.
-    #[doc(hidden)]
-    pub fn __from_bearer(actor: Actor) -> Self {
-        Self {
-            actor,
-            session: None,
-        }
+    pub fn __new(identity: Identity, session: Option<SessionRef>) -> Self {
+        Self { identity, session }
     }
 
     /// Who is calling: the identity the provider asserted.
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    /// Who is calling, as the audit trail records it.
     pub fn actor(&self) -> &Actor {
-        &self.actor
+        &self.identity.actor
     }
 
     /// The verified email address, if the provider asserted one.
     pub fn email(&self) -> Option<&Email> {
-        self.actor.email.as_ref()
+        self.identity.actor.email.as_ref()
     }
 
     /// The session the request used. Absent for bearer tokens.
-    pub fn session(&self) -> Option<&SessionId> {
+    pub fn session(&self) -> Option<&SessionRef> {
         self.session.as_ref()
     }
 }
@@ -168,7 +239,7 @@ impl TenantCaller {
         self.caller.email()
     }
 
-    pub fn session(&self) -> Option<&SessionId> {
+    pub fn session(&self) -> Option<&SessionRef> {
         self.caller.session()
     }
 
@@ -203,34 +274,10 @@ impl Middleware for Session {
     type Security = SessionSecurity;
 }
 
-/// Any permission in the tenant except `devices:self-enroll` alone.
-#[derive(Clone, Copy, Debug)]
-pub struct TenantAdmin;
+/// A tenant route: the `:tenant` path's tenant, and the caller's permissions there meet `R`.
+pub struct InTenant<R: Requirement>(PhantomData<fn() -> R>);
 
-impl Middleware for TenantAdmin {
-    type Provides = (TenantCaller,);
-    type Requires = ();
-    type Errors = ();
-    type Security = TenantSecurity;
-}
-
-/// A named permission in the tenant from the `:tenant` path.
-#[derive(Clone, Copy, Debug)]
-pub struct TenantPermission<P: PermissionMarker>(PhantomData<fn() -> P>);
-
-impl<P: PermissionMarker> Middleware for TenantPermission<P> {
-    type Provides = (TenantCaller,);
-    type Requires = ();
-    type Errors = ();
-    type Security = TenantSecurity;
-    const SCOPES: &'static [&'static str] = &[];
-}
-
-/// Like [`TenantPermission`], but also finds deleted tenants. Only restore uses it.
-#[derive(Clone, Copy, Debug)]
-pub struct TenantPermissionIncludingDeleted<P: PermissionMarker>(PhantomData<fn() -> P>);
-
-impl<P: PermissionMarker> Middleware for TenantPermissionIncludingDeleted<P> {
+impl<R: Requirement> Middleware for InTenant<R> {
     type Provides = (TenantCaller,);
     type Requires = ();
     type Errors = ();
@@ -250,12 +297,7 @@ pub struct AccessPolicy;
 
 impl ruse::Admits<Cons<Public, Nil>> for AccessPolicy {}
 impl ruse::Admits<Cons<Session, Nil>> for AccessPolicy {}
-impl ruse::Admits<Cons<TenantAdmin, Nil>> for AccessPolicy {}
-impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermission<P>, Nil>> for AccessPolicy {}
-impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermissionIncludingDeleted<P>, Nil>>
-    for AccessPolicy
-{
-}
+impl<R: Requirement> ruse::Admits<Cons<InTenant<R>, Nil>> for AccessPolicy {}
 
 #[cfg(test)]
 mod tests {

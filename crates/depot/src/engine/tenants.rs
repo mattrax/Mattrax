@@ -57,7 +57,6 @@ const PURGE_STATEMENTS: &[&str] = &[
     "DELETE FROM device_actions WHERE tenant_id = ?",
     "DELETE FROM wake_rows WHERE tenant_id = ?",
     "DELETE FROM devices WHERE tenant_id = ?",
-    "DELETE FROM tenant_grants WHERE tenant_id = ?",
     "DELETE FROM android_manifests WHERE tenant_id = ?",
     "DELETE FROM android_declarations WHERE tenant_id = ?",
     "DELETE FROM android_policies WHERE tenant_id = ?",
@@ -78,14 +77,13 @@ where
 }
 
 impl Depot {
-    /// Create a tenant with its genesis deployment, activated, and its access
-    /// index in one transaction. Returns `Exists` when the ID is already taken.
+    /// Create a tenant with its genesis deployment, activated, in one transaction.
+    /// Returns `Exists` when the ID is already taken.
     pub async fn tenant_create(
         &self,
         tenant: NewTenant,
         genesis: NewDeployment,
         created_by: &Actor,
-        grants: &[[u8; 32]],
     ) -> Result<TenantCreate, Error> {
         op("create tenant", async {
             let NewTenant {
@@ -148,7 +146,6 @@ impl Depot {
             .await?;
             append_activation(&mut tx, &id, DeploymentVersion::new(1)?, created_by, created_at)
                 .await?;
-            replace_grant_rows(&mut tx, &id, grants).await?;
             tx.commit().await?;
 
             Ok(TenantCreate::Created(Tenant {
@@ -164,11 +161,16 @@ impl Depot {
         .await
     }
 
-    /// Every active tenant, for background PKI and maintenance workers.
-    pub async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
-        op("list active tenants", async {
+    /// Every tenant, or only the live ones, for background workers and access checks.
+    pub async fn tenant_list(&self, include_deleted: bool) -> Result<Vec<Tenant>, Error> {
+        op("list tenants", async {
+            let filter = if include_deleted {
+                ""
+            } else {
+                " WHERE deleted_at IS NULL"
+            };
             let rows = mttx_sql::query(format!(
-                "SELECT {} FROM tenants WHERE deleted_at IS NULL ORDER BY created_at, id",
+                "SELECT {} FROM tenants{filter} ORDER BY created_at, id",
                 TenantRow::COLUMNS
             ))
             .fetch_all::<TenantRow>(&self.pool)

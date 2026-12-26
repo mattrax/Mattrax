@@ -1,9 +1,13 @@
 use android_dm_policy::ManagementMode;
-use mttx_domain::Timestamp;
+use mttx_api::DeviceOwnership;
+use mttx_domain::{TenantId, Timestamp};
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 use serde::{Deserialize, Serialize};
 
-use crate::access::Origin;
+use crate::sessions::SignIn;
+
+pub const CLI_TTL_SECONDS: i64 = 600;
+pub const ANDROID_TTL_SECONDS: i64 = 900;
 
 const CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 
@@ -32,86 +36,67 @@ pub struct AndroidDevice {
     pub mode: ManagementMode,
 }
 
+/// What an approval is for. A CLI approval is taken with the device secret it started with; an Android approval is granted to the device key it was started for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StoredIdentity {
-    pub provider: String,
-    pub subject: String,
-    pub email: Option<String>,
-    pub claims: serde_json::Value,
-    pub origin: Origin,
-    pub refresh_token: Option<String>,
+pub enum Subject {
+    Cli {
+        device_secret_sha256: String,
+        tenant: Option<TenantId>,
+    },
+    Android {
+        tenant: TenantId,
+        device: AndroidDevice,
+    },
+}
+
+impl Subject {
+    pub fn ttl_seconds(&self) -> i64 {
+        match self {
+            Self::Cli { .. } => CLI_TTL_SECONDS,
+            Self::Android { .. } => ANDROID_TTL_SECONDS,
+        }
+    }
+
+    pub fn tenant(&self) -> Option<&TenantId> {
+        match self {
+            Self::Cli { tenant, .. } => tenant.as_ref(),
+            Self::Android { tenant, .. } => Some(tenant),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApprovalBase {
-    pub kind: String,
-    pub tenant: Option<String>,
+    pub subject: Subject,
     pub user_code: String,
-    pub device_secret_sha256: Option<String>,
-    pub android: Option<AndroidDevice>,
     pub started_at: Timestamp,
     pub expires_at: Timestamp,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Pending {
-    pub base: ApprovalBase,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SignedIn {
-    pub base: ApprovalBase,
-    pub binding: String,
-    pub identity: StoredIdentity,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Approved {
-    pub base: ApprovalBase,
-    pub binding: String,
-    pub identity: StoredIdentity,
-    pub device_user: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Kind)]
 pub enum ApprovalState {
-    Pending(Pending),
-    SignedIn(SignedIn),
-    Approved(Approved),
+    Pending {
+        base: ApprovalBase,
+    },
+    SignedIn {
+        base: ApprovalBase,
+        binding: String,
+        sign_in: SignIn,
+    },
+    Approved {
+        base: ApprovalBase,
+        sign_in: SignIn,
+        ownership: Option<DeviceOwnership>,
+    },
 }
 
 impl ApprovalState {
     pub fn base(&self) -> &ApprovalBase {
         match self {
-            Self::Pending(value) => &value.base,
-            Self::SignedIn(value) => &value.base,
-            Self::Approved(value) => &value.base,
+            Self::Pending { base } | Self::SignedIn { base, .. } | Self::Approved { base, .. } => {
+                base
+            }
         }
-    }
-
-    pub fn pending(&self) -> Option<&Pending> {
-        match self {
-            Self::Pending(value) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub fn signed_in(&self) -> Option<&SignedIn> {
-        match self {
-            Self::SignedIn(value) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub fn approved(&self) -> Option<&Approved> {
-        match self {
-            Self::Approved(value) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub fn signable(&self) -> bool {
-        matches!(self, Self::Pending(_) | Self::SignedIn(_))
     }
 }
 
@@ -121,33 +106,30 @@ pub enum Decision {
     Deny,
 }
 
+/// Why an approver may not approve: a stable code and a message for the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeviceUserFact {
-    Allowed(Option<String>),
-    Refused { code: String, detail: String },
+pub struct Refusal {
+    pub code: &'static str,
+    pub detail: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Kind)]
 pub enum Event {
     Start {
-        kind: String,
-        tenant: Option<String>,
-        device_secret_sha256: Option<String>,
-        android: Option<AndroidDevice>,
-        ttl_seconds: i64,
+        subject: Subject,
     },
     SignIn {
         binding: String,
-        identity: StoredIdentity,
+        sign_in: SignIn,
     },
     Decide {
         binding: Option<String>,
         decision: Decision,
         typed_code: String,
-        device_user: DeviceUserFact,
+        ownership: Result<Option<DeviceOwnership>, Refusal>,
     },
     Take {
-        device_secret_sha256: Option<String>,
+        device_secret_sha256: String,
     },
 }
 
@@ -160,7 +142,7 @@ pub enum Error {
     Finished,
     Binding,
     NotSignedIn,
-    Forbidden { code: String, detail: String },
+    Forbidden(Refusal),
     Pending,
     InvalidGrant,
 }
@@ -187,81 +169,57 @@ impl Machine for Approval {
     fn step(state: Option<&ApprovalState>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
         let now = Timestamp::from_offset_date_time(cx.now);
         let next = match (state, event) {
-            (
-                None,
-                Event::Start {
-                    kind,
-                    tenant,
-                    device_secret_sha256,
-                    android,
-                    ttl_seconds,
-                },
-            ) => ApprovalState::Pending(Pending {
-                base: ApprovalBase {
-                    kind,
-                    tenant,
-                    user_code: random_code(cx),
-                    device_secret_sha256,
-                    android,
-                    started_at: now,
-                    expires_at: now.add_seconds(ttl_seconds),
-                },
-            }),
-            (Some(ApprovalState::Pending(pending)), Event::SignIn { binding, identity }) => {
-                ApprovalState::SignedIn(SignedIn {
-                    base: pending.base.clone(),
-                    binding,
-                    identity,
-                })
-            }
-            (Some(ApprovalState::SignedIn(signed)), Event::SignIn { binding, identity }) => {
-                ApprovalState::SignedIn(SignedIn {
-                    base: signed.base.clone(),
-                    binding,
-                    identity,
-                })
+            (None, Event::Start { subject }) => {
+                let expires_at = now.add_seconds(subject.ttl_seconds());
+                ApprovalState::Pending {
+                    base: ApprovalBase {
+                        subject,
+                        user_code: random_code(cx),
+                        started_at: now,
+                        expires_at,
+                    },
+                }
             }
             (None, _) => return Err(Error::NotFound),
-            (Some(ApprovalState::Approved(_)), Event::SignIn { .. }) => {
+            (
+                Some(ApprovalState::Pending { base } | ApprovalState::SignedIn { base, .. }),
+                Event::SignIn { binding, sign_in },
+            ) => ApprovalState::SignedIn {
+                base: base.clone(),
+                binding,
+                sign_in,
+            },
+            (Some(ApprovalState::Approved { .. }), Event::SignIn { .. } | Event::Decide { .. }) => {
                 return Err(Error::Finished);
             }
-            (Some(ApprovalState::Approved(_)), Event::Decide { .. }) => {
-                return Err(Error::Finished);
-            }
-            (Some(ApprovalState::Pending(_)), Event::Decide { binding, .. }) => {
-                let _ = binding;
+            (Some(ApprovalState::Pending { .. }), Event::Decide { .. }) => {
                 return Err(Error::NotSignedIn);
             }
             (
-                Some(ApprovalState::SignedIn(signed)),
+                Some(ApprovalState::SignedIn {
+                    base,
+                    binding: expected,
+                    sign_in,
+                }),
                 Event::Decide {
                     binding,
                     decision,
                     typed_code,
-                    device_user,
+                    ownership,
                 },
             ) => {
                 let binding = binding.ok_or(Error::Binding)?;
-                if signed.binding != binding {
+                if *expected != binding {
                     return Err(Error::Binding);
                 }
-                if decision == Decision::Deny
-                    || normalize_code(&typed_code) != signed.base.user_code
-                {
+                if decision == Decision::Deny || normalize_code(&typed_code) != base.user_code {
                     return Ok(Next::new(None, Vec::new()));
                 }
-                let device_user = match device_user {
-                    DeviceUserFact::Allowed(device_user) => device_user,
-                    DeviceUserFact::Refused { code, detail } => {
-                        return Err(Error::Forbidden { code, detail });
-                    }
-                };
-                ApprovalState::Approved(Approved {
-                    base: signed.base.clone(),
-                    binding: signed.binding.clone(),
-                    identity: signed.identity.clone(),
-                    device_user,
-                })
+                ApprovalState::Approved {
+                    base: base.clone(),
+                    sign_in: sign_in.clone(),
+                    ownership: ownership.map_err(Error::Forbidden)?,
+                }
             }
             (
                 Some(state),
@@ -269,12 +227,21 @@ impl Machine for Approval {
                     device_secret_sha256,
                 },
             ) => {
-                if state.base().device_secret_sha256 != device_secret_sha256 {
+                let Subject::Cli {
+                    device_secret_sha256: expected,
+                    ..
+                } = &state.base().subject
+                else {
+                    return Err(Error::InvalidGrant);
+                };
+                if *expected != device_secret_sha256 {
                     return Err(Error::InvalidGrant);
                 }
                 return match state {
-                    ApprovalState::Pending(_) | ApprovalState::SignedIn(_) => Err(Error::Pending),
-                    ApprovalState::Approved(_) => Ok(Next::new(None, Vec::new())),
+                    ApprovalState::Approved { .. } => Ok(Next::new(None, Vec::new())),
+                    ApprovalState::Pending { .. } | ApprovalState::SignedIn { .. } => {
+                        Err(Error::Pending)
+                    }
                 };
             }
             (Some(_), Event::Start { .. }) => return Err(Error::Finished),
@@ -285,10 +252,12 @@ impl Machine for Approval {
 
 #[cfg(test)]
 mod tests {
+    use mttx_api::access::Identity;
     use mttx_machine::{Coverage, Cx, run};
     use time::{Duration, OffsetDateTime};
 
     use super::*;
+    use crate::access::Origin;
 
     struct Fixed;
 
@@ -309,25 +278,37 @@ mod tests {
 
     fn start() -> Event {
         Event::Start {
-            kind: "cli".to_owned(),
-            tenant: None,
-            device_secret_sha256: Some("secret".to_owned()),
-            android: None,
-            ttl_seconds: 600,
+            subject: Subject::Cli {
+                device_secret_sha256: "secret".to_owned(),
+                tenant: None,
+            },
         }
     }
 
     fn sign_in() -> Event {
         Event::SignIn {
             binding: "binding".to_owned(),
-            identity: StoredIdentity {
-                provider: "mattrax".to_owned(),
-                subject: "ada".to_owned(),
-                email: None,
-                claims: serde_json::json!({}),
+            sign_in: SignIn {
+                identity: Identity {
+                    actor: mttx_domain::Actor {
+                        provider: "mattrax".to_owned(),
+                        subject: "ada".to_owned(),
+                        email: None,
+                    },
+                    claims: Default::default(),
+                },
                 origin: Origin::Mattrax,
-                refresh_token: None,
+                idp_refresh_token: None,
             },
+        }
+    }
+
+    fn decide(binding: Option<&str>, decision: Decision, typed_code: &str) -> Event {
+        Event::Decide {
+            binding: binding.map(str::to_owned),
+            decision,
+            typed_code: typed_code.to_owned(),
+            ownership: Ok(None),
         }
     }
 
@@ -344,21 +325,19 @@ mod tests {
         let code = signed_again.to().expect("state").base().user_code.clone();
         let approved = run::<Approval>(
             signed_again.to(),
-            Event::Decide {
-                binding: Some("binding".to_owned()),
-                decision: Decision::Approve,
-                typed_code: code.clone(),
-                device_user: DeviceUserFact::Allowed(Some("self".to_owned())),
-            },
+            decide(Some("binding"), Decision::Approve, &code),
             &cx,
         )
         .expect("approve");
         coverage.record(&approved).expect("approve row");
-        assert!(matches!(approved.to(), Some(ApprovalState::Approved(_))));
+        assert!(matches!(
+            approved.to(),
+            Some(ApprovalState::Approved { .. })
+        ));
         let taken = run::<Approval>(
             approved.to(),
             Event::Take {
-                device_secret_sha256: Some("secret".to_owned()),
+                device_secret_sha256: "secret".to_owned(),
             },
             &cx,
         )
@@ -367,26 +346,11 @@ mod tests {
         assert_eq!(taken.to(), None);
 
         let pending = run::<Approval>(None, start(), &cx).expect("start");
-        let refused = run::<Approval>(
-            pending.to(),
-            Event::Decide {
-                binding: None,
-                decision: Decision::Deny,
-                typed_code: String::new(),
-                device_user: DeviceUserFact::Allowed(None),
-            },
-            &cx,
-        );
-        assert!(refused.is_err());
+        assert!(run::<Approval>(pending.to(), decide(None, Decision::Deny, ""), &cx).is_err());
         let signed = run::<Approval>(pending.to(), sign_in(), &cx).expect("sign in");
         let wrong = run::<Approval>(
             signed.to(),
-            Event::Decide {
-                binding: Some("binding".to_owned()),
-                decision: Decision::Approve,
-                typed_code: "WRONG".to_owned(),
-                device_user: DeviceUserFact::Allowed(None),
-            },
+            decide(Some("binding"), Decision::Approve, "WRONG"),
             &cx,
         )
         .expect("wrong code denies");
@@ -395,12 +359,7 @@ mod tests {
         let signed = run::<Approval>(pending.to(), sign_in(), &cx).expect("sign in");
         let deny = run::<Approval>(
             signed.to(),
-            Event::Decide {
-                binding: Some("binding".to_owned()),
-                decision: Decision::Deny,
-                typed_code: code,
-                device_user: DeviceUserFact::Allowed(None),
-            },
+            decide(Some("binding"), Decision::Deny, &code),
             &cx,
         )
         .expect("deny");

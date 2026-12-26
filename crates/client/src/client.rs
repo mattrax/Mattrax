@@ -51,18 +51,10 @@ pub struct Client {
     context: Context,
 }
 
-/// A granted device sign-in. The token is bound to the key that polled for it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-pub struct DeviceGrant {
-    pub access_token: String,
-    #[serde(default)]
-    pub token_type: String,
-}
-
 /// One poll of the device sign-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeviceTokenOutcome {
-    Granted(DeviceGrant),
+    Granted(TokenResponse),
     Pending,
     Denied,
     Expired,
@@ -71,9 +63,9 @@ pub enum DeviceTokenOutcome {
 macro_rules! platform_ruse_client {
     ($transport:expr, $base:expr) => {{
         use mttx_api::access::{
-            ApnsRead, ApnsWrite, DeploymentsApprove, DeploymentsRead, DeploymentsWrite, DevicesManage,
-            DevicesRead, DevicesSelfEnroll, SecretsRead, SecretsWrite, Session, TenantAdmin,
-            TenantPermission, TenantPermissionIncludingDeleted, TenantsWrite,
+            Admin, ApnsRead, ApnsWrite, DeploymentsApprove, DeploymentsRead, DeploymentsWrite,
+            DevicesManage, DevicesRead, DevicesSelfEnroll, InTenant, Restore, SecretsRead,
+            SecretsWrite, Session, TenantsWrite,
         };
         let empty = || Redacted::new(String::new());
         let session_credentials = || Two::A(empty());
@@ -81,29 +73,29 @@ macro_rules! platform_ruse_client {
         RuseClient::new($transport)
             .base_url($base)
             .authenticate::<Session>(session_credentials())
-            .authenticate::<TenantAdmin>(tenant_credentials())
-            .authenticate::<TenantPermission<ApnsRead>>(tenant_credentials())
-            .authenticate::<TenantPermission<ApnsWrite>>(tenant_credentials())
-            .authenticate::<TenantPermission<DeploymentsApprove>>(tenant_credentials())
-            .authenticate::<TenantPermission<DeploymentsRead>>(tenant_credentials())
-            .authenticate::<TenantPermission<DeploymentsWrite>>(tenant_credentials())
-            .authenticate::<TenantPermission<DevicesManage>>(tenant_credentials())
-            .authenticate::<TenantPermission<DevicesRead>>(tenant_credentials())
-            .authenticate::<TenantPermission<DevicesSelfEnroll>>(tenant_credentials())
-            .authenticate::<TenantPermission<SecretsRead>>(tenant_credentials())
-            .authenticate::<TenantPermission<SecretsWrite>>(tenant_credentials())
-            .authenticate::<TenantPermission<TenantsWrite>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<ApnsRead>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<ApnsWrite>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<DeploymentsApprove>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<DeploymentsRead>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<DeploymentsWrite>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<DevicesManage>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<DevicesRead>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<DevicesSelfEnroll>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<SecretsRead>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<SecretsWrite>>(tenant_credentials())
-            .authenticate::<TenantPermissionIncludingDeleted<TenantsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<Admin>>(tenant_credentials())
+            .authenticate::<InTenant<ApnsRead>>(tenant_credentials())
+            .authenticate::<InTenant<ApnsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<DeploymentsApprove>>(tenant_credentials())
+            .authenticate::<InTenant<DeploymentsRead>>(tenant_credentials())
+            .authenticate::<InTenant<DeploymentsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<DevicesManage>>(tenant_credentials())
+            .authenticate::<InTenant<DevicesRead>>(tenant_credentials())
+            .authenticate::<InTenant<DevicesSelfEnroll>>(tenant_credentials())
+            .authenticate::<InTenant<SecretsRead>>(tenant_credentials())
+            .authenticate::<InTenant<SecretsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<TenantsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<ApnsRead>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<ApnsWrite>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DeploymentsApprove>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DeploymentsRead>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DeploymentsWrite>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DevicesManage>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DevicesRead>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DevicesSelfEnroll>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<SecretsRead>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<SecretsWrite>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<TenantsWrite>>>(tenant_credentials())
     }};
 }
 
@@ -335,7 +327,7 @@ impl Client {
         &self,
         key: &DpopKey,
         device_code: &str,
-    ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
+    ) -> Result<TokenResponse, CallError<PostOAuthTokenError>> {
         self.oauth_token(
             key,
             &[
@@ -350,7 +342,7 @@ impl Client {
         &self,
         key: &DpopKey,
         form: &[(&str, &str)],
-    ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
+    ) -> Result<TokenResponse, CallError<PostOAuthTokenError>> {
         let transport = RuseTransport {
             context: self.context.clone(),
             auth: Auth::ProofOnly { key: key.clone() },
@@ -370,7 +362,7 @@ impl Client {
             CallError::Other(Error::Other(format!("could not read response: {error}")))
         })?;
         if status.is_success() {
-            return serde_json::from_slice::<DeviceGrant>(&bytes)
+            return serde_json::from_slice::<TokenResponse>(&bytes)
                 .map_err(|error| CallError::Other(Error::Json(error)));
         }
         let problem = parse_problem_bytes(status, &bytes);
@@ -427,26 +419,6 @@ impl Client {
     /// The signed-in session, as the stored credential presents it.
     pub async fn session(&self) -> Result<Session, Error> {
         self.session_typed().await.map_err(CallError::into_error)
-    }
-
-    /// The session a token and key would present, before it is stored.
-    pub async fn session_with_key_typed(
-        &self,
-        token: &str,
-        key: &DpopKey,
-    ) -> Result<Session, CallError<GetSessionError>> {
-        self.session_as(Auth::Dpop {
-            token: token.to_owned(),
-            key: key.clone(),
-        })
-        .await
-    }
-
-    /// The session a token and key would present, before it is stored.
-    pub async fn session_with_key(&self, token: &str, key: &DpopKey) -> Result<Session, Error> {
-        self.session_with_key_typed(token, key)
-            .await
-            .map_err(CallError::into_error)
     }
 
     /// The ways to sign in to `tenant`, or without a tenant, each with the

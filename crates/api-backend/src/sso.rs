@@ -16,7 +16,7 @@ use mttx_api::{SignInProtocol, SignInProvider, SignInProvidersResponse};
 use mttx_config_schema::{
     MATTRAX_PROVIDER, OidcConfig, Provider, Text, mattrax_identity, oidc_identity,
 };
-use mttx_depot::SessionRecord;
+use mttx_depot::Expect;
 use mttx_domain::{SecretRef, TenantId, Timestamp};
 use mttx_egress::{Egress, Policy, Request};
 use openidconnect::core::{CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata};
@@ -37,21 +37,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
+use mttx_api::access::{Caller, Identity};
+
 use crate::access::{
-    CompiledAccess, DEFAULT_MAX_SESSION_AGE, Identity, Origin, Who, max_session_age,
+    CompiledAccess, CompiledProvider, DEFAULT_MAX_SESSION_AGE, Origin, max_session_age,
 };
 use crate::auth::{TenantContext, bad_request, internal, problem, unauthorized_code};
 use crate::crypto;
 use crate::fetch_cache::FetchCache;
 use crate::oidc::{self, BearerError};
-use crate::sessions::identity_from_claims;
+use crate::sessions::{SECRET_PURPOSE, SignIn, identity_from_claims};
 use crate::state::ApiState;
 
 /// How long a sign-in may take from start to callback.
 pub const SIGN_IN_TTL_SECONDS: i64 = 600;
 /// Name of the cookie binding a sign-in to the browser that started it.
 pub const BINDING_COOKIE: &str = "__Host-mattrax_signin";
-const SIGN_IN_KIND: &str = "sso-sign-in";
+const SIGN_IN_KIND: &str = "sso-sign-in/2";
 const SAML_TRACKER_PURPOSE: &[u8] = b"mattrax saml login tracker v1";
 
 /// The protocol a provider speaks, with what it needs to sign in.
@@ -178,7 +180,7 @@ fn saml_inline(xml: &str, now: SystemTime) -> Result<(IdpDescriptor, String), St
     Ok((descriptor, identity))
 }
 
-fn resolve_text(text: &Text, secrets: &BTreeMap<SecretRef, String>) -> Result<String, String> {
+pub fn resolve_text(text: &Text, secrets: &BTreeMap<SecretRef, String>) -> Result<String, String> {
     match text {
         Text::Plain(value) => Ok(value.clone()),
         Text::Secret { name, version } => {
@@ -272,41 +274,9 @@ pub fn tenant_provider(context: &TenantContext, id: &str) -> Option<ProviderRunt
         .access
         .providers
         .iter()
-        .find(|provider| provider.id == id)
-        .and_then(|provider| provider.runtime.clone())
-}
-/// The token providers of a tenant whose issuer matches, as `(audience, identity)`.
-pub fn token_providers(
-    state: &ApiState,
-    context: &TenantContext,
-    issuer: &str,
-) -> Result<Vec<(String, String)>, Errors<()>> {
-    let Some(config) = &context.config else {
-        return Ok(Vec::new());
-    };
-    let public = state.settings.public_url.trim_end_matches('/');
-    let mut found = Vec::new();
-    for provider in &config.config.tenant.providers {
-        if !provider.is_token_provider() {
-            continue;
-        }
-        let Some(oidc) = &provider.oidc else { continue };
-        let provider_issuer = oidc.issuer.as_plain().unwrap_or_default();
-        if mttx_config_schema::normalise_issuer(provider_issuer)
-            != mttx_config_schema::normalise_issuer(issuer)
-        {
-            continue;
-        }
-        let audience = match &oidc.audience {
-            Some(text) => resolve_text(text, &config.secrets).map_err(internal)?,
-            None => public.to_owned(),
-        };
-        found.push((
-            audience.clone(),
-            mttx_config_schema::oidc_token_identity(provider_issuer, &audience),
-        ));
-    }
-    Ok(found)
+        .find(|provider| provider.id() == id)
+        .and_then(CompiledProvider::sign_in)
+        .cloned()
 }
 
 /// The sign-in options without a tenant (`mattrax`, when Cloud Services is
@@ -317,21 +287,13 @@ pub fn sign_in_providers(
 ) -> SignInProvidersResponse {
     let providers = match tenant {
         None => state.mattrax.iter().map(sign_in_option).collect(),
-        Some(context) => {
-            let mut providers: Vec<SignInProvider> = context
-                .access
-                .providers
-                .iter()
-                .filter_map(|provider| provider.runtime.as_ref())
-                .map(sign_in_option)
-                .collect();
-            if context.access.offers_mattrax()
-                && let Some(mattrax) = &state.mattrax
-            {
-                providers.push(sign_in_option(mattrax));
-            }
-            providers
-        }
+        Some(context) => context
+            .access
+            .providers
+            .iter()
+            .filter_map(CompiledProvider::sign_in)
+            .map(sign_in_option)
+            .collect(),
     };
     SignInProvidersResponse { providers }
 }
@@ -349,7 +311,7 @@ fn sign_in_option(runtime: &ProviderRuntime) -> SignInProvider {
 pub struct SignInState {
     pub provider: Origin,
     /// The tenant whose start URL began the sign-in, if any.
-    pub tenant: Option<String>,
+    pub tenant: Option<TenantId>,
     pub return_to: String,
     pub approval: Option<String>,
     pub nonce: String,
@@ -362,16 +324,10 @@ pub struct SignInState {
 
 /// A successful sign-in, before a session is created.
 pub struct SignedIn {
-    pub identity: Identity,
-    pub provider: ProviderRuntime,
-    /// Where the session is recorded: `mattrax`, or the tenant provider.
-    pub origin: Origin,
+    pub sign_in: SignIn,
     pub tenant: Option<TenantId>,
     pub approval: Option<String>,
     pub return_to: String,
-    pub idp_refresh_token: Option<String>,
-    /// The binding cookie's hash, compared against the browser that started the sign-in.
-    pub binding: String,
 }
 
 /// Where to send the browser to start a sign-in, and the binding cookie's secret.
@@ -449,7 +405,7 @@ pub async fn start(
     let binding_secret = crypto::generate_secret(&*state.entropy);
     let mut sign_in = SignInState {
         provider: origin,
-        tenant: tenant.map(ToString::to_string),
+        tenant: tenant.cloned(),
         return_to,
         approval,
         nonce: nonce.clone(),
@@ -533,11 +489,11 @@ pub async fn start(
     let bytes = serde_json::to_vec(&sign_in).map_err(internal)?;
     let inserted = state
         .depot
-        .ephemeral_insert(
+        .ephemeral_put(
             SIGN_IN_KIND,
             &id,
-            &bytes,
-            now.add_seconds(SIGN_IN_TTL_SECONDS),
+            Expect::Absent,
+            Some((&bytes, now.add_seconds(SIGN_IN_TTL_SECONDS))),
             now,
         )
         .await
@@ -763,11 +719,11 @@ pub async fn acs(
         .unwrap_or_else(|| state.now().add_seconds(3600));
     let first = state
         .depot
-        .ephemeral_insert(
+        .ephemeral_put(
             "saml-assertion",
             &format!("{}:{replay_key}", provider.identity),
-            &[],
-            expires_at.add_seconds(60),
+            Expect::Absent,
+            Some((&[], expires_at.add_seconds(60))),
             state.now(),
         )
         .await
@@ -794,14 +750,14 @@ pub async fn acs(
     let subject = assertion.name_id().value.clone();
     let identity = identity_from_claims(&provider.identity, &subject, &Value::Object(claims));
     Ok(SignedIn {
-        identity,
-        provider,
-        origin: sign_in.provider,
+        sign_in: SignIn {
+            identity,
+            origin: sign_in.provider,
+            idp_refresh_token: None,
+        },
         tenant,
         approval: sign_in.approval,
         return_to: sign_in.return_to,
-        idp_refresh_token: None,
-        binding: sign_in.binding,
     })
 }
 
@@ -859,13 +815,7 @@ async fn resolve_sign_in(
             let provider = state.mattrax.clone().ok_or_else(|| {
                 unauthorized_code("provider-removed", "Mattrax SSO is off on this server")
             })?;
-            let tenant = sign_in
-                .tenant
-                .as_deref()
-                .map(TenantId::parse)
-                .transpose()
-                .map_err(|_| bad_request("invalid-state", "the sign-in state names no tenant"))?;
-            Ok((provider, tenant))
+            Ok((provider, sign_in.tenant.clone()))
         }
         Origin::Tenant(tenant, provider_id) => {
             let context = state.tenant_context(tenant, false).await?;
@@ -951,15 +901,19 @@ pub async fn callback(
                 "the identity provider sent no refresh token; enable refresh tokens (offline access) for this client",
             )
         })?;
+    let sealed = state
+        .crypto
+        .encrypt_string(SECRET_PURPOSE, &refresh)
+        .map_err(internal)?;
     Ok(SignedIn {
-        identity,
-        provider,
-        origin: sign_in.provider,
+        sign_in: SignIn {
+            identity,
+            origin: sign_in.provider,
+            idp_refresh_token: Some(sealed),
+        },
         tenant,
         approval: sign_in.approval,
         return_to: sign_in.return_to,
-        idp_refresh_token: Some(refresh),
-        binding: sign_in.binding,
     })
 }
 
@@ -1123,7 +1077,7 @@ pub enum RefreshError {
 pub async fn refresh_claims(
     state: &ApiState,
     provider: &ProviderRuntime,
-    record: &SessionRecord,
+    subject: &str,
     token: &str,
 ) -> Result<RefreshOutcome, RefreshError> {
     let Some(runtime) = provider.protocol.oidc() else {
@@ -1165,7 +1119,7 @@ pub async fn refresh_claims(
             provider.policy,
             url,
             response.access_token().secret(),
-            &record.subject,
+            subject,
         )
         .await?;
         return Ok(RefreshOutcome {
@@ -1179,7 +1133,7 @@ pub async fn refresh_claims(
             BearerError::Unreachable(message) => RefreshError::Unreachable(message),
             _ => RefreshError::Refused,
         })?;
-    if claims.get("sub").and_then(Value::as_str) != Some(record.subject.as_str()) {
+    if claims.get("sub").and_then(Value::as_str) != Some(subject) {
         return Err(RefreshError::Refused);
     }
     Ok(RefreshOutcome {
@@ -1190,9 +1144,7 @@ pub async fn refresh_claims(
 
 /// Whether an identity holds any permission in a tenant's access rules.
 pub fn accepts_identity(access: &CompiledAccess, identity: &Identity) -> bool {
-    let who = Who {
-        identity: identity.clone(),
-        session: None,
-    };
-    !access.permissions(&who).is_empty()
+    !access
+        .permissions(&Caller::__new(identity.clone(), None))
+        .is_empty()
 }

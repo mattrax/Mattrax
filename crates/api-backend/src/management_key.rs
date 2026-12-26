@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use android_dm_protocol::envelope;
 use base64::Engine as _;
-use mttx_depot::{Depot, PkiStateRecord};
+use mttx_depot::Depot;
 use mttx_domain::{Clock, Entropy, EntropyRng, Timestamp};
 use p256::SecretKey;
 use serde::{Deserialize, Serialize};
@@ -70,17 +70,15 @@ impl ManagementKey {
     }
 
     async fn state_get(&self, key: &str) -> Result<Option<String>, String> {
-        Ok(self
-            .depot
+        self.depot
             .pki_state_get(key)
             .await
-            .map_err(|error| error.to_string())?
-            .map(|record: PkiStateRecord| record.value))
+            .map_err(|error| error.to_string())
     }
 
     async fn state_put(&self, key: &str, value: &str) -> Result<(), String> {
         self.depot
-            .pki_state_put(key, value, self.clock.now())
+            .pki_state_put(key, value)
             .await
             .map_err(|error| error.to_string())
     }

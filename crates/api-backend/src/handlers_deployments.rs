@@ -2,13 +2,15 @@ use std::sync::Arc;
 
 use mttx_api::{
     APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
-    DeploymentConfigBody, DeploymentList, DeploymentPath, Deployments, DeploymentsRead,
-    DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue, LIST_DEPLOYMENTS,
-    ListDeploymentsQuery, TenantCaller,
+    DeploymentConfigBody, DeploymentList, DeploymentPath, Deployments, DeploymentsApprove,
+    DeploymentsRead, DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
+    LIST_DEPLOYMENTS, ListDeploymentsQuery, TenantCaller,
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
-use mttx_domain::{DeploymentDetail, FileInfo, SecretName, SecretRef, Sha256, TenantId};
+use mttx_domain::{
+    DeploymentDetail, FileInfo, Permission, SecretName, SecretRef, Sha256, TenantId,
+};
 use ruse::one_of::Two;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -16,7 +18,7 @@ use serde_json::Value;
 
 use crate::android_deploy::normalize_domain;
 use crate::apple_deploy::store_apple_compilation;
-use crate::auth::{ApprovalLayer, TenantPermissionLayer, internal, problem, tenant_not_found};
+use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
 use crate::deployment_prepare::{Stage, invalid_secrets, persist, prepare};
 use crate::handlers_files::missing_in_storage;
 use crate::http_util::OrInternal as _;
@@ -170,7 +172,7 @@ pub(crate) fn split_validation(
 }
 
 fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantPermissionLayer::<DeploymentsWrite>::new(&state);
+    let layer = TenantLayer::<DeploymentsWrite>::new(&state);
     CREATE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -247,7 +249,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
+    let layer = TenantLayer::<DeploymentsRead>::new(&state);
     LIST_DEPLOYMENTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -268,7 +270,7 @@ fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
+    let layer = TenantLayer::<DeploymentsRead>::new(&state);
     GET_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -302,7 +304,7 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
+    let layer = TenantLayer::<DeploymentsRead>::new(&state);
     GET_DEPLOYMENT_CONFIG.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -398,7 +400,7 @@ async fn verify_domain(
 }
 
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = ApprovalLayer::new(&state);
+    let layer = TenantLayer::<DeploymentsApprove>::new(&state);
     APPROVE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -439,9 +441,18 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .cached_access(&target)
                 .await
                 .map_err(|_| internal("the deployment's configuration does not compile"))?;
+            let approver = caller.caller();
+            if !access.accepts(approver, state.now())
+                || !access.permissions(approver).contains(&Permission::DeploymentsApprove)
+            {
+                return Err(problem(
+                    StatusCode::CONFLICT,
+                    "approver-locked-out",
+                    "this approval would remove your access to the tenant or your deployments:approve permission",
+                ));
+            }
             let plan = ActivationPlan {
                 force: force.unwrap_or(false),
-                grants: access.index_rows(),
                 domain,
             };
             match state

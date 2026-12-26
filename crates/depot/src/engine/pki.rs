@@ -1,8 +1,20 @@
 use super::*;
 
 impl Depot {
-    pub async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> Result<(), Error> {
-        backend_pki_state_put(&self.pool, key, value, now).await
+    pub async fn pki_state_put(&self, key: &str, value: &str) -> Result<(), Error> {
+        op("put PKI state", async {
+            let sql = format!(
+                "INSERT INTO pki_state (`key`, value) VALUES (?, ?){}",
+                self.pool.dialect().upsert("`key`", &["value"])
+            );
+            mttx_sql::query(sql.as_str())
+                .bind(key)
+                .bind(value)
+                .execute(&self.pool)
+                .await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Stores `value` under `key` unless a value is already there, and returns the
@@ -11,10 +23,17 @@ impl Depot {
         &self,
         key: &str,
         value: &str,
-        now: Timestamp,
     ) -> Result<String, Error> {
         op("insert PKI state", async {
-            backend_pki_state_insert_if_absent(&self.pool, key, value, now).await?;
+            let sql = format!(
+                "INSERT INTO pki_state (`key`, value) VALUES (?, ?){}",
+                self.pool.dialect().insert_ignore("`key`", "value")
+            );
+            mttx_sql::query(sql.as_str())
+                .bind(key)
+                .bind(value)
+                .execute(&self.pool)
+                .await?;
             let stored: Option<(String,)> =
                 mttx_sql::query("SELECT value FROM pki_state WHERE `key` = ?")
                     .bind(key)
@@ -27,66 +46,15 @@ impl Depot {
         .await
     }
 
-    pub async fn pki_state_get(&self, key: &str) -> Result<Option<PkiStateRecord>, Error> {
+    pub async fn pki_state_get(&self, key: &str) -> Result<Option<String>, Error> {
         op("get PKI state", async {
-            let row: Option<(String, String, Timestamp)> =
-                mttx_sql::query("SELECT `key`, value, updated_at FROM pki_state WHERE `key` = ?")
+            let row: Option<(String,)> =
+                mttx_sql::query("SELECT value FROM pki_state WHERE `key` = ?")
                     .bind(key)
                     .fetch_optional(&self.pool)
                     .await?;
-            match row {
-                Some((key, value, updated_at)) => Ok(Some(PkiStateRecord {
-                    key,
-                    value,
-                    updated_at,
-                })),
-                None => Ok(None),
-            }
+            Ok(row.map(|(value,)| value))
         })
         .await
     }
-}
-
-pub(super) async fn backend_pki_state_insert_if_absent(
-    pool: &Pool,
-    key: &str,
-    value: &str,
-    now: Timestamp,
-) -> Result<(), Error> {
-    op("insert PKI state", async {
-        let sql = format!(
-            "INSERT INTO pki_state (`key`, value, updated_at) VALUES (?, ?, ?){}",
-            pool.dialect().insert_ignore("`key`", "value")
-        );
-        mttx_sql::query(sql.as_str())
-            .bind(key)
-            .bind(value)
-            .bind(now)
-            .execute(pool)
-            .await?;
-        Ok(())
-    })
-    .await
-}
-
-pub(super) async fn backend_pki_state_put(
-    pool: &Pool,
-    key: &str,
-    value: &str,
-    now: Timestamp,
-) -> Result<(), Error> {
-    op("put PKI state", async {
-        let sql = format!(
-            "INSERT INTO pki_state (`key`, value, updated_at) VALUES (?, ?, ?){}",
-            pool.dialect().upsert("`key`", &["value", "updated_at"])
-        );
-        mttx_sql::query(sql.as_str())
-            .bind(key)
-            .bind(value)
-            .bind(now)
-            .execute(pool)
-            .await?;
-        Ok(())
-    })
-    .await
 }

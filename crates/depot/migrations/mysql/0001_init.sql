@@ -15,33 +15,6 @@ CREATE TABLE tenants (
   CONSTRAINT uq_tenants_domain UNIQUE (domain)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- Sessions and the tenant access index
-CREATE TABLE sessions (
-  id                VARCHAR(64) NOT NULL,
-  secret_sha256     BINARY(32) NOT NULL,
-  jkt               VARCHAR(128) NULL,
-  provider          VARCHAR(1024) NOT NULL,
-  origin            VARCHAR(1024) NOT NULL,
-  subject           VARCHAR(1024) NOT NULL,
-  email             VARCHAR(320) NULL,
-  claims            LONGTEXT NOT NULL,
-  claims_checked_at VARCHAR(40) NOT NULL,
-  idp_refresh_token VARBINARY(4096) NULL,
-  created_at        VARCHAR(40) NOT NULL,
-  revoked_at        VARCHAR(40) NULL,
-  PRIMARY KEY (id),
-  UNIQUE KEY sessions_secret (secret_sha256),
-  INDEX sessions_claims_checked (claims_checked_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE tenant_grants (
-  tenant_id   VARCHAR(64) NOT NULL,
-  lookup_hash BINARY(32) NOT NULL,
-  PRIMARY KEY (tenant_id, lookup_hash),
-  INDEX tenant_grants_lookup (lookup_hash),
-  CONSTRAINT fk_tenant_grants_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
 -- Deployments and secrets
 CREATE TABLE deployments (
   tenant_id     VARCHAR(64) NOT NULL,
@@ -170,16 +143,9 @@ CREATE TABLE wake_rows (
 CREATE TABLE pki_state (
   `key`      VARCHAR(128) NOT NULL,
   value      LONGTEXT NOT NULL,
-  updated_at VARCHAR(40) NOT NULL,
   PRIMARY KEY (`key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE depot_leases (
-  name       VARCHAR(128) NOT NULL,
-  holder     VARCHAR(128) NOT NULL,
-  expires_at VARCHAR(40) NOT NULL,
-  PRIMARY KEY (name)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Apple MDM
 CREATE TABLE apple_user_channels (

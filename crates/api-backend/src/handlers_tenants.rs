@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mttx_api::access::{TenantCaller, TenantsWrite};
+use mttx_api::access::{Admin, Caller, Restore, TenantCaller, TenantsWrite};
 use mttx_api::{
     CREATE_TENANT, CreateTenantRequest, DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, ListState,
     Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView, Tenants,
@@ -18,8 +18,8 @@ use ruse_openapi::OpenAPI;
 use serde_json::json;
 
 use crate::auth::{
-    PublicLayer, SessionLayer, TenantAdminLayer, TenantPermissionIncludingDeletedLayer,
-    TenantPermissionLayer, internal, invalid_config, problem, problem_with, tenant_not_found,
+    PublicLayer, SessionLayer, TenantLayer, internal, invalid_config, problem, problem_with,
+    tenant_not_found,
 };
 use crate::creation::{self, Creator, GrantError, Screened, VerifiedGrant};
 use crate::deployment_prepare::{Stage, persist, prepare};
@@ -45,33 +45,26 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
         let state = Arc::clone(&state);
         async move {
             let list_state = req.query.state.unwrap_or_default();
-            let who = state.who(req.raw()).await?;
-            let hashes = crate::access::lookup_hashes(&who.identity);
-            let candidates = state
-                .depot
-                .tenant_grants_lookup(&hashes)
-                .await
-                .or_internal()?;
+            let caller: &Caller = req.provided.get();
             let mut items = Vec::new();
-            for id in candidates {
-                let context = state.tenant_context(&id, true).await?;
+            for (tenant, access) in crate::access::tenant_access(&state, true)
+                .await
+                .or_internal()?
+            {
                 let included = match list_state {
-                    ListState::Active => context.tenant.deleted_at.is_none(),
-                    ListState::Deleted => context.tenant.deleted_at.is_some(),
+                    ListState::Active => tenant.deleted_at.is_none(),
+                    ListState::Deleted => tenant.deleted_at.is_some(),
                     ListState::All => true,
                 };
-                if !included {
+                if !included || !access.accepts(caller, state.now()) {
                     continue;
                 }
-                if !context.access.accepts(&who, state.now()) {
-                    continue;
-                }
-                let permissions = context.access.permissions(&who);
+                let permissions = access.permissions(caller);
                 if permissions.is_empty() {
                     continue;
                 }
                 items.push(TenantEntry {
-                    tenant: context.tenant,
+                    tenant,
                     permissions: permission_names(permissions.iter().copied()),
                 });
             }
@@ -239,7 +232,7 @@ pub(crate) async fn create_genesis(
 ) -> Result<TenantCreated, Errors<()>> {
     let id = grant.tenant();
     let prepared = prepare(state, id, config, Stage::Genesis).await?;
-    let access = state
+    state
         .compile_access(&prepared.config, &BTreeMap::new())
         .map_err(|issues| invalid_config(issues.into_iter().map(Issue::from).collect()))?;
     let android_manifest = persist(state, id, &prepared).await?;
@@ -259,7 +252,6 @@ pub(crate) async fn create_genesis(
                 warnings: prepared.warnings,
             },
             &grant.actor(&state.mattrax_identity().unwrap_or_default()),
-            &access.index_rows(),
         )
         .await
         .or_internal()?;
@@ -276,7 +268,7 @@ fn permission_names(permissions: impl Iterator<Item = Permission>) -> Vec<String
 }
 
 fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantAdminLayer::new(&state);
+    let layer = TenantLayer::<Admin>::new(&state);
     GET_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -352,7 +344,7 @@ async fn lifecycle_transition(
 }
 
 fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantPermissionLayer::<TenantsWrite>::new(&state);
+    let layer = TenantLayer::<TenantsWrite>::new(&state);
     DELETE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -364,7 +356,7 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
 }
 
 fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantPermissionIncludingDeletedLayer::<TenantsWrite>::new(&state);
+    let layer = TenantLayer::<Restore<TenantsWrite>>::new(&state);
     RESTORE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

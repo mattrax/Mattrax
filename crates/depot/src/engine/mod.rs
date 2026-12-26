@@ -1,8 +1,8 @@
-use crate::SessionClaimsUpdate;
+use crate::Expect;
 use crate::android::{
     CleanupCounts, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord,
     DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
-    PkiStateRecord, StoredDevice, WakeRow,
+    StoredDevice, WakeRow,
 };
 use crate::apple::{
     ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,
@@ -16,7 +16,7 @@ use crate::{
     ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentRecord,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionListFilter, DeviceActionPage,
     DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
-    NewSession, NewTenant, Page, SecretRejection, SessionRecord, TenantCreate,
+    NewTenant, Page, SecretRejection, TenantCreate,
 };
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_policy::{DeviceFacts, ManagementMode};
@@ -25,8 +25,8 @@ use mttx_domain::Clock;
 use mttx_domain::Issue;
 use mttx_domain::{
     Activation, Actor, Deployment, DeploymentState, DeploymentVersion, Envelope, SecretDetail,
-    SecretInfo, SecretName, SecretRef, SecretVersionDetail, SecretVersionInfo, SessionId, Sha256,
-    Tenant, TenantId, Timestamp,
+    SecretInfo, SecretName, SecretRef, SecretVersionDetail, SecretVersionInfo, Sha256, Tenant,
+    TenantId, Timestamp,
 };
 use mttx_sql::{ConnectOptions, Dialect, Json, Pool, Transaction, sql_row};
 use std::collections::BTreeSet;
@@ -52,7 +52,6 @@ use apple::*;
 use common::*;
 use deployments::*;
 use devices::*;
-use identity::*;
 
 const MIGRATIONS_MYSQL: &[(i64, &str)] =
     &[(1, include_str!("../../migrations/mysql/0001_init.sql"))];

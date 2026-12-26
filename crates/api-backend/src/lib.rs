@@ -87,9 +87,7 @@ pub fn validate_access_control(router: &Router) -> Result<(), String> {
     for endpoint in router.endpoints() {
         let middleware: Vec<&str> = endpoint.middleware().collect();
         let is_public = middleware.iter().any(|name| name.ends_with("::Public"));
-        let is_tenant_scoped = middleware
-            .iter()
-            .any(|name| name.contains("::TenantAdmin") || name.contains("::TenantPermission"));
+        let is_tenant_scoped = middleware.iter().any(|name| name.contains("::InTenant"));
         if !is_public
             && !is_tenant_scoped
             && !middleware.iter().any(|name| name.ends_with("::Session"))

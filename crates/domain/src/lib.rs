@@ -134,11 +134,6 @@ id_type!(
     "tnt_",
     "A tenant identifier: `tnt_` followed by a ULID."
 );
-id_type!(
-    SessionId,
-    "ses_",
-    "A session identifier: `ses_` followed by a ULID."
-);
 
 /// A deployment version number, starting at 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

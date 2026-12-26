@@ -369,7 +369,7 @@ impl Depot {
     }
 
     /// Activate a deployment: append an activation, move the tenant's active
-    /// version, replace its access index and set its domain, in one transaction.
+    /// version and set its domain, in one transaction.
     pub async fn deployment_approve(
         &self,
         tenant: &TenantId,
@@ -379,11 +379,7 @@ impl Depot {
     ) -> Result<DeploymentApprove, Error> {
         op("approve deployment", async {
             let now = self.clock.now();
-            let ActivationPlan {
-                force,
-                grants,
-                domain,
-            } = plan;
+            let ActivationPlan { force, domain } = plan;
             let mut tx = begin_tx(&self.pool).await?;
             if !self.lock_live_tenant(&mut tx, tenant).await? {
                 return Ok(DeploymentApprove::NotFound);
@@ -440,7 +436,6 @@ impl Depot {
                 .bind(tenant)
                 .execute(&mut tx)
                 .await?;
-            replace_grant_rows(&mut tx, tenant, &grants).await?;
             append_activation(&mut tx, tenant, version, approved_by, now).await?;
             wake_devices_for_new_version(&mut tx, tenant, now).await?;
             let activations = activations_of(&mut tx, tenant, &[version])
