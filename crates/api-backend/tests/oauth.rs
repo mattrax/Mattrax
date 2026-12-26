@@ -91,7 +91,7 @@ async fn decide(
     code: &str,
 ) -> TestResponse {
     let mut request = server
-        .post(format!("/auth/approvals/{approval}"))
+        .post(format!("/api/v1/auth/approvals/{approval}"))
         .json(json!({ "decision": decision, "user_code": code }));
     if let Some(cookie) = cookie {
         request = request.header("cookie", format!("{APPROVAL_COOKIE}={cookie}"));
@@ -177,7 +177,7 @@ async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in
     let server = builder(&fake).build().await;
     let body = start_device(&server, None).await;
     let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
-    let page = format!("/auth/approvals/{id}");
+    let page = format!("/api/v1/auth/approvals/{id}");
 
     let before = server
         .get(page.clone())
@@ -258,7 +258,7 @@ async fn approving_needs_the_signed_in_browser_its_origin_and_the_typed_code() {
     assert!(polled.json_value().get("access_token").is_none());
 
     server
-        .get(format!("/auth/approvals/{id}"))
+        .get(format!("/api/v1/auth/approvals/{id}"))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");
@@ -292,7 +292,7 @@ async fn a_typed_code_approves_and_the_terminal_gets_one_dpop_session() {
     };
 
     let session = server
-        .get_as("/auth/session", &credential)
+        .get_as("/api/v1/auth/session", &credential)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -393,7 +393,7 @@ async fn approvals_expire_ten_minutes_after_they_start() {
 
     clock.advance(601);
     server
-        .get(format!("/auth/approvals/{id}"))
+        .get(format!("/api/v1/auth/approvals/{id}"))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");
@@ -404,7 +404,10 @@ async fn approvals_expire_ten_minutes_after_they_start() {
 
 async fn session_with(server: &TestServer, token: String, key: DpopKey) -> TestResponse {
     let credential = Credential { secret: token, key };
-    server.get_as("/auth/session", &credential).send().await
+    server
+        .get_as("/api/v1/auth/session", &credential)
+        .send()
+        .await
 }
 
 #[tokio::test]
@@ -425,7 +428,7 @@ async fn a_bound_mattrax_id_token_signs_in_through_mattrax_until_it_expires() {
         key,
     };
     let session = server
-        .get_as("/auth/session", &credential)
+        .get_as("/api/v1/auth/session", &credential)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -449,9 +452,9 @@ async fn a_bound_mattrax_id_token_signs_in_through_mattrax_until_it_expires() {
     assert_eq!(listed["items"][0]["id"], json!(tenant.id));
 
     clock.advance(301);
-    let url = format!("{PUBLIC_URL}/auth/session");
+    let url = format!("{PUBLIC_URL}/api/v1/auth/session");
     let expired = server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("authorization", format!("DPoP {}", credential.secret))
         .header(
             "dpop",

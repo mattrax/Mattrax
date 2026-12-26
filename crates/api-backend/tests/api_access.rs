@@ -102,7 +102,7 @@ async fn bearer_tokens_are_refused_where_only_sessions_or_token_providers_can_an
 
     let unsigned = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4IiwiaXNzIjoiaHR0cHM6Ly9pZHAudGVzdCJ9.c2ln";
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .bearer(unsigned)
         .send()
         .await

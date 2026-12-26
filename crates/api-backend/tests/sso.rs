@@ -226,7 +226,7 @@ async fn a_tenant_offers_mattrax_only_when_an_access_entry_names_it() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "provider-not-offered");
     let offered = server
-        .get(format!("/auth/providers?tenant={}", entra_only.id))
+        .get(format!("/api/v1/auth/providers?tenant={}", entra_only.id))
         .send()
         .await
         .assert_status(StatusCode::OK)

@@ -267,7 +267,7 @@ impl Client {
         let auth = self.stored_auth()?;
         call!(
             self,
-            self.server.clone(),
+            self.api_base(),
             auth,
             DELETE_SESSION,
             DeleteSessionError,
@@ -407,7 +407,7 @@ impl Client {
     async fn session_as(&self, auth: Auth) -> Result<Session, CallError<GetSessionError>> {
         call!(
             self,
-            self.server.clone(),
+            self.api_base(),
             auth,
             GET_SESSION,
             GetSessionError,
@@ -460,7 +460,7 @@ impl Client {
         };
         call!(
             self,
-            self.server.clone(),
+            self.api_base(),
             Auth::None,
             GET_AUTH_PROVIDERS,
             GetAuthProvidersError,

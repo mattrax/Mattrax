@@ -62,7 +62,7 @@ async fn sign_in(server: &TestServer, fake: &OidcIssuer, email: &str) -> String 
 
 fn session_request<'a>(server: &'a TestServer, secret: &'a str) -> mttx_testkit::TestRequest<'a> {
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("cookie", format!("{SESSION_COOKIE}={secret}"))
 }
 
@@ -244,7 +244,7 @@ async fn mattrax_sign_in_is_unavailable_with_cloud_services_off() {
         .await
         .assert_error(StatusCode::NOT_FOUND, "provider-not-found");
     let offered = server
-        .get("/auth/providers")
+        .get("/api/v1/auth/providers")
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -713,7 +713,7 @@ async fn the_providers_offered_are_mattrax_and_the_tenants_sign_in_providers_onl
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let server_only = server
-        .get("/auth/providers")
+        .get("/api/v1/auth/providers")
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -743,7 +743,7 @@ async fn the_providers_offered_are_mattrax_and_the_tenants_sign_in_providers_onl
     .expect("configuration");
     server.activate_config(&tenant.id, &config).await;
     let offered = server
-        .get(format!("/auth/providers?tenant={}", tenant.id))
+        .get(format!("/api/v1/auth/providers?tenant={}", tenant.id))
         .send()
         .await
         .assert_status(StatusCode::OK)

@@ -238,11 +238,11 @@ const tenantPath = (id: string) => `/api/v1/tenants/${encodeURIComponent(id)}`;
 
 export const api = {
   health: () => request<Health>("/api/v1/health", { bodyOn: [503] }),
-  session: () => request<Session>("/auth/session"),
-  endSession: () => request<void>("/auth/session", { method: "DELETE", renew: false }),
+  session: () => request<Session>("/api/v1/auth/session"),
+  endSession: () => request<void>("/api/v1/auth/session", { method: "DELETE", renew: false }),
   providers: (tenant?: string) =>
     request<{ providers: ProviderOption[] }>(
-      tenant ? `/auth/providers?tenant=${encodeURIComponent(tenant)}` : "/auth/providers",
+      tenant ? `/api/v1/auth/providers?tenant=${encodeURIComponent(tenant)}` : "/api/v1/auth/providers",
     ),
   tenants: async (): Promise<TenantSummary[]> => {
     const list = await request<TenantList>("/api/v1/tenants");
@@ -261,12 +261,12 @@ export const api = {
   enrollmentSettings: (id: string) => request<Enrollment>(`${tenantPath(id)}/enrollment`),
   rotateEnrollment: (id: string) =>
     request<Enrollment>(`${tenantPath(id)}/enrollment/rotate`, { method: "POST" }),
-  approval: (id: string) => request<Approval>(`/auth/approvals/${encodeURIComponent(id)}`),
+  approval: (id: string) => request<Approval>(`/api/v1/auth/approvals/${encodeURIComponent(id)}`),
   decideApproval: (id: string, body: ApprovalDecision) =>
-    request<ApprovalOutcome>(`/auth/approvals/${encodeURIComponent(id)}`, {
+    request<ApprovalOutcome>(`/api/v1/auth/approvals/${encodeURIComponent(id)}`, {
       method: "POST",
       body,
     }),
   enrollment: (token: string) =>
-    request<EnrollmentInfo>(`/auth/enrollments/${encodeURIComponent(token)}`),
+    request<EnrollmentInfo>(`/api/v1/enrollments/${encodeURIComponent(token)}`),
 };

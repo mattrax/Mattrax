@@ -56,11 +56,11 @@ pub mod worker;
 pub use crypto::SecretCrypto;
 pub use state::ApiState;
 
-/// The sign-in and OAuth routes at the origin root, where identity providers
-/// and clients reach them.
+/// The sign-in protocol and OAuth routes at the origin root, where identity
+/// providers, browsers and clients reach them.
 pub fn root_auth_router(state: Arc<ApiState>) -> Router {
     Api::<mttx_api::V1>::new()
-        .group(handlers_auth::auth(Arc::clone(&state)))
+        .group(handlers_auth::sso_protocol(Arc::clone(&state)))
         .group(handlers_auth::oauth(state))
         .into_router()
 }
@@ -72,6 +72,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .group(handlers_files::files(Arc::clone(&state)))
         .group(handlers_deployments::deployments(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))
+        .group(handlers_auth::auth(Arc::clone(&state)))
         .group(enrollment::admin_enrollment(Arc::clone(&state)))
         .group(apple_admin::apple(Arc::clone(&state)))
         .group(system::system(state))

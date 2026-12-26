@@ -1150,7 +1150,7 @@ impl World {
             origin,
             ("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}")),
         ];
-        let path = format!("/auth/approvals/{approval}");
+        let path = format!("/api/v1/auth/approvals/{approval}");
         let decide = |code: String| {
             let mut body = json!({ "decision": "approve", "user_code": code });
             if let Some(ownership) = device_user {
@@ -2129,7 +2129,7 @@ impl World {
             .call(
                 replica,
                 Method::DELETE,
-                "/auth/session",
+                "/api/v1/auth/session",
                 Auth::Bearer(&credential),
                 None,
             )
@@ -2637,7 +2637,7 @@ impl World {
         expect(&reply, "activation-atomic", |status| status == 200)?;
         Ok(reply
             .body
-            .pointer("/tenant/active_deployment")
+            .pointer("/active_deployment")
             .and_then(Value::as_u64)
             .and_then(|version| u32::try_from(version).ok()))
     }

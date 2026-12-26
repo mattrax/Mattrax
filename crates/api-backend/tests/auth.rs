@@ -71,7 +71,7 @@ async fn session_reports_its_identity() {
 
     let session = server.session_for(&alice).await;
     let body = server
-        .get_as("/auth/session", &session)
+        .get_as("/api/v1/auth/session", &session)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -86,22 +86,22 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
     let server = TestServer::builder().build().await;
     let alice = unique_email("alice");
     let session = server.session_for(&alice).await;
-    let url = format!("{PUBLIC_URL}/auth/session");
+    let url = format!("{PUBLIC_URL}/api/v1/auth/session");
     let authorization = format!("DPoP {}", session.secret);
 
     server
-        .get_as("/auth/session", &session)
+        .get_as("/api/v1/auth/session", &session)
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("authorization", &authorization)
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("authorization", &authorization)
         .header(
             "dpop",
@@ -115,7 +115,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("authorization", &authorization)
         .header(
             "dpop",
@@ -125,7 +125,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("authorization", &authorization)
         .header(
             "dpop",
@@ -144,7 +144,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
     )
     .await;
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("authorization", format!("DPoP {browser_secret}"))
         .header(
             "dpop",
@@ -155,7 +155,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
 
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("authorization", format!("dpop {}", session.secret))
         .header(
             "dpop",
@@ -171,12 +171,12 @@ async fn signing_out_revokes_the_session_for_every_later_request() {
     let server = TestServer::builder().build().await;
     let owner = server.tenant().await;
     server
-        .delete_as("/auth/session", &owner.token)
+        .delete_as("/api/v1/auth/session", &owner.token)
         .send()
         .await
         .assert_status(StatusCode::NO_CONTENT);
     server
-        .get_as("/auth/session", &owner.token)
+        .get_as("/api/v1/auth/session", &owner.token)
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
@@ -206,14 +206,14 @@ async fn an_oidc_session_without_a_refresh_token_ends_at_its_claims_recheck() {
 
     clock.advance(sessions::REFRESH_AFTER_SECONDS);
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("cookie", cookie(&secret))
         .send()
         .await
         .assert_status(StatusCode::OK);
     clock.advance(1);
     let expired = server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("cookie", cookie(&secret))
         .send()
         .await
@@ -269,7 +269,7 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
     )
     .await;
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("cookie", cookie(&owner))
         .send()
         .await

@@ -81,7 +81,7 @@ impl World {
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter_map(|item| item.pointer("/tenant/id").and_then(Value::as_str))
+                    .filter_map(|item| item.pointer("/id").and_then(Value::as_str))
                     .map(str::to_owned)
                     .collect();
                 if list.status != 200 || listed != listed_expected {

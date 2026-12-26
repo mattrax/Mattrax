@@ -1,5 +1,6 @@
 //! The Auth and OAuth routes (part 02): sign-in, sessions, approvals and the
-//! device-code grant.
+//! device-code grant. The sign-in protocol endpoints sit at the origin root;
+//! the JSON routes are mounted under `/api/v1`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,15 +29,23 @@ use crate::sso::{self, BINDING_COOKIE, SignedIn};
 use crate::state::ApiState;
 use mttx_api::access::Caller;
 
-pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
+pub fn sso_protocol(state: Arc<ApiState>) -> Group<Auth> {
     Group::<Auth>::new()
-        .annotate(OpenAPI::Description("Sign-in, sessions and approvals."))
-        .with(get_providers(Arc::clone(&state)))
-        .with(crate::enrollment::enrollment_info(Arc::clone(&state)))
+        .annotate(OpenAPI::Description(
+            "Sign-in protocol endpoints for browsers and identity providers.",
+        ))
         .with(start_sign_in(Arc::clone(&state)))
         .with(callback(Arc::clone(&state)))
         .with(acs(Arc::clone(&state)))
-        .with(metadata(Arc::clone(&state)))
+        .with(metadata(state))
+}
+
+pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
+    Group::<Auth>::new()
+        .annotate(OpenAPI::Description(
+            "Sign-in options, sessions and approvals.",
+        ))
+        .with(get_providers(Arc::clone(&state)))
         .with(get_session(Arc::clone(&state)))
         .with(delete_session(Arc::clone(&state)))
         .with(get_approval(Arc::clone(&state)))

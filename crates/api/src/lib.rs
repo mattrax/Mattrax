@@ -1254,7 +1254,7 @@ pub struct SignInProvidersResponse {
 /// Starts a sign-in through one provider.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SsoStartRequest {
-    /// `mattrax`, or a tenant provider's `id` from `GET /auth/providers`.
+    /// `mattrax`, or a tenant provider's `id` from `GET /api/v1/auth/providers`.
     pub provider: String,
     /// The tenant. Required for a tenant provider. For `mattrax`, the tenant whose login page the sign-in began at, if any.
     pub tenant: Option<TenantId>,
@@ -1464,13 +1464,16 @@ pub const POST_APPROVAL: OkRoute<
     "The decision.",
 );
 
-pub const GET_ENROLLMENT: OkRoute<Input<EnrollmentPath>, EnrollmentInfo, With<Auth, (Public,)>> =
-    described(
-        Endpoint::get("getEnrollment", "/auth/enrollments/:token"),
-        "Get an enrollment URL",
-        "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown token.",
-        "The enrollment's tenant and options.",
-    );
+pub const GET_ENROLLMENT: OkRoute<
+    Input<EnrollmentPath>,
+    EnrollmentInfo,
+    With<Enrollments, (Public,)>,
+> = described(
+    Endpoint::get("getEnrollment", "/enrollments/:token"),
+    "Get an enrollment URL",
+    "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown token.",
+    "The enrollment's tenant and options.",
+);
 
 public_group!(OAuth, "OAuth", V1);
 

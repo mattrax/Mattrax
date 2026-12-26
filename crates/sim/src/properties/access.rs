@@ -33,7 +33,7 @@ impl World {
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter_map(|item| item.pointer("/tenant/id").and_then(Value::as_str))
+                    .filter_map(|item| item.pointer("/id").and_then(Value::as_str))
                     .map(str::to_owned)
                     .collect();
                 let expected = self.visible(actor);
@@ -76,7 +76,7 @@ impl World {
                         expect(&reply, "activation-atomic", |status| status == 200)?;
                         let observed = reply
                             .body
-                            .pointer("/tenant/active_deployment")
+                            .pointer("/active_deployment")
                             .and_then(Value::as_u64)
                             .and_then(|version| u32::try_from(version).ok());
                         if observed != model.active {

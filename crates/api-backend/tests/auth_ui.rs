@@ -28,39 +28,39 @@ async fn cookie_requests_that_change_state_must_come_from_the_servers_origin() {
     let cookie = format!("__Host-mattrax_session={secret}");
 
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("cookie", &cookie)
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .delete("/auth/session")
+        .delete("/api/v1/auth/session")
         .header("cookie", &cookie)
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .delete("/auth/session")
+        .delete("/api/v1/auth/session")
         .header("cookie", &cookie)
         .header("origin", "https://evil.example")
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("cookie", &cookie)
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .delete("/auth/session")
+        .delete("/api/v1/auth/session")
         .header("cookie", &cookie)
         .header("origin", PUBLIC_URL)
         .send()
         .await
         .assert_status(StatusCode::NO_CONTENT);
     server
-        .get("/auth/session")
+        .get("/api/v1/auth/session")
         .header("cookie", &cookie)
         .send()
         .await
@@ -72,7 +72,7 @@ async fn dpop_requests_need_no_origin_because_no_browser_sends_them() {
     let server = TestServer::builder().build().await;
     let owner = server.tenant().await;
     server
-        .delete_as("/auth/session", &owner.token)
+        .delete_as("/api/v1/auth/session", &owner.token)
         .send()
         .await
         .assert_status(StatusCode::NO_CONTENT);
@@ -101,7 +101,7 @@ async fn sign_in_starts_and_approval_decisions_need_the_origin_even_with_a_cooki
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .post("/auth/approvals/anything")
+        .post("/api/v1/auth/approvals/anything")
         .header("cookie", &cookie)
         .json(json!({ "decision": "approve", "user_code": "ABCD" }))
         .send()

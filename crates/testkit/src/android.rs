@@ -485,7 +485,7 @@ impl TestServer {
             .await
             .assert_status(StatusCode::SEE_OTHER);
         let approval_cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
-        self.post(format!("/auth/approvals/{approval}"))
+        self.post(format!("/api/v1/auth/approvals/{approval}"))
             .header("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}"))
             .header("origin", PUBLIC_URL)
             .json(json!({ "decision": "approve", "user_code": user_code, "ownership": ownership }))

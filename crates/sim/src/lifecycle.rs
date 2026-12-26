@@ -979,7 +979,7 @@ impl World {
                     .call(
                         replica,
                         Method::DELETE,
-                        "/auth/session",
+                        "/api/v1/auth/session",
                         Auth::Cookie(&credential, EVIL_ORIGIN),
                         None,
                     )

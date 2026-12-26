@@ -644,7 +644,7 @@ async fn enrollment_url_is_shown_only_to_callers_who_manage_devices() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
     let session = server
-        .get_as("/auth/session", &viewer_credential)
+        .get_as("/api/v1/auth/session", &viewer_credential)
         .send()
         .await
         .assert_status(StatusCode::OK)

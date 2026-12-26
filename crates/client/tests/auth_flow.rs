@@ -147,7 +147,7 @@ fn proof_key(proof: &str) -> String {
 }
 
 fn session_only(seen: &Seen) -> (u16, String) {
-    if seen.url.ends_with("/auth/session") {
+    if seen.url.ends_with("/api/v1/auth/session") {
         return (200, SESSION.to_owned());
     }
     (500, "unexpected".to_owned())
@@ -218,7 +218,7 @@ async fn the_stored_session_is_sent_with_a_proof_bound_to_the_request() {
     assert_eq!(seen[0].authorization.as_deref(), Some("DPoP session-token"));
     let payload = proof_payload(seen[0].dpop.as_deref().unwrap());
     assert_eq!(payload["htm"], "GET");
-    assert_eq!(payload["htu"], "https://mdm.example/auth/session");
+    assert_eq!(payload["htu"], "https://mdm.example/api/v1/auth/session");
     assert!(
         payload["ath"].is_string(),
         "the proof binds the access token"
@@ -331,7 +331,7 @@ async fn a_device_sign_in_polls_until_granted_and_binds_the_session_to_its_key()
         if seen.url.ends_with("/oauth/device_authorization") {
             return (
                 200,
-                r#"{"device_code":"dc-1","user_code":"ABCD-1234","verification_uri_complete":"https://mdm.example/auth/approvals/a1","expires_in":600,"interval":1}"#
+                r#"{"device_code":"dc-1","user_code":"ABCD-1234","verification_uri_complete":"https://mdm.example/approvals/a1","expires_in":600,"interval":1}"#
                     .to_owned(),
             );
         }
@@ -379,7 +379,7 @@ async fn a_device_sign_in_polls_until_granted_and_binds_the_session_to_its_key()
     assert_eq!(token_requests.len(), 2, "one pending poll, then the grant");
     let session = seen
         .iter()
-        .find(|s| s.url.ends_with("/auth/session"))
+        .find(|s| s.url.ends_with("/api/v1/auth/session"))
         .unwrap();
     assert_eq!(session.authorization.as_deref(), Some("DPoP granted-token"));
     assert_eq!(
@@ -552,7 +552,7 @@ async fn a_tenant_offering_mattrax_gets_a_bound_id_token_from_the_account() {
     let id_token = format!("e30.{}.sig", URL_SAFE_NO_PAD.encode(br#"{"sub":"acct-1"}"#));
     let issued = id_token.clone();
     let world = world(clock_at(1_000_000), move |seen| {
-        if seen.url.contains("/auth/providers") {
+        if seen.url.contains("/api/v1/auth/providers") {
             return (
                 200,
                 providers(&[("entra", "saml:entra"), ("mattrax", MATTRAX)]),
@@ -587,7 +587,7 @@ async fn a_tenant_offering_mattrax_gets_a_bound_id_token_from_the_account() {
 #[tokio::test]
 async fn a_stored_session_through_an_offered_provider_is_used_before_the_account() {
     let world = world(clock_at(1_000_000), |seen| {
-        if seen.url.contains("/auth/providers") {
+        if seen.url.contains("/api/v1/auth/providers") {
             return (200, providers(&[("mattrax", MATTRAX), ("entra", PROVIDER)]));
         }
         (500, "unexpected".to_owned())
@@ -608,7 +608,7 @@ async fn a_stored_session_through_an_offered_provider_is_used_before_the_account
 #[tokio::test]
 async fn a_tenant_no_credential_can_reach_says_how_to_sign_in() {
     let world = world(clock_at(1_000_000), |seen| {
-        if seen.url.contains("/auth/providers") {
+        if seen.url.contains("/api/v1/auth/providers") {
             return (200, providers(&[("mattrax", MATTRAX)]));
         }
         (500, "unexpected".to_owned())

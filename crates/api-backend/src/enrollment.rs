@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use mttx_api::access::DevicesManage;
 use mttx_api::{
-    ApprovalTenant, Auth, Enrollment, EnrollmentInfo, EnrollmentPath, Enrollments, GET_ENROLLMENT,
+    ApprovalTenant, Enrollment, EnrollmentInfo, EnrollmentPath, Enrollments, GET_ENROLLMENT,
     GET_ENROLLMENT_SETTINGS, ROTATE_ENROLLMENT_TOKEN,
 };
 use mttx_domain::TenantId;
@@ -21,6 +21,7 @@ use crate::state::ApiState;
 pub fn admin_enrollment(state: Arc<ApiState>) -> Group<Enrollments> {
     Group::<Enrollments>::new()
         .annotate(OpenAPI::Description("Enrollment URLs for devices."))
+        .with(enrollment_info(Arc::clone(&state)))
         .with(get_enrollment_settings(Arc::clone(&state)))
         .with(rotate_token(state))
 }
@@ -107,7 +108,7 @@ fn rotate_token(state: Arc<ApiState>) -> Handled<Enrollments> {
 
 /// What an enrollment URL offers. Public, so the page can show the choices
 /// before anyone signs in.
-pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Auth> {
+pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Enrollments> {
     GET_ENROLLMENT.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
