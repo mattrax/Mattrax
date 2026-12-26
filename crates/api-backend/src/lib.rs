@@ -26,6 +26,7 @@ pub mod blob_token;
 pub mod config_cache;
 pub mod creation;
 pub mod crypto;
+mod deployment_prepare;
 pub mod deployment_secrets;
 pub mod device_actions;
 pub mod dns;

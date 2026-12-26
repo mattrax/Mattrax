@@ -7,8 +7,6 @@ CREATE TABLE tenants (
   name             VARCHAR(255) NOT NULL,
   domain           VARCHAR(255) NULL,
   created_by       TEXT NOT NULL,
-  latest_version   INT NOT NULL DEFAULT 0,
-  active_version   INT NULL,
   created_at       VARCHAR(40) NOT NULL,
   deleted_at       VARCHAR(40) NULL,
   purge_started_at VARCHAR(40) NULL,
@@ -54,6 +52,7 @@ CREATE TABLE deployments (
   created_at    VARCHAR(40) NOT NULL,
   created_by    TEXT NOT NULL,
   warnings      LONGTEXT NULL,
+  android_manifest VARCHAR(64) NULL,
   PRIMARY KEY (tenant_id, version),
   CONSTRAINT fk_deployments_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -125,15 +124,6 @@ CREATE TABLE android_manifests (
   created_at VARCHAR(40) NOT NULL,
   PRIMARY KEY (tenant_id, token),
   CONSTRAINT fk_android_manifests_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE deployment_android (
-  tenant_id      VARCHAR(64) NOT NULL,
-  version        INT NOT NULL,
-  manifest_token VARCHAR(64) NOT NULL,
-  PRIMARY KEY (tenant_id, version),
-  CONSTRAINT fk_deployment_android_deployment
-    FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE devices (

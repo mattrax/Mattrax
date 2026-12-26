@@ -134,6 +134,9 @@ pub struct NewDeployment {
     pub message: Option<String>,
     /// The exact secret versions the deployment references.
     pub secrets: Vec<SecretRef>,
+    /// The Android manifest the configuration compiles to, already stored, or
+    /// none when the configuration has no Android policies.
+    pub android_manifest: Option<Sha256>,
     /// Warnings recorded when the deployment was created.
     pub warnings: Vec<Issue>,
 }
@@ -150,7 +153,6 @@ pub struct Page {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeploymentPage {
     pub items: Vec<Deployment>,
-    pub active: Option<DeploymentVersion>,
     pub next_cursor: Option<DeploymentVersion>,
 }
 
@@ -160,9 +162,18 @@ pub struct DeploymentPage {
 pub enum DeploymentCreate {
     Created(Deployment),
     TenantNotFound,
-    MissingSecrets(Vec<SecretRef>),
-    /// References that are not the latest live version of their secret.
-    StaleSecrets(Vec<SecretRef>),
+    /// Secret references that are not the latest live version of an existing secret.
+    /// Nothing was created.
+    Rejected(Vec<SecretRejection>),
+}
+
+/// A secret reference a deployment may not use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecretRejection {
+    /// No live secret has this name.
+    Missing(SecretRef),
+    /// The reference is not the latest live version of its secret.
+    Stale { reference: SecretRef, latest: u32 },
 }
 
 /// A deployment with the secret versions it references.
@@ -196,9 +207,6 @@ pub enum DeploymentApprove {
     Warnings(Vec<Issue>),
     /// Another tenant already uses this domain.
     DomainTaken,
-    /// The tenant's active version changed while this approval was being
-    /// prepared. Nothing was activated; retry.
-    Conflict,
 }
 
 /// Anything that can go wrong talking to a depot.

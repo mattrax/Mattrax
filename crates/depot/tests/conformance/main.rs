@@ -56,7 +56,7 @@ use mttx_depot::{
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceListFilter,
     DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
-    NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate,
+    NewDeviceEnrollment, NewSession, NewTenant, Page, SecretRejection, TenantCreate,
 };
 
 use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
@@ -159,6 +159,7 @@ fn genesis(tag: &str) -> NewDeployment {
         config: sha(tag),
         message: Some("genesis".to_owned()),
         secrets: Vec::new(),
+        android_manifest: None,
         warnings: Vec::new(),
     }
 }
@@ -353,12 +354,13 @@ async fn test_deployments(depot: &Depot) {
                     config: sha("config-bad-secret"),
                     message: Some("bad".to_owned()),
                     secrets: vec![ref1.clone(), missing_ref.clone()],
+                    android_manifest: None,
                     warnings: vec![],
                 },
                 &actor_owner,
             )
             .await),
-        DeploymentCreate::MissingSecrets(vec![missing_ref])
+        DeploymentCreate::Rejected(vec![SecretRejection::Missing(missing_ref)])
     );
 
     let dep2 = expect!(depot
@@ -368,6 +370,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-2"),
                 message: Some("two".to_owned()),
                 secrets: vec![ref1.clone()],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_owner,
@@ -439,6 +442,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-3"),
                 message: None,
                 secrets: vec![],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_owner,
@@ -451,6 +455,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-4"),
                 message: None,
                 secrets: vec![],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_owner,
@@ -501,7 +506,6 @@ async fn test_deployments(depot: &Depot) {
             },
         )
         .await);
-    assert_eq!(page.active, Some(version(2)));
     let statuses: Vec<(u32, DeploymentState)> = page
         .items
         .iter()
@@ -529,6 +533,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-5"),
                 message: None,
                 secrets: vec![],
+                android_manifest: None,
                 warnings: vec![warned.clone()],
             },
             &actor_owner,
@@ -561,6 +566,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-6"),
                 message: None,
                 secrets: vec![],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_owner,
@@ -590,6 +596,7 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-rival"),
                 message: None,
                 secrets: vec![],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor_other,
@@ -794,6 +801,7 @@ async fn test_secret_detail(depot: &Depot) {
                     name: name.clone(),
                     version: 1,
                 }],
+                android_manifest: None,
                 warnings: vec![],
             },
             &actor,
@@ -937,6 +945,7 @@ async fn activate_with_domain(
                 config: sha(tag),
                 message: None,
                 secrets: Vec::new(),
+                android_manifest: None,
                 warnings: Vec::new(),
             },
             &account(owner),
@@ -1017,6 +1026,7 @@ async fn test_android_policies_and_domains(depot: &Depot) {
                 config: sha("android-policy-config"),
                 message: Some("android".to_owned()),
                 secrets: Vec::new(),
+                android_manifest: Some(manifest.token.clone()),
                 warnings: vec![],
             },
             &account(&owner),
@@ -1026,15 +1036,6 @@ async fn test_android_policies_and_domains(depot: &Depot) {
         DeploymentCreate::Created(deployment) => deployment,
         other => panic!("unexpected deployment create outcome: {other:?}"),
     };
-    assert_eq!(
-        ok(depot
-            .deployment_manifest_get(&tenant, deployment.version)
-            .await),
-        None
-    );
-    ok(depot
-        .deployment_manifest_set(&tenant, deployment.version, &manifest.token)
-        .await);
     assert_eq!(
         ok(depot
             .deployment_manifest_get(&tenant, deployment.version)
@@ -2478,18 +2479,16 @@ async fn test_android_cleanup(depot: &Depot) {
                 config: sha("android-cleanup-config"),
                 message: None,
                 secrets: Vec::new(),
+                android_manifest: Some(deployment_manifest.token.clone()),
                 warnings: vec![],
             },
             &account(&owner),
         )
         .await);
-    let deployment = match created {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected deployment create outcome: {other:?}"),
-    };
-    ok(depot
-        .deployment_manifest_set(&tenant, deployment.version, &deployment_manifest.token)
-        .await);
+    assert!(
+        matches!(created, DeploymentCreate::Created(_)),
+        "unexpected deployment create outcome: {created:?}"
+    );
     let sync_now = test_now();
     ok(depot
         .device_sync(DeviceSyncUpdate {
@@ -2542,6 +2541,7 @@ async fn test_android_deployment_wakes(depot: &Depot) {
         config,
         message: None,
         secrets: Vec::new(),
+        android_manifest: None,
         warnings: vec![],
     };
     let dep1 = expect!(depot
@@ -4030,7 +4030,7 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     .fetch_all(depot.pool())
     .await
     .expect("list tenant tables");
-    assert!(tables.len() >= 17, "found only {tables:?}");
+    assert!(tables.len() >= 16, "found only {tables:?}");
     for (table,) in tables {
         let sql = match dialect {
             Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),

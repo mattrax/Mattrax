@@ -8,25 +8,24 @@ use mttx_api::{
     CREATE_TENANT, CreateTenantRequest, DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, ListState,
     Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView, Tenants,
 };
-use mttx_config_schema::{MATTRAX_PROVIDER, PolicyEntry, ResolvedConfig};
+use mttx_config_schema::{MATTRAX_PROVIDER, ResolvedConfig};
 use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
 use mttx_depot::{NewDeployment, NewTenant, TenantCreate};
-use mttx_domain::{Actor, DeploymentVersion, Permission, Sha256, Tenant, TenantId, Timestamp};
+use mttx_domain::{Actor, Permission, Tenant, TenantId, Timestamp};
 use ruse::response::Created;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::json;
 
-use crate::android_deploy::{prepare_android_compilation, store_android_compilation};
 use crate::auth::{
     PublicLayer, SessionLayer, TenantAdminLayer, TenantPermissionIncludingDeletedLayer,
     TenantPermissionLayer, internal, invalid_config, problem, problem_with, tenant_not_found,
 };
 use crate::creation::{self, Creator, GrantError, Screened, VerifiedGrant};
-use crate::handlers_deployments::{collect_config, split_validation};
+use crate::deployment_prepare::{Stage, persist, prepare};
 use crate::http_util::OrInternal as _;
 use crate::services;
-use crate::state::{ApiState, config_key};
+use crate::state::ApiState;
 
 pub fn tenants(state: Arc<ApiState>) -> Group<Tenants> {
     Group::<Tenants>::new()
@@ -177,9 +176,8 @@ fn grant_refusal(error: GrantError) -> Errors<()> {
     }
 }
 
-/// A retried creation by the same creator returns the existing tenant,
-/// storing the genesis compilation if an earlier attempt stopped before it;
-/// anyone else gets a conflict.
+/// A retried creation by the same creator returns the existing tenant; anyone
+/// else gets a conflict.
 async fn existing_tenant(
     state: &ApiState,
     tenant: &TenantId,
@@ -193,7 +191,6 @@ async fn existing_tenant(
             "this tenant ID belongs to another creator",
         ));
     }
-    store_missing_genesis_compilation(state, tenant).await?;
     let tenant = state
         .depot
         .tenant_record(tenant)
@@ -202,47 +199,6 @@ async fn existing_tenant(
         .map(|record| record.tenant)
         .ok_or_else(tenant_not_found)?;
     Ok(Responses::new(tenant))
-}
-
-/// Compiles and stores the genesis deployment's Android declarations when it
-/// has no manifest, which happens when creation stopped after the tenant was
-/// committed.
-async fn store_missing_genesis_compilation(
-    state: &ApiState,
-    tenant: &TenantId,
-) -> Result<(), Errors<()>> {
-    let genesis = DeploymentVersion::new(1).or_internal()?;
-    if state
-        .depot
-        .deployment_manifest_get(tenant, genesis)
-        .await
-        .or_internal()?
-        .is_some()
-    {
-        return Ok(());
-    }
-    let Some(sha) = state
-        .depot
-        .deployment_config(tenant, genesis)
-        .await
-        .or_internal()?
-    else {
-        return Ok(());
-    };
-    let bytes = state
-        .storage
-        .get(&config_key(tenant, &sha))
-        .await
-        .or_internal()?
-        .ok_or("the genesis configuration is missing from storage")
-        .or_internal()?;
-    let config: ResolvedConfig = serde_json::from_slice(&bytes).or_internal()?;
-    let prepared = prepare_android_compilation(state, tenant, &config)
-        .await
-        .map_err(invalid_config)?;
-    store_android_compilation(state, tenant, genesis, &prepared)
-        .await
-        .or_internal()
 }
 
 /// Two identities are the same person when the provider and subject match. The email can change.
@@ -279,72 +235,14 @@ pub(crate) async fn create_genesis(
     state: &ApiState,
     grant: &VerifiedGrant,
     name: &str,
-    mut config: ResolvedConfig,
+    config: ResolvedConfig,
 ) -> Result<TenantCreated, Errors<()>> {
     let id = grant.tenant();
-    let mut issues: Vec<Issue> = Vec::new();
-    match &config.tenant.id {
-        Some(configured) if configured != id => issues.push(Issue {
-            code: "tenant-mismatch".to_owned(),
-            pointer: "/tenant/id".to_owned(),
-            message: format!("configuration is for tenant {configured}, not {id}"),
-        }),
-        Some(_) => {}
-        None => config.tenant.id = Some(id.clone()),
-    }
-    let (errors, warnings) = split_validation(&config, &state.server_context());
-    issues.extend(errors);
-    let collected = collect_config(&config);
-    issues.extend(collected.issues);
-    issues.extend(collected.secrets.iter().map(|(reference, pointer)| Issue {
-        code: "genesis-secret".to_owned(),
-        pointer: pointer.clone(),
-        message: format!(
-            "the genesis configuration can't reference secret '{}'; deploy it after creating the tenant",
-            reference.name
-        ),
-    }));
-    issues.extend(collected.files.iter().map(|file| Issue {
-        code: "genesis-file".to_owned(),
-        pointer: String::new(),
-        message: format!(
-            "the genesis configuration can't reference file {}; deploy it after creating the tenant",
-            file.sha256
-        ),
-    }));
-    let has_apple = config
-        .policies
-        .iter()
-        .any(|entry| matches!(entry, PolicyEntry::Apple(_)))
-        || config
-            .tenant
-            .apple
-            .as_ref()
-            .and_then(|apple| apple.enrollment.as_ref())
-            .is_some();
-    if has_apple {
-        issues.push(Issue {
-            code: "missing-apns".to_owned(),
-            pointer: "/tenant/apple".to_owned(),
-            message: "Apple policies and enrollment need an APNs certificate, which a new tenant doesn't have; deploy them after `mttx apple apns setup`".to_owned(),
-        });
-    }
-    if !issues.is_empty() {
-        return Err(invalid_config(issues));
-    }
-    let prepared = prepare_android_compilation(state, id, &config)
-        .await
-        .map_err(invalid_config)?;
+    let prepared = prepare(state, id, config, Stage::Genesis).await?;
     let access = state
-        .compile_access(&config, &BTreeMap::new())
+        .compile_access(&prepared.config, &BTreeMap::new())
         .map_err(|issues| invalid_config(issues.into_iter().map(Issue::from).collect()))?;
-    let bytes = serde_json::to_vec(&config).or_internal()?;
-    let sha = Sha256::from_bytes(&bytes);
-    state
-        .storage
-        .put(&config_key(id, &sha), &bytes)
-        .await
-        .or_internal()?;
+    let android_manifest = persist(state, id, &prepared).await?;
     let created = state
         .depot
         .tenant_create(
@@ -354,10 +252,11 @@ pub(crate) async fn create_genesis(
                 created_at: state.now(),
             },
             NewDeployment {
-                config: sha,
+                config: prepared.sha,
                 message: Some("genesis".to_owned()),
                 secrets: Vec::new(),
-                warnings,
+                android_manifest,
+                warnings: prepared.warnings,
             },
             &grant.actor(&state.mattrax_identity().unwrap_or_default()),
             &access.index_rows(),
@@ -365,14 +264,7 @@ pub(crate) async fn create_genesis(
         .await
         .or_internal()?;
     Ok(match created {
-        TenantCreate::Created(tenant) => {
-            if let Some(version) = tenant.active_deployment {
-                store_android_compilation(state, id, version, &prepared)
-                    .await
-                    .or_internal()?;
-            }
-            TenantCreated::Created(tenant)
-        }
+        TenantCreate::Created(tenant) => TenantCreated::Created(tenant),
         TenantCreate::Exists { created_by } => TenantCreated::Exists { created_by },
     })
 }

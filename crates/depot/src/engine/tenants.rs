@@ -8,6 +8,7 @@ sql_row! {
         id: TenantId,
         name: String,
         created_at: Timestamp,
+        #[sql = "(SELECT a.version FROM deployment_activations a WHERE a.tenant_id = tenants.id ORDER BY a.seq DESC LIMIT 1)"]
         active_version: Option<DeploymentVersion>,
         deleted_at: Option<Timestamp>,
         domain: Option<String>,
@@ -53,7 +54,6 @@ const PURGE_STATEMENTS: &[&str] = &[
     "DELETE FROM apple_user_channels WHERE tenant_id = ?",
     "DELETE FROM deployment_activations WHERE tenant_id = ?",
     "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
-    "DELETE FROM deployment_android WHERE tenant_id = ?",
     "DELETE FROM device_actions WHERE tenant_id = ?",
     "DELETE FROM wake_rows WHERE tenant_id = ?",
     "DELETE FROM devices WHERE tenant_id = ?",
@@ -97,6 +97,7 @@ impl Depot {
                 config,
                 message,
                 secrets,
+                android_manifest,
                 warnings,
             } = genesis;
             if !secrets.is_empty() {
@@ -111,9 +112,8 @@ impl Depot {
             }
             let inserted = mttx_sql::query(
                 "INSERT INTO tenants
-            (id, name, domain, created_by, latest_version, active_version,
-             created_at, deleted_at, purge_started_at)
-         VALUES (?, ?, NULL, ?, 1, 1, ?, NULL, NULL)",
+            (id, name, domain, created_by, created_at, deleted_at, purge_started_at)
+         VALUES (?, ?, NULL, ?, ?, NULL, NULL)",
             )
             .bind(&id)
             .bind(&name)
@@ -134,8 +134,8 @@ impl Depot {
 
             mttx_sql::query(
                 "INSERT INTO deployments
-            (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings)
-         VALUES (?, 1, NULL, ?, ?, ?, ?, ?)",
+            (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings, android_manifest)
+         VALUES (?, 1, NULL, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(config)
@@ -143,6 +143,7 @@ impl Depot {
             .bind(created_at)
             .bind(Json(created_by))
             .bind(Json(warnings))
+            .bind(android_manifest)
             .execute(&mut tx)
             .await?;
             append_activation(&mut tx, &id, DeploymentVersion::new(1)?, created_by, created_at)

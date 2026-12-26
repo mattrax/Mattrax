@@ -7,8 +7,6 @@ CREATE TABLE tenants (
   name             TEXT NOT NULL,
   domain           TEXT NULL UNIQUE,
   created_by       TEXT NOT NULL,
-  latest_version   INTEGER NOT NULL DEFAULT 0,
-  active_version   INTEGER NULL,
   created_at       TEXT NOT NULL,
   deleted_at       TEXT NULL,
   purge_started_at TEXT NULL,
@@ -49,6 +47,7 @@ CREATE TABLE deployments (
   created_at    TEXT NOT NULL,
   created_by    TEXT NOT NULL,
   warnings      TEXT NOT NULL DEFAULT '[]',
+  android_manifest TEXT NULL,
   PRIMARY KEY (tenant_id, version)
 );
 
@@ -112,14 +111,6 @@ CREATE TABLE android_manifests (
   manifest   TEXT NOT NULL,
   created_at TEXT NOT NULL,
   PRIMARY KEY (tenant_id, token)
-);
-
-CREATE TABLE deployment_android (
-  tenant_id      TEXT NOT NULL,
-  version        INTEGER NOT NULL,
-  manifest_token TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, version),
-  FOREIGN KEY (tenant_id, version) REFERENCES deployments(tenant_id, version)
 );
 
 
