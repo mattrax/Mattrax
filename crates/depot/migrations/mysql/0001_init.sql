@@ -44,7 +44,7 @@ CREATE TABLE tenant_grants (
   CONSTRAINT fk_tenant_grants_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- Deployments, secrets and files
+-- Deployments and secrets
 CREATE TABLE deployments (
   tenant_id     VARCHAR(64) NOT NULL,
   version       INT NOT NULL,
@@ -101,26 +101,6 @@ CREATE TABLE deployment_secret_refs (
   PRIMARY KEY (tenant_id, deployment, name),
   CONSTRAINT fk_deployment_secret_refs_deployment
     FOREIGN KEY (tenant_id, deployment) REFERENCES deployments (tenant_id, version)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE files (
-  tenant_id  VARCHAR(64) NOT NULL,
-  sha256     VARCHAR(64) NOT NULL,
-  size       BIGINT NOT NULL,
-  created_at VARCHAR(40) NOT NULL,
-  PRIMARY KEY (tenant_id, sha256),
-  CONSTRAINT fk_files_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE deployment_files (
-  tenant_id VARCHAR(64) NOT NULL,
-  version   INT NOT NULL,
-  sha256    VARCHAR(64) NOT NULL,
-  PRIMARY KEY (tenant_id, version, sha256),
-  CONSTRAINT fk_deployment_files_deployment
-    FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version),
-  CONSTRAINT fk_deployment_files_file
-    FOREIGN KEY (tenant_id, sha256) REFERENCES files (tenant_id, sha256)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Android policies, declarations, enrollment and devices

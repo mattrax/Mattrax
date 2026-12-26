@@ -50,7 +50,6 @@ impl Depot {
                 "DELETE FROM apple_user_channels WHERE tenant_id = ?",
                 "DELETE FROM deployment_activations WHERE tenant_id = ?",
                 "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
-                "DELETE FROM deployment_files WHERE tenant_id = ?",
                 "DELETE FROM deployment_android WHERE tenant_id = ?",
                 "DELETE FROM device_actions WHERE tenant_id = ?",
                 "DELETE FROM wake_rows WHERE tenant_id = ?",
@@ -62,7 +61,6 @@ impl Depot {
                 "DELETE FROM deployments WHERE tenant_id = ?",
                 "DELETE FROM secret_versions WHERE tenant_id = ?",
                 "DELETE FROM secret_names WHERE tenant_id = ?",
-                "DELETE FROM files WHERE tenant_id = ?",
             ];
             for sql in PURGE_STATEMENTS {
                 mttx_sql::query(*sql).bind(id).execute(&mut tx).await?;

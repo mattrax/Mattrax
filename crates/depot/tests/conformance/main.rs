@@ -39,9 +39,9 @@ use android_dm_declarations::{
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::{
-    Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, FileInfo,
-    Identifier, Issue, SecretName, SecretRef, SessionId, Sha256, SystemClock, SystemEntropy,
-    TenantId, Timestamp,
+    Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, Identifier,
+    Issue, SecretName, SecretRef, SessionId, Sha256, SystemClock, SystemEntropy, TenantId,
+    Timestamp,
 };
 
 use mttx_depot::android::{EnrolledUser, StoredDevice};
@@ -157,7 +157,6 @@ fn genesis(tag: &str) -> NewDeployment {
         config: sha(tag),
         message: Some("genesis".to_owned()),
         secrets: Vec::new(),
-        files: Vec::new(),
         warnings: Vec::new(),
     }
 }
@@ -281,27 +280,6 @@ async fn test_deployments(depot: &Depot) {
     let actor_owner = actor_for(owner.clone());
     let actor_other = actor_for(other.clone());
 
-    let file1 = sha("file-1");
-    let file2 = sha("file-2");
-    for (hash, size) in [(&file1, 10), (&file2, 20)] {
-        ok(depot
-            .file_record(
-                &tenant_id,
-                &FileInfo {
-                    sha256: hash.clone(),
-                    size,
-                },
-            )
-            .await);
-    }
-    let missing_file = sha("missing-file");
-    assert_eq!(
-        ok(depot
-            .missing_files(&tenant_id, &[file1.clone(), missing_file.clone()])
-            .await),
-        vec![missing_file.clone()]
-    );
-
     let secret1 = secret("secret-one");
     let secret2 = secret("secret-two");
     let info1 = ok(depot
@@ -337,31 +315,12 @@ async fn test_deployments(depot: &Depot) {
                     config: sha("config-bad-secret"),
                     message: Some("bad".to_owned()),
                     secrets: vec![ref1.clone(), missing_ref.clone()],
-                    files: vec![file1.clone()],
                     warnings: vec![],
                 },
                 &actor_owner,
             )
             .await),
         DeploymentCreate::MissingSecrets(vec![missing_ref])
-    );
-    let missing_a = sha("missing-a");
-    let missing_b = sha("missing-b");
-    assert_eq!(
-        ok(depot
-            .deployment_create(
-                &tenant_id,
-                NewDeployment {
-                    config: sha("config-bad-file"),
-                    message: None,
-                    secrets: vec![ref1.clone()],
-                    files: vec![missing_b.clone(), file1.clone(), missing_a.clone()],
-                    warnings: vec![],
-                },
-                &actor_owner,
-            )
-            .await),
-        DeploymentCreate::MissingFiles(vec![missing_a, missing_b])
     );
 
     let dep2 = expect!(depot
@@ -371,7 +330,6 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-2"),
                 message: Some("two".to_owned()),
                 secrets: vec![ref1.clone()],
-                files: vec![file1.clone()],
                 warnings: vec![],
             },
             &actor_owner,
@@ -394,7 +352,6 @@ async fn test_deployments(depot: &Depot) {
         "version 2",
     );
     assert_eq!(detail2.secrets, vec![ref1.clone()]);
-    assert_eq!(detail2.files.len(), 1);
 
     let grant2 = unique_bytes();
     let approved2 = expect!(depot
@@ -444,7 +401,6 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-3"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
                 warnings: vec![],
             },
             &actor_owner,
@@ -457,7 +413,6 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-4"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
                 warnings: vec![],
             },
             &actor_owner,
@@ -536,7 +491,6 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-5"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
                 warnings: vec![warned.clone()],
             },
             &actor_owner,
@@ -569,7 +523,6 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-6"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
                 warnings: vec![],
             },
             &actor_owner,
@@ -599,7 +552,6 @@ async fn test_deployments(depot: &Depot) {
                 config: sha("config-rival"),
                 message: None,
                 secrets: vec![],
-                files: vec![],
                 warnings: vec![],
             },
             &actor_other,
@@ -804,7 +756,6 @@ async fn test_secret_detail(depot: &Depot) {
                     name: name.clone(),
                     version: 1,
                 }],
-                files: vec![],
                 warnings: vec![],
             },
             &actor,
@@ -936,7 +887,6 @@ async fn activate_with_domain(
                 config: sha(tag),
                 message: None,
                 secrets: Vec::new(),
-                files: Vec::new(),
                 warnings: Vec::new(),
             },
             &account(owner),
@@ -1017,7 +967,6 @@ async fn test_android_policies_and_domains(depot: &Depot) {
                 config: sha("android-policy-config"),
                 message: Some("android".to_owned()),
                 secrets: Vec::new(),
-                files: Vec::new(),
                 warnings: vec![],
             },
             &account(&owner),
@@ -2479,7 +2428,6 @@ async fn test_android_cleanup(depot: &Depot) {
                 config: sha("android-cleanup-config"),
                 message: None,
                 secrets: Vec::new(),
-                files: Vec::new(),
                 warnings: vec![],
             },
             &account(&owner),
@@ -2544,7 +2492,6 @@ async fn test_android_deployment_wakes(depot: &Depot) {
         config,
         message: None,
         secrets: Vec::new(),
-        files: Vec::new(),
         warnings: vec![],
     };
     let dep1 = expect!(depot
@@ -4005,7 +3952,7 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     .fetch_all(depot.pool())
     .await
     .expect("list tenant tables");
-    assert!(tables.len() >= 20, "found only {tables:?}");
+    assert!(tables.len() >= 18, "found only {tables:?}");
     for (table,) in tables {
         let sql = match dialect {
             Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),

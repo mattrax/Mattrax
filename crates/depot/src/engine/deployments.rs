@@ -146,16 +146,10 @@ impl Depot {
                 config,
                 message,
                 secrets,
-                files,
                 warnings,
             } = deployment;
             let created_at = self.clock.now();
             let secret_refs: Vec<SecretRef> = secrets
-                .into_iter()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            let file_hashes: Vec<Sha256> = files
                 .into_iter()
                 .collect::<BTreeSet<_>>()
                 .into_iter()
@@ -239,38 +233,6 @@ impl Depot {
                 query.execute(&mut tx).await?;
             }
 
-            if !file_hashes.is_empty() {
-                let sql = format!(
-                    "INSERT INTO deployment_files (tenant_id, version, sha256)
-             SELECT tenant_id, ?, sha256
-             FROM files
-             WHERE tenant_id = ? AND sha256 IN ({})",
-                    placeholders(file_hashes.len())
-                );
-                let mut query = mttx_sql::query(sql.as_str()).bind(version).bind(tenant);
-                for hash in &file_hashes {
-                    query = query.bind(hash);
-                }
-                let inserted = query.execute(&mut tx).await?;
-                if inserted.rows_affected() < file_hashes.len() as u64 {
-                    let copied: BTreeSet<Sha256> = mttx_sql::query(
-                        "SELECT sha256 FROM deployment_files WHERE tenant_id = ? AND version = ?",
-                    )
-                    .bind(tenant)
-                    .bind(version)
-                    .fetch_all::<(Sha256,)>(&mut tx)
-                    .await?
-                    .into_iter()
-                    .map(|(sha,)| sha).collect();
-                    let missing: Vec<Sha256> = file_hashes
-                        .iter()
-                        .filter(|sha| !copied.contains(sha))
-                        .cloned()
-                        .collect();
-                    return Ok(DeploymentCreate::MissingFiles(missing));
-                }
-            }
-
             tx.commit().await?;
             Ok(DeploymentCreate::Created(Deployment {
                 version,
@@ -341,7 +303,7 @@ impl Depot {
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Option<DeploymentDetail>, Error> {
+    ) -> Result<Option<DeploymentRecord>, Error> {
         op("get deployment", async {
             let active = self.active_deployment_version(tenant).await?;
             let row = mttx_sql::query(format!(
@@ -374,26 +336,9 @@ impl Depot {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
 
-            let file_rows: Vec<(Sha256, u64)> = mttx_sql::query(
-                "SELECT df.sha256, f.size
-         FROM deployment_files df
-         JOIN files f ON f.tenant_id = df.tenant_id AND f.sha256 = df.sha256
-         WHERE df.tenant_id = ? AND df.version = ?
-         ORDER BY df.sha256",
-            )
-            .bind(tenant)
-            .bind(version)
-            .fetch_all(&self.pool)
-            .await?;
-            let files = file_rows
-                .into_iter()
-                .map(|(sha256, size)| FileInfo { sha256, size })
-                .collect();
-
-            Ok(Some(DeploymentDetail {
+            Ok(Some(DeploymentRecord {
                 deployment,
                 secrets,
-                files,
             }))
         })
         .await

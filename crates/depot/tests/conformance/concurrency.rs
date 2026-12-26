@@ -234,7 +234,6 @@ async fn concurrent_deployments_get_distinct_versions(depot: &Depot) {
             config: Sha256::from_bytes(format!("race-config-{i}").as_bytes()),
             message: None,
             secrets: Vec::new(),
-            files: Vec::new(),
             warnings: Vec::new(),
         };
         depot.deployment_create(&tenant, deployment, &actor)

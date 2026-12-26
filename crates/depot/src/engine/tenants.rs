@@ -58,11 +58,10 @@ impl Depot {
                 config,
                 message,
                 secrets,
-                files,
                 warnings,
             } = genesis;
-            if !secrets.is_empty() || !files.is_empty() {
-                return Err(Error::data("a genesis deployment has no secrets or files"));
+            if !secrets.is_empty() {
+                return Err(Error::data("a genesis deployment has no secrets"));
             }
 
             let mut tx = begin_tx(&self.pool).await?;

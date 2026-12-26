@@ -360,7 +360,6 @@ pub(crate) async fn create_genesis(
                 config: sha,
                 message: Some("genesis".to_owned()),
                 secrets: Vec::new(),
-                files: Vec::new(),
                 warnings,
             },
             &grant.actor(&state.mattrax_identity().unwrap_or_default()),

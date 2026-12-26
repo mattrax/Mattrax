@@ -20,7 +20,6 @@ fn genesis_for_test() -> NewDeployment {
         config: Sha256::from_bytes(b"clock-genesis"),
         message: None,
         secrets: Vec::new(),
-        files: Vec::new(),
         warnings: Vec::new(),
     }
 }

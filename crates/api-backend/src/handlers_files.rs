@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use mttx_api::{
     ABORT_FILE_UPLOAD, COMPLETE_FILE_UPLOAD, CREATE_FILE_DOWNLOADS, CREATE_FILE_UPLOAD_PARTS,
     CREATE_FILE_UPLOADS, CompleteFileUploadRequest, CreateFileDownloadsRequest,
@@ -34,6 +34,7 @@ const MIN_PART_SIZE: u64 = 5 * 1024 * 1024;
 const TARGET_PART_SIZE: u64 = 64 * 1024 * 1024;
 const MAX_PARTS: u64 = 10_000;
 const EMBEDDED_PARTS: u32 = 100;
+const STORAGE_CHECKS: usize = 16;
 
 pub fn files(state: Arc<ApiState>) -> Group<Files> {
     Group::<Files>::new()
@@ -129,6 +130,60 @@ async fn presign_part<L: ruse::ResponseSet>(
     })
 }
 
+/// The stored size of each hash in the tenant's storage, in order; `None` where storage has no object.
+async fn stored_sizes(
+    state: &ApiState,
+    tenant: &TenantId,
+    hashes: Vec<Sha256>,
+) -> Result<Vec<Option<u64>>, String> {
+    futures_util::stream::iter(hashes)
+        .map(|sha256| async move {
+            state
+                .storage
+                .head(&file_key(tenant, &sha256))
+                .await
+                .map_err(|error| format!("check stored file: {error}"))
+        })
+        .buffered(STORAGE_CHECKS)
+        .try_collect()
+        .await
+}
+
+/// The files whose object storage does not hold with the expected size.
+pub(crate) async fn missing_in_storage(
+    state: &ApiState,
+    tenant: &TenantId,
+    files: &[FileInfo],
+) -> Result<Vec<FileInfo>, String> {
+    let sizes = stored_sizes(
+        state,
+        tenant,
+        files.iter().map(|file| file.sha256.clone()).collect(),
+    )
+    .await?;
+    Ok(files
+        .iter()
+        .zip(sizes)
+        .filter(|(file, size)| *size != Some(file.size))
+        .map(|(file, _)| file.clone())
+        .collect())
+}
+
+/// The hashes storage holds no object for.
+async fn missing_hashes(
+    state: &ApiState,
+    tenant: &TenantId,
+    hashes: &[Sha256],
+) -> Result<Vec<Sha256>, String> {
+    let sizes = stored_sizes(state, tenant, hashes.to_vec()).await?;
+    Ok(hashes
+        .iter()
+        .zip(sizes)
+        .filter(|(_, size)| size.is_none())
+        .map(|(sha256, _)| sha256.clone())
+        .collect())
+}
+
 /// Verify a blob URL token for `op` and check its tenant still exists.
 async fn verified_blob<L: ruse::ResponseSet>(
     state: &ApiState,
@@ -194,47 +249,20 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                 specs.entry(file.sha256).or_insert(file.size);
             }
 
-            let hashes: Vec<Sha256> = specs.keys().cloned().collect();
-            let missing = state
-                .depot
-                .missing_files(&tenant, &hashes)
+            let requested: Vec<FileInfo> = specs
+                .into_iter()
+                .map(|(sha256, size)| FileInfo { sha256, size })
+                .collect();
+            let missing = missing_in_storage(&state, &tenant, &requested)
                 .await
-                .or_internal()?;
-            let missing_set: std::collections::BTreeSet<Sha256> = missing.into_iter().collect();
+                .map_err(internal)?;
 
             let now = state.now();
             let expires_at = now.add_minutes(15);
             let mut uploads = Vec::new();
-            let mut upload_checks = Vec::new();
 
-            for (sha256, size) in specs {
-                if !missing_set.contains(&sha256) {
-                    continue;
-                }
+            for FileInfo { sha256, size } in missing {
                 let key = file_key(&tenant, &sha256);
-                let head = state
-                    .storage
-                    .head(&key)
-                    .await
-                    .map_err(|error| internal(format!("check stored file: {error}")))?;
-                if head == Some(size) {
-                    state
-                        .depot
-                        .file_record(
-                            &tenant,
-                            &FileInfo {
-                                sha256: sha256.clone(),
-                                size,
-                            },
-                        )
-                        .await
-                        .or_internal()?;
-                    continue;
-                }
-                upload_checks.push((sha256, size, key));
-            }
-
-            for (sha256, size, key) in upload_checks {
                 let expected = Expected {
                     size,
                     sha256: sha256.as_hex().to_owned(),
@@ -388,16 +416,10 @@ fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
                 .multipart_complete(&upload, &parts)
                 .await
                 .map_err(storage_failure("complete multipart upload"))?;
-            let info = FileInfo {
+            Ok(Responses::new(FileInfo {
                 sha256: payload.sha256,
                 size: payload.size,
-            };
-            state
-                .depot
-                .file_record(&tenant, &info)
-                .await
-                .or_internal()?;
-            Ok(Responses::new(info))
+            }))
         }
     })
 }
@@ -422,11 +444,9 @@ fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
             let tenant = req.path.tenant.clone();
             let base_url = state.base_url();
             let request: CreateFileDownloadsRequest = req.payload;
-            let missing = state
-                .depot
-                .missing_files(&tenant, &request.sha256)
+            let missing = missing_hashes(&state, &tenant, &request.sha256)
                 .await
-                .or_internal()?;
+                .map_err(internal)?;
             if let Some(first) = missing.first() {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
@@ -502,17 +522,6 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
                 .put_verified(&key, bridge.boxed(), expect)
                 .await
                 .map_err(storage_failure("store uploaded file"))?;
-            state
-                .depot
-                .file_record(
-                    &payload.tenant,
-                    &FileInfo {
-                        sha256: payload.sha256,
-                        size: payload.size,
-                    },
-                )
-                .await
-                .or_internal()?;
             Ok(Responses::new(()))
         }
     })

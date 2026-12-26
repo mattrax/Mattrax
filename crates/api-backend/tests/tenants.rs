@@ -195,7 +195,6 @@ async fn a_retry_stores_the_genesis_compilation_a_stopped_creation_left_out() {
                 config: sha,
                 message: Some("genesis".to_owned()),
                 secrets: Vec::new(),
-                files: Vec::new(),
                 warnings: Vec::new(),
             },
             &Actor {

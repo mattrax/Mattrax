@@ -142,7 +142,6 @@ pub struct NewDeployment {
     pub message: Option<String>,
     /// The exact secret versions the deployment references.
     pub secrets: Vec<SecretRef>,
-    pub files: Vec<Sha256>,
     /// Warnings recorded when the deployment was created.
     pub warnings: Vec<Issue>,
 }
@@ -172,7 +171,13 @@ pub enum DeploymentCreate {
     MissingSecrets(Vec<SecretRef>),
     /// References that are not the latest live version of their secret.
     StaleSecrets(Vec<SecretRef>),
-    MissingFiles(Vec<Sha256>),
+}
+
+/// A deployment with the secret versions it references.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeploymentRecord {
+    pub deployment: Deployment,
+    pub secrets: Vec<SecretRef>,
 }
 
 /// What an activation changes, computed by the caller before the transaction.

@@ -39,7 +39,7 @@ CREATE TABLE tenant_grants (
 );
 CREATE INDEX tenant_grants_lookup ON tenant_grants (lookup_hash);
 
--- Deployments, secrets and files
+-- Deployments and secrets
 CREATE TABLE deployments (
   tenant_id     TEXT NOT NULL REFERENCES tenants(id),
   version       INTEGER NOT NULL,
@@ -91,23 +91,6 @@ CREATE TABLE deployment_secret_refs (
   version    INTEGER NOT NULL,
   PRIMARY KEY (tenant_id, deployment, name),
   FOREIGN KEY (tenant_id, deployment) REFERENCES deployments(tenant_id, version)
-);
-
-CREATE TABLE files (
-  tenant_id  TEXT NOT NULL REFERENCES tenants(id),
-  sha256     TEXT NOT NULL,
-  size       INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, sha256)
-);
-
-CREATE TABLE deployment_files (
-  tenant_id TEXT NOT NULL,
-  version   INTEGER NOT NULL,
-  sha256    TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, version, sha256),
-  FOREIGN KEY (tenant_id, version) REFERENCES deployments(tenant_id, version),
-  FOREIGN KEY (tenant_id, sha256) REFERENCES files(tenant_id, sha256)
 );
 
 -- Android policies, declarations, enrollment and devices
