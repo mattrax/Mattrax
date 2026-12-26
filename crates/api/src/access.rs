@@ -1,8 +1,7 @@
 //! Access declarations: the middleware each endpoint names, and the callers they provide.
 //!
-//! Every `/api/v1` endpoint names exactly one of [`Public`], [`Session`],
-//! [`TenantAdmin`], [`TenantPermission`] or
-//! [`TenantPermissionIncludingDeleted`]. The [`V1`] API's policy makes the
+//! Every `/api/v1` endpoint names exactly one of [`Public`], [`Session`] or
+//! [`InTenant`] with a [`Requirement`]. The [`V1`] API's policy makes the
 //! compiler reject an endpoint without one.
 
 use std::collections::BTreeMap;
@@ -19,6 +18,54 @@ pub trait PermissionMarker: 'static {
     const PERMISSION: Permission;
 }
 
+/// Why a caller's permissions don't meet a [`Requirement`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denied {
+    /// The caller holds only `devices:self-enroll`.
+    SelfEnrollOnly,
+    /// The caller lacks this permission.
+    Missing(Permission),
+}
+
+/// What a tenant route demands of its caller's permissions.
+pub trait Requirement: 'static {
+    /// Whether the route also finds soft-deleted tenants. Only restore does.
+    const INCLUDE_DELETED: bool = false;
+
+    fn check(granted: &PermissionSet) -> Result<(), Denied>;
+}
+
+fn require<P: PermissionMarker>(granted: &PermissionSet) -> Result<(), Denied> {
+    granted
+        .contains(&P::PERMISSION)
+        .then_some(())
+        .ok_or(Denied::Missing(P::PERMISSION))
+}
+
+/// Any permission in the tenant except `devices:self-enroll` alone.
+pub struct Admin;
+
+impl Requirement for Admin {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        granted
+            .iter()
+            .any(|permission| *permission != Permission::DevicesSelfEnroll)
+            .then_some(())
+            .ok_or(Denied::SelfEnrollOnly)
+    }
+}
+
+/// A soft-deleted tenant, for `P`. Only restore uses it.
+pub struct Restore<P: PermissionMarker>(PhantomData<fn() -> P>);
+
+impl<P: PermissionMarker> Requirement for Restore<P> {
+    const INCLUDE_DELETED: bool = true;
+
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<P>(granted)
+    }
+}
+
 macro_rules! define_permissions {
     ($($ty:ident => $variant:ident;)+) => {
         $(
@@ -27,6 +74,12 @@ macro_rules! define_permissions {
 
             impl PermissionMarker for $ty {
                 const PERMISSION: Permission = Permission::$variant;
+            }
+
+            impl Requirement for $ty {
+                fn check(granted: &PermissionSet) -> Result<(), Denied> {
+                    require::<$ty>(granted)
+                }
             }
         )+
 
@@ -221,34 +274,10 @@ impl Middleware for Session {
     type Security = SessionSecurity;
 }
 
-/// Any permission in the tenant except `devices:self-enroll` alone.
-#[derive(Clone, Copy, Debug)]
-pub struct TenantAdmin;
+/// A tenant route: the `:tenant` path's tenant, and the caller's permissions there meet `R`.
+pub struct InTenant<R: Requirement>(PhantomData<fn() -> R>);
 
-impl Middleware for TenantAdmin {
-    type Provides = (TenantCaller,);
-    type Requires = ();
-    type Errors = ();
-    type Security = TenantSecurity;
-}
-
-/// A named permission in the tenant from the `:tenant` path.
-#[derive(Clone, Copy, Debug)]
-pub struct TenantPermission<P: PermissionMarker>(PhantomData<fn() -> P>);
-
-impl<P: PermissionMarker> Middleware for TenantPermission<P> {
-    type Provides = (TenantCaller,);
-    type Requires = ();
-    type Errors = ();
-    type Security = TenantSecurity;
-    const SCOPES: &'static [&'static str] = &[];
-}
-
-/// Like [`TenantPermission`], but also finds deleted tenants. Only restore uses it.
-#[derive(Clone, Copy, Debug)]
-pub struct TenantPermissionIncludingDeleted<P: PermissionMarker>(PhantomData<fn() -> P>);
-
-impl<P: PermissionMarker> Middleware for TenantPermissionIncludingDeleted<P> {
+impl<R: Requirement> Middleware for InTenant<R> {
     type Provides = (TenantCaller,);
     type Requires = ();
     type Errors = ();
@@ -268,12 +297,7 @@ pub struct AccessPolicy;
 
 impl ruse::Admits<Cons<Public, Nil>> for AccessPolicy {}
 impl ruse::Admits<Cons<Session, Nil>> for AccessPolicy {}
-impl ruse::Admits<Cons<TenantAdmin, Nil>> for AccessPolicy {}
-impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermission<P>, Nil>> for AccessPolicy {}
-impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermissionIncludingDeleted<P>, Nil>>
-    for AccessPolicy
-{
-}
+impl<R: Requirement> ruse::Admits<Cons<InTenant<R>, Nil>> for AccessPolicy {}
 
 #[cfg(test)]
 mod tests {

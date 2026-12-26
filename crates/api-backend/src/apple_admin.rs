@@ -19,7 +19,7 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_push::{active_record, key_purpose};
-use crate::auth::{TenantPermissionLayer, internal, problem};
+use crate::auth::{TenantLayer, internal, problem};
 use crate::http_util::OrInternal as _;
 use crate::services::{self, CallError};
 use crate::state::ApiState;
@@ -80,7 +80,7 @@ fn summary(record: &AppleApnsRequestRecord) -> Option<AppleApnsCertificateSummar
 }
 
 fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantPermissionLayer::<ApnsWrite>::new(&state);
+    let layer = TenantLayer::<ApnsWrite>::new(&state);
     START_APPLE_APNS_REQUEST.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -159,7 +159,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
 }
 
 fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantPermissionLayer::<ApnsWrite>::new(&state);
+    let layer = TenantLayer::<ApnsWrite>::new(&state);
     IMPORT_APPLE_APNS_CERTIFICATE.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -327,7 +327,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
 }
 
 fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantPermissionLayer::<ApnsRead>::new(&state);
+    let layer = TenantLayer::<ApnsRead>::new(&state);
     GET_APPLE_APNS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

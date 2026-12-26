@@ -8,11 +8,8 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use mttx_api::Problem;
-use mttx_api::access::{
-    Caller, DeploymentsApprove, PermissionMarker, Public, Session, TenantAdmin, TenantCaller,
-    TenantPermission, TenantPermissionIncludingDeleted,
-};
-use mttx_domain::{DeploymentVersion, Permission, PermissionSet, Tenant, TenantId};
+use mttx_api::access::{Caller, Denied, InTenant, Public, Requirement, Session, TenantCaller};
+use mttx_domain::{PermissionSet, Tenant, TenantId};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
@@ -313,62 +310,12 @@ impl ApiState {
     }
 }
 
-macro_rules! layer_struct {
-    ($name:ident) => {
-        pub struct $name {
-            state: Arc<ApiState>,
-        }
-
-        impl $name {
-            pub fn new(state: &Arc<ApiState>) -> Self {
-                Self {
-                    state: Arc::clone(state),
-                }
-            }
-        }
-    };
-}
-
-layer_struct!(SessionLayer);
-layer_struct!(TenantAdminLayer);
-/// Checks one named permission in the tenant from the path.
-pub struct TenantPermissionLayer<P: PermissionMarker> {
-    state: Arc<ApiState>,
-    _permission: PhantomData<fn() -> P>,
-}
-
-impl<P: PermissionMarker> TenantPermissionLayer<P> {
-    pub fn new(state: &Arc<ApiState>) -> Self {
-        Self {
-            state: Arc::clone(state),
-            _permission: PhantomData,
-        }
-    }
-}
-
-/// Like [`TenantPermissionLayer`], and finds deleted tenants.
-pub struct TenantPermissionIncludingDeletedLayer<P: PermissionMarker> {
-    state: Arc<ApiState>,
-    _permission: PhantomData<fn() -> P>,
-}
-
-impl<P: PermissionMarker> TenantPermissionIncludingDeletedLayer<P> {
-    pub fn new(state: &Arc<ApiState>) -> Self {
-        Self {
-            state: Arc::clone(state),
-            _permission: PhantomData,
-        }
-    }
-}
-
-/// Approving a deployment. The caller must hold `deployments:approve` now, and
-/// must still be accepted and hold it under the configuration the approval
-/// activates. Nothing overrides that, so an approval can't lock its approver out.
-pub struct ApprovalLayer {
+/// Signed-in sessions and tokens, without a tenant.
+pub struct SessionLayer {
     state: Arc<ApiState>,
 }
 
-impl ApprovalLayer {
+impl SessionLayer {
     pub fn new(state: &Arc<ApiState>) -> Self {
         Self {
             state: Arc::clone(state),
@@ -376,68 +323,19 @@ impl ApprovalLayer {
     }
 }
 
-impl ruse::Layer for ApprovalLayer {
-    type Middleware = TenantPermission<DeploymentsApprove>;
+/// Checks a tenant route's requirement: the credential, the tenant's rules for
+/// it, and the permissions it holds there.
+pub struct TenantLayer<R: Requirement> {
+    state: Arc<ApiState>,
+    _requirement: PhantomData<fn() -> R>,
+}
 
-    async fn call(
-        &self,
-        request: LayerRequest,
-        next: Next<TenantPermission<DeploymentsApprove>>,
-    ) -> Result<http::Response<Body>, Errors<()>> {
-        let tenant = tenant_from_path(&request)?;
-        let (headers, method, uri) = parts(&request);
-        let context = self.state.tenant_context(&tenant, false).await?;
-        let caller = self
-            .state
-            .authenticate(&headers, &method, &uri, Some(&context))
-            .await?;
-        let now = self.state.now();
-        if !context.access.accepts(&caller, now) {
-            return Err(tenant_session_expired(&context, &caller));
+impl<R: Requirement> TenantLayer<R> {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            _requirement: PhantomData,
         }
-        let permissions = context.access.permissions(&caller);
-        if permissions.is_empty() {
-            return Err(no_access(&caller));
-        }
-        if !permissions.contains(&Permission::DeploymentsApprove) {
-            return Err(forbidden(
-                "insufficient-permission",
-                "this sign-in lacks the 'deployments:approve' permission in this tenant",
-            ));
-        }
-        let raw_version = request.path_param("version").ok_or_else(|| {
-            bad_request("invalid-version", "the version path parameter is missing")
-        })?;
-        let version: DeploymentVersion =
-            raw_version
-                .parse()
-                .map_err(|error: mttx_domain::ParseError| {
-                    bad_request("invalid-version", error.to_string())
-                })?;
-        let target = self
-            .state
-            .active_config(&tenant, version)
-            .await
-            .map_err(internal)?
-            .ok_or_else(|| not_found("deployment-not-found", "deployment not found"))?;
-        let target_access = self
-            .state
-            .cached_access(&target)
-            .await
-            .map_err(|_| internal("the deployment's configuration does not compile"))?;
-        if !target_access.accepts(&caller, now)
-            || !target_access
-                .permissions(&caller)
-                .contains(&Permission::DeploymentsApprove)
-        {
-            return Err(conflict(
-                "approver-locked-out",
-                "this approval would remove your access to the tenant or your deployments:approve permission",
-            ));
-        }
-        Ok(next
-            .run(request, (TenantCaller::__new(caller, permissions),))
-            .await)
     }
 }
 
@@ -523,87 +421,39 @@ async fn tenant_caller(
     ))
 }
 
-impl ruse::Layer for TenantAdminLayer {
-    type Middleware = TenantAdmin;
+impl<R: Requirement> ruse::Layer for TenantLayer<R> {
+    type Middleware = InTenant<R>;
 
     async fn call(
         &self,
         request: LayerRequest,
-        next: Next<TenantAdmin>,
+        next: Next<InTenant<R>>,
     ) -> Result<http::Response<Body>, Errors<()>> {
         let (caller, permissions) = tenant_caller(
             &self.state,
             tenant_from_path(&request)?,
             parts(&request),
-            false,
+            R::INCLUDE_DELETED,
         )
         .await?;
-        if !permissions
-            .iter()
-            .any(|permission| *permission != Permission::DevicesSelfEnroll)
-        {
-            return Err(forbidden(
-                "insufficient-permission",
-                "this sign-in can only enroll its own devices in this tenant",
-            ));
-        }
+        R::check(&permissions).map_err(denied)?;
         Ok(next.run(request, (caller,)).await)
     }
 }
 
-impl<P: PermissionMarker> ruse::Layer for TenantPermissionLayer<P> {
-    type Middleware = TenantPermission<P>;
-
-    async fn call(
-        &self,
-        request: LayerRequest,
-        next: Next<TenantPermission<P>>,
-    ) -> Result<http::Response<Body>, Errors<()>> {
-        let (caller, permissions) = tenant_caller(
-            &self.state,
-            tenant_from_path(&request)?,
-            parts(&request),
-            false,
-        )
-        .await?;
-        if !permissions.contains(&P::PERMISSION) {
-            return Err(forbidden(
-                "insufficient-permission",
-                format!(
-                    "this sign-in lacks the '{}' permission in this tenant",
-                    P::PERMISSION.name()
-                ),
-            ));
-        }
-        Ok(next.run(request, (caller,)).await)
-    }
-}
-
-impl<P: PermissionMarker> ruse::Layer for TenantPermissionIncludingDeletedLayer<P> {
-    type Middleware = TenantPermissionIncludingDeleted<P>;
-
-    async fn call(
-        &self,
-        request: LayerRequest,
-        next: Next<TenantPermissionIncludingDeleted<P>>,
-    ) -> Result<http::Response<Body>, Errors<()>> {
-        let (caller, permissions) = tenant_caller(
-            &self.state,
-            tenant_from_path(&request)?,
-            parts(&request),
-            true,
-        )
-        .await?;
-        if !permissions.contains(&P::PERMISSION) {
-            return Err(forbidden(
-                "insufficient-permission",
-                format!(
-                    "this sign-in lacks the '{}' permission in this tenant",
-                    P::PERMISSION.name()
-                ),
-            ));
-        }
-        Ok(next.run(request, (caller,)).await)
+fn denied(reason: Denied) -> Errors<()> {
+    match reason {
+        Denied::SelfEnrollOnly => forbidden(
+            "insufficient-permission",
+            "this sign-in can only enroll its own devices in this tenant",
+        ),
+        Denied::Missing(permission) => forbidden(
+            "insufficient-permission",
+            format!(
+                "this sign-in lacks the '{}' permission in this tenant",
+                permission.name()
+            ),
+        ),
     }
 }
 

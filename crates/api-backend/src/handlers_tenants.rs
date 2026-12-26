@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mttx_api::access::{Caller, TenantCaller, TenantsWrite};
+use mttx_api::access::{Admin, Caller, Restore, TenantCaller, TenantsWrite};
 use mttx_api::{
     CREATE_TENANT, CreateTenantRequest, DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, ListState,
     Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView, Tenants,
@@ -18,8 +18,8 @@ use serde_json::json;
 
 use crate::android_deploy::{prepare_android_compilation, store_android_compilation};
 use crate::auth::{
-    PublicLayer, SessionLayer, TenantAdminLayer, TenantPermissionIncludingDeletedLayer,
-    TenantPermissionLayer, internal, invalid_config, problem, problem_with, tenant_not_found,
+    PublicLayer, SessionLayer, TenantLayer, internal, invalid_config, problem, problem_with,
+    tenant_not_found,
 };
 use crate::creation::{self, Creator, GrantError, VerifiedGrant};
 use crate::handlers_deployments::{collect_config, split_validation};
@@ -369,7 +369,7 @@ fn permission_names(permissions: impl Iterator<Item = Permission>) -> Vec<String
 }
 
 fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantAdminLayer::new(&state);
+    let layer = TenantLayer::<Admin>::new(&state);
     GET_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -412,7 +412,7 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
 }
 
 fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantPermissionLayer::<TenantsWrite>::new(&state);
+    let layer = TenantLayer::<TenantsWrite>::new(&state);
     DELETE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -430,7 +430,7 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
 }
 
 fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantPermissionIncludingDeletedLayer::<TenantsWrite>::new(&state);
+    let layer = TenantLayer::<Restore<TenantsWrite>>::new(&state);
     RESTORE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
