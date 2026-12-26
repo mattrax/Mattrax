@@ -21,7 +21,7 @@ use crate::auth::{
     PublicLayer, SessionLayer, TenantAdminLayer, TenantPermissionIncludingDeletedLayer,
     TenantPermissionLayer, internal, invalid_config, problem, problem_with, tenant_not_found,
 };
-use crate::creation::{self, Creator, GrantError, VerifiedGrant};
+use crate::creation::{self, Creator, GrantError, Screened, VerifiedGrant};
 use crate::handlers_deployments::{collect_config, split_validation};
 use crate::http_util::OrInternal as _;
 use crate::services;
@@ -114,27 +114,20 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     &[],
                 ));
             }
-            let grant = creation::verify(
+            let grant = match creation::screen(
                 &state,
                 grant.as_deref(),
                 setup_secret.as_deref(),
                 &tenant_id,
             )
             .await
-            .map_err(|error| match error {
-                GrantError::Unreachable(_) => problem(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "services-unavailable",
-                    error.to_string(),
-                ),
-                GrantError::Internal(_) => internal(error),
-                GrantError::NotAllowed => problem(
-                    StatusCode::FORBIDDEN,
-                    "creator-not-allowed",
-                    error.to_string(),
-                ),
-                _ => problem(StatusCode::UNAUTHORIZED, "invalid-grant", error.to_string()),
-            })?;
+            {
+                Screened::Accepted(grant) => grant,
+                Screened::Refused(error) => return Err(grant_refusal(error)),
+                Screened::Verify(services) => {
+                    services.verify(&state).await.map_err(grant_refusal)?
+                }
+            };
             let creator = grant.actor(&state.mattrax_identity().unwrap_or_default());
 
             if let Some(created_by) = state
@@ -168,6 +161,24 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             }
         }
     })
+}
+
+/// The response a refused creation credential gets.
+fn grant_refusal(error: GrantError) -> Errors<()> {
+    match error {
+        GrantError::Unreachable(_) => problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "services-unavailable",
+            error.to_string(),
+        ),
+        GrantError::Internal(_) => internal(error),
+        GrantError::NotAllowed => problem(
+            StatusCode::FORBIDDEN,
+            "creator-not-allowed",
+            error.to_string(),
+        ),
+        _ => problem(StatusCode::UNAUTHORIZED, "invalid-grant", error.to_string()),
+    }
 }
 
 /// A retried creation by the same creator returns the existing tenant,
