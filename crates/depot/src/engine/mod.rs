@@ -53,7 +53,6 @@ use apple::*;
 use common::*;
 use deployments::*;
 use devices::*;
-use identity::*;
 
 const MIGRATIONS_MYSQL: &[(i64, &str)] =
     &[(1, include_str!("../../migrations/mysql/0001_init.sql"))];

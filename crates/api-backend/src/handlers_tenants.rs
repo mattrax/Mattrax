@@ -46,32 +46,25 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
         async move {
             let list_state = req.query.state.unwrap_or_default();
             let who = state.who(req.raw()).await?;
-            let hashes = crate::access::lookup_hashes(&who.identity);
-            let candidates = state
-                .depot
-                .tenant_grants_lookup(&hashes)
-                .await
-                .or_internal()?;
             let mut items = Vec::new();
-            for id in candidates {
-                let context = state.tenant_context(&id, true).await?;
+            for (tenant, access) in crate::access::tenant_access(&state, true)
+                .await
+                .or_internal()?
+            {
                 let included = match list_state {
-                    ListState::Active => context.tenant.deleted_at.is_none(),
-                    ListState::Deleted => context.tenant.deleted_at.is_some(),
+                    ListState::Active => tenant.deleted_at.is_none(),
+                    ListState::Deleted => tenant.deleted_at.is_some(),
                     ListState::All => true,
                 };
-                if !included {
+                if !included || !access.accepts(&who, state.now()) {
                     continue;
                 }
-                if !context.access.accepts(&who, state.now()) {
-                    continue;
-                }
-                let permissions = context.access.permissions(&who);
+                let permissions = access.permissions(&who);
                 if permissions.is_empty() {
                     continue;
                 }
                 items.push(TenantEntry {
-                    tenant: context.tenant,
+                    tenant,
                     permissions: permission_names(permissions.iter().copied()),
                 });
             }
@@ -327,7 +320,7 @@ pub(crate) async fn create_genesis(
     let prepared = prepare_android_compilation(state, id, &config)
         .await
         .map_err(invalid_config)?;
-    let access = state
+    state
         .compile_access(&config, &BTreeMap::new())
         .map_err(|issues| invalid_config(issues.into_iter().map(Issue::from).collect()))?;
     let bytes = serde_json::to_vec(&config).or_internal()?;
@@ -353,7 +346,6 @@ pub(crate) async fn create_genesis(
                 warnings,
             },
             &grant.actor(&state.mattrax_identity().unwrap_or_default()),
-            &access.index_rows(),
         )
         .await
         .or_internal()?;

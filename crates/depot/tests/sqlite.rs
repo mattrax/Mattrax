@@ -46,7 +46,6 @@ async fn time_dependent_operations_use_the_injected_clock() {
                 subject: owner.as_str().to_owned(),
                 email: Some(owner.clone()),
             },
-            &[],
         )
         .await
         .expect("create tenant");

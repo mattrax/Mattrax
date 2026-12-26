@@ -111,7 +111,6 @@ async fn concurrent_creates_of_one_id_create_one_tenant(depot: &Depot) {
                     },
                     genesis("race-genesis"),
                     &actor_for(owner),
-                    &[],
                 )
                 .await
         }
@@ -213,7 +212,7 @@ async fn concurrent_purge_claims_are_disjoint(depot: &Depot) {
     let mut tenants = Vec::new();
     for i in 0..3 {
         let id = new_id::<TenantId>();
-        create_tenant(depot, &id, &format!("Race purge {i}"), &owner, &[]).await;
+        create_tenant(depot, &id, &format!("Race purge {i}"), &owner).await;
         ok(depot.tenant_delete(&id).await);
         tenants.push(id);
     }

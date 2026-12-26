@@ -1,30 +1,5 @@
 use super::*;
 
-pub(super) async fn replace_grant_rows(
-    tx: &mut Transaction,
-    tenant: &TenantId,
-    grants: &[[u8; 32]],
-) -> Result<(), Error> {
-    mttx_sql::query("DELETE FROM tenant_grants WHERE tenant_id = ?")
-        .bind(tenant)
-        .execute(&mut *tx)
-        .await?;
-    let unique: BTreeSet<[u8; 32]> = grants.iter().copied().collect();
-    if unique.is_empty() {
-        return Ok(());
-    }
-    let sql = format!(
-        "INSERT INTO tenant_grants (tenant_id, lookup_hash) VALUES {}",
-        row_placeholders(unique.len(), 2)
-    );
-    let mut query = mttx_sql::query(sql.as_str());
-    for hash in &unique {
-        query = query.bind(tenant).bind(hash.to_vec());
-    }
-    query.execute(&mut *tx).await?;
-    Ok(())
-}
-
 impl Depot {
     /// Create a session. Its `secret_sha256` is unique.
     pub async fn session_create(&self, session: NewSession) -> Result<(), Error> {
@@ -120,28 +95,6 @@ impl Depot {
             .execute(&self.pool)
             .await?;
             Ok(result.rows_affected() == 1)
-        })
-        .await
-    }
-
-    /// The tenants whose access index holds any of `lookup_hashes`. Candidates only: callers evaluate each one in full.
-    pub async fn tenant_grants_lookup(
-        &self,
-        lookup_hashes: &[[u8; 32]],
-    ) -> Result<Vec<TenantId>, Error> {
-        op("look up tenant grants", async {
-            let mut tenants = BTreeSet::new();
-            for hash in lookup_hashes {
-                let rows: Vec<(String,)> =
-                    mttx_sql::query("SELECT tenant_id FROM tenant_grants WHERE lookup_hash = ?")
-                        .bind(hash.to_vec())
-                        .fetch_all(&self.pool)
-                        .await?;
-                for (tenant,) in rows {
-                    tenants.insert(TenantId::parse(&tenant)?);
-                }
-            }
-            Ok(tenants.into_iter().collect())
         })
         .await
     }

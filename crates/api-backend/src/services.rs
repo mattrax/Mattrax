@@ -269,30 +269,14 @@ pub async fn access(state: &ApiState, request: &AccessRequest) -> Result<AccessR
             tenants: Vec::new(),
         });
     };
-    let tenants = state
-        .depot
-        .tenant_list_active()
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut compiled = Vec::with_capacity(tenants.len());
-    for tenant in tenants {
-        let Some((config, _)) = state.active_config_and_version(&tenant.id).await? else {
-            continue;
-        };
-        match state.cached_access(&config).await {
-            Ok(access) => compiled.push((tenant.id, tenant.name, access)),
-            Err(_) => {
-                tracing::error!(tenant = %tenant.id, "services: could not compile a tenant's access")
-            }
-        }
-    }
+    let tenants = crate::access::tenant_access(state, false).await?;
     Ok(AccessReply {
         tenants: crate::access::account_access(
             &identity,
             &request.account,
-            compiled
+            tenants
                 .iter()
-                .map(|(id, name, access)| (id, name.as_str(), &**access)),
+                .map(|(tenant, access)| (&tenant.id, tenant.name.as_str(), &**access)),
         ),
     })
 }
@@ -412,7 +396,7 @@ pub async fn report_all(state: &ApiState) {
             return;
         }
     }
-    let tenants = match state.depot.tenant_list_active().await {
+    let tenants = match state.depot.tenant_list(false).await {
         Ok(tenants) => tenants,
         Err(error) => {
             tracing::error!(%error, "services: could not list tenants for usage");

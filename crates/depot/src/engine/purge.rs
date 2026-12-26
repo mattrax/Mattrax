@@ -55,7 +55,6 @@ impl Depot {
                 "DELETE FROM device_actions WHERE tenant_id = ?",
                 "DELETE FROM wake_rows WHERE tenant_id = ?",
                 "DELETE FROM devices WHERE tenant_id = ?",
-                "DELETE FROM tenant_grants WHERE tenant_id = ?",
                 "DELETE FROM android_manifests WHERE tenant_id = ?",
                 "DELETE FROM android_declarations WHERE tenant_id = ?",
                 "DELETE FROM android_policies WHERE tenant_id = ?",

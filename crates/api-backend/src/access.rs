@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use mttx_config_schema::{
@@ -16,13 +17,13 @@ use mttx_config_schema::{
 use mttx_domain::{
     Actor, Email, Permission, PermissionSet, SessionId, Timestamp, is_administrator,
 };
-use mttx_domain::{SecretRef, TenantId};
+use mttx_domain::{SecretRef, Tenant, TenantId};
 use mttx_services_sdk::{Account, TenantAccess};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
 use crate::sso::{self, ProviderRuntime};
+use crate::state::ApiState;
 
 /// How long a session lasts without a fresh check when its provider doesn't set `max_session_age`.
 pub const DEFAULT_MAX_SESSION_AGE: u64 = 12 * 3600;
@@ -392,90 +393,6 @@ impl CompiledAccess {
                     .is_some_and(|actual| claim_matches(actual, expected))
             })
     }
-
-    /// The access index rows for this tenant (part 03, "Tenant index"). Each
-    /// entry contributes one row, from its most selective condition.
-    pub fn index_rows(&self) -> Vec<[u8; 32]> {
-        let mut rows: Vec<[u8; 32]> = self
-            .entries
-            .iter()
-            .map(|entry| {
-                let provider = &entry.provider;
-                if let Some(subject) = &entry.subject {
-                    return index_hash(provider, "subject", "", subject);
-                }
-                if let Some(email) = &entry.email {
-                    return index_hash(provider, "email", "", email);
-                }
-                if let Some(domain) = &entry.email_domain {
-                    return index_hash(provider, "email_domain", "", domain);
-                }
-                for (name, expected) in &entry.claims {
-                    if let Some(value) = index_value(expected) {
-                        return index_hash(provider, "claim", name, &value);
-                    }
-                }
-                index_hash(provider, "any", "", "")
-            })
-            .collect();
-        rows.sort_unstable();
-        rows.dedup();
-        rows
-    }
-}
-
-/// The index hashes that find tenants a caller might be granted in, under
-/// the caller's own provider.
-pub fn lookup_hashes(identity: &Identity) -> Vec<[u8; 32]> {
-    let mut hashes = Vec::new();
-    let provider = identity.provider.as_str();
-    hashes.push(index_hash(provider, "any", "", ""));
-    hashes.push(index_hash(provider, "subject", "", &identity.subject));
-    if let Some(email) = &identity.email {
-        hashes.push(index_hash(provider, "email", "", email));
-        if let Some((_, domain)) = email.rsplit_once('@') {
-            hashes.push(index_hash(provider, "email_domain", "", domain));
-        }
-    }
-    for (name, value) in &identity.claims {
-        for scalar in scalars(value) {
-            hashes.push(index_hash(provider, "claim", name, &scalar));
-        }
-    }
-    hashes.sort_unstable();
-    hashes.dedup();
-    hashes
-}
-
-/// `sha256(provider | kind | name | value)`, the one encoding both sides use.
-pub fn index_hash(provider: &str, kind: &str, name: &str, value: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    for part in [provider, kind, name, value] {
-        hasher.update(part.as_bytes());
-        hasher.update([0x1f]);
-    }
-    hasher.finalize().into()
-}
-
-fn index_value(expected: &ClaimValue) -> Option<String> {
-    match expected {
-        ClaimValue::Text(text) => Some(text.clone()),
-        ClaimValue::Integer(number) => Some(number.to_string()),
-        ClaimValue::Bool(flag) => Some(flag.to_string()),
-        ClaimValue::Array(items) => items.first().and_then(index_value),
-        ClaimValue::Object(_) => None,
-    }
-}
-
-/// The scalar strings a JSON claim can be matched by: arrays flatten.
-fn scalars(value: &Value) -> Vec<String> {
-    match value {
-        Value::String(text) => vec![text.clone()],
-        Value::Number(number) => vec![number.to_string()],
-        Value::Bool(flag) => vec![flag.to_string()],
-        Value::Array(items) => items.iter().flat_map(scalars).collect(),
-        Value::Null | Value::Object(_) => Vec::new(),
-    }
 }
 
 /// Whether a JSON claim satisfies an expected value. Strings must be equal,
@@ -537,6 +454,32 @@ pub fn account_identity(mattrax_identity: &str, account: &Account) -> Identity {
         "name": account.name,
     });
     crate::sessions::identity_from_claims(mattrax_identity, &account.sub, &claims)
+}
+
+/// Every tenant with its compiled access rules. A tenant without an active deployment
+/// has no access and is left out; one whose configuration doesn't compile is logged and left out.
+pub async fn tenant_access(
+    state: &ApiState,
+    include_deleted: bool,
+) -> Result<Vec<(Tenant, Arc<CompiledAccess>)>, String> {
+    let tenants = state
+        .depot
+        .tenant_list(include_deleted)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut access = Vec::with_capacity(tenants.len());
+    for tenant in tenants {
+        let Some((config, _)) = state.active_config_and_version(&tenant.id).await? else {
+            continue;
+        };
+        match state.cached_access(&config).await {
+            Ok(rules) => access.push((tenant, rules)),
+            Err(_) => {
+                tracing::error!(tenant = %tenant.id, "tenants: could not compile a tenant's access")
+            }
+        }
+    }
+    Ok(access)
 }
 
 /// Every tenant whose access grants the account anything, with its permission names.
@@ -626,16 +569,6 @@ mod tests {
             &wanted
         ));
         assert!(!claim_matches(&json!({"account": "1"}), &wanted));
-    }
-
-    #[test]
-    fn index_hashes_of_a_caller_include_the_rows_of_its_matching_entries() {
-        let caller = identity(json!({"repository": "acme/fleet", "groups": ["it"]}));
-        let hashes = lookup_hashes(&caller);
-        let row = index_hash(&caller.provider, "subject", "", "user-1");
-        assert!(hashes.contains(&row));
-        let other = index_hash(&caller.provider, "subject", "", "someone-else");
-        assert!(!hashes.contains(&other));
     }
 
     #[test]

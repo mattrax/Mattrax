@@ -191,8 +191,6 @@ pub enum DeploymentCreate {
 pub struct ActivationPlan {
     /// Activate even with warnings.
     pub force: bool,
-    /// Access index rows of the deployment's configuration (part 03).
-    pub grants: Vec<[u8; 32]>,
     /// The configuration's `tenant.domain`, or `None` to clear it.
     pub domain: Option<String>,
 }

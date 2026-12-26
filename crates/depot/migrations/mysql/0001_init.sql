@@ -36,14 +36,6 @@ CREATE TABLE sessions (
   INDEX sessions_claims_checked (claims_checked_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE tenant_grants (
-  tenant_id   VARCHAR(64) NOT NULL,
-  lookup_hash BINARY(32) NOT NULL,
-  PRIMARY KEY (tenant_id, lookup_hash),
-  INDEX tenant_grants_lookup (lookup_hash),
-  CONSTRAINT fk_tenant_grants_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
 -- Deployments, secrets and files
 CREATE TABLE deployments (
   tenant_id     VARCHAR(64) NOT NULL,

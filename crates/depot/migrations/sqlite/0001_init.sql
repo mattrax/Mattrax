@@ -32,13 +32,6 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_claims_checked ON sessions (claims_checked_at);
 
-CREATE TABLE tenant_grants (
-  tenant_id   TEXT NOT NULL REFERENCES tenants(id),
-  lookup_hash BLOB NOT NULL,
-  PRIMARY KEY (tenant_id, lookup_hash)
-);
-CREATE INDEX tenant_grants_lookup ON tenant_grants (lookup_hash);
-
 -- Deployments, secrets and files
 CREATE TABLE deployments (
   tenant_id     TEXT NOT NULL REFERENCES tenants(id),

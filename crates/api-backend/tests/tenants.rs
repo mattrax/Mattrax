@@ -168,7 +168,7 @@ async fn a_retry_stores_the_genesis_compilation_a_stopped_creation_left_out() {
     let owner = unique_email("owner");
     let tenant_id = new_id::<TenantId>();
     let config = minimal_config(&tenant_id, &owner);
-    let access = server
+    server
         .state
         .compile_access(&config, &Default::default())
         .unwrap();
@@ -203,7 +203,6 @@ async fn a_retry_stores_the_genesis_compilation_a_stopped_creation_left_out() {
                 subject: secret.hash(),
                 email: None,
             },
-            &access.index_rows(),
         )
         .await
         .unwrap();

@@ -353,8 +353,7 @@ impl TestServer {
             None => offline_config(&id, &owner),
         };
         config.tenant.name = name.to_owned();
-        let access = self
-            .state
+        self.state
             .compile_access(&config, &Default::default())
             .expect("compile access");
         let sha = self.store_config(&id, &config).await;
@@ -374,7 +373,6 @@ impl TestServer {
                     warnings: Vec::new(),
                 },
                 &genesis_actor(),
-                &access.index_rows(),
             )
             .await
             .expect("create tenant");
@@ -404,8 +402,7 @@ impl TestServer {
         config: &mttx_config_schema::ResolvedConfig,
     ) {
         let sha = self.store_config(tenant, config).await;
-        let access = self
-            .state
+        self.state
             .compile_access(config, &Default::default())
             .expect("compile access");
         let created = self
@@ -433,7 +430,6 @@ impl TestServer {
                 &genesis_actor(),
                 mttx_depot::ActivationPlan {
                     force: true,
-                    grants: access.index_rows(),
                     domain: None,
                 },
             )

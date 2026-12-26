@@ -1,4 +1,4 @@
-//! Conformance tests for sessions and the tenant access index.
+//! Conformance tests for sessions.
 
 use super::*;
 use mttx_depot::SessionClaimsUpdate;
@@ -8,8 +8,6 @@ pub async fn run(depot: &Depot) {
     session_claims_refresh_is_compare_and_swap(depot).await;
     revoked_sessions_do_not_refresh_and_revoke_is_idempotent(depot).await;
     session_purge_removes_revoked_and_stale_sessions(depot).await;
-    tenant_grants_lookup_returns_exactly_the_matching_tenants(depot).await;
-    tenant_grants_are_replaced_on_activation(depot).await;
 }
 
 fn new_session(secret: [u8; 32], subject: &str, checked_at: Timestamp) -> NewSession {
@@ -113,76 +111,4 @@ async fn session_purge_removes_revoked_and_stale_sessions(depot: &Depot) {
     assert!(ok(depot.session_get(&fresh).await).is_some());
     assert_eq!(ok(depot.session_get(&stale).await), None);
     assert_eq!(ok(depot.session_get(&revoked).await), None);
-}
-
-async fn tenant_grants_lookup_returns_exactly_the_matching_tenants(depot: &Depot) {
-    let owner = email("grants-owner");
-    let first = new_id::<TenantId>();
-    let second = new_id::<TenantId>();
-    let shared = unique_bytes();
-    let only_second = unique_bytes();
-    create_tenant(depot, &first, "Grants first", &owner, &[shared]).await;
-    create_tenant(
-        depot,
-        &second,
-        "Grants second",
-        &owner,
-        &[shared, only_second],
-    )
-    .await;
-
-    let mut both = ok(depot.tenant_grants_lookup(&[shared]).await);
-    both.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    let mut expected = vec![first.clone(), second.clone()];
-    expected.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    assert_eq!(both, expected);
-    assert_eq!(
-        ok(depot.tenant_grants_lookup(&[only_second]).await),
-        vec![second]
-    );
-    assert_eq!(
-        ok(depot.tenant_grants_lookup(&[unique_bytes()]).await),
-        Vec::<TenantId>::new()
-    );
-}
-
-async fn tenant_grants_are_replaced_on_activation(depot: &Depot) {
-    let owner = email("grants-replace-owner");
-    let tenant = new_id::<TenantId>();
-    let old = unique_bytes();
-    let new = unique_bytes();
-    create_tenant(depot, &tenant, "Grants replace", &owner, &[old]).await;
-    assert_eq!(
-        ok(depot.tenant_grants_lookup(&[old]).await),
-        vec![tenant.clone()]
-    );
-    let created = expect!(depot
-        .deployment_create(
-            &tenant,
-            NewDeployment {
-                config: sha("grants-replace-config"),
-                message: None,
-                secrets: Vec::new(),
-                files: Vec::new(),
-                warnings: Vec::new(),
-            },
-            &actor_for(owner.clone()),
-        ), DeploymentCreate::Created(deployment) => deployment);
-    ok(depot
-        .deployment_approve(
-            &tenant,
-            created.version,
-            &actor_for(owner),
-            ActivationPlan {
-                force: false,
-                grants: vec![new],
-                domain: None,
-            },
-        )
-        .await);
-    assert_eq!(
-        ok(depot.tenant_grants_lookup(&[old]).await),
-        Vec::<TenantId>::new()
-    );
-    assert_eq!(ok(depot.tenant_grants_lookup(&[new]).await), vec![tenant]);
 }
