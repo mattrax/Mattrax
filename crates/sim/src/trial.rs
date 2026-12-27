@@ -1,26 +1,21 @@
-//! Running trials: a seeded generator picks actions from the state the world is
-//! in, the executor runs them on a paused current-thread runtime, and a failing
-//! trace shrinks to the shortest prefix-free sequence that still fails the same
-//! property. A trace is a seed and its actions, so it replays exactly.
-
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::time::Duration;
+//! Action trials: a seeded generator picks actions from the state the world is
+//! in, and a failing trace shrinks to the shortest sequence that still fails the
+//! same property. The actions run through the machine simulator's one driver
+//! ([`run_actions`](crate::model::run_actions)), so a trace is a seed and its
+//! actions, and it replays exactly.
 
 use serde::{Deserialize, Serialize};
 
 use crate::actions::{Action, Actor, EnrollTwist, Grant, Role};
 use crate::creators::Creator;
+use crate::model::{ActionRun, run_actions};
 use crate::seams::splitmix;
 use crate::world::{Failure, World};
+use mttx_domain::DevicePlatform;
 
 /// Replicas per world. Two are enough to race approvals; a third adds a cache
 /// that restarts independently.
 pub const REPLICAS: usize = 3;
-
-/// How long one step may take in virtual time. A step that waits on a permit
-/// it already holds sits idle, so the runtime jumps here and the step fails.
-const STEP_DEADLINE: Duration = Duration::from_secs(600);
 
 /// A recorded trial: enough to replay it under `cargo test`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,25 +24,6 @@ pub struct Trace {
     /// The property the trace failed, or `None` for a trace that passes.
     pub property: Option<String>,
     pub actions: Vec<Action>,
-}
-
-/// The result of one trial.
-pub struct Explored {
-    pub actions: Vec<Action>,
-    pub result: Result<(), Failure>,
-    pub coverage: BTreeSet<&'static str>,
-}
-
-/// Runs `future` to completion on a fresh paused current-thread runtime. Nothing
-/// in the world starts threads or other runtimes, so the runtime is the whole
-/// world's scheduler.
-pub fn block_on<F: Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .expect("the simulation runtime starts")
-        .block_on(future)
 }
 
 /// A small deterministic generator for choosing actions.
@@ -167,7 +143,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         };
     }
     let enrolled: Vec<usize> = (0..tenants)
-        .filter(|&tenant| !world.tenants[tenant].devices.is_empty())
+        .filter(|&tenant| world.tenants[tenant].platform_count(DevicePlatform::Android) > 0)
         .collect();
     if !enrolled.is_empty() && prng.chance(10) {
         return Action::CheckIn {
@@ -367,59 +343,17 @@ fn generate_extras(prng: &mut Prng, world: &World, tenant: usize) -> crate::acti
     extras
 }
 
-/// Runs steps until `next` returns `None`, checking the properties after each.
-async fn drive(seed: u64, mut next: impl FnMut(&World, usize) -> Option<Action>) -> Explored {
-    let mut world = match World::new(seed, REPLICAS).await {
-        Ok(world) => world,
-        Err(failure) => {
-            return Explored {
-                actions: Vec::new(),
-                result: Err(failure),
-                coverage: BTreeSet::new(),
-            };
+/// A random trial of `steps` actions, taken from the state the world is in.
+/// Returns the actions it took, so a failure can be recorded and shrunk.
+pub fn explore(seed: u64, steps: usize) -> ActionRun {
+    let mut prng = Prng::new(seed);
+    let mut remaining = steps;
+    run_actions(seed, move |model| {
+        if remaining == 0 {
+            return None;
         }
-    };
-    let mut actions = Vec::new();
-    let mut result = world.check().await;
-    let mut step = 0;
-    while result.is_ok() {
-        let Some(action) = next(&world, step) else {
-            break;
-        };
-        actions.push(action.clone());
-        let acted = tokio::time::timeout(STEP_DEADLINE, world.act(&action)).await;
-        result = match acted {
-            Ok(Ok(_)) => match world.quiet().await {
-                Ok(()) => world.check().await,
-                Err(failure) => Err(failure),
-            },
-            Ok(Err(failure)) => Err(failure),
-            Err(_) => Err(Failure::new(
-                "no-quiet",
-                "a step did not finish within its virtual-time deadline",
-            )),
-        };
-        if let Err(failure) = &mut result {
-            failure.step = Some(step);
-        }
-        step += 1;
-    }
-    Explored {
-        actions,
-        result,
-        coverage: world.coverage().clone(),
-    }
-}
-
-/// A random trial of `steps` steps. Returns the actions it took, so a failure
-/// can be recorded and shrunk.
-pub fn explore(seed: u64, steps: usize) -> Explored {
-    block_on(async move {
-        let mut prng = Prng::new(seed);
-        drive(seed, move |world, step| {
-            (step < steps).then(|| generate(&mut prng, world))
-        })
-        .await
+        remaining -= 1;
+        Some(model.with_world(|world| generate(&mut prng, world)))
     })
 }
 
@@ -429,11 +363,9 @@ pub fn replay(seed: u64, actions: &[Action]) -> Result<(), Failure> {
 }
 
 /// Replays `actions` from `seed`, keeping the coverage the run reached.
-pub fn replay_run(seed: u64, actions: &[Action]) -> Explored {
-    block_on(async move {
-        let mut remaining = actions.iter();
-        drive(seed, move |_, _| remaining.next().cloned()).await
-    })
+pub fn replay_run(seed: u64, actions: &[Action]) -> ActionRun {
+    let mut remaining = actions.iter();
+    run_actions(seed, move |_| remaining.next().cloned())
 }
 
 /// Removes steps while the trace still fails `property`, from the end back.

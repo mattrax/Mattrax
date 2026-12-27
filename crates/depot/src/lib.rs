@@ -106,6 +106,21 @@ pub struct NewDeployment {
     pub policies: Vec<(String, PolicyId)>,
 }
 
+impl NewDeployment {
+    /// A deployment of `config` with nothing else: no message, secrets, warnings or platform artifacts.
+    pub fn of(config: Sha256) -> Self {
+        Self {
+            config,
+            message: None,
+            secrets: Vec::new(),
+            android_manifest: None,
+            warnings: Vec::new(),
+            apple_bundle: None,
+            policies: Vec::new(),
+        }
+    }
+}
+
 /// A page request for deployments, newest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
@@ -146,6 +161,14 @@ pub enum SecretRejection {
 pub struct DeploymentRecord {
     pub deployment: Deployment,
     pub secrets: Vec<SecretRef>,
+}
+
+/// What a deployment was compiled to: its stored configuration and the bundles built from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeploymentArtefacts {
+    pub config: Sha256,
+    pub android_manifest: Option<Sha256>,
+    pub apple_bundle: Option<Sha256>,
 }
 
 /// What an activation changes, computed by the caller before the transaction.

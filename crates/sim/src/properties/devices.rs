@@ -1,17 +1,32 @@
-//! Devices (05): at most one per key, within `max_devices`, owned by their
-//! approver or shared.
+//! Devices (05): each tenant lists the devices the model holds, on both
+//! platforms, in the states the model expects and recorded against the
+//! approver or nobody; every device's actions finished as it carried them out.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::Role;
 use crate::world::{Auth, Failure, World, expect};
 use http::Method;
+use mttx_depot::CommandState;
+use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState};
 use serde_json::Value;
-use std::collections::BTreeSet;
 
 impl World {
-    /// The devices each tenant lists match the model: the same IDs, recorded
-    /// against the approver or nobody.
-    pub(super) async fn check_devices(&self, replica: usize) -> Result<(), Failure> {
-        for model in self.tenants.iter().filter(|tenant| tenant.live()) {
+    /// The devices each tenant lists match the model on both platforms: the same
+    /// IDs in the same states, recorded against the approver or nobody, checked
+    /// in when the model says so, with an unenroll in progress for every
+    /// unenrolling device, at most one pending action of each kind per device,
+    /// and every completed action carried out exactly once.
+    pub(super) async fn check_devices(&mut self, replica: usize) -> Result<(), Failure> {
+        if self.apple.apns.total() > 0 {
+            self.coverage.insert("apple-pushed");
+        }
+        let mut wake_failed = Vec::new();
+        for tenant in 0..self.tenants.len() {
+            let model = &self.tenants[tenant];
+            if !model.live() {
+                continue;
+            }
             let Some(admin) = model.active_access().and_then(|access| {
                 access
                     .iter()
@@ -23,33 +38,44 @@ impl World {
             let Some(credential) = self.first_credential(admin) else {
                 continue;
             };
-            let reply = self
-                .call(
-                    replica,
-                    Method::GET,
-                    &format!(
-                        "/api/v1/tenants/{}/devices?platform=android&limit=100",
-                        model.id
-                    ),
-                    Auth::Bearer(credential),
-                    None,
-                )
-                .await?;
-            expect(&reply, "devices-agree", |status| status == 200)?;
-            let listed: BTreeSet<String> = reply
-                .body
-                .get("items")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|item| item.get("state").and_then(Value::as_str) == Some("enrolled"))
-                .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
-                .collect();
-            let expected: BTreeSet<String> = model
+            let mut listed = BTreeMap::new();
+            for platform in ["android", "apple"] {
+                let reply = self
+                    .call(
+                        replica,
+                        Method::GET,
+                        &format!(
+                            "/api/v1/tenants/{}/devices?platform={platform}&limit=100",
+                            model.id
+                        ),
+                        Auth::Bearer(credential),
+                        None,
+                    )
+                    .await?;
+                expect(&reply, "devices-agree", |status| status == 200)?;
+                for item in reply
+                    .body
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let (Some(id), Some(state)) = (
+                        item.get("id").and_then(Value::as_str),
+                        item.get("state").and_then(Value::as_str),
+                    ) {
+                        listed.insert(id.to_owned(), state.to_owned());
+                    }
+                }
+            }
+            let expected: BTreeMap<String, String> = model
                 .devices
                 .iter()
-                .filter(|device| !device.leaving())
-                .map(|device| device.id.clone())
+                .filter_map(|device| {
+                    device
+                        .server()
+                        .map(|server| (server.id.clone(), server.state.as_str().to_owned()))
+                })
                 .collect();
             if listed != expected {
                 return Err(Failure::new(
@@ -60,101 +86,167 @@ impl World {
                     ),
                 ));
             }
-            let unenrolling: Vec<String> = reply
-                .body
-                .get("items")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|item| item.get("state").and_then(Value::as_str) == Some("unenrolling"))
-                .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
-                .collect();
-            for device in &unenrolling {
-                let actions = self
-                    .call(
-                        replica,
-                        Method::GET,
-                        &format!(
-                            "/api/v1/tenants/{}/devices/{device}/actions?limit=100",
-                            model.id
-                        ),
-                        Auth::Bearer(credential),
-                        None,
-                    )
-                    .await?;
-                expect(&actions, "unenroll-in-progress", |status| status == 200)?;
-                let in_progress = actions
-                    .body
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .any(|action| {
-                        action
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .and_then(mttx_domain::DeviceActionKind::parse)
-                            .is_some_and(|kind| {
-                                mttx_domain::DeviceActionKind::LIFECYCLE.contains(&kind)
-                            })
-                            && !action
-                                .get("state")
-                                .and_then(Value::as_str)
-                                .and_then(mttx_depot::CommandState::parse)
-                                .is_some_and(mttx_depot::CommandState::is_terminal)
-                    });
-                if !in_progress {
-                    return Err(Failure::new(
-                        "unenroll-in-progress",
-                        format!(
-                            "device {device} is unenrolling in {} with no unenroll or wipe action in progress",
-                            model.id
-                        ),
-                    ));
-                }
-            }
-            for device in &model.devices {
+            for (index, device) in model.devices.iter().enumerate() {
+                let Some(server) = device.server() else {
+                    if !device.actions.is_empty() {
+                        return Err(Failure::new(
+                            "devices-agree",
+                            format!(
+                                "a device with no server row holds {} actions",
+                                device.actions.len()
+                            ),
+                        ));
+                    }
+                    continue;
+                };
                 let detail = self
                     .call(
                         replica,
                         Method::GET,
-                        &format!("/api/v1/tenants/{}/devices/{}", model.id, device.id),
+                        &format!("/api/v1/tenants/{}/devices/{}", model.id, server.id),
                         Auth::Bearer(credential),
                         None,
                     )
                     .await?;
                 expect(&detail, "devices-agree", |status| status == 200)?;
-                let user = detail.body.get("user").filter(|user| !user.is_null());
-                let matches = match (device.user, user) {
-                    (None, None) => true,
-                    (Some(actor), Some(user)) => user.to_string().contains(&actor.email()),
-                    _ => false,
-                };
+                let user = detail
+                    .body
+                    .get("user")
+                    .filter(|user| !user.is_null())
+                    .and_then(|user| user.get("email"))
+                    .and_then(Value::as_str);
+                let expected_user = server.user.map(|actor| actor.email().to_string());
+                if user != expected_user.as_deref() {
+                    return Err(Failure::new(
+                        "device-user",
+                        format!(
+                            "device {} is recorded against {user:?}, the model expects {expected_user:?}",
+                            server.id
+                        ),
+                    ));
+                }
                 let checked_in = detail
                     .body
                     .get("last_check_in_at")
                     .is_some_and(|at| !at.is_null());
-                if checked_in != device.checked_in {
+                if checked_in != server.checked_in {
                     return Err(Failure::new(
                         "check-in",
                         format!(
                             "device {} shows last_check_in_at {:?}, the model says checked in: {}",
-                            device.id,
+                            server.id,
                             detail.body.get("last_check_in_at"),
-                            device.checked_in
+                            server.checked_in
                         ),
                     ));
                 }
-                if !matches {
-                    return Err(Failure::new(
-                        "device-user",
-                        format!(
-                            "device {} is recorded against {user:?}, the model expects {:?}",
-                            device.id, device.user
+                let actions = self
+                    .call(
+                        replica,
+                        Method::GET,
+                        &format!(
+                            "/api/v1/tenants/{}/devices/{}/actions?limit=100",
+                            model.id, server.id
                         ),
-                    ));
+                        Auth::Bearer(credential),
+                        None,
+                    )
+                    .await?;
+                expect(&actions, "devices-agree", |status| status == 200)?;
+                let items: Vec<&Value> = actions
+                    .body
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                if server.state == DeviceState::Unenrolling {
+                    let in_progress = items.iter().any(|action| {
+                        action
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .and_then(DeviceActionKind::parse)
+                            .is_some_and(|kind| DeviceActionKind::LIFECYCLE.contains(&kind))
+                            && !action
+                                .get("state")
+                                .and_then(Value::as_str)
+                                .and_then(CommandState::parse)
+                                .is_some_and(CommandState::is_terminal)
+                    });
+                    if !in_progress {
+                        return Err(Failure::new(
+                            "unenroll-in-progress",
+                            format!(
+                                "device {} is unenrolling in {} with no unenroll or wipe action in progress",
+                                server.id, model.id
+                            ),
+                        ));
+                    }
+                }
+                let mut pending = BTreeSet::new();
+                for action in &items {
+                    let Some(kind) = action.get("type").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let terminal = action
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .and_then(CommandState::parse)
+                        .is_some_and(CommandState::is_terminal);
+                    if !terminal && !pending.insert(kind) {
+                        return Err(Failure::new(
+                            "one-pending-action",
+                            format!(
+                                "device {} holds two pending {kind} actions in {}",
+                                server.id, model.id
+                            ),
+                        ));
+                    }
+                }
+                for action in items {
+                    let (Some(action_id), Some(kind)) = (
+                        action.get("id").and_then(Value::as_str),
+                        action.get("type").and_then(Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    let set = |field: &str| action.get(field).is_some_and(|at| !at.is_null());
+                    if device.kind() == DevicePlatform::Apple
+                        && kind == DeviceActionKind::Sync.as_str()
+                    {
+                        if set("failed_at")
+                            && device
+                                .actions
+                                .iter()
+                                .any(|model| model.id == action_id && model.pending())
+                        {
+                            wake_failed.push((tenant, index, action_id.to_owned()));
+                        }
+                        continue;
+                    }
+                    if set("completed_at") && !set("failed_at") {
+                        let executed = device.executions().get(action_id).copied().unwrap_or(0);
+                        if executed != 1 {
+                            return Err(Failure::new(
+                                "one-action-one-execution",
+                                format!(
+                                    "{kind} action {action_id} completed after the device carried it out {executed} times"
+                                ),
+                            ));
+                        }
+                    }
                 }
             }
+        }
+        for (tenant, index, action_id) in wake_failed {
+            if let Some(action) = self.tenants[tenant].devices[index]
+                .actions
+                .iter_mut()
+                .find(|action| action.id == action_id)
+            {
+                action.state = CommandState::Failed;
+            }
+            self.coverage.insert("apple-sync-wake-failed");
         }
         Ok(())
     }

@@ -161,13 +161,13 @@ pub async fn deployment_manifest_token(
     tenant: &TenantId,
     version: mttx_domain::DeploymentVersion,
 ) -> Result<Option<Sha256>, String> {
-    let (android, _) = state
+    let artefacts = state
         .depot
         .deployment_artefacts(tenant, version)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("deployment {version} is missing"))?;
-    Ok(android)
+    Ok(artefacts.android_manifest)
 }
 
 /// Normalise a configured domain or URL to a lowercase host name.

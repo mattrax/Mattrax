@@ -15,6 +15,7 @@ use quick_xml::NsReader;
 use quick_xml::events::{BytesRef, Event};
 use quick_xml::name::ResolveResult;
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Response, Responses, status};
+use ruse_openapi::OpenAPI;
 
 use crate::hosts::{HostKind, normalise_host};
 use crate::http_util::{build, problem_body};
@@ -289,11 +290,13 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
         "getWindowsDiscovery",
         DISCOVERY_PATH,
     )
+    .annotate(OpenAPI::Exclude(true))
     .handle(|_request| async move { Ok::<_, ruse::Errors<()>>(Responses::raw(probe_response())) });
     let discover = Endpoint::<Input<(), (), (), Body>, Response<status::Code<200>, Body>>::post(
         "postWindowsDiscovery",
         DISCOVERY_PATH,
     )
+    .annotate(OpenAPI::Exclude(true))
     .handle(move |request| {
         let state = Arc::clone(&state);
         async move {

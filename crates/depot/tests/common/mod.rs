@@ -6,7 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mttx_domain::{Clock, Identifier, SystemClock, SystemEntropy, TenantId};
+use mttx_depot::NewDeployment;
+use mttx_domain::{Clock, Identifier, Sha256, SystemClock, SystemEntropy, TenantId};
 
 pub fn system_clock() -> Arc<dyn Clock> {
     Arc::new(SystemClock)
@@ -23,5 +24,13 @@ pub fn temp_database_path() -> PathBuf {
 pub fn remove_database(path: &Path) {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+/// A genesis configuration for a test tenant, tagged so its hash is unique.
+pub fn genesis(tag: &str) -> NewDeployment {
+    NewDeployment {
+        message: Some("genesis".to_owned()),
+        ..NewDeployment::of(Sha256::from_bytes(tag.as_bytes()))
     }
 }

@@ -36,7 +36,11 @@ impl World {
                     .filter_map(|item| item.pointer("/id").and_then(Value::as_str))
                     .map(str::to_owned)
                     .collect();
-                let expected = self.visible(actor);
+                let expected: BTreeSet<String> = self
+                    .visible(actor)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
                 if listed != expected {
                     return Err(Failure::new(
                         "tenant-list",
@@ -160,7 +164,7 @@ impl World {
                 .collect();
             let expected: BTreeMap<String, String> = access
                 .iter()
-                .map(|(actor, role)| (actor.email(), role.name().to_owned()))
+                .map(|(actor, role)| (actor.email().to_string(), role.name().to_owned()))
                 .collect();
             if stored != expected {
                 return Err(Failure::new(

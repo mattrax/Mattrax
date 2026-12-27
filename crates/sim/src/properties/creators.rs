@@ -12,8 +12,10 @@ impl World {
     /// the world's server trusts, and is recorded as created by its creator: the operator's setup secret by its hash, or a Mattrax account through
     /// the `mattrax` identity.
     pub(super) async fn check_creators(&self) -> Result<(), Failure> {
-        let ids: Vec<(String,)> = mttx_sql::query("SELECT id FROM tenants ORDER BY id")
-            .fetch_all(self.sqlite.pool())
+        let tenants = self
+            .shared
+            .depot
+            .tenant_list(true)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         let secret = operator_subject();
@@ -22,14 +24,15 @@ impl World {
             .iter()
             .find_map(|replica| replica.state.mattrax_identity())
             .unwrap_or_default();
-        for (id,) in ids {
-            let expected = if self.home.as_ref().map(TenantId::as_str) == Some(id.as_str()) {
+        for stored in tenants {
+            let id = stored.id.as_str();
+            let expected = if self.home.as_ref().map(TenantId::as_str) == Some(id) {
                 CreatedBy::Secret
             } else {
                 match self
                     .tenants
                     .iter()
-                    .find(|tenant| tenant.id == id && !tenant.purged)
+                    .find(|tenant| tenant.id.as_str() == id && !tenant.purged)
                 {
                     Some(tenant) => tenant.created_by,
                     None => {
@@ -40,18 +43,16 @@ impl World {
                     }
                 }
             };
-            let tenant = TenantId::parse(&id)
-                .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
             let recorded = self
                 .shared
                 .depot
-                .tenant_record(&tenant)
+                .tenant_record(&stored.id)
                 .await
                 .map_err(|error| Failure::new("setup", error.to_string()))?
                 .map(|record| record.created_by);
             let (provider, subject) = match expected {
                 CreatedBy::Secret => (SETUP_SECRET_PROVIDER.to_owned(), secret.clone()),
-                CreatedBy::Account(actor) => (account.clone(), actor.email()),
+                CreatedBy::Account(actor) => (account.clone(), actor.email().to_string()),
             };
             if recorded
                 .as_ref()

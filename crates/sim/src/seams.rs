@@ -1,22 +1,14 @@
-//! The seams a world gives the server: a virtual clock, seeded entropy, an
-//! in-memory file store and a background queue the world drains. Outbound
-//! calls go to the fake IdP (`idp.rs`), which refuses every other host.
+//! The seams a world gives the server: a virtual clock, seeded entropy and a
+//! background queue the world drains. Outbound calls go to the fake IdP
+//! (`idp.rs`), which refuses every other host.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use async_trait::async_trait;
-use bytes::Bytes;
-use futures_core::stream::BoxStream;
 use mttx_api_backend::state::Spawner;
 use mttx_domain::{Clock, Entropy, Timestamp};
-use mttx_storage::{
-    Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
-    PresignedRequest, Storage, UploadedPart,
-};
 use time::OffsetDateTime;
 
 /// 2026-01-01T00:00:00Z. Every world's clock starts here.
@@ -126,118 +118,5 @@ impl Background {
                 task.await;
             }
         }
-    }
-}
-
-/// An in-memory file store. Uploads and presigned URLs aren't used by the
-/// simulation, so those return an error.
-#[derive(Debug, Default)]
-pub struct MemStorage {
-    files: tokio::sync::Mutex<BTreeMap<String, Vec<u8>>>,
-}
-
-fn unsupported(operation: &'static str) -> StorageError {
-    StorageError::backend(
-        operation,
-        std::io::Error::other("not used by the simulation"),
-    )
-}
-
-#[async_trait]
-impl Storage for MemStorage {
-    fn kind(&self) -> &'static str {
-        "memory"
-    }
-
-    async fn health(&self) -> Result<(), StorageError> {
-        Ok(())
-    }
-
-    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        Ok(self.files.lock().await.get(key).cloned())
-    }
-
-    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), StorageError> {
-        self.files
-            .lock()
-            .await
-            .insert(key.to_owned(), bytes.to_vec());
-        Ok(())
-    }
-
-    async fn delete(&self, key: &str) -> Result<bool, StorageError> {
-        Ok(self.files.lock().await.remove(key).is_some())
-    }
-
-    async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, StorageError> {
-        Ok(self
-            .files
-            .lock()
-            .await
-            .iter()
-            .filter(|(key, _)| key.starts_with(prefix))
-            .map(|(key, bytes)| FileInfo {
-                key: key.clone(),
-                size: bytes.len() as u64,
-            })
-            .collect())
-    }
-
-    async fn head(&self, key: &str) -> Result<Option<u64>, StorageError> {
-        Ok(self
-            .files
-            .lock()
-            .await
-            .get(key)
-            .map(|bytes| bytes.len() as u64))
-    }
-
-    async fn put_verified(
-        &self,
-        _key: &str,
-        _body: BoxStream<'_, std::io::Result<Bytes>>,
-        _expect: Expected,
-    ) -> Result<(), StorageError> {
-        Err(unsupported("put_verified"))
-    }
-
-    async fn presign(&self, _request: Presign) -> Result<Option<PresignedRequest>, StorageError> {
-        Ok(None)
-    }
-
-    async fn multipart_create(
-        &self,
-        _key: &str,
-        _expect: Expected,
-    ) -> Result<MultipartUpload, StorageError> {
-        Err(unsupported("multipart_create"))
-    }
-
-    async fn presign_part(
-        &self,
-        _upload: &MultipartUpload,
-        _part: PartSpec,
-    ) -> Result<PresignedRequest, StorageError> {
-        Err(unsupported("presign_part"))
-    }
-
-    async fn multipart_complete(
-        &self,
-        _upload: &MultipartUpload,
-        _parts: &[UploadedPart],
-    ) -> Result<(), StorageError> {
-        Err(unsupported("multipart_complete"))
-    }
-
-    async fn multipart_abort(&self, _upload: &MultipartUpload) -> Result<(), StorageError> {
-        Err(unsupported("multipart_abort"))
-    }
-
-    async fn delete_prefix(&self, prefix: &str) -> Result<(), StorageError> {
-        self.files
-            .lock()
-            .await
-            .retain(|key, _| !key.starts_with(prefix));
-        Ok(())
     }
 }

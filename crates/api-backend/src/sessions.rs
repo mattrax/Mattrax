@@ -2,6 +2,8 @@
 //! their claims fresh, and checking bearer tokens from token providers and
 //! Mattrax SSO ID tokens from `mttx` (parts 02, 03).
 
+use std::collections::BTreeSet;
+
 use mttx_api::Problem;
 use mttx_api::access::{Caller, Identity, SessionKey, SessionRef};
 use mttx_depot::Expect;
@@ -381,6 +383,35 @@ async fn refresh(
             ))
         }
     }
+}
+
+/// The live sessions whose claims are due for a refresh at `now`, and the due
+/// sessions another request is refreshing. Keys are `session_key`s.
+#[derive(Default)]
+pub struct StaleSessions {
+    pub due: BTreeSet<String>,
+    pub refreshing: BTreeSet<String>,
+}
+
+/// Reads the stale sessions, with the same threshold `check_origin` refreshes at.
+pub async fn stale(state: &ApiState, now: Timestamp) -> Result<StaleSessions, Errors<()>> {
+    let stale_before = now.add_seconds(-REFRESH_AFTER_SECONDS);
+    let mut stale = StaleSessions::default();
+    for (key, value) in state
+        .depot
+        .ephemeral_list(SESSION_KIND, now)
+        .await
+        .map_err(internal)?
+    {
+        let session: StoredSession = serde_json::from_slice(&value).map_err(internal)?;
+        if session.claims_checked_at < stale_before {
+            if session.refreshing_until.is_some_and(|until| until > now) {
+                stale.refreshing.insert(key.clone());
+            }
+            stale.due.insert(key);
+        }
+    }
+    Ok(stale)
 }
 
 /// Another request is refreshing this session's claims: retry shortly.

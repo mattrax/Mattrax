@@ -6,26 +6,35 @@
 //!
 //! A run records a choice trace (`mttx_machine::sim::Trace`): every offer
 //! taken, by label, with its fate, payload and scheduler picks. It replays
-//! with [`replay_choices`].
+//! with [`replay_choices`]. An action trial is the same simulator under a
+//! driver that injects each action as an input with default fates
+//! ([`run_actions`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 use mttx_domain::TenantId;
 use mttx_machine::sim::{
-    self, CallFate, Choice, Config, Delivery, Driver, Env, FailureKind, Offer, Part, Picker,
-    Replay, Scripted, Trace, Work,
+    self, CallFate, Choice, Config, Delivery, Driver, Env, FailureKind, FirstReady, Offer, Part,
+    Picker, Replay, Scripted, Trace, Work,
 };
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
-use crate::actions::{Action, DeviceActionKind, Job};
+use crate::actions::{Action, Job};
 use crate::trial::{Prng, REPLICAS};
-use crate::world::{ActionModel, ActionState, Failure, TenantModel, World};
+use crate::world::{ActionModel, Failure, TenantModel, World};
+use android_dm_protocol::DeviceId;
+use mttx_domain::{CommandKind, DeploymentVersion, DevicePlatform};
 
 /// How long healing runs.
 pub const HEAL_HORIZON_HOURS: i64 = 97;
+
+/// How long one step may take in virtual time. A step that waits on a permit
+/// it already holds sits idle, so the runtime jumps here and the step fails.
+const STEP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// The world's periodic work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +221,15 @@ impl SimModel {
             .map_err(|failure| failure.to_string())
     }
 
+    /// The failure the world recorded, or else the simulator's own failure.
+    fn take_failure(&self, failure: sim::Failure) -> Failure {
+        self.inner
+            .borrow_mut()
+            .failure
+            .take()
+            .unwrap_or_else(|| Failure::new("driver", failure.reason))
+    }
+
     /// The coverage the run reached.
     pub fn coverage(&self) -> Vec<&'static str> {
         self.inner
@@ -242,7 +260,15 @@ impl SimModel {
                 tokio::time::advance(ahead).await;
                 world.load_refresh_claims().await?;
             }
-            let value = f(world).await?;
+            let value = match tokio::time::timeout(STEP_DEADLINE, f(world)).await {
+                Ok(value) => value?,
+                Err(_) => {
+                    return Err(Failure::new(
+                        "no-quiet",
+                        "a step did not finish within its virtual-time deadline",
+                    ));
+                }
+            };
             world.quiet().await?;
             Ok(value)
         });
@@ -257,23 +283,17 @@ impl SimModel {
     }
 }
 
-/// A tenant's ID, active version, deletion time and domain, as stored.
-type TenantRow = (String, Option<i64>, Option<String>, Option<String>);
-
 impl World {
     /// After a delivery crashed or timed out, reads back what the depot holds
     /// for what the action touched.
-    pub(crate) async fn resync(&mut self, action: &Action) -> Result<(), Failure> {
-        let pool = self.sqlite.pool();
-        let fail = |error: mttx_sql::Error| Failure::new("resync", error.to_string());
-        let rows: Vec<TenantRow> = mttx_sql::query(
-            "SELECT id, (SELECT a.version FROM deployment_activations a WHERE a.tenant_id = tenants.id ORDER BY a.seq DESC LIMIT 1), deleted_at, domain FROM tenants ORDER BY created_at, id",
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(fail)?;
+    pub(crate) async fn resync(&mut self) -> Result<(), Failure> {
+        let intent = self.intent.take();
+        let depot = Arc::clone(&self.shared.depot);
+        let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
+        let tenants = depot.tenant_list(true).await.map_err(fail)?;
         let now = self.now_unix();
-        for (id, active, deleted_at, domain) in rows {
+        for row in tenants {
+            let id = row.id.clone();
             if self.home.as_ref().map(TenantId::as_str) == Some(id.as_str()) {
                 continue;
             }
@@ -284,16 +304,18 @@ impl World {
             {
                 Some(index) => index,
                 None => {
-                    let Action::CreateTenant {
+                    let Some(crate::world::Intent::Creation {
+                        id: created,
                         actor,
-                        replica,
-                        creator,
-                        ..
-                    } = action
+                        created_by,
+                    }) = &intent
                     else {
                         continue;
                     };
-                    let Some(created_by) = self.trusted_creator(*actor, *replica, *creator) else {
+                    if *created != id {
+                        continue;
+                    }
+                    let Some(created_by) = *created_by else {
                         return Err(Failure::new(
                             "tenant-creators",
                             format!(
@@ -301,8 +323,7 @@ impl World {
                             ),
                         ));
                     };
-                    let mut model = TenantModel::genesis(id.clone(), *actor, created_by);
-                    model.deployments.clear();
+                    let model = TenantModel::genesis(id.clone(), *actor, created_by);
                     match self.tenants.iter().position(|tenant| tenant.id == id) {
                         Some(index) => self.tenants[index] = model,
                         None => self.tenants.push(model),
@@ -311,85 +332,64 @@ impl World {
                     self.tenants.len() - 1
                 }
             };
-            let versions: Vec<(i64,)> = mttx_sql::query(
-                "SELECT version FROM deployments WHERE tenant_id = ? ORDER BY version",
-            )
-            .bind(id.as_str())
-            .fetch_all(pool)
-            .await
-            .map_err(fail)?;
-            for (version,) in versions {
-                let version = u32::try_from(version).unwrap_or(0);
+            for version in crate::properties::stored::deployment_versions(&depot, &row.id)
+                .await
+                .map_err(fail)?
+            {
+                let version = version.get();
                 if self.tenants[index].deployment(version).is_some() {
                     continue;
                 }
-                let deployment = match action {
-                    Action::Deploy {
-                        grants,
-                        max_devices,
-                        extras,
-                        ..
-                    } if version > 1 => crate::world::DeploymentModel {
-                        version,
-                        access: crate::world::deploy_access(self.tenants[index].creator, grants),
-                        android: true,
-                        max_devices: *max_devices,
-                        extras: extras.clone(),
-                    },
-                    _ => {
-                        let creator = self.tenants[index].creator;
-                        let created_by = self.tenants[index].created_by;
-                        let mut genesis = TenantModel::genesis(id.clone(), creator, created_by);
-                        genesis.deployments.remove(0)
+                match &intent {
+                    Some(crate::world::Intent::Deployment { tenant, deployment })
+                        if *tenant == index =>
+                    {
+                        self.tenants[index]
+                            .deployments
+                            .push(crate::world::DeploymentModel {
+                                version,
+                                ..deployment.clone()
+                            });
                     }
-                };
-                self.tenants[index].deployments.push(deployment);
+                    _ => {
+                        return Err(Failure::new(
+                            "resync",
+                            format!(
+                                "the depot holds v{version} of {id} that the model didn't send"
+                            ),
+                        ));
+                    }
+                }
             }
             let tenant = &mut self.tenants[index];
-            tenant.active = active.and_then(|version| u32::try_from(version).ok());
-            tenant.domain = domain.is_some();
-            match (deleted_at.is_some(), tenant.deleted_at.is_some()) {
+            tenant.active = row.active_deployment.map(DeploymentVersion::get);
+            tenant.domain = row.domain.is_some();
+            match (row.deleted_at.is_some(), tenant.deleted_at.is_some()) {
                 (true, false) => tenant.deleted_at = Some(now),
                 (false, true) => tenant.deleted_at = None,
                 _ => {}
             }
-            let actions: Vec<(String, String, String, String)> = mttx_sql::query(
-                "SELECT id, device_id, action_type, state FROM device_actions WHERE tenant_id = ?",
-            )
-            .bind(id.as_str())
-            .fetch_all(pool)
-            .await
-            .map_err(fail)?;
-            for (action_id, device_id, kind, state) in actions {
-                let Some(device) = tenant
-                    .devices
-                    .iter_mut()
-                    .find(|device| device.id == device_id)
-                else {
+            for device in tenant.devices.iter_mut() {
+                let Some(server_id) = device.server().map(|server| server.id.clone()) else {
                     continue;
                 };
-                let kind = match kind.as_str() {
-                    "sync" => DeviceActionKind::Sync,
-                    "restart" => DeviceActionKind::Restart,
-                    "lock" => DeviceActionKind::Lock,
-                    "unenroll" => DeviceActionKind::Unenroll,
-                    _ => continue,
-                };
-                match device
-                    .actions
-                    .iter_mut()
-                    .find(|known| known.id == action_id)
-                {
-                    Some(known) if state == "cancelled" => known.state = ActionState::Cancelled,
-                    Some(_) => {}
-                    None => device.actions.push(ActionModel {
-                        id: action_id,
-                        kind,
-                        state: match state.as_str() {
-                            "cancelled" => ActionState::Cancelled,
-                            _ => ActionState::Queued,
-                        },
-                    }),
+                let actions = depot
+                    .device_action_list(&row.id, &DeviceId::new(server_id))
+                    .await
+                    .map_err(fail)?;
+                for action in actions {
+                    let CommandKind::Action(kind) = action.action_type else {
+                        continue;
+                    };
+                    let id = action.id.to_string();
+                    match device.actions.iter_mut().find(|known| known.id == id) {
+                        Some(known) => known.state = action.state,
+                        None => device.actions.push(ActionModel {
+                            id,
+                            kind,
+                            state: action.state,
+                        }),
+                    }
                 }
             }
         }
@@ -410,9 +410,14 @@ impl World {
             }
             Tick::AndroidCheckIn => {
                 for tenant in 0..self.tenants.len() {
-                    for device in 0..self.tenants[tenant].devices.len() {
-                        let model = &self.tenants[tenant].devices[device];
-                        if model.unenrolled || model.abandoned {
+                    for device in 0..self.tenants[tenant].platform_count(DevicePlatform::Android) {
+                        let Some(index) =
+                            self.tenants[tenant].device_index(DevicePlatform::Android, device)
+                        else {
+                            continue;
+                        };
+                        let model = &self.tenants[tenant].devices[index];
+                        if model.unenrolled() || model.android().abandoned {
                             continue;
                         }
                         self.check_in(0, tenant, device, false).await?;
@@ -626,7 +631,7 @@ impl SimModel {
                 world
                     .restart_replica(destination(&msg).unwrap_or(0))
                     .await?;
-                world.resync(&msg).await?;
+                world.resync().await?;
                 world.load_refresh_claims().await?;
                 return Ok(true);
             }
@@ -640,7 +645,7 @@ impl SimModel {
                 Ok(_) => Ok(false),
                 Err(_) if timed_out => {
                     world.coverage.insert("call-timed-out");
-                    world.resync(&msg).await?;
+                    world.resync().await?;
                     Ok(true)
                 }
                 Err(failure) => Err(failure),
@@ -880,12 +885,17 @@ pub(crate) fn start(seed: u64, steps: u64) -> Result<sim::World<SimModel>, sim::
             steps: Vec::new(),
         },
     })?;
+    Ok(schedule(model, seed, steps))
+}
+
+/// The simulator over `model`, with the world's periodic work scheduled.
+fn schedule(model: SimModel, seed: u64, steps: u64) -> sim::World<SimModel> {
     let now = model.now();
     let mut world = sim::World::new(model, now, config(seed, steps));
     for tick in Tick::ALL {
         world.after(tick.every(), tick.label(), tick);
     }
-    Ok(world)
+    world
 }
 
 fn finish(
@@ -914,6 +924,83 @@ pub fn explore_choices(seed: u64, steps: u64) -> ChoiceRun {
     finish(start(seed, steps), |world| {
         sim::run(world, &mut Explorer::new(seed))
     })
+}
+
+/// The result of one action-driven run.
+pub struct ActionRun {
+    /// The actions taken, up to and including the one that failed.
+    pub actions: Vec<Action>,
+    pub result: Result<(), Failure>,
+    pub coverage: Vec<&'static str>,
+}
+
+/// Takes the actions `next` yields, one at a time. Each is injected as an input
+/// with default delivery fates, and the messages it sends are delivered before
+/// the next one is taken.
+struct Actions<F> {
+    next: F,
+    taken: Vec<Action>,
+}
+
+impl<F: FnMut(&SimModel) -> Option<Action>> Driver<SimModel> for Actions<F> {
+    fn choose(
+        &mut self,
+        world: &sim::World<SimModel>,
+        offers: &[Offer<Node, Input>],
+    ) -> Result<Option<Choice>, String> {
+        let find = |want: fn(&sim::Action<Node, Input>) -> bool| {
+            offers.iter().position(|offer| want(&offer.action))
+        };
+        if let Some(index) = find(|action| matches!(action, sim::Action::Deliver(_))) {
+            return Ok(Some(Choice {
+                index,
+                ..Choice::default()
+            }));
+        }
+        let Some(action) = (self.next)(&world.model) else {
+            return Ok(None);
+        };
+        let index = find(|action| matches!(action, sim::Action::Input(Input::Act)))
+            .ok_or_else(|| "no input is on offer".to_owned())?;
+        let payload = serde_json::to_string(&action).map_err(|error| error.to_string())?;
+        self.taken.push(action);
+        Ok(Some(Choice {
+            index,
+            payload: Some(payload),
+            ..Choice::default()
+        }))
+    }
+}
+
+/// Runs the actions `next` yields against a world from `seed`, checking the
+/// properties after each. Stops at the first failure, or when `next` is done.
+/// Racing work runs in the order the first ready task goes first.
+pub fn run_actions(seed: u64, next: impl FnMut(&SimModel) -> Option<Action>) -> ActionRun {
+    let mut model = match SimModel::new(seed) {
+        Ok(model) => model,
+        Err(failure) => {
+            return ActionRun {
+                actions: Vec::new(),
+                result: Err(failure),
+                coverage: Vec::new(),
+            };
+        }
+    };
+    model.use_picker(Box::new(|| -> Box<dyn Picker> { Box::new(FirstReady) }));
+    let mut world = schedule(model, seed, u64::MAX);
+    let mut driver = Actions {
+        next,
+        taken: Vec::new(),
+    };
+    let result = match sim::run(&mut world, &mut driver) {
+        Ok(_) => Ok(()),
+        Err(failure) => Err(world.model.take_failure(failure)),
+    };
+    ActionRun {
+        actions: driver.taken,
+        result,
+        coverage: world.model.coverage(),
+    }
 }
 
 /// Follows a recorded trace, then heals once it runs out, so a saved trace is
@@ -987,7 +1074,7 @@ impl Recorded {
                 let run = crate::trial::replay_run(trace.seed, &trace.actions);
                 RecordedRun {
                     result: run.result.map_err(|failure| failure.to_string()),
-                    coverage: run.coverage,
+                    coverage: run.coverage.into_iter().collect(),
                 }
             }
         }

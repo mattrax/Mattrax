@@ -14,6 +14,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_core::stream::BoxStream;
 
+mod memory;
+
+pub use memory::MemoryStorage;
+
 /// Maximum key length in bytes, shared by every backend.
 ///
 /// Matches S3's 1024-byte object key limit.

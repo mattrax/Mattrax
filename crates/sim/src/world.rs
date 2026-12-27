@@ -12,9 +12,9 @@ use http::{Method, StatusCode};
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::{apple_device, install_tls_provider, sessions};
-use mttx_depot::Depot;
-use mttx_domain::{Clock, Email, Entropy, TenantId};
+use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_access};
+use mttx_depot::{CommandState, Depot};
+use mttx_domain::{Clock, DeviceActionKind, DevicePlatform, DeviceState, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey, TestRequest};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,8 @@ use crate::creators::{CreatedBy, Creator, OPERATOR_SECRET, WRONG_SECRET};
 use crate::faults::{CrashGate, Sched};
 use crate::idp::{self, SimIdp};
 use crate::net::Net;
-use crate::seams::{Background, MemStorage, SimEntropy, VirtualClock};
+use crate::race::{Prepared, version_of};
+use crate::seams::{Background, SimEntropy, VirtualClock};
 use android_dm_policy::DeviceFacts;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
@@ -48,14 +49,6 @@ pub const PUBLIC_URL: &str = "http://mattrax.test";
 pub(crate) const PUBLIC_HOST: &str = "mattrax.test";
 const CLI_CREDENTIALS: &str = "/home/sim/.config/mattrax/credentials.json";
 
-/// Entropy for keys that are never used to sign.
-struct FixedEntropy;
-
-impl Entropy for FixedEntropy {
-    fn fill_bytes(&self, dst: &mut [u8]) {
-        dst.fill(1);
-    }
-}
 const CRYPTO_KEY: [u8; 32] = [7; 32];
 /// The home tenant's administrator, who is none of the actors.
 const HOME_ADMIN: &str = "operator@example.test";
@@ -74,52 +67,52 @@ pub(crate) struct Session {
     pub refresh: String,
 }
 
+impl Session {
+    pub(crate) fn view(&self) -> SessionRef<'_> {
+        SessionRef {
+            refresh: &self.refresh,
+            secret: &self.credential.secret,
+        }
+    }
+}
+
+/// What the server checks a session by: the IdP grant behind its claims and
+/// the secret the session was issued with.
+#[derive(Clone, Copy)]
+pub(crate) struct SessionRef<'a> {
+    pub refresh: &'a str,
+    pub secret: &'a str,
+}
+
 /// The longest single clock advance: two days, past every session lifetime.
 pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;
-
-/// What a step did. A step whose names point at nothing is skipped, which
-/// keeps shrunk traces valid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Applied,
-    Skipped,
-}
 
 /// A property that failed, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub property: &'static str,
-    pub step: Option<usize>,
     pub detail: String,
 }
 
 impl Failure {
-    pub(crate) fn new(property: &'static str, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(property: &'static str, detail: impl fmt::Display) -> Self {
         Self {
             property,
-            step: None,
-            detail: detail.into(),
+            detail: detail.to_string(),
         }
     }
 }
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.step {
-            Some(step) => write!(
-                f,
-                "{} failed at step {step}: {}",
-                self.property, self.detail
-            ),
-            None => write!(f, "{} failed: {}", self.property, self.detail),
-        }
+        write!(f, "{} failed: {}", self.property, self.detail)
     }
 }
 
 /// The world's own record of what each tenant should look like.
 #[derive(Clone, Debug)]
 pub(crate) struct TenantModel {
-    pub id: String,
+    pub id: TenantId,
     /// The actor its genesis made administrator. Every generated
     /// configuration keeps them one.
     pub creator: Actor,
@@ -139,7 +132,7 @@ pub(crate) struct TenantModel {
 impl TenantModel {
     /// A tenant whose genesis grants `creator` administrator, created with a
     /// grant from `created_by`.
-    pub fn genesis(id: String, creator: Actor, created_by: CreatedBy) -> Self {
+    pub fn genesis(id: TenantId, creator: Actor, created_by: CreatedBy) -> Self {
         Self {
             id,
             creator,
@@ -163,6 +156,27 @@ impl TenantModel {
     pub fn live(&self) -> bool {
         self.deleted_at.is_none() && !self.purged
     }
+
+    /// How many of the tenant's devices run on `platform`.
+    pub fn platform_count(&self, platform: DevicePlatform) -> usize {
+        self.devices
+            .iter()
+            .filter(|device| device.kind() == platform)
+            .count()
+    }
+
+    /// The index in `devices` of the `device`th device on `platform`, counting
+    /// modulo how many there are, or `None` when there are none.
+    pub fn device_index(&self, platform: DevicePlatform, device: usize) -> Option<usize> {
+        let indices: Vec<usize> = self
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(_, model)| model.kind() == platform)
+            .map(|(index, _)| index)
+            .collect();
+        (!indices.is_empty()).then(|| indices[device % indices.len()])
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -175,56 +189,164 @@ pub(crate) struct DeploymentModel {
     pub extras: Extras,
 }
 
-/// A device the server should hold as enrolled.
+/// What a request sent to the server is meant to make the model record.
+#[derive(Clone, Debug)]
+pub(crate) enum Intent {
+    /// A tenant creation: the ID it asks for, who asked, and the creator the
+    /// server records if it trusts the grant.
+    Creation {
+        id: TenantId,
+        actor: Actor,
+        created_by: Option<CreatedBy>,
+    },
+    /// A deployment on tenant index `tenant`. Its version is 0 until the depot names it.
+    Deployment {
+        tenant: usize,
+        deployment: DeploymentModel,
+    },
+}
+
+/// A device as the server holds it, and as the simulated client lives it.
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceModel {
+    /// The server's row. A device holding only the certificate its maker built
+    /// in has none.
+    pub server: Option<ServerDevice>,
+    /// The client's own facts, which differ by platform.
+    pub platform: Platform,
+    /// Actions queued for it, by the server's ID, and where each is.
+    pub actions: Vec<ActionModel>,
+}
+
+/// The server's row for a device.
+#[derive(Clone, Debug)]
+pub(crate) struct ServerDevice {
     pub id: String,
+    pub state: DeviceState,
     /// The approver it's recorded against, or `None` for a shared device.
     pub user: Option<Actor>,
+    /// Whether the server holds a last check-in time for it.
+    pub checked_in: bool,
+}
+
+/// What the simulated client holds, by platform.
+#[derive(Clone, Debug)]
+pub(crate) enum Platform {
+    Android(AndroidDevice),
+    Apple(crate::apple::AppleDevice),
+}
+
+/// An Android device's client-side state.
+#[derive(Clone, Debug)]
+pub(crate) struct AndroidDevice {
     pub key: DeviceKey,
     pub enrolled: EnrollmentCompleteResponse,
     /// The last envelope sequence number the device used.
     pub sequence: u64,
-    pub checked_in: bool,
-    /// Actions queued for it, by the server's ID, and where each is.
-    pub actions: Vec<ActionModel>,
     /// Acknowledgements the device sends with its next sync.
     pub acks: Vec<android_dm_protocol::CommandAck>,
     /// How many times the device executed each command, by ID.
     pub executed: BTreeMap<String, u32>,
-    /// The device ran an unenroll command and left management.
-    pub unenrolled: bool,
     /// The agent crashed after its completion committed and abandoned the
     /// enrollment, deleting its key: the server keeps a device nobody drives.
     pub abandoned: bool,
-}
-
-impl DeviceModel {
-    /// Whether the device left management, or received an unenroll command.
-    pub fn leaving(&self) -> bool {
-        self.unenrolled
-            || self.actions.iter().any(|action| {
-                action.kind == crate::actions::DeviceActionKind::Unenroll
-                    && matches!(action.state, ActionState::Delivered | ActionState::Done)
-            })
-    }
 }
 
 /// An action queued on a device.
 #[derive(Clone, Debug)]
 pub(crate) struct ActionModel {
     pub id: String,
-    pub kind: crate::actions::DeviceActionKind,
-    pub state: ActionState,
+    pub kind: DeviceActionKind,
+    pub state: CommandState,
 }
 
-/// Where a queued action is, as the world knows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ActionState {
-    Queued,
-    Delivered,
-    Done,
-    Cancelled,
+impl ActionModel {
+    /// Neither completed, failed nor cancelled.
+    pub(crate) fn pending(&self) -> bool {
+        !self.state.is_terminal()
+    }
+}
+
+impl DeviceModel {
+    /// The platform this device runs on.
+    pub(crate) fn kind(&self) -> DevicePlatform {
+        match self.platform {
+            Platform::Android(_) => DevicePlatform::Android,
+            Platform::Apple(_) => DevicePlatform::Apple,
+        }
+    }
+
+    /// The server's lifecycle state, or `None` without a row.
+    pub(crate) fn state(&self) -> Option<DeviceState> {
+        self.server.as_ref().map(|server| server.state)
+    }
+
+    /// The server's row, if it has one.
+    pub(crate) fn server(&self) -> Option<&ServerDevice> {
+        self.server.as_ref()
+    }
+
+    /// The server's row, if it has one, for changing.
+    pub(crate) fn server_mut(&mut self) -> Option<&mut ServerDevice> {
+        self.server.as_mut()
+    }
+
+    /// Whether the server holds the device as unenrolled: it left management.
+    pub(crate) fn unenrolled(&self) -> bool {
+        self.state() == Some(DeviceState::Unenrolled)
+    }
+
+    /// Whether the device counts toward its tenant's device limit. Android
+    /// devices count while enrolled or unenrolling, as the depot counts them.
+    pub(crate) fn counted(&self) -> bool {
+        match (self.kind(), self.state()) {
+            (_, None) => false,
+            (DevicePlatform::Android, Some(state)) => {
+                matches!(state, DeviceState::Enrolled | DeviceState::Unenrolling)
+            }
+            (DevicePlatform::Apple, Some(state)) => state.is_active(),
+        }
+    }
+
+    /// The device's Android client state. Panics on an Apple device.
+    pub(crate) fn android(&self) -> &AndroidDevice {
+        match &self.platform {
+            Platform::Android(android) => android,
+            Platform::Apple(_) => panic!("an Apple device was read as Android"),
+        }
+    }
+
+    /// The device's Android client state, for changing. Panics on an Apple device.
+    pub(crate) fn android_mut(&mut self) -> &mut AndroidDevice {
+        match &mut self.platform {
+            Platform::Android(android) => android,
+            Platform::Apple(_) => panic!("an Apple device was changed as Android"),
+        }
+    }
+
+    /// The device's Apple client state. Panics on an Android device.
+    pub(crate) fn apple(&self) -> &crate::apple::AppleDevice {
+        match &self.platform {
+            Platform::Apple(apple) => apple,
+            Platform::Android(_) => panic!("an Android device was read as Apple"),
+        }
+    }
+
+    /// The device's Apple client state, for changing. Panics on an Android device.
+    pub(crate) fn apple_mut(&mut self) -> &mut crate::apple::AppleDevice {
+        match &mut self.platform {
+            Platform::Apple(apple) => apple,
+            Platform::Android(_) => panic!("an Android device was changed as Apple"),
+        }
+    }
+
+    /// How many times the device carried out each command, by command ID.
+    pub(crate) fn executions(&self) -> &BTreeMap<String, u32> {
+        match &self.platform {
+            Platform::Android(android) => &android.executed,
+            Platform::Apple(apple) => &apple.executions,
+        }
+    }
 }
 
 impl TenantModel {
@@ -266,6 +388,11 @@ impl Reply {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
+    /// The error code in the response's JSON body, when it has one.
+    pub(crate) fn code(&self) -> Option<&str> {
+        self.body.get("code").and_then(Value::as_str)
+    }
+
     /// The value of the cookie `name` this response sets.
     pub(crate) fn cookie(&self, name: &str) -> Option<String> {
         self.headers
@@ -292,7 +419,8 @@ pub(crate) struct Replica {
 
 impl Replica {
     pub(crate) fn new(state: Arc<ApiState>, services: bool) -> Self {
-        let router = Arc::new(app_router(&state));
+        validate_app_access(Arc::clone(&state)).expect("the app declares its access control");
+        let router = Arc::new(app_router(Arc::clone(&state)));
         #[expect(
             clippy::disallowed_methods,
             reason = "the connection runs for the replica's life on the trial's runtime, as mattrax serve runs it; the world settles it after every step and aborts it with the replica"
@@ -387,13 +515,13 @@ pub(crate) struct Ctx<'a> {
 
 /// The session a CLI holds through the people's provider, as the world knows it.
 #[derive(Clone)]
-enum CliSession {
-    /// From the server's device sign-in: the IdP grant behind it, and the
-    /// tenant whose provider it came through (`None` for `mattrax`).
-    SignedIn {
-        refresh: String,
-        tenant: Option<String>,
-    },
+struct CliSession {
+    /// The IdP grant behind the session.
+    refresh: String,
+    /// The session token the CLI stored.
+    secret: String,
+    /// The tenant whose provider it came through (`None` for `mattrax`).
+    tenant: Option<TenantId>,
 }
 
 /// One person's CLI: its credentials file, the session it holds and whether
@@ -438,17 +566,6 @@ fn judge_replacement(
         ));
     }
     Ok(())
-}
-
-/// The routes the server mounts, as `mattrax serve` mounts them.
-fn app_router(state: &Arc<ApiState>) -> ruse::Router {
-    let mut router = ruse::Router::new()
-        .nest("/api/v1", mttx_api_backend::router(Arc::clone(state)))
-        .merge(mttx_api_backend::root_auth_router(Arc::clone(state)));
-    for endpoint in apple_device::routes(Arc::clone(state)) {
-        router = router.with(endpoint);
-    }
-    router
 }
 
 /// Everything the replicas share, kept so a replica can be rebuilt.
@@ -543,10 +660,11 @@ pub struct World {
     pub(crate) allowance_checked: Option<crate::properties::AllowanceCheck>,
     /// Counts commits and crashes a delivery after its k-th.
     pub(crate) gate: Arc<CrashGate>,
+    /// The solo request in flight whose reply the model hasn't read back. A call
+    /// that times out, or a crash after a commit, leaves it for resync.
+    pub(crate) intent: Option<Intent>,
     /// Interleaves concurrent steps and records the picks.
     pub(crate) sched: Sched,
-    /// The depot, typed, for reading rows the traits don't expose.
-    pub(crate) sqlite: Arc<Depot>,
     /// Every transition a machine built, and whether its table allows it.
     pub(crate) observed: std::rc::Rc<std::cell::RefCell<Vec<mttx_machine::observe::Observed>>>,
     _observer: mttx_machine::observe::Installed,
@@ -580,7 +698,7 @@ impl World {
         let clock: Arc<dyn Clock> = Arc::new(VirtualClock::new());
         let entropy: Arc<dyn Entropy> = Arc::new(SimEntropy::new(seed));
         let gate = Arc::new(CrashGate::default());
-        let sqlite = Arc::new(
+        let depot: Arc<Depot> = Arc::new(
             Depot::connect_sqlite_same_thread_gated(
                 "sqlite::memory:",
                 Arc::clone(&clock),
@@ -589,7 +707,6 @@ impl World {
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?,
         );
-        let depot: Arc<Depot> = Arc::clone(&sqlite);
         let observed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = std::rc::Rc::clone(&observed);
         let observer = mttx_machine::observe::install(move |transition| {
@@ -632,7 +749,7 @@ impl World {
         let saml = crate::saml::SamlWorld::new(&ctx);
         let shared = Shared {
             settings,
-            storage: Arc::new(MemStorage::default()),
+            storage: Arc::new(mttx_storage::MemoryStorage::default()),
             depot,
             clock,
             entropy,
@@ -653,6 +770,7 @@ impl World {
             shared,
             replicas: built,
             actors: BTreeMap::new(),
+            intent: None,
             signed_out: Vec::new(),
             ended: Vec::new(),
             secrets: Vec::new(),
@@ -669,7 +787,6 @@ impl World {
             allowance_checked: None,
             gate,
             sched: Sched::default(),
-            sqlite,
             observed,
             _observer: observer,
             dns,
@@ -772,14 +889,13 @@ impl World {
 
     /// Signs `actor` in at the IdP and creates a DPoP-bound session holding the
     /// IdP's refresh token, as the CLI's device flow does.
-    pub(crate) async fn sign_in(&mut self, actor: Actor) -> Result<Outcome, Failure> {
-        let Some(refresh) = self.shared.idp.sign_in(&actor.email()) else {
+    pub(crate) async fn sign_in(&mut self, actor: Actor) -> Result<(), Failure> {
+        let Some(refresh) = self.shared.idp.sign_in(actor.email().as_str()) else {
             self.coverage.insert("idp-refused-sign-in");
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let key = DpopKey::generate_from(&*self.shared.entropy);
-        let email = Email::parse(actor.email())
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let email = actor.email();
         let state = Arc::clone(&self.replicas[0].state);
         let claims =
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
@@ -810,7 +926,7 @@ impl World {
             credential: Credential { secret, key },
             refresh,
         });
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     pub(crate) fn now_unix(&self) -> i64 {
@@ -823,23 +939,23 @@ impl World {
 
     /// Seconds since the IdP last vouched for this session's claims, which is
     /// when the server last checked them.
-    pub(crate) fn age(&self, session: &Session) -> i64 {
+    pub(crate) fn age(&self, session: SessionRef<'_>) -> i64 {
         self.now_unix()
             - self
                 .shared
                 .idp
-                .confirmed_at(&session.refresh)
+                .confirmed_at(session.refresh)
                 .unwrap_or(i64::MIN / 2)
     }
 
     /// Whether the server accepts this session now on every replica: young enough,
     /// and either fresh or refreshable at an IdP that still knows the user.
-    pub(crate) fn usable(&self, actor: Actor, session: &Session) -> bool {
+    pub(crate) fn usable(&self, actor: Actor, session: SessionRef<'_>) -> bool {
         let age = self.age(session);
         age <= MAX_SESSION_AGE
             && !self.refreshing(session)
             && (!self.needs_refresh(session)
-                || (!self.idp_down_anywhere() && self.shared.idp.is_active(&actor.email())))
+                || (!self.idp_down_anywhere() && self.shared.idp.is_active(actor.email().as_str())))
     }
 
     /// Whether `replica` can't reach the people's IdP: it is down, or the people sign
@@ -863,47 +979,28 @@ impl World {
     /// Whether the server will refresh this session's claims on its next
     /// request: the IdP confirmed them too long ago, or the server never
     /// stored a confirmation the IdP gave, because the request crashed.
-    pub(crate) fn needs_refresh(&self, session: &Session) -> bool {
-        self.age(session) > REFRESH_AFTER || self.due.contains(&Self::secret_hash(session))
-    }
-
-    fn secret_hash(session: &Session) -> String {
-        sessions::session_key(&session.credential.secret)
+    pub(crate) fn needs_refresh(&self, session: SessionRef<'_>) -> bool {
+        self.age(session) > REFRESH_AFTER
+            || self.due.contains(&sessions::session_key(session.secret))
     }
 
     /// Whether another request holds the claim to refresh this session's
     /// claims, as last read from the depot. While it does and the claims are
     /// due, the server answers `503 session-refreshing`.
-    pub(crate) fn refreshing(&self, session: &Session) -> bool {
-        self.refresh_claims.contains(&Self::secret_hash(session))
+    pub(crate) fn refreshing(&self, session: SessionRef<'_>) -> bool {
+        self.refresh_claims
+            .contains(&sessions::session_key(session.secret))
     }
 
     /// Reads which sessions' claims the server holds as due for a refresh,
     /// and which of those another request has claimed to refresh.
     pub(crate) async fn load_refresh_claims(&mut self) -> Result<(), Failure> {
         let now = self.shared.clock.now();
-        let rows: Vec<(String, Vec<u8>)> = mttx_sql::query(
-            "SELECT `key`, value FROM ephemeral_values WHERE kind = 'session' AND expires_at > ?",
-        )
-        .bind(now.to_sql_text())
-        .fetch_all(self.sqlite.pool())
-        .await
-        .map_err(|error| Failure::new("setup", error.to_string()))?;
-        let stale_before = now.add_seconds(-REFRESH_AFTER);
-        let mut due = BTreeSet::new();
-        let mut refreshing = BTreeSet::new();
-        for (key, value) in rows {
-            let session: sessions::StoredSession = serde_json::from_slice(&value)
-                .map_err(|error| Failure::new("setup", error.to_string()))?;
-            if session.claims_checked_at < stale_before {
-                if session.refreshing_until.is_some_and(|until| until > now) {
-                    refreshing.insert(key.clone());
-                }
-                due.insert(key);
-            }
-        }
-        self.refresh_claims = refreshing;
-        self.due = due;
+        let stale = sessions::stale(&self.replicas[0].state, now)
+            .await
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        self.refresh_claims = stale.refreshing;
+        self.due = stale.due;
         Ok(())
     }
 
@@ -917,7 +1014,7 @@ impl World {
             .get(&actor)
             .into_iter()
             .flatten()
-            .filter(|session| self.usable(actor, session))
+            .filter(|session| self.usable(actor, session.view()))
             .map(|session| &session.credential)
             .collect()
     }
@@ -941,7 +1038,7 @@ impl World {
     }
 
     /// The tenants that `actor` should see: those whose active configuration names them.
-    pub(crate) fn visible(&self, actor: Actor) -> BTreeSet<String> {
+    pub(crate) fn visible(&self, actor: Actor) -> BTreeSet<TenantId> {
         self.tenants
             .iter()
             .filter(|tenant| tenant.live())
@@ -1037,13 +1134,26 @@ impl World {
     ) -> Result<Reply, Failure> {
         let response = request.send().await;
         let text = response.text();
-        let status = response.status.as_u16();
-        let code = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|body| body.get("code").and_then(Value::as_str).map(str::to_owned));
+        self.judge(label, response.status.as_u16(), response.headers, &text)
+    }
+
+    /// Judges a response: no 5xx without an injected outage, and no secret the
+    /// world issued echoed back.
+    pub(crate) fn judge(
+        &self,
+        label: &str,
+        status: u16,
+        headers: http::HeaderMap,
+        text: &str,
+    ) -> Result<Reply, Failure> {
+        let reply = Reply {
+            status,
+            headers,
+            body: serde_json::from_str(text).unwrap_or(Value::Null),
+        };
         let outage = (status == 502 || status == 503)
             && (self.outage
-                || (self.idp_down_anywhere() && code.as_deref() == Some("idp-unavailable")));
+                || (self.idp_down_anywhere() && reply.code() == Some("idp-unavailable")));
         let ungreeted = self.replicas.iter().any(|replica| {
             replica.state.services_enabled() && replica.state.services.client_secret().is_none()
         });
@@ -1051,7 +1161,7 @@ impl World {
             || ((self.services.unverifiable() || ungreeted)
                 && status == 503
                 && text.contains("\"services-unavailable\""))
-            || (status == 503 && code.as_deref() == Some("session-refreshing"));
+            || (status == 503 && reply.code() == Some("session-refreshing"));
         if status >= 500 && !outage {
             return Err(Failure::new(
                 "no-5xx",
@@ -1062,15 +1172,11 @@ impl World {
             if text.contains(secret.as_str()) {
                 return Err(Failure::new(
                     "no-secret-echo",
-                    format!("{label} echoed a session secret"),
+                    format!("{label} echoed a secret"),
                 ));
             }
         }
-        Ok(Reply {
-            status,
-            headers: response.headers.clone(),
-            body: serde_json::from_str(&text).unwrap_or(Value::Null),
-        })
+        Ok(reply)
     }
 
     /// A browser signs in through the people's provider, from `tenant`'s
@@ -1132,7 +1238,7 @@ impl World {
                 ),
             ));
         };
-        let Some(code) = self.shared.idp.authorize(&actor.email(), &nonce) else {
+        let Some(code) = self.shared.idp.authorize(actor.email().as_str(), &nonce) else {
             return Ok(None);
         };
         let callback = self
@@ -1262,24 +1368,24 @@ impl World {
     /// Whether the actor's CLI holds a session through the people's provider
     /// that the server accepts now.
     pub(crate) fn cli_session_usable(&self, actor: Actor) -> bool {
-        match self.clis.get(&actor).and_then(|cli| cli.session.clone()) {
-            Some(CliSession::SignedIn { refresh, tenant }) => {
-                let session = Session {
-                    credential: Credential {
-                        secret: String::new(),
-                        key: DpopKey::generate_from(&FixedEntropy),
-                    },
-                    refresh,
-                };
-                self.usable(actor, &session)
-                    && tenant.is_none_or(|tenant| {
-                        self.tenants
-                            .iter()
-                            .any(|model| model.id == tenant && model.live())
-                    })
-            }
-            None => false,
-        }
+        let Some(session) = self.cli_session(actor) else {
+            return false;
+        };
+        self.usable(
+            actor,
+            SessionRef {
+                refresh: &session.refresh,
+                secret: &session.secret,
+            },
+        ) && session.tenant.as_ref().is_none_or(|tenant| {
+            self.tenants
+                .iter()
+                .any(|model| &model.id == tenant && model.live())
+        })
+    }
+
+    fn cli_session(&self, actor: Actor) -> Option<&CliSession> {
+        self.clis.get(&actor)?.session.as_ref()
     }
 
     /// Whether the actor's CLI is signed in to the Mattrax account.
@@ -1290,25 +1396,25 @@ impl World {
     /// Whether the actor's CLI holds a device-flow session another request is
     /// refreshing, which answers `503` until it's done.
     fn cli_refreshing(&self, actor: Actor) -> bool {
-        match self.clis.get(&actor).and_then(|cli| cli.session.clone()) {
-            Some(CliSession::SignedIn { refresh, .. }) => self.refreshing(&Session {
-                credential: Credential {
-                    secret: String::new(),
-                    key: DpopKey::generate_from(&FixedEntropy),
-                },
-                refresh,
-            }),
-            _ => false,
-        }
+        self.cli_session(actor).is_some_and(|session| {
+            self.refreshing(SessionRef {
+                refresh: &session.refresh,
+                secret: &session.secret,
+            })
+        })
     }
 
     /// Whether anything outside the server would make a CLI step fail: an
-    /// outage, or an IdP that no longer knows the actor.
-    fn cli_disturbed(&self, actor: Actor) -> bool {
+    /// outage, or an IdP that no longer knows the actor. Another request
+    /// refreshing the CLI's session also makes the step fail with `503`.
+    fn cli_disturbed(&mut self, actor: Actor) -> bool {
+        if self.cli_refreshing(actor) {
+            self.coverage.insert("cli-session-refreshing");
+            return true;
+        }
         self.idp_down_anywhere()
             || self.services.is_down()
-            || !self.shared.idp.is_active(&actor.email())
-            || self.cli_refreshing(actor)
+            || !self.shared.idp.is_active(actor.email().as_str())
     }
 
     /// Fails the step if the CLI saw a server error that no outage explains.
@@ -1337,25 +1443,20 @@ impl World {
         replica: usize,
         wrong_code: bool,
         account: bool,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         if account {
             return self.cli_account_sign_in(actor, wrong_code).await;
         }
         if self.cli_session_usable(actor) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
-        let tenant = match self.config().provider {
+        let tenant_id = match self.config().provider {
             Provider::Tenant => match self.visible(actor).into_iter().next() {
                 Some(tenant) => Some(tenant),
-                None => return Ok(Outcome::Skipped),
+                None => return Ok(()),
             },
             Provider::Mattrax => None,
         };
-        let tenant_id = tenant
-            .as_deref()
-            .map(TenantId::parse)
-            .transpose()
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         self.cli(actor);
         let context = self.cli_context(actor, replica);
         let before = stored_sessions(&context)?;
@@ -1385,7 +1486,7 @@ impl World {
                 self.browser_approve(
                     replica,
                     actor,
-                    tenant.as_deref(),
+                    tenant_id.as_ref().map(TenantId::as_str),
                     &approval,
                     &user_code,
                     None,
@@ -1415,7 +1516,7 @@ impl World {
         self.cli_errors()?;
         let Some(reply) = decision? else {
             self.coverage.insert("cli-sign-in-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         let signed = signed.ok_or_else(|| {
             Failure::new(
@@ -1432,7 +1533,7 @@ impl World {
             }
             judge_replacement(&before, &stored_sessions(&context)?, None)?;
             self.coverage.insert("wrong-code");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if !approved(&reply) {
             return Err(Failure::new(
@@ -1460,29 +1561,29 @@ impl World {
         let refresh = self
             .shared
             .idp
-            .latest_grant(&actor.email())
+            .latest_grant(actor.email().as_str())
             .ok_or_else(|| Failure::new("cli-sign-in", "the IdP granted nothing"))?;
         self.secrets.push(credential.token.clone());
         self.secrets.push(refresh.clone());
-        self.cli(actor).session = Some(CliSession::SignedIn { refresh, tenant });
+        self.cli(actor).session = Some(CliSession {
+            refresh,
+            secret: credential.token,
+            tenant: tenant_id,
+        });
         self.coverage.insert("cli-sign-in");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// `mttx auth login` with no server: the Mattrax account's device sign-in
     /// on Cloud Services, approved on mattrax.app, or denied there after a
     /// wrong code. No server session changes.
-    async fn cli_account_sign_in(
-        &mut self,
-        actor: Actor,
-        wrong_code: bool,
-    ) -> Result<Outcome, Failure> {
+    async fn cli_account_sign_in(&mut self, actor: Actor, wrong_code: bool) -> Result<(), Failure> {
         if self.config().services == ServicesMode::Off
             || self.cli_account(actor)
             || self.services.is_down()
-            || !self.services.fake.account_active(&actor.email())
+            || !self.services.fake.account_active(actor.email().as_str())
         {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         self.cli(actor);
         let context = self.cli_context(actor, 0);
@@ -1497,7 +1598,7 @@ impl World {
         });
         let browser = async {
             if let Ok(user_code) = receiver.await {
-                fake.decide_device(&user_code, &actor.email(), !wrong_code);
+                fake.decide_device(&user_code, actor.email().as_str(), !wrong_code);
             }
         };
         let (signed, ()) = tokio::join!(cli, browser);
@@ -1511,7 +1612,7 @@ impl World {
                 ));
             }
             self.coverage.insert("cli-account-denied");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let stored = signed.map_err(|error| Failure::new("cli-account", error.to_string()))?;
         if stored.email.as_deref() != Some(actor.email().as_str()) {
@@ -1526,19 +1627,19 @@ impl World {
         self.secrets.push(stored.token.clone());
         self.cli(actor).account = true;
         self.coverage.insert("cli-account-sign-in");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// `mttx tenants list`: the CLI lists exactly the tenants the active
     /// configurations grant the actor through what it holds. With the account,
     /// `mattrax` is listed through a fresh ID token rather than a stored session.
-    async fn cli_list_tenants(&mut self, actor: Actor, replica: usize) -> Result<Outcome, Failure> {
+    async fn cli_list_tenants(&mut self, actor: Actor, replica: usize) -> Result<(), Failure> {
         let Some(cli) = self.clis.get(&actor) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let (session, account) = (cli.session.clone(), cli.account);
         if (session.is_none() && !account) || self.cli_disturbed(actor) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let mattrax = self.config().provider == Provider::Mattrax;
         let session_ok = self.cli_session_usable(actor);
@@ -1555,8 +1656,11 @@ impl World {
             .into_iter()
             .map(|entry| entry.tenant.id.as_str().to_owned())
             .collect();
-        let expected = if sees {
+        let expected: BTreeSet<String> = if sees {
             self.visible(actor)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
         } else {
             BTreeSet::new()
         };
@@ -1572,7 +1676,7 @@ impl World {
             self.coverage.insert("cli-account-token");
         }
         self.coverage.insert("cli-list");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// A tenant command on the actor's CLI: it chooses its credential from the
@@ -1585,20 +1689,18 @@ impl World {
         actor: Actor,
         replica: usize,
         tenant: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         if !self.tenants[tenant].live() || self.cli_disturbed(actor) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let id = self.tenants[tenant].id.clone();
-        let tenant_id =
-            TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         self.cli(actor);
         let context = self.cli_context(actor, replica);
         let offered = mttx_client::Client::new(PUBLIC_URL, context.clone())
-            .auth_providers(Some(&tenant_id))
+            .auth_providers(Some(&id))
             .await
             .map_err(|error| Failure::new("cli", format!("reading sign-in options: {error}")))?;
         let identities: BTreeSet<String> = offered
@@ -1611,7 +1713,7 @@ impl World {
         let stored: BTreeSet<String> = stored_sessions(&context)?.into_keys().collect();
         let account = self.cli_account(actor);
         let session_ok = self.cli_session_usable(actor);
-        let chosen = mttx_client::select::tenant_client(&context, PUBLIC_URL, &tenant_id).await;
+        let chosen = mttx_client::select::tenant_client(&context, PUBLIC_URL, &id).await;
         self.cli_errors()?;
         let client = match chosen {
             Ok(client) => client,
@@ -1628,7 +1730,7 @@ impl World {
                     ));
                 }
                 self.coverage.insert("cli-sign-in-needed");
-                return Ok(Outcome::Applied);
+                return Ok(());
             }
             Err(error) => {
                 return Err(Failure::new(
@@ -1654,7 +1756,7 @@ impl World {
             self.coverage.insert("cli-account-token");
         }
         let mut renewed = false;
-        let shown = match client.get_tenant(&tenant_id).await {
+        let shown = match client.get_tenant(&id).await {
             Err(error) if error.is_session_expired() => {
                 match mttx_client::select::renew(&context, &client)
                     .await
@@ -1662,7 +1764,7 @@ impl World {
                 {
                     Some(again) => {
                         renewed = true;
-                        again.get_tenant(&tenant_id).await
+                        again.get_tenant(&id).await
                     }
                     None => Err(error),
                 }
@@ -1694,7 +1796,7 @@ impl World {
             ));
         }
         self.coverage.insert("cli-tenant-credential");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// `mttx auth logout`: every server session ends on every replica at once.
@@ -1704,10 +1806,10 @@ impl World {
         actor: Actor,
         replica: usize,
         account: bool,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         if account {
             if !self.cli_account(actor) {
-                return Ok(Outcome::Skipped);
+                return Ok(());
             }
             let context = self.cli_context(actor, replica);
             let down = self.services.is_down();
@@ -1736,10 +1838,10 @@ impl World {
             }
             self.cli(actor).account = false;
             self.coverage.insert("cli-account-sign-out");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if !self.cli_session_usable(actor) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let context = self.cli_context(actor, replica);
         let stored: Vec<mttx_client::StoredCredential> = mttx_client::Credentials::load(&context)
@@ -1796,11 +1898,12 @@ impl World {
         }
         self.cli_errors()?;
         self.coverage.insert("cli-sign-out");
-        Ok(Outcome::Applied)
+        Ok(())
     }
-    /// Applies one action, then drains the server's background work.
-    pub async fn act(&mut self, action: &Action) -> Result<Outcome, Failure> {
-        let outcome = match action {
+    /// Applies one action, then drains the server's background work. A step
+    /// whose names point at nothing does nothing, which keeps shrunk traces valid.
+    pub async fn act(&mut self, action: &Action) -> Result<(), Failure> {
+        match action {
             Action::SignIn { actor } => self.sign_in(*actor).await?,
             Action::CliSignIn {
                 actor,
@@ -1825,16 +1928,13 @@ impl World {
                 account,
             } => self.cli_sign_out(*actor, *replica, *account).await?,
             Action::IdpRemove { actor } => {
-                self.shared.idp.remove(&actor.email());
-                Outcome::Applied
+                self.shared.idp.remove(actor.email().as_str());
             }
             Action::IdpRestore { actor } => {
-                self.shared.idp.restore(&actor.email());
-                Outcome::Applied
+                self.shared.idp.restore(actor.email().as_str());
             }
             Action::IdpOutage { down } => {
                 self.shared.idp.set_down(*down);
-                Outcome::Applied
             }
             Action::SignOut {
                 actor,
@@ -1850,51 +1950,16 @@ impl World {
                 self.create_tenant(*actor, *replica, *tenant, *creator)
                     .await?
             }
-            Action::Deploy {
-                actor,
-                replica,
-                tenant,
-                grants,
-                max_devices,
-                extras,
-            } => {
-                self.deploy(*actor, *replica, *tenant, grants, *max_devices, extras)
-                    .await?
-            }
-            Action::DeleteTenant {
-                actor,
-                replica,
-                tenant,
-            } => self.delete_tenant(*actor, *replica, *tenant).await?,
-            Action::RestoreTenant {
-                actor,
-                replica,
-                tenant,
-            } => self.restore_tenant(*actor, *replica, *tenant).await?,
+            Action::Deploy { .. } => self.solo(action).await?,
+            Action::DeleteTenant { .. } => self.solo(action).await?,
+            Action::RestoreTenant { .. } => self.solo(action).await?,
             Action::EnrollByDomain {
                 actor,
                 replica,
                 tenant,
             } => self.enroll_by_domain(*actor, *replica, *tenant).await?,
-            Action::QueueDeviceAction {
-                actor,
-                replica,
-                tenant,
-                device,
-                kind,
-            } => {
-                self.queue_device_action(*actor, *replica, *tenant, *device, *kind)
-                    .await?
-            }
-            Action::CancelDeviceAction {
-                actor,
-                replica,
-                tenant,
-                device,
-            } => {
-                self.cancel_device_action(*actor, *replica, *tenant, *device)
-                    .await?
-            }
+            Action::QueueDeviceAction { .. } => self.solo(action).await?,
+            Action::CancelDeviceAction { .. } => self.solo(action).await?,
             Action::RunJob { replica, job } => self.run_job(*replica, *job).await?,
             Action::RestartWithEnv { replica, services } => {
                 self.restart_with_env(*replica, *services).await?
@@ -1925,16 +1990,7 @@ impl World {
                 self.enroll_android(*actor, *replica, *tenant, *shared, *twist, false)
                     .await?
             }
-            Action::Approve {
-                actor,
-                replica,
-                tenant,
-                version,
-                force,
-            } => {
-                self.approve(*actor, *replica, *tenant, *version, *force)
-                    .await?
-            }
+            Action::Approve { .. } => self.solo(action).await?,
             Action::ConcurrentApprove {
                 tenant,
                 first,
@@ -1968,17 +2024,15 @@ impl World {
             Action::Restart { replica } => {
                 self.restart_replica(*replica).await?;
                 self.coverage.insert("restart");
-                Outcome::Applied
             }
             Action::Advance { seconds } => {
                 tokio::time::advance(Duration::from_secs((*seconds).clamp(1, MAX_ADVANCE))).await;
                 self.load_refresh_claims().await?;
-                Outcome::Applied
             }
         };
         self.shared.background.settle().await;
         self.steps += 1;
-        Ok(outcome)
+        Ok(())
     }
 
     /// Rebuilds a replica with empty caches, on the same depot.
@@ -2000,18 +2054,18 @@ impl World {
         actor: Actor,
         index: usize,
         replicas: (usize, usize),
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let candidates: Vec<usize> = self
             .actors
             .get(&actor)
             .into_iter()
             .flatten()
             .enumerate()
-            .filter(|(_, session)| self.age(session) <= MAX_SESSION_AGE)
+            .filter(|(_, session)| self.age(session.view()) <= MAX_SESSION_AGE)
             .map(|(position, _)| position)
             .collect();
         if candidates.is_empty() {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let position = candidates[index % candidates.len()];
         let Some(session) = self
@@ -2020,12 +2074,13 @@ impl World {
             .and_then(|sessions| sessions.get(position))
             .cloned()
         else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
-        let age = self.age(&session);
-        let refresh = self.needs_refresh(&session);
-        let held = self.refreshing(&session);
-        let active = self.shared.idp.is_active(&actor.email());
+        let view = session.view();
+        let age = self.age(view);
+        let refresh = self.needs_refresh(view);
+        let held = self.refreshing(view);
+        let active = self.shared.idp.is_active(actor.email().as_str());
         let expected_on = |replica: usize| match (refresh, held, self.idp_down_for(replica), active)
         {
             (false, ..) => 200,
@@ -2100,7 +2155,7 @@ impl World {
             let ended = sessions.remove(position);
             self.ended.push((actor, ended.credential));
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     async fn sign_out(
@@ -2108,18 +2163,18 @@ impl World {
         actor: Actor,
         replica: usize,
         index: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let usable: Vec<usize> = self
             .actors
             .get(&actor)
             .into_iter()
             .flatten()
             .enumerate()
-            .filter(|(_, session)| self.usable(actor, session))
+            .filter(|(_, session)| self.usable(actor, session.view()))
             .map(|(position, _)| position)
             .collect();
         if usable.len() < 2 {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let position = usable[index % usable.len()];
         let credential = self
@@ -2139,7 +2194,7 @@ impl World {
         expect(&reply, "sign-out", |status| (200..300).contains(&status))?;
         self.signed_out.push((actor, credential));
         self.coverage.insert("sign-out");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// The `POST /tenants` body an actor sends with a grant from `creator`,
@@ -2151,7 +2206,7 @@ impl World {
         actor: Actor,
         replica: usize,
         creator: Creator,
-        id: &str,
+        id: &TenantId,
     ) -> Result<Option<(Value, Option<CreatedBy>)>, Failure> {
         let mut body = match creator {
             Creator::Secret => {
@@ -2160,7 +2215,7 @@ impl World {
             Creator::WrongSecret => {
                 json!({ "tenant_id": id, "name": TENANT_NAME, "setup_secret": WRONG_SECRET })
             }
-            Creator::Services => match self.services_grant(actor, replica, id)? {
+            Creator::Services => match self.services_grant(actor, replica, id.as_str())? {
                 Some((grant, true)) => {
                     json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant })
                 }
@@ -2215,14 +2270,10 @@ impl World {
 
     /// The ID a creation of tenant index `tenant` names: the tenant's own, or
     /// a new one past the last.
-    pub(crate) fn creation_id(&self, tenant: usize) -> String {
+    pub(crate) fn creation_id(&self, tenant: usize) -> TenantId {
         match self.tenant(tenant) {
             Some(index) => self.tenants[index].id.clone(),
-            None => self.replicas[0]
-                .state
-                .new_id::<TenantId>()
-                .as_str()
-                .to_owned(),
+            None => self.replicas[0].state.new_id::<TenantId>(),
         }
     }
 
@@ -2232,18 +2283,18 @@ impl World {
         replica: usize,
         tenant: usize,
         creator: Creator,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let existing = self.tenant(tenant);
         let id = self.creation_id(tenant);
         let Some((body, created_by)) = self.creation(actor, replica, creator, &id)? else {
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         let reply = self
             .browser(replica, Method::POST, "/api/v1/tenants", &[], Some(body))
             .await?;
         self.judge_creation(existing, &id, (actor, creator, replica), created_by, &reply)
             .await?;
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// Judges a creation's reply: a grant the server doesn't trust creates
@@ -2252,7 +2303,7 @@ impl World {
     pub(crate) async fn judge_creation(
         &mut self,
         existing: Option<usize>,
-        id: &str,
+        id: &TenantId,
         (actor, creator, replica): (Actor, Creator, usize),
         created_by: Option<CreatedBy>,
         reply: &Reply,
@@ -2273,17 +2324,7 @@ impl World {
         }
         let Some(created_by) = created_by else {
             let (status, code) = self.refusal_of(creator, replica);
-            if reply.status != status
-                || reply.body.get("code").and_then(Value::as_str) != Some(code)
-            {
-                return Err(Failure::new(
-                    "tenant-creators",
-                    format!(
-                        "a creation grant the server doesn't trust returned {} {}, expected {status} {code}",
-                        reply.status, reply.body
-                    ),
-                ));
-            }
+            expect_code(reply, status, code, "tenant-creators")?;
             if existing.is_none() && self.tenant_exists(id).await? {
                 return Err(Failure::new(
                     "tenant-creators",
@@ -2313,7 +2354,7 @@ impl World {
                         .fake
                         .cloud()
                         .purges
-                        .remove(&(key, id.to_owned()));
+                        .remove(&(key, id.to_string()));
                 }
                 self.tenants[index] = TenantModel::genesis(id.to_owned(), actor, created_by);
                 self.coverage.insert("purged-id-reused");
@@ -2325,116 +2366,57 @@ impl World {
                 self.coverage.insert("tenant-retry");
             }
             Some(_) => {
-                expect_error(reply, StatusCode::CONFLICT, "tenant-id-taken")?;
+                expect_code(reply, 409, "tenant-id-taken", "tenant-id-taken")?;
                 self.coverage.insert("tenant-id-taken");
             }
         }
         Ok(())
     }
 
-    async fn deploy(
+    /// Judges a deployment's reply: an administrator's is stored under the
+    /// version the server names, anyone else's is denied.
+    pub(crate) fn judge_deploy(
         &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        grants: &[Grant],
-        max_devices: Option<u32>,
-        extras: &Extras,
-    ) -> Result<Outcome, Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
-        };
-        let creator = self.tenants[tenant].creator;
-        let access = deploy_access(creator, grants);
-        let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
-        let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
-        };
-        let id = self.tenants[tenant].id.clone();
-        if extras.domain {
-            self.dns.publish(&id);
-        }
-        let reply = self
-            .call(
-                replica,
-                Method::POST,
-                &format!("/api/v1/tenants/{id}/deployments"),
-                Auth::Bearer(&credential),
-                Some(json!({ "config": self.config_with(&id, &access, max_devices, true, extras), "message": "simulation" })),
-            )
-            .await?;
-        if allowed {
-            expect(&reply, "deploy", |status| (200..300).contains(&status))?;
-            let version = reply
-                .body
-                .get("version")
-                .and_then(Value::as_u64)
-                .and_then(|version| u32::try_from(version).ok())
-                .ok_or_else(|| Failure::new("deploy", format!("no version in {}", reply.body)))?;
-            self.tenants[tenant].deployments.push(DeploymentModel {
-                version,
-                access,
-                android: true,
-                max_devices,
-                extras: extras.clone(),
-            });
-        } else {
-            expect_denied(&reply, "effective-access")?;
+        request: &Prepared,
+        reply: &Reply,
+    ) -> Result<(), Failure> {
+        let tenant = request.tenant_index();
+        if self.role_of(request.actor, tenant) != Some(Role::Administrator) {
+            expect_denied(reply, "effective-access")?;
             self.coverage.insert("denied-write");
+            return Ok(());
         }
-        Ok(Outcome::Applied)
-    }
-
-    pub(crate) async fn approve_request(
-        &self,
-        replica: usize,
-        tenant: usize,
-        version: u32,
-        actor: Actor,
-        force: bool,
-    ) -> Result<Reply, Failure> {
-        let Some(credential) = self.first_credential(actor) else {
-            return Err(Failure::new("setup", "actor has no sessions"));
+        expect(reply, "deploy", |status| (200..300).contains(&status))?;
+        let Some(Intent::Deployment { deployment, .. }) = &request.intent else {
+            return Err(Failure::new(
+                "setup",
+                "a deployment request carries its deployment",
+            ));
         };
-        let id = &self.tenants[tenant].id;
-        self.call(
-            replica,
-            Method::POST,
-            &format!("/api/v1/tenants/{id}/deployments/{version}/approve"),
-            Auth::Bearer(credential),
-            Some(json!({ "force": force })),
-        )
-        .await
+        self.record_deployment(tenant, version_of(reply)?, deployment);
+        Ok(())
     }
 
-    async fn approve(
+    pub(crate) fn judge_approve(
         &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
+        request: &Prepared,
+        reply: &Reply,
         version: u32,
         force: bool,
-    ) -> Result<Outcome, Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
-        };
-        if self.first_credential(actor).is_none() {
-            return Ok(Outcome::Skipped);
-        }
+    ) -> Result<(), Failure> {
+        let tenant = request.tenant_index();
+        let actor = request.actor;
         let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
-        let reply = self
-            .approve_request(replica, tenant, version, actor, force)
-            .await?;
         if !allowed {
-            expect_denied(&reply, "effective-access")?;
+            expect_denied(reply, "effective-access")?;
             self.coverage.insert("denied-approve");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if self.tenants[tenant].deployment(version).is_none() {
-            expect(&reply, "approve", |status| status == 404)?;
-            return Ok(Outcome::Applied);
+            expect(reply, "approve", |status| status == 404)?;
+            return Ok(());
         }
-        let code = reply.body.get("code").and_then(Value::as_str);
+        let code = reply.code();
         let keeps_access = self.tenants[tenant]
             .deployment(version)
             .and_then(|deployment| deployment.access.get(&actor))
@@ -2443,7 +2425,7 @@ impl World {
             // The approver would lose `deployments:approve`, and `force` can't override that.
             if reply.status == 409 && code == Some("approver-locked-out") {
                 self.coverage.insert("lockout-refused");
-                return Ok(Outcome::Applied);
+                return Ok(());
             }
             return Err(Failure::new(
                 "approver-locked-out",
@@ -2500,7 +2482,7 @@ impl World {
                 ),
             ));
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     async fn concurrent_approve(
@@ -2509,9 +2491,9 @@ impl World {
         first: u32,
         second: u32,
         replicas: (usize, usize),
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let model = &self.tenants[tenant];
         if !model.live()
@@ -2519,24 +2501,38 @@ impl World {
             || model.deployment(first).is_none()
             || model.deployment(second).is_none()
         {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let creator = model.creator;
-        if self.first_credential(creator).is_none() {
-            return Ok(Outcome::Skipped);
-        }
         let (a, b) = (self.replica(replicas.0), self.replica(replicas.1));
+        let (Some(first_request), Some(second_request)) = (
+            self.request_for(&Action::Approve {
+                actor: creator,
+                replica: a,
+                tenant,
+                version: first,
+                force: true,
+            })?,
+            self.request_for(&Action::Approve {
+                actor: creator,
+                replica: b,
+                tenant,
+                version: second,
+                force: true,
+            })?,
+        ) else {
+            return Ok(());
+        };
         let replies = self
             .sched
             .run(vec![
                 (
                     format!("approve v{first} on replica {a}"),
-                    Box::pin(self.approve_request(a, tenant, first, creator, true))
-                        as crate::faults::Task<'_, _>,
+                    Box::pin(self.send(&first_request)) as crate::faults::Task<'_, _>,
                 ),
                 (
                     format!("approve v{second} on replica {b}"),
-                    Box::pin(self.approve_request(b, tenant, second, creator, true)),
+                    Box::pin(self.send(&second_request)),
                 ),
             ])
             .await?;
@@ -2556,7 +2552,7 @@ impl World {
             .any(|(index, other)| index != tenant && other.domain && !other.purged);
         let mut possible = Vec::new();
         for (reply, version) in [(&one, first), (&two, second)] {
-            let code = reply.body.get("code").and_then(Value::as_str);
+            let code = reply.code();
             let already = reply.status == 409
                 && active_before == Some(version)
                 && code == Some("already-active");
@@ -2615,7 +2611,7 @@ impl World {
         }
         self.tenants[tenant].active = observed;
         self.tenants[tenant].domain = claims;
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     pub(crate) async fn observed_active(
@@ -2651,13 +2647,13 @@ impl World {
         replica: usize,
         tenant: usize,
         index: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let usable = self.credentials(actor);
         if usable.is_empty() {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let credential = usable[index % usable.len()].clone();
         let id = self.tenants[tenant].id.clone();
@@ -2668,7 +2664,7 @@ impl World {
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/deployments"),
                 Auth::Cookie(&credential, EVIL_ORIGIN),
-                Some(json!({ "config": config_json(self.config().provider, &id, &access, None, false), "message": "cross-site" })),
+                Some(json!({ "config": config_json(self.config().provider, id.as_str(), &access, None, false), "message": "cross-site" })),
             )
             .await?;
         if (200..300).contains(&reply.status) {
@@ -2681,7 +2677,7 @@ impl World {
             ));
         }
         self.coverage.insert("cross-site-refused");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 }
 
@@ -2739,7 +2735,7 @@ impl World {
         )
         .await;
         let status = response.status().as_u16();
-        let response_headers = response.headers().clone();
+        let headers = response.headers().clone();
         let bytes = response
             .into_body()
             .collect()
@@ -2753,31 +2749,13 @@ impl World {
                 .map_err(|error| Failure::new("envelope", format!("{label}: {error:?}")))?;
             text = String::from_utf8_lossy(&opened).into_owned();
         }
-        if status >= 500 {
-            return Err(Failure::new(
-                "no-5xx",
-                format!("{label} returned {status}: {text}"),
-            ));
-        }
-        for secret in &self.secrets {
-            if text.contains(secret.as_str()) {
-                return Err(Failure::new(
-                    "no-secret-echo",
-                    format!("{label} echoed a secret"),
-                ));
-            }
-        }
-        Ok(Reply {
-            status,
-            headers: response_headers,
-            body: serde_json::from_str(&text).unwrap_or(Value::Null),
-        })
+        self.judge(&label, status, headers, &text)
     }
 
     pub(crate) async fn complete(
         &self,
         replica: usize,
-        tenant: &str,
+        tenant: &TenantId,
         session: &str,
         key: &DeviceKey,
     ) -> Result<Reply, Failure> {
@@ -2808,27 +2786,25 @@ impl World {
         shared: bool,
         twist: EnrollTwist,
         by_email: bool,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let model = &self.tenants[tenant];
         if model.purged {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let id = model.id.clone();
-        let tenant_id =
-            TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         if self
             .shared
             .depot
-            .tenant_record(&tenant_id)
+            .tenant_record(&id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
             .map(|record| record.tenant)
             .is_none()
         {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let active = model
             .active
@@ -2837,16 +2813,14 @@ impl World {
         let enrolled = model
             .devices
             .iter()
-            .filter(|device| !device.unenrolled)
-            .count()
-            + self.apple_counted(tenant);
+            .filter(|device| device.counted())
+            .count();
         let live = model.live();
-        let email = Email::parse(actor.email())
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let email = actor.email();
         let start = EnrollmentStart {
             key: DeviceKey::generate_from(&*self.shared.entropy),
             mode: ManagementMode::DeviceOwner,
-            tenant: (!by_email).then_some(tenant_id),
+            tenant: (!by_email).then_some(id.clone()),
             email: by_email.then_some(email),
             device: DeviceDescriptor {
                 model: "Pixel".to_owned(),
@@ -2869,7 +2843,7 @@ impl World {
                 ));
             }
             self.coverage.insert("enroll-deleted-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if by_email
             && started.body.get("tenant_id").and_then(Value::as_str) != Some(id.as_str())
@@ -2885,20 +2859,9 @@ impl World {
             ));
         }
         if !active.as_ref().is_some_and(|deployment| deployment.android) {
-            if started.status != 409
-                || started.body.get("code").and_then(Value::as_str)
-                    != Some("android-enrollment-disabled")
-            {
-                return Err(Failure::new(
-                    "enrollment",
-                    format!(
-                        "starting an enrollment where it's off returned {} {}",
-                        started.status, started.body
-                    ),
-                ));
-            }
+            expect_code(&started, 409, "android-enrollment-disabled", "enrollment")?;
             self.coverage.insert("enrollment-disabled");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         expect(&started, "enrollment", |status| status == 200)?;
         let (Some(session), Some(user_code)) = (
@@ -2920,17 +2883,7 @@ impl World {
         };
         if twist == EnrollTwist::CompleteEarly {
             let early = self.complete(replica, &id, &session, &start.key).await?;
-            if early.status != 409
-                || early.body.get("code").and_then(Value::as_str) != Some("approval-pending")
-            {
-                return Err(Failure::new(
-                    "single-use",
-                    format!(
-                        "completing before approval returned {} {}",
-                        early.status, early.body
-                    ),
-                ));
-            }
+            expect_code(&early, 409, "approval-pending", "single-use")?;
             self.coverage.insert("complete-before-approval");
         }
         let role = active
@@ -2947,7 +2900,7 @@ impl World {
             .browser_approve(
                 replica,
                 actor,
-                Some(&id),
+                Some(id.as_str()),
                 &session,
                 &user_code,
                 Some(device_user),
@@ -2956,7 +2909,7 @@ impl World {
             .await?
         else {
             self.coverage.insert("enroll-sign-in-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         if !allowed {
             if approved(&decided) {
@@ -2979,7 +2932,7 @@ impl World {
                 ));
             }
             self.coverage.insert("enroll-not-granted");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if !approved(&decided) {
             return Err(Failure::new(
@@ -3051,45 +3004,21 @@ impl World {
         let abandoned = twist == EnrollTwist::AgentCrashAfterPersist;
         if full {
             for reply in &replies {
-                if reply.status != 409
-                    || reply.body.get("code").and_then(Value::as_str)
-                        != Some("device-limit-reached")
-                {
-                    return Err(Failure::new(
-                        "max-devices",
-                        format!(
-                            "completing past max_devices ({enrolled} enrolled) returned {} {}",
-                            reply.status, reply.body
-                        ),
-                    ));
-                }
+                expect_code(reply, 409, "device-limit-reached", "max-devices")?;
             }
             self.coverage.insert("max-devices-reached");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if limited {
             for reply in &replies {
-                if reply.status != 409
-                    || reply.body.get("code").and_then(Value::as_str)
-                        != Some("device-limit-reached")
-                {
-                    return Err(Failure::new(
-                        "free-devices",
-                        format!(
-                            "completing past the Cloud Services allowance ({enrolled} enrolled) returned {} {}",
-                            reply.status, reply.body
-                        ),
-                    ));
-                }
+                expect_code(reply, 409, "device-limit-reached", "free-devices")?;
             }
             self.coverage.insert("enrollment-limit-reached");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let replies: Vec<_> = if mixed {
             for reply in &replies {
-                let refused = reply.status == 409
-                    && reply.body.get("code").and_then(Value::as_str)
-                        == Some("device-limit-reached");
+                let refused = reply.status == 409 && reply.code() == Some("device-limit-reached");
                 if reply.status != 200 && !refused {
                     return Err(Failure::new(
                         "free-devices",
@@ -3109,7 +3038,7 @@ impl World {
             replies
         };
         if replies.is_empty() {
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let mut ids = BTreeSet::new();
         for reply in &replies {
@@ -3138,24 +3067,28 @@ impl World {
                 )
             })?;
         self.tenants[tenant].devices.push(DeviceModel {
-            id: device,
-            user: (!shared).then_some(actor),
-            key: start.key,
-            enrolled,
-            sequence: 0,
-            checked_in: false,
+            server: Some(ServerDevice {
+                id: device,
+                state: DeviceState::Enrolled,
+                user: (!shared).then_some(actor),
+                checked_in: false,
+            }),
+            platform: Platform::Android(AndroidDevice {
+                key: start.key,
+                enrolled,
+                sequence: 0,
+                acks: Vec::new(),
+                executed: BTreeMap::new(),
+                abandoned,
+            }),
             actions: Vec::new(),
-            acks: Vec::new(),
-            executed: BTreeMap::new(),
-            unenrolled: false,
-            abandoned,
         });
         self.coverage.insert(if shared {
             "enrolled-shared"
         } else {
             "enrolled-self"
         });
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// Whether the tenant's Cloud Services allowance refuses a new device on `replica`.
@@ -3169,8 +3102,7 @@ impl World {
         tenant: usize,
         replica: usize,
     ) -> Result<bool, Failure> {
-        let id = TenantId::parse(&self.tenants[tenant].id)
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let id = self.tenants[tenant].id.clone();
         let stored = mttx_api_backend::services::allowance(&self.replicas[0].state, &id)
             .await
             .map_err(|error| Failure::new("setup", error))?;
@@ -3216,21 +3148,20 @@ impl World {
         tenant: usize,
         device: usize,
         replay: bool,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
-        let count = self.tenants[tenant].devices.len();
-        if count == 0 {
-            return Ok(Outcome::Skipped);
-        }
-        let index = device % count;
+        let Some(index) = self.tenants[tenant].device_index(DevicePlatform::Android, device) else {
+            return Ok(());
+        };
         let model = self.tenants[tenant].devices[index].clone();
-        if model.unenrolled || model.abandoned {
-            return Ok(Outcome::Skipped);
+        if model.unenrolled() || model.android().abandoned {
+            return Ok(());
         }
+        let android = model.android();
         let live = self.tenants[tenant].live();
-        let sequence = model.sequence + 1;
+        let sequence = android.sequence + 1;
         let path = format!("{MDM_PREFIX}/sync");
         let request = SyncRequest {
             manifest_token: None,
@@ -3242,17 +3173,17 @@ impl World {
                 management_mode: Some(ManagementMode::DeviceOwner),
                 capabilities: Default::default(),
             },
-            command_acks: model.acks.clone(),
+            command_acks: android.acks.clone(),
         };
         let plaintext = serde_json::to_vec(&request)
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         let mut rng = EntropyRng::new(&*self.shared.entropy);
         let mut prepared = envelope::prepare_device_request(
             &mut rng,
-            &model.enrolled.server_public_key_spki_b64,
-            &model.enrolled.tenant_id,
-            &model.enrolled.device_id,
-            &model.enrolled.server_key_id,
+            &android.enrolled.server_public_key_spki_b64,
+            &android.enrolled.tenant_id,
+            &android.enrolled.device_id,
+            &android.enrolled.server_key_id,
             "POST",
             &path,
             self.shared.clock.now(),
@@ -3260,7 +3191,7 @@ impl World {
             &plaintext,
         )
         .map_err(|error| Failure::new("envelope", format!("{error:?}")))?;
-        let signature = model.key.sign(&prepared.signature_message);
+        let signature = android.key.sign(&prepared.signature_message);
         envelope::finish_device_request(&mut prepared, &signature);
         let body = bytes::Bytes::from(
             serde_json::to_vec(&prepared.request)
@@ -3278,9 +3209,9 @@ impl World {
                     ),
                 ));
             }
-            self.tenants[tenant].devices[index].sequence = sequence;
+            self.tenants[tenant].devices[index].android_mut().sequence = sequence;
             self.coverage.insert("deleted-device-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if reply.status != 200 {
             return Err(Failure::new(
@@ -3312,21 +3243,26 @@ impl World {
             self.judge_command(tenant, index, command.id().as_str())?;
         }
         let stored = &mut self.tenants[tenant].devices[index];
-        stored.sequence = sequence;
-        stored.checked_in = true;
-        for ack in std::mem::take(&mut stored.acks) {
+        stored.android_mut().sequence = sequence;
+        stored
+            .server_mut()
+            .expect("an enrolled device has a server row")
+            .checked_in = true;
+        let acks = std::mem::take(&mut stored.android_mut().acks);
+        for ack in acks {
             if let Some(action) = stored
                 .actions
                 .iter_mut()
                 .find(|action| action.id == ack.id.as_str())
             {
-                action.state = ActionState::Done;
+                action.state = CommandState::Completed;
             }
         }
         let mut unenroll = false;
         for command in &response.commands {
             let id = command.id().as_str().to_owned();
-            let count = stored.executed.entry(id.clone()).or_insert(0);
+            let android = stored.android_mut();
+            let count = android.executed.entry(id.clone()).or_insert(0);
             if *count == 0 {
                 *count = 1;
                 let ack = if matches!(command, android_dm_protocol::Command::Unenroll { .. }) {
@@ -3338,14 +3274,20 @@ impl World {
                 } else {
                     crate::lifecycle::completed(command.id())
                 };
-                stored.acks.push(ack);
+                android.acks.push(ack);
             } else {
                 self.coverage.insert("command-redelivered");
             }
             if let Some(action) = stored.actions.iter_mut().find(|action| action.id == id)
-                && action.state == ActionState::Queued
+                && action.state == CommandState::Queued
             {
-                action.state = ActionState::Delivered;
+                action.state = CommandState::Delivered;
+                if action.kind == DeviceActionKind::Unenroll
+                    && let Some(server) = stored.server_mut()
+                    && server.state == DeviceState::Enrolled
+                {
+                    server.state = DeviceState::Unenrolling;
+                }
             }
             if matches!(command, android_dm_protocol::Command::Unenroll { .. }) {
                 unenroll = true;
@@ -3358,7 +3300,7 @@ impl World {
         if unenroll {
             self.device_leaves(replica, tenant, index).await?;
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 }
 
@@ -3373,13 +3315,12 @@ pub(crate) fn deploy_access(creator: Actor, grants: &[Grant]) -> BTreeMap<Actor,
     access
 }
 
-/// Whether an approval decision approved.
 /// Whether the server said another request is refreshing the session.
 pub(crate) fn refreshing(reply: &Reply) -> bool {
-    reply.status == 503
-        && reply.body.get("code").and_then(Value::as_str) == Some("session-refreshing")
+    reply.status == 503 && reply.code() == Some("session-refreshing")
 }
 
+/// Whether an approval decision approved.
 pub(crate) fn approved(reply: &Reply) -> bool {
     (200..300).contains(&reply.status) && reply.body == json!("approved")
 }
@@ -3403,16 +3344,20 @@ pub(crate) fn expect_denied(reply: &Reply, property: &'static str) -> Result<(),
     expect(reply, property, |status| status == 403 || status == 404)
 }
 
-fn expect_error(reply: &Reply, status: StatusCode, code: &str) -> Result<(), Failure> {
-    let actual = reply.body.get("code").and_then(Value::as_str);
-    if reply.status == status.as_u16() && actual == Some(code) {
+pub(crate) fn expect_code(
+    reply: &Reply,
+    status: u16,
+    code: &str,
+    property: &'static str,
+) -> Result<(), Failure> {
+    if reply.status == status && reply.code() == Some(code) {
         Ok(())
     } else {
         Err(Failure::new(
-            "tenant-id-taken",
+            property,
             format!(
-                "status {} code {actual:?}, expected {status} {code}",
-                reply.status
+                "status {} with body {}, expected {status} {code}",
+                reply.status, reply.body
             ),
         ))
     }
@@ -3423,20 +3368,25 @@ impl World {
     /// provider, with each module's part from `extras`.
     pub(crate) fn config_with(
         &self,
-        tenant: &str,
+        tenant: &TenantId,
         access: &BTreeMap<Actor, Role>,
         max_devices: Option<u32>,
         android: bool,
         extras: &Extras,
     ) -> Value {
-        let mut config = config_json(self.config().provider, tenant, access, max_devices, android);
+        let mut config = config_json(
+            self.config().provider,
+            tenant.as_str(),
+            access,
+            max_devices,
+            android,
+        );
         if extras.domain {
             config["tenant"]["domain"] = json!("example.test");
         }
-        crate::services::extend_config(self, tenant, extras, &mut config);
-        crate::apple::extend_config(self, tenant, extras, &mut config);
-        crate::ci::extend_config(self, tenant, extras, &mut config);
-        crate::saml::extend_config(self, tenant, extras, &mut config);
+        crate::apple::extend_config(self, tenant.as_str(), extras, &mut config);
+        crate::ci::extend_config(self, tenant.as_str(), extras, &mut config);
+        crate::saml::extend_config(self, tenant.as_str(), extras, &mut config);
         config
     }
 }

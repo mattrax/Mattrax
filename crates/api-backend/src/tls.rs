@@ -7,6 +7,7 @@ use std::sync::Arc;
 use http::StatusCode;
 use mttx_config_schema::normalise_hostname;
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Response, Responses, status};
+use ruse_openapi::OpenAPI;
 
 use crate::hosts::{HostKind, normalise_host};
 use crate::http_util::{build, problem_body};
@@ -18,6 +19,7 @@ pub fn ask_endpoint(state: Arc<ApiState>) -> ErasedEndpoint {
         "getWellKnownMattraxTls",
         "/.well-known/mattrax-tls",
     )
+    .annotate(OpenAPI::Exclude(true))
     .responses(Response::<status::Code<200>, Body>::new().content_type("text/plain"))
     .handle(move |request| {
         let state = Arc::clone(&state);

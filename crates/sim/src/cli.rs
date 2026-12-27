@@ -10,16 +10,13 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::util::lock;
 use mttx_client::{Files, Mode};
 use mttx_domain::{Clock, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The replicas' routers, replaced when a replica restarts.
 #[derive(Default)]

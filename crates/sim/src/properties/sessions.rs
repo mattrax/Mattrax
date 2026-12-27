@@ -2,7 +2,6 @@
 
 use crate::world::{Auth, Failure, MAX_SESSION_AGE, World};
 use http::Method;
-use serde_json::Value;
 
 impl World {
     /// Sessions the server shouldn't accept as they stand: each is probed once,
@@ -14,8 +13,8 @@ impl World {
         let mut probes = Vec::new();
         for (actor, sessions) in &self.actors {
             for (position, session) in sessions.iter().enumerate() {
-                if !self.usable(*actor, session) {
-                    probes.push((*actor, position, self.age(session)));
+                if !self.usable(*actor, session.view()) {
+                    probes.push((*actor, position, self.age(session.view())));
                 }
             }
         }
@@ -37,7 +36,7 @@ impl World {
                     None,
                 )
                 .await?;
-            let code = reply.body.get("code").and_then(Value::as_str);
+            let code = reply.code();
             if age > MAX_SESSION_AGE {
                 if reply.status != 401 {
                     return Err(Failure::new(
@@ -50,7 +49,7 @@ impl World {
                 }
                 self.coverage.insert("session-too-old");
                 ending.push((actor, position));
-            } else if self.refreshing(session) {
+            } else if self.refreshing(session.view()) {
                 if reply.status != 503 || code != Some("session-refreshing") {
                     return Err(Failure::new(
                         "sessions-follow-idp",
@@ -72,7 +71,7 @@ impl World {
                     ));
                 }
                 self.coverage.insert("idp-unavailable");
-            } else if self.shared.idp.is_active(&actor.email()) {
+            } else if self.shared.idp.is_active(actor.email().as_str()) {
                 if reply.status != 200 {
                     return Err(Failure::new(
                         "sessions-follow-idp",

@@ -15,7 +15,7 @@ mod quiet;
 mod saml;
 mod services;
 mod sessions;
-mod stored;
+pub(crate) mod stored;
 
 pub(crate) use services::AllowanceCheck;
 
@@ -34,7 +34,6 @@ impl World {
         }
         self.load_refresh_claims().await?;
         self.check_sessions().await?;
-        self.check_apple().await?;
         self.check_ci().await?;
         self.check_saml().await?;
         self.check_core().await?;
