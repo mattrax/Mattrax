@@ -241,6 +241,12 @@ jobs:
       - name: Generate Worker types
         run: pnpm --filter @mattrax/landing exec cf workers types
 
+      - name: Check generated API client
+        run: |
+          pnpm --filter @mattrax/api generate
+          git add --intent-to-add packages/api
+          git diff --exit-code -- packages/api
+
       - name: Typecheck web UI
         run: pnpm typecheck
 

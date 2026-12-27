@@ -1,4 +1,4 @@
-export type SignInAgain = { provider: string; tenant?: string };
+import type { SignInAgain } from "@mattrax/api";
 
 export const RENEW_COOLDOWN_MS = 60_000;
 

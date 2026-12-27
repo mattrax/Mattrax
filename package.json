@@ -8,6 +8,7 @@
     "build": "pnpm --filter @mattrax/web build",
     "landing:dev": "pnpm --filter @mattrax/landing dev",
     "landing:build": "pnpm --filter @mattrax/landing build",
+    "api:generate": "MATTRAX_UPDATE_OPENAPI=1 cargo test -p mttx-api-backend --test openapi committed_document_matches_the_server && pnpm --filter @mattrax/api generate",
     "doc:build": "rspress build -c docs/.config/rspress.config.ts",
     "typecheck": "tsc --noEmit -p packages/ui/tsconfig.json && pnpm --filter @mattrax/web typecheck && pnpm --filter @mattrax/landing typecheck",
     "lint": "vp lint",

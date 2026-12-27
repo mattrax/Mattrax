@@ -16,6 +16,34 @@ use serde_json::Value;
 const TYPED_ERROR: &str = "A typed error response.";
 const DECODE_DEFAULT: &str = "The request could not be decoded.";
 
+const COMMITTED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packages/api/openapi.json"
+);
+
+#[tokio::test]
+async fn committed_document_matches_the_server() {
+    let server = TestServer::new().await;
+    let spec = ruse_openapi::generate(
+        &server.router,
+        ruse_openapi::Info::new("Mattrax", env!("CARGO_PKG_VERSION")),
+    )
+    .unwrap();
+    let generated = format!(
+        "{}\n",
+        serde_json::to_string_pretty(spec.as_value()).unwrap()
+    );
+    if std::env::var_os("MATTRAX_UPDATE_OPENAPI").is_some() {
+        std::fs::write(COMMITTED, &generated).unwrap();
+        return;
+    }
+    let committed = std::fs::read_to_string(COMMITTED).unwrap_or_default();
+    assert!(
+        committed == generated,
+        "packages/api/openapi.json is out of date; run `pnpm api:generate`"
+    );
+}
+
 #[tokio::test]
 async fn internal_endpoints_are_excluded_from_openapi() {
     let server = TestServer::new().await;

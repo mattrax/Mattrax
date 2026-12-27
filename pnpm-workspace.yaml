@@ -12,6 +12,7 @@ catalog:
   "@fontsource-variable/geist": ^5.3.1
   "@fontsource-variable/jetbrains-mono": ^5.3.1
   "@fontsource/geist": ^5.3.1
+  "@hey-api/openapi-ts": 0.99.0
   "@fontsource/jetbrains-mono": ^5.3.1
   "@playwright/test": ^1.66.1
   "@resvg/resvg-js": ^2.6.2

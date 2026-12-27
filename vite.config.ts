@@ -30,6 +30,7 @@ export default defineConfig({
       "**/playwright-report/**",
       "**/*.tsbuildinfo",
       "**/cloudflare.config.d.ts",
+      "packages/api/src/generated/**",
     ],
     rules: {
       ...reactRulesOff,

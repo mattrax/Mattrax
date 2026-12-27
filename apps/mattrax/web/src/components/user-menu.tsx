@@ -12,7 +12,7 @@ import {
   IdentityRow,
 } from "@mattrax/ui";
 import { BookOpen, ChevronsUpDown, LogOut, User } from "~/components/icons";
-import { api } from "~/lib/api";
+import { deleteSession } from "~/lib/api";
 import { displayName, signInLabel } from "~/lib/identity";
 import { setShell } from "~/lib/shell";
 import type { Shell } from "~/lib/shell";
@@ -39,7 +39,7 @@ export default function UserMenu(props: {
   );
 
   const signOut = async () => {
-    await api.endSession();
+    await deleteSession();
     setShell(null);
     navigate("/login", { replace: true });
   };

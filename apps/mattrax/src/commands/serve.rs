@@ -19,7 +19,6 @@ use mttx_storage::Storage;
 use ruse::{
     Body, Compression, ErasedEndpoint, Router, ServerFuture, ServerLayer, ServerRequest, StatusCode,
 };
-use ruse_openapi::{ExternalDocs, OpenAPI};
 use ruse_static::{ConditionalHeaders, EntityHeaders, StaticAssets};
 
 use super::{Command, print_command_help};
@@ -349,16 +348,6 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     validate_app_access(Arc::clone(&state))
         .map_err(|error| format!("invalid API access declarations: {error}"))?;
     let router = app_router(Arc::clone(&state))
-        .annotate(OpenAPI::Summary(
-            "Open-source device management for Windows, Apple and Android.",
-        ))
-        .annotate(OpenAPI::Description(
-            "Manage Mattrax tenants, deployments, secrets, files, devices and enrollment. Clients get access tokens through the OAuth 2.1 endpoints."
-        ))
-        .annotate(OpenAPI::ExternalDocs(&ExternalDocs {
-            url: "https://mattrax.app",
-            description: Some("Mattrax website"),
-        }))
         // One span per request, with OpenTelemetry's HTTP attributes.
         .layer(ruse_tracing::Tracing::new())
         .layer(SecurityHeaders)

@@ -1,21 +1,21 @@
 import { createSignal } from "solid-js";
-import { api, isStatus } from "~/lib/api";
+import { getAuthProviders, getSession, health, isStatus, listTenants } from "~/lib/api";
 import type {
-  ProviderOption,
   ServicesHealth,
-  Session,
+  SessionInfo,
+  SignInProvider,
   TenantCreation,
-  TenantSummary,
+  TenantEntry,
 } from "~/lib/api";
 import { MATTRAX_PROVIDER, servicesUrl } from "~/lib/creation";
 import { installTheme } from "~/lib/theme";
 
 export type Shell = {
-  session: Session;
-  tenants: TenantSummary[];
+  session: SessionInfo;
+  tenants: TenantEntry[];
   services: ServicesHealth;
   tenantCreation: TenantCreation;
-  mattrax: ProviderOption | null;
+  mattrax: SignInProvider | null;
   servicesUrl: string | null;
 };
 
@@ -24,19 +24,19 @@ export const [shell, setShell] = createSignal<Shell | null | undefined>(undefine
 
 export async function loadShell(): Promise<Shell | null> {
   try {
-    const [session, tenants, health, providers] = await Promise.all([
-      api.session(),
-      api.tenants(),
-      api.health(),
-      api.providers(),
+    const [session, tenants, status, providers] = await Promise.all([
+      getSession(),
+      listTenants().then((list) => list.items),
+      health(),
+      getAuthProviders(),
     ]);
     const mattrax =
       providers.providers.find((provider) => provider.id === MATTRAX_PROVIDER) ?? null;
     const next: Shell = {
       session,
       tenants,
-      services: health.services,
-      tenantCreation: health.tenant_creation,
+      services: status.services,
+      tenantCreation: status.tenant_creation,
       mattrax,
       servicesUrl: servicesUrl(mattrax),
     };

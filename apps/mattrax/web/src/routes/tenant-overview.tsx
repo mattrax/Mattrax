@@ -15,20 +15,20 @@ import { useNavigate, useParams } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { EmptyState, ErrorText, Page, PageHeader, Panel } from "~/components/layout";
 import CopyValue from "~/components/ui/copy-value";
-import { api, isStatus } from "~/lib/api";
+import { getDomains, getSession, getTenant, isStatus } from "~/lib/api";
 import type {
   DnsRecordStatus,
   DomainsView,
   DomainStatus,
   ServicesState,
-  Session,
-  TenantDetail,
+  SessionInfo,
   TenantServices,
+  TenantView,
 } from "~/lib/api";
 import { servicesTenantUrl } from "~/lib/creation";
 import { shell } from "~/lib/shell";
 
-function has(detail: TenantDetail, permission: string) {
+function has(detail: TenantView, permission: string) {
   return detail.permissions.includes(permission);
 }
 
@@ -192,8 +192,7 @@ function DomainsPanel(props: { tenantId: string }) {
   const load = (id: string) => {
     setError(null);
     setChecking(true);
-    api
-      .domains(id)
+    getDomains({ path: { tenant: id } })
       .then(setView, setError)
       .finally(() => setChecking(false));
   };
@@ -256,18 +255,18 @@ function DomainsPanel(props: { tenantId: string }) {
 export default function TenantOverviewPage() {
   const params = useParams<{ tenant: string }>();
   const navigate = useNavigate();
-  const [detail, setDetail] = createSignal<TenantDetail | undefined>(undefined);
-  const [session, setSession] = createSignal<Session | undefined>(undefined);
+  const [detail, setDetail] = createSignal<TenantView | undefined>(undefined);
+  const [session, setSession] = createSignal<SessionInfo | undefined>(undefined);
   const [error, setError] = createSignal<unknown>(null);
 
   const load = (id: string) => {
     setError(null);
     setDetail(undefined);
-    api.tenant(id).then(setDetail, (error_: unknown) => {
+    getTenant({ path: { tenant: id } }).then(setDetail, (error_: unknown) => {
       if (isStatus(error_, 401)) navigate(`/login/${encodeURIComponent(id)}`, { replace: true });
       else setError(error_);
     });
-    api.session().then(setSession, setError);
+    getSession().then(setSession, setError);
   };
 
   createEffect(
