@@ -398,7 +398,7 @@ snapshots:
 			"name": "@mattrax/api",
 			"devDependencies": {
 				"@hey-api/openapi-ts": "catalog:",
-				"typescript": "catalog:",
+				"typescript": "6.0.3",
 			},
 		},
 
@@ -942,7 +942,7 @@ snapshots:
 			"peerDependencies": {
 				"typescript": {
 					"specifier": ">=5.5.3 || >=6.0.0 || 6.0.1-rc",
-					"version": "7.1.2",
+					"version": "6.0.3",
 				},
 			},
 			"dependencies": {
@@ -6517,6 +6517,12 @@ snapshots:
 
 		"tw-animate-css@1.5.0": {
 			"integrity": "sha512-t3zACF31P7/cJrlEHJH+aDuUQi36PoSWOlzZ4Purw+omgPcLBFOxa50ZCnflMVvcHPNajI7C/UGE1u6e/cRzWA==",
+		},
+
+		"typescript@6.0.3": {
+			"integrity": "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==",
+			"engines": {"node": ">=14.17"},
+			"hasBin": true,
 		},
 
 		"typescript@7.1.2": {
