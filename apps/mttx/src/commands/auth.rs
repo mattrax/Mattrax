@@ -6,6 +6,7 @@
 //! the tenant's providers instead, and keeps the session under that provider.
 
 use lexopt::prelude::*;
+use mttx_api::TenantPath;
 use mttx_client::{Credentials, ProviderIdentity, StoredCredential, auth, normalise_server};
 use mttx_domain::TenantId;
 
@@ -207,7 +208,9 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             }
         };
         let view = client
-            .get_tenant(&tenant)
+            .get_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         let via = client

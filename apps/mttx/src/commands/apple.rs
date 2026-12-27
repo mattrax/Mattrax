@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use lexopt::prelude::*;
 use mttx_api::{
     AppleApnsCertificateSummary, EndpointError, ImportAppleApnsCertificateError,
-    ImportAppleApnsRequest,
+    ImportAppleApnsRequest, StartAppleApnsRequest, TenantPath,
 };
 use mttx_client::CallError;
 use mttx_config::{PolicyEntry, ResolvedConfig};
@@ -80,7 +80,9 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let output_path = PathBuf::from("apple-apns-csr.plist");
     with_tenant(async |client, tenant| {
         let active = client
-            .get_apple_apns(tenant)
+            .get_apple_apns(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await?
             .certificates
             .into_iter()
@@ -101,7 +103,16 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
         if apple_id.trim().is_empty() {
             return Err(Usage::new("an Apple ID is required").into());
         }
-        let created = client.start_apple_apns_request(tenant, &apple_id).await?;
+        let created = client
+            .start_apple_apns_request(
+                TenantPath {
+                    tenant: tenant.clone(),
+                },
+                StartAppleApnsRequest {
+                    apple_id: apple_id.to_owned(),
+                },
+            )
+            .await?;
         println!("Request: {}", created.id);
         println!("CSR fingerprint: {}", created.csr_fingerprint);
         finish_plist(&output_path, &created.plist, &apple_id, active.as_ref())?;
@@ -180,7 +191,15 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
     };
     with_tenant(async |client, tenant| {
         let mut request = request.clone();
-        let imported = match client.import_apple_apns(tenant, &request).await {
+        let imported = match client
+            .import_apple_apns(
+                TenantPath {
+                    tenant: tenant.clone(),
+                },
+                &request,
+            )
+            .await
+        {
             Err(CallError::Api(failure))
                 if matches!(
                     failure.error,
@@ -193,7 +212,12 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 }
                 request.force = true;
                 client
-                    .import_apple_apns(tenant, &request)
+                    .import_apple_apns(
+                        TenantPath {
+                            tenant: tenant.clone(),
+                        },
+                        &request,
+                    )
                     .await
                     .map_err(mttx_client::Error::from)?
             }
@@ -228,7 +252,11 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
         }
     }
     with_tenant(async |client, tenant| {
-        let status = client.get_apple_apns(tenant).await?;
+        let status = client
+            .get_apple_apns(TenantPath {
+                tenant: tenant.clone(),
+            })
+            .await?;
         match status.certificates.first() {
             Some(active) => {
                 println!("Active certificate:");

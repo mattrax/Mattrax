@@ -1,7 +1,7 @@
 //! The tenants a person can reach on a server, across every session stored
 //! there and the Mattrax account.
 
-use mttx_api::{ListState, TenantEntry, TenantList};
+use mttx_api::{ListState, ListTenantsQuery, TenantEntry, TenantList};
 use mttx_config_schema::ProviderIdentity;
 
 use crate::client::{Client, normalise_server};
@@ -46,7 +46,7 @@ pub async fn list_all(context: &Context, server: &str, state: ListState) -> Resu
     let server = normalise_server(server);
     if context.oidc_token.is_some() || context.github_oidc.is_some() {
         let list = Client::new(&server, context.clone())
-            .list_tenants(state)
+            .list_tenants(ListTenantsQuery { state: Some(state) })
             .await?;
         return Ok(Listed {
             list,
@@ -82,7 +82,7 @@ pub async fn list_all(context: &Context, server: &str, state: ListState) -> Resu
             context.clone(),
             Some((identity.clone(), credential)),
         )
-        .list_tenants(state)
+        .list_tenants(ListTenantsQuery { state: Some(state) })
         .await;
         match listed {
             Ok(list) => lists.push(list),

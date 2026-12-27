@@ -299,6 +299,55 @@ impl ruse::Admits<Cons<Public, Nil>> for AccessPolicy {}
 impl ruse::Admits<Cons<Session, Nil>> for AccessPolicy {}
 impl<R: Requirement> ruse::Admits<Cons<InTenant<R>, Nil>> for AccessPolicy {}
 
+#[doc(hidden)]
+pub use ruse as __ruse;
+
+/// A ruse client over `$transport` at `$base` that presents a credential for
+/// every access marker the endpoints name. The credentials registered here are
+/// empty: the transport supplies the real one per request.
+#[macro_export]
+macro_rules! api_client {
+    ($transport:expr, $base:expr) => {{
+        use $crate::__ruse::client::Client;
+        use $crate::__ruse::one_of::{Three, Two};
+        use $crate::__ruse::security::Redacted;
+        use $crate::access::{
+            Admin, ApnsRead, ApnsWrite, DeploymentsApprove, DeploymentsRead, DeploymentsWrite,
+            DevicesManage, DevicesRead, DevicesSelfEnroll, InTenant, Restore, SecretsRead,
+            SecretsWrite, Session, TenantsWrite,
+        };
+        let empty = || Redacted::new(String::new());
+        let session_credentials = || Two::A(empty());
+        let tenant_credentials = || Three::A(empty());
+        Client::new($transport)
+            .base_url($base)
+            .authenticate::<Session>(session_credentials())
+            .authenticate::<InTenant<Admin>>(tenant_credentials())
+            .authenticate::<InTenant<ApnsRead>>(tenant_credentials())
+            .authenticate::<InTenant<ApnsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<DeploymentsApprove>>(tenant_credentials())
+            .authenticate::<InTenant<DeploymentsRead>>(tenant_credentials())
+            .authenticate::<InTenant<DeploymentsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<DevicesManage>>(tenant_credentials())
+            .authenticate::<InTenant<DevicesRead>>(tenant_credentials())
+            .authenticate::<InTenant<DevicesSelfEnroll>>(tenant_credentials())
+            .authenticate::<InTenant<SecretsRead>>(tenant_credentials())
+            .authenticate::<InTenant<SecretsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<TenantsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<ApnsRead>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<ApnsWrite>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DeploymentsApprove>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DeploymentsRead>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DeploymentsWrite>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DevicesManage>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DevicesRead>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<DevicesSelfEnroll>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<SecretsRead>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<SecretsWrite>>>(tenant_credentials())
+            .authenticate::<InTenant<Restore<TenantsWrite>>>(tenant_credentials())
+    }};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

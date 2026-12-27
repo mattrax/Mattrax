@@ -2,8 +2,9 @@
 
 use lexopt::prelude::*;
 use mttx_api::{
-    DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceMode, DevicePlatform,
-    DevicePlatformDetails, DeviceState,
+    DeviceAction, DeviceActionKind, DeviceActionPath, DeviceActionType, DeviceDetail, DeviceMode,
+    DevicePath, DevicePlatform, DevicePlatformDetails, DeviceState, ListDeviceActionsQuery,
+    ListDevicesQuery, TenantPath,
 };
 use mttx_client::Client;
 use mttx_domain::TenantId;
@@ -365,13 +366,17 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     with_tenant(async |client, tenant| {
         let page = client
             .list_devices(
-                tenant,
-                platform,
-                mode,
-                state,
-                search.clone(),
-                limit,
-                cursor.clone(),
+                TenantPath {
+                    tenant: tenant.clone(),
+                },
+                ListDevicesQuery {
+                    platform,
+                    mode,
+                    state,
+                    search: search.clone(),
+                    limit,
+                    cursor: cursor.clone(),
+                },
             )
             .await?;
         if page.items.is_empty() {
@@ -583,9 +588,20 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
         .pop()
         .ok_or_else(|| Usage::new("a device id is required"))?;
     with_tenant(async |client, tenant| {
-        let device = client.get_device(tenant, &id).await?;
+        let device = client
+            .get_device(DevicePath {
+                tenant: tenant.clone(),
+                device: id.clone(),
+            })
+            .await?;
         let actions = client
-            .list_device_actions(tenant, &id, None, None, None)
+            .list_device_actions(
+                DevicePath {
+                    tenant: tenant.clone(),
+                    device: id.clone(),
+                },
+                ListDeviceActionsQuery::default(),
+            )
             .await?;
         print_detail(&device, &actions.items);
         Ok::<(), Error>(())
@@ -793,7 +809,13 @@ async fn execute_bulk(
     let mut failed = 0usize;
 
     for id in &device_ids {
-        match client.get_device(tenant, id).await {
+        match client
+            .get_device(DevicePath {
+                tenant: tenant.clone(),
+                device: id.clone(),
+            })
+            .await
+        {
             Ok(device) => {
                 if let Some(reason) = operation.unsupported_reason(&device) {
                     println!("✗ {}: {reason}", device_display(&device));
@@ -841,7 +863,13 @@ async fn execute_bulk(
             for device in &eligible {
                 let display = device_display(device);
                 match client
-                    .create_device_action(tenant, &device.summary.id, action_type.clone())
+                    .create_device_action(
+                        DevicePath {
+                            tenant: tenant.clone(),
+                            device: device.summary.id.clone(),
+                        },
+                        action_type.clone(),
+                    )
                     .await
                 {
                     Ok(device_action) => {
@@ -884,7 +912,13 @@ async fn execute_bulk(
         BulkOperation::Remove => {
             for device in &eligible {
                 let display = device_display(device);
-                match client.delete_device(tenant, &device.summary.id).await {
+                match client
+                    .delete_device(DevicePath {
+                        tenant: tenant.clone(),
+                        device: device.summary.id.clone(),
+                    })
+                    .await
+                {
                     Ok(()) => {
                         succeeded += 1;
                         println!("✓ {display}: removed");
@@ -980,7 +1014,13 @@ fn action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         return Ok(());
     };
     with_tenant(async |client, tenant| {
-        let device_action = client.get_device_action(tenant, &id, &action_id).await?;
+        let device_action = client
+            .get_device_action(DeviceActionPath {
+                tenant: tenant.clone(),
+                device: id.clone(),
+                action: action_id.clone(),
+            })
+            .await?;
         print_action(&id, &device_action);
         Ok::<(), Error>(())
     })
@@ -991,7 +1031,13 @@ fn cancel_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result
         return Ok(());
     };
     with_tenant(async |client, tenant| {
-        let device_action = client.cancel_device_action(tenant, &id, &action_id).await?;
+        let device_action = client
+            .cancel_device_action(DeviceActionPath {
+                tenant: tenant.clone(),
+                device: id.clone(),
+                action: action_id.clone(),
+            })
+            .await?;
         println!(
             "Cancelled {} action {} for {id}.",
             device_action.action_type.kind().as_str(),

@@ -5,7 +5,8 @@ use std::ffi::OsString;
 
 use lexopt::prelude::*;
 use mttx_api::{
-    DnsRecordPurpose, DnsRecordState, DnsRecordStatus, DnsRecordType, DomainStatus, DomainsView,
+    DnsRecordPurpose, DnsRecordState, DnsRecordStatus, DnsRecordType, DomainPath, DomainStatus,
+    DomainStatusQuery, DomainsView, TenantPath,
 };
 use mttx_config::Resolved;
 
@@ -101,7 +102,9 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     with_tenant(async |client, tenant| {
         let Some(domain) = &domain else {
             let view = client
-                .get_domains(tenant)
+                .get_domains(TenantPath {
+                    tenant: tenant.clone(),
+                })
                 .await
                 .map_err(crate::error::client)?;
             print_urls(&view);
@@ -116,7 +119,15 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             };
         };
         let status = client
-            .get_domain_status(tenant, domain, management_host.clone())
+            .get_domain_status(
+                DomainPath {
+                    tenant: tenant.clone(),
+                    domain: domain.clone(),
+                },
+                DomainStatusQuery {
+                    management_host: management_host.clone(),
+                },
+            )
             .await
             .map_err(crate::error::client)?;
         check(&status, explicit.as_deref())
@@ -131,7 +142,13 @@ fn connect(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
     let domain = domain_to_check(target.domain.as_deref(), &resolved)?;
     with_tenant(async |client, tenant| {
         let status = client
-            .get_domain_status(tenant, &domain, None)
+            .get_domain_status(
+                DomainPath {
+                    tenant: tenant.clone(),
+                    domain: domain.clone(),
+                },
+                DomainStatusQuery::default(),
+            )
             .await
             .map_err(crate::error::client)?;
         let Some(setup) = &status.domain_connect else {

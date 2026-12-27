@@ -6,6 +6,7 @@
 //! After creating, `mttx init` signs in to the tenant, which proves its
 //! genesis configuration lets someone in.
 
+use mttx_api::{DeploymentPath, TenantPath};
 use std::path::Path;
 use std::str::FromStr as _;
 
@@ -152,7 +153,10 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                     let client = tenant_client(&server, &tenant_id).await?;
                     InitEvent::ConfigExported(
                         client
-                            .get_deployment_config_yaml(&tenant_id, first_version()?)
+                            .get_deployment_config_yaml(DeploymentPath {
+                                tenant: tenant_id.clone(),
+                                version: first_version()?,
+                            })
                             .await,
                     )
                 }
@@ -267,7 +271,9 @@ async fn sign_in_to_tenant(server: &str, tenant: &TenantId) -> Result<(), Error>
         Err(error) => return Err(error),
     };
     let view = client
-        .get_tenant(tenant)
+        .get_tenant(TenantPath {
+            tenant: tenant.clone(),
+        })
         .await
         .map_err(crate::error::client)?;
     if view.permissions.is_empty() {

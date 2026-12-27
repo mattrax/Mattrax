@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use mttx_api::{DeploymentList, ListState};
+use mttx_api::{
+    CreateDeploymentRequest, CreateFileDownloadsRequest, DeploymentList, DeploymentPath,
+    ListDeploymentsQuery, ListSecretsQuery, ListState, TenantPath,
+};
 use mttx_config::Diagnostics;
 use mttx_config::{AssetFile, Resolved};
 use mttx_domain::{Deployment, DeploymentVersion, Sha256, TenantId};
@@ -19,7 +22,17 @@ pub async fn check_secrets(
     tenant: &TenantId,
     resolved: &Resolved,
 ) -> Result<Diagnostics, Error> {
-    let known = client.list_secrets(tenant, ListState::Active).await?.items;
+    let known = client
+        .list_secrets(
+            TenantPath {
+                tenant: tenant.clone(),
+            },
+            ListSecretsQuery {
+                state: Some(ListState::Active),
+            },
+        )
+        .await?
+        .items;
     Ok(resolved.check_secrets(&known))
 }
 
@@ -38,18 +51,43 @@ pub async fn create(
 
     transfer::upload_assets(client, tenant, &resolved.asset_paths, jobs).await?;
     client
-        .create_deployment(tenant, resolved.config.clone(), message)
+        .create_deployment(
+            TenantPath {
+                tenant: tenant.clone(),
+            },
+            CreateDeploymentRequest {
+                config: resolved.config.clone(),
+                message,
+            },
+        )
         .await
 }
 
 /// List every deployment for a tenant, following pagination.
 pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentList, Error> {
-    let first = client.list_deployments(tenant, Some(100), None).await?;
+    let path = TenantPath {
+        tenant: tenant.clone(),
+    };
+    let first = client
+        .list_deployments(
+            path.clone(),
+            ListDeploymentsQuery {
+                limit: Some(100),
+                cursor: None,
+            },
+        )
+        .await?;
     let mut items = first.items;
     let mut cursor = first.next_cursor;
     while let Some(next) = cursor {
         let page = client
-            .list_deployments(tenant, Some(100), Some(next))
+            .list_deployments(
+                path.clone(),
+                ListDeploymentsQuery {
+                    limit: Some(100),
+                    cursor: Some(next),
+                },
+            )
             .await?;
         items.extend(page.items);
         cursor = page.next_cursor;
@@ -64,7 +102,10 @@ pub async fn active_deployment(
     client: &mut Client,
     tenant: &TenantId,
 ) -> Result<Option<DeploymentVersion>, Error> {
-    Ok(client.get_tenant(tenant).await?.tenant.active_deployment)
+    let path = TenantPath {
+        tenant: tenant.clone(),
+    };
+    Ok(client.get_tenant(path).await?.tenant.active_deployment)
 }
 
 pub async fn latest_pending(
@@ -90,7 +131,12 @@ pub async fn export(
     version: DeploymentVersion,
     directory: &Path,
 ) -> Result<PathBuf, Error> {
-    let config = client.get_deployment_config(tenant, version).await?;
+    let config = client
+        .get_deployment_config(DeploymentPath {
+            tenant: tenant.clone(),
+            version,
+        })
+        .await?;
     let value = serde_json::to_value(&config)
         .map_err(|error| Error::Other(format!("could not encode config: {error}")))?;
     let mut assets: BTreeMap<Sha256, AssetFile> = BTreeMap::new();
@@ -100,7 +146,14 @@ pub async fn export(
     let downloads = if hashes.is_empty() {
         BTreeMap::new()
     } else {
-        let response = client.create_file_downloads(tenant, hashes).await?;
+        let response = client
+            .create_file_downloads(
+                TenantPath {
+                    tenant: tenant.clone(),
+                },
+                CreateFileDownloadsRequest { sha256: hashes },
+            )
+            .await?;
         response
             .downloads
             .into_iter()

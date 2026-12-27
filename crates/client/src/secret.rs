@@ -1,5 +1,6 @@
 //! High-level secret operations shared by Mattrax clients.
 
+use mttx_api::DeploymentPath;
 use mttx_domain::{DeploymentVersion, SecretName, TenantId};
 
 use crate::client::Client;
@@ -21,7 +22,12 @@ pub async fn active_usage(
     let Some(version) = deployment::active_deployment(client, tenant).await? else {
         return Ok(None);
     };
-    let detail = client.get_deployment(tenant, version).await?;
+    let detail = client
+        .get_deployment(DeploymentPath {
+            tenant: tenant.clone(),
+            version,
+        })
+        .await?;
     Ok(Some(ActiveSecretUsage {
         version,
         referenced: detail

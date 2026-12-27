@@ -2,6 +2,7 @@
 
 use lexopt::prelude::*;
 use mttx_api::ListState;
+use mttx_api::{CreateSecretVersionRequest, ListSecretsQuery, SecretPath, TenantPath};
 use mttx_domain::SecretName;
 
 use super::{Action, Command, print_action_help, with_tenant};
@@ -67,7 +68,14 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         }
     }
     with_tenant(async |client, tenant| {
-        let secrets = client.list_secrets(tenant, state).await?;
+        let secrets = client
+            .list_secrets(
+                TenantPath {
+                    tenant: tenant.clone(),
+                },
+                ListSecretsQuery { state: Some(state) },
+            )
+            .await?;
         if secrets.items.is_empty() {
             println!("No secrets.");
         } else {
@@ -131,7 +139,17 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     };
 
     with_tenant(async |client, tenant| {
-        let info = client.create_secret_version(tenant, &name, &value).await?;
+        let info = client
+            .create_secret_version(
+                SecretPath {
+                    tenant: tenant.clone(),
+                    name: name.clone(),
+                },
+                CreateSecretVersionRequest {
+                    value: value.to_owned(),
+                },
+            )
+            .await?;
         println!("Created secret {}@{}", info.name, info.version);
         println!("Created by {}", info.created_by);
         println!(
@@ -180,7 +198,12 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 usage.version
             );
         }
-        client.delete_secret(tenant, &name).await?;
+        client
+            .delete_secret(SecretPath {
+                tenant: tenant.clone(),
+                name: name.clone(),
+            })
+            .await?;
         println!("Deleted secret {name}");
         Ok::<(), Error>(())
     })

@@ -6,7 +6,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use mttx_api::PostOAuthTokenError;
+use mttx_api::{DeviceAuthorizationRequest, PostOAuthTokenError};
 use mttx_config_schema::ProviderIdentity;
 use mttx_domain::TenantId;
 use mttx_machine::{Cx, run as run_machine};
@@ -64,7 +64,9 @@ impl Remote<ServerFlow> for ServerRemote {
 
     async fn authorize(&self, tenant: &Option<TenantId>) -> Result<Authorization, String> {
         self.client
-            .device_authorization(tenant.as_ref())
+            .device_authorization(DeviceAuthorizationRequest {
+                tenant: tenant.clone(),
+            })
             .await
             .map(|authorization| Authorization {
                 device_code: authorization.device_code,

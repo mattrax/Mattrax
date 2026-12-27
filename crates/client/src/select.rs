@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use mttx_api::SignInProvider;
+use mttx_api::{SignInProvider, SignInProvidersQuery};
 use mttx_config_schema::ProviderIdentity;
 use mttx_domain::TenantId;
 
@@ -81,7 +81,9 @@ pub async fn tenant_client(
         return Ok(Client::new(server, context.clone()));
     }
     let offered = Client::new(&server, context.clone())
-        .auth_providers(Some(tenant))
+        .auth_providers(SignInProvidersQuery {
+            tenant: Some(tenant.clone()),
+        })
         .await?;
     let credentials = Credentials::load(context).map_err(Error::Credentials)?;
     let stored = credentials
@@ -118,7 +120,7 @@ pub async fn mattrax_identity(
     server: &str,
 ) -> Result<Option<ProviderIdentity>, Error> {
     Client::new(server, context.clone())
-        .auth_providers(None)
+        .auth_providers(SignInProvidersQuery::default())
         .await?
         .into_iter()
         .find(|provider| provider.id == MATTRAX_PROVIDER)

@@ -8,7 +8,10 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use http::Method;
 use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue};
-use mttx_api::FileUploadSpec;
+use mttx_api::{
+    CompleteFileUploadRequest, CreateFileUploadPartsRequest, CreateFileUploadsRequest,
+    FileUploadSpec, TenantPath, UploadPath,
+};
 use mttx_config::AssetPath;
 use mttx_domain::{MultipartUpload, PartUpload, Sha256, SingleUpload, TenantId, UploadTarget};
 use mttx_egress::{Policy, Request, Response};
@@ -40,7 +43,14 @@ pub async fn upload_assets(
             size: asset.file.size,
         })
         .collect();
-    let response = client.create_file_uploads(tenant, specs).await?;
+    let response = client
+        .create_file_uploads(
+            TenantPath {
+                tenant: tenant.clone(),
+            },
+            CreateFileUploadsRequest { files: specs },
+        )
+        .await?;
     if response.uploads.is_empty() {
         return Ok(());
     }
@@ -228,6 +238,10 @@ async fn upload_multipart(
 ) -> Result<(), Error> {
     let path = local_path(paths, &upload.sha256)?;
     let file = read_local(context, &path)?;
+    let target = UploadPath {
+        tenant: tenant.clone(),
+        upload_id: upload.upload_id.clone(),
+    };
     let mut parts = Vec::new();
     let batch_size = 500u32;
     let mut targets = upload.parts.clone();
@@ -237,12 +251,15 @@ async fn upload_multipart(
             let end = (next_part + batch_size - 1).min(upload.part_count);
             let numbers: Vec<u32> = (next_part..=end).collect();
             targets = match client
-                .create_file_upload_parts(tenant, &upload.upload_id, numbers)
+                .create_file_upload_parts(
+                    target.clone(),
+                    CreateFileUploadPartsRequest { parts: numbers },
+                )
                 .await
             {
                 Ok(urls) => urls.parts,
                 Err(error) => {
-                    let _ = client.abort_file_upload(tenant, &upload.upload_id).await;
+                    let _ = client.abort_file_upload(target.clone()).await;
                     return Err(error);
                 }
             };
@@ -263,7 +280,7 @@ async fn upload_multipart(
             match result {
                 Ok(part) => parts.push(part),
                 Err(error) => {
-                    let _ = client.abort_file_upload(tenant, &upload.upload_id).await;
+                    let _ = client.abort_file_upload(target.clone()).await;
                     return Err(error);
                 }
             }
@@ -276,10 +293,10 @@ async fn upload_multipart(
         .map(|(part_number, etag)| mttx_api::UploadedPartInput { part_number, etag })
         .collect();
     if let Err(error) = client
-        .complete_file_upload(tenant, &upload.upload_id, inputs)
+        .complete_file_upload(target.clone(), CompleteFileUploadRequest { parts: inputs })
         .await
     {
-        let _ = client.abort_file_upload(tenant, &upload.upload_id).await;
+        let _ = client.abort_file_upload(target.clone()).await;
         return Err(error);
     }
     Ok(())

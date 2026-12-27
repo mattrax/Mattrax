@@ -1,7 +1,7 @@
 //! `mttx services status`: the server's connection to Mattrax Cloud Services and the
 //! device allowance of the configuration's tenant.
 
-use mttx_api::{ServicesState, TenantServices};
+use mttx_api::{ServicesState, TenantPath, TenantServices};
 
 use super::{Action, Command, no_args, with_tenant};
 use crate::error::Error;
@@ -30,7 +30,9 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             .await
             .map_err(|error| crate::error::client(mttx_client::Error::from(error)))?;
         let view = client
-            .get_tenant(tenant)
+            .get_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         println!("Cloud Services: {}", state_name(health.services.state));

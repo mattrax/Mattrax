@@ -1,6 +1,7 @@
 //! `mttx tenant ...`: show, delete and restore the configuration's tenant.
 
 use lexopt::prelude::*;
+use mttx_api::TenantPath;
 use mttx_client::Client;
 use mttx_domain::TenantId;
 
@@ -42,7 +43,9 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     }
     with_tenant(async |client, tenant| {
         let view = client
-            .get_tenant(tenant)
+            .get_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         let server = client.server().to_owned();
@@ -94,7 +97,9 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             confirm_name(client, tenant).await?;
         }
         let deleted = client
-            .delete_tenant(tenant)
+            .delete_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         println!("Deleted tenant {} ({})", deleted.id, deleted.name);
@@ -108,7 +113,9 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 /// Asks the person to type the tenant's name before deleting it.
 async fn confirm_name(client: &Client, tenant: &TenantId) -> Result<(), Error> {
     let name = client
-        .get_tenant(tenant)
+        .get_tenant(TenantPath {
+            tenant: tenant.clone(),
+        })
         .await
         .map_err(crate::error::client)?
         .tenant
@@ -130,7 +137,9 @@ fn restore(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
     }
     with_tenant(async |client, tenant| {
         let restored = client
-            .restore_tenant(tenant)
+            .restore_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         println!("Restored tenant {} ({})", restored.id, restored.name);

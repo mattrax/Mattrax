@@ -1,5 +1,6 @@
 //! `mttx deployment ...`: create, inspect, approve and export deployments.
 
+use mttx_api::{ApproveDeploymentRequest, DeploymentPath, TenantPath};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -108,7 +109,11 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 
     block_on(super::signed_in(&server, &tenant, true, async |client| {
         if super::apple::uses_apple(&resolved.config)
-            && let Ok(status) = client.get_apple_apns(&tenant).await
+            && let Ok(status) = client
+                .get_apple_apns(TenantPath {
+                    tenant: tenant.clone(),
+                })
+                .await
         {
             print_warnings(&status.warnings);
         }
@@ -181,7 +186,12 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
     let version_text = version_arg.ok_or_else(|| Usage::new("a deployment version is required"))?;
     let version = DeploymentVersion::from_str(&version_text).map_err(|error| error.to_string())?;
     with_tenant(async |client, tenant| {
-        let detail = client.get_deployment(tenant, version).await?;
+        let detail = client
+            .get_deployment(DeploymentPath {
+                tenant: tenant.clone(),
+                version,
+            })
+            .await?;
         print_detail(&detail);
         Ok::<(), Error>(())
     })
@@ -268,7 +278,18 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
                 return Ok(());
             }
         }
-        let deployment = match client.approve_deployment(tenant, version, force).await {
+        let deployment = match client
+            .approve_deployment(
+                DeploymentPath {
+                    tenant: tenant.clone(),
+                    version,
+                },
+                ApproveDeploymentRequest {
+                    force: force.then_some(true),
+                },
+            )
+            .await
+        {
             Ok(deployment) => deployment,
             Err(CallError::Api(failure))
                 if matches!(

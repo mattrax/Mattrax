@@ -5,6 +5,7 @@
 //! APNs status need the server, and are skipped when there is no sign-in.
 
 use lexopt::prelude::*;
+use mttx_api::TenantPath;
 use mttx_client::deployment;
 use mttx_config::{Resolved, ResolvedConfig};
 
@@ -78,7 +79,7 @@ fn check_with_server(resolved: &Resolved) -> Result<(), Error> {
                 .await
                 .map_err(crate::error::client)?;
             let warnings = if super::apple::uses_apple(&resolved.config) {
-                match client.get_apple_apns(&tenant_id).await {
+                match client.get_apple_apns(TenantPath { tenant: tenant_id.clone() }).await {
                 Ok(status) if status.certificates.is_empty() => vec![
                     "Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned(),
                 ],

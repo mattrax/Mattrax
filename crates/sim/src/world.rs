@@ -1600,7 +1600,9 @@ impl World {
         self.cli(actor);
         let context = self.cli_context(actor, replica);
         let offered = mttx_client::Client::new(PUBLIC_URL, context.clone())
-            .auth_providers(Some(&tenant_id))
+            .auth_providers(mttx_api::SignInProvidersQuery {
+                tenant: Some(tenant_id.clone()),
+            })
             .await
             .map_err(|error| Failure::new("cli", format!("reading sign-in options: {error}")))?;
         let identities: BTreeSet<String> = offered
@@ -1657,7 +1659,12 @@ impl World {
         }
         let mut renewed = false;
         let mut answered_expired = false;
-        let shown = match client.get_tenant(&tenant_id).await {
+        let shown = match client
+            .get_tenant(mttx_api::TenantPath {
+                tenant: tenant_id.clone(),
+            })
+            .await
+        {
             Err(error) if matches!(error, mttx_client::Error::SessionExpired { .. }) => {
                 answered_expired = true;
                 match mttx_client::select::renew(&context, &client)
@@ -1666,7 +1673,11 @@ impl World {
                 {
                     Some(again) => {
                         renewed = true;
-                        again.get_tenant(&tenant_id).await
+                        again
+                            .get_tenant(mttx_api::TenantPath {
+                                tenant: tenant_id.clone(),
+                            })
+                            .await
                     }
                     None => Err(error),
                 }
