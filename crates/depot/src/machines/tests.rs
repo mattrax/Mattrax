@@ -41,7 +41,7 @@ impl<'a> MachineCx<'a> {
 fn tenant_transitions_cover_every_table_row() {
     const DAY: i64 = 86_400;
     let mut coverage = Coverage::new::<Tenant>();
-    let mut state = None;
+    let mut state = Some(TenantState::Active);
     for (event, seconds) in [
         (TenantEvent::Delete, 0),
         (TenantEvent::Delete, 0),
@@ -285,6 +285,21 @@ fn device_action_transitions_cover_every_table_row() {
             ActionEvent::NotNow { at: at(2) },
             ActionEvent::CheckedIn { at: at(3) },
         ],
+        vec![
+            ActionEvent::Create,
+            ActionEvent::Delivered { at: at(1) },
+            ActionEvent::NotNow { at: at(2) },
+            ActionEvent::Cancel { at: at(3) },
+        ],
+        vec![
+            ActionEvent::Create,
+            ActionEvent::Cancel { at: at(1) },
+            ActionEvent::Acknowledged {
+                outcome: CommandOutcome::Completed,
+                detail: None,
+                at: at(2),
+            },
+        ],
     ];
     let mut coverage = Coverage::new::<DeviceAction>();
     for script in scripts {
@@ -486,6 +501,19 @@ fn a_reverted_unenroll_returns_to_the_state_it_began_in() {
         reached(&[
             DeviceEvent::EnrollAndroid,
             DeviceEvent::StartUnenroll,
+            DeviceEvent::UnenrollReverted,
+        ]),
+        Some(DeviceState::Enrolled)
+    );
+}
+
+#[test]
+fn a_token_during_an_unenroll_makes_a_revert_return_to_enrolled() {
+    assert_eq!(
+        reached(&[
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::StartUnenroll,
+            DeviceEvent::TokenUpdate,
             DeviceEvent::UnenrollReverted,
         ]),
         Some(DeviceState::Enrolled)

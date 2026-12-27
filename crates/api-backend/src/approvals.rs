@@ -142,7 +142,10 @@ fn map_machine_error(error: approval_machine::Error) -> Errors<()> {
             bad_request("approval-not-signed-in", "sign in before approving")
         }
         approval_machine::Error::Forbidden(refusal) => forbidden(refusal.code, refusal.detail),
-        approval_machine::Error::Pending | approval_machine::Error::InvalidGrant => {
+        approval_machine::Error::Pending
+        | approval_machine::Error::InvalidGrant
+        | approval_machine::Error::WrongTenant
+        | approval_machine::Error::WrongKey => {
             unauthorized_code("approval-invalid", "this approval can't be used here")
         }
     }
@@ -436,25 +439,32 @@ pub async fn android_grant(
         .await
         .map_err(|_| GrantError::Failed("could not read the approval".to_owned()))?
         .ok_or(GrantError::Gone)?;
-    let Subject::Android {
-        tenant: approval_tenant,
-        device,
-    } = &approval.base().subject
+    let entropy = ApprovalEntropy(&*state.entropy);
+    let transition = run::<Approval>(
+        Some(&approval),
+        Event::Grant {
+            tenant: tenant.to_string(),
+            device_key: device_key.to_owned(),
+        },
+        &cx(state, &entropy),
+    )
+    .map_err(|error| match error {
+        approval_machine::Error::Pending => GrantError::Pending,
+        approval_machine::Error::WrongTenant => GrantError::WrongTenant,
+        approval_machine::Error::WrongKey => GrantError::WrongKey,
+        _ => GrantError::Gone,
+    })?;
+    let Some(ApprovalState::Approved {
+        base,
+        sign_in,
+        ownership,
+    }) = transition.to()
     else {
         return Err(GrantError::Gone);
     };
-    let ApprovalState::Approved {
-        sign_in, ownership, ..
-    } = &approval
-    else {
-        return Err(GrantError::Pending);
+    let Subject::Android { device, .. } = &base.subject else {
+        return Err(GrantError::Gone);
     };
-    if approval_tenant != tenant {
-        return Err(GrantError::WrongTenant);
-    }
-    if device.device_public_key_spki != device_key {
-        return Err(GrantError::WrongKey);
-    }
     let enrolled_user = if *ownership == Some(DeviceOwnership::Shared) {
         None
     } else {

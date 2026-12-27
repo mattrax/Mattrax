@@ -17,6 +17,7 @@ extern crate self as mttx_machine;
 pub use mttx_machine_derive::{Kind, StoredState};
 use time::OffsetDateTime;
 
+pub mod check;
 mod embed;
 pub mod observe;
 mod table;

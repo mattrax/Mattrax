@@ -12,6 +12,7 @@ sql_row! {
         active_version: Option<DeploymentVersion>,
         deleted_at: Option<Timestamp>,
         domain: Option<String>,
+        management_host: Option<String>,
         purge_started_at: Option<Timestamp>,
         created_by: Json<Actor>,
         services_allowance: Option<String>,
@@ -28,6 +29,7 @@ impl From<TenantRow> for TenantRecord {
                 id: row.id,
                 name: row.name,
                 domain: row.domain,
+                management_host: row.management_host,
                 created_at: row.created_at,
                 active_deployment: row.active_version,
                 restore_by: row
@@ -108,8 +110,8 @@ impl Depot {
             }
             let inserted = mttx_sql::query(
                 "INSERT INTO tenants
-            (id, name, domain, created_by, created_at, deleted_at, purge_started_at)
-         VALUES (?, ?, NULL, ?, ?, NULL, NULL)",
+            (id, name, domain, management_host, created_by, created_at, deleted_at, purge_started_at)
+         VALUES (?, ?, NULL, NULL, ?, ?, NULL, NULL)",
             )
             .bind(&id)
             .bind(&name)
@@ -153,6 +155,7 @@ impl Depot {
                 id,
                 name,
                 domain: None,
+                management_host: None,
                 created_at,
                 active_deployment: Some(DeploymentVersion::new(1)?),
                 deleted_at: None,
@@ -332,6 +335,28 @@ impl Depot {
             rows.into_iter()
                 .map(|(id,)| TenantId::parse(id.as_str()).map_err(Error::from))
                 .collect()
+        })
+        .await
+    }
+
+    /// The active tenant that serves a host: the one whose `management_host` is `host`, or
+    /// whose `domain` `d` makes `host` `enterpriseenrollment.<d>`.
+    pub async fn tenant_find_by_host(&self, host: &str) -> Result<Option<Tenant>, Error> {
+        op("find tenant by host", async {
+            let row = mttx_sql::query(format!(
+                "SELECT {} FROM tenants WHERE management_host = ? AND deleted_at IS NULL",
+                TenantRow::COLUMNS
+            ))
+            .bind(host)
+            .fetch_optional::<TenantRow>(&self.pool)
+            .await?;
+            if let Some(row) = row {
+                return Ok(Some(Tenant::from(row)));
+            }
+            let Some(domain) = host.strip_prefix(mttx_domain::WINDOWS_DISCOVERY_HOST_PREFIX) else {
+                return Ok(None);
+            };
+            self.tenant_find_by_domain(domain).await
         })
         .await
     }

@@ -30,14 +30,17 @@ mod deployment_prepare;
 pub mod deployment_secrets;
 pub mod device_actions;
 pub mod dns;
+pub mod domain_connect;
 pub mod dpop;
 pub mod enrollment;
 pub mod fetch_cache;
 pub mod handlers_auth;
 pub mod handlers_deployments;
+pub mod handlers_domains;
 pub mod handlers_files;
 pub mod handlers_secrets;
 pub mod handlers_tenants;
+pub mod hosts;
 mod http_util;
 mod lease;
 pub mod management;
@@ -51,7 +54,9 @@ pub mod sso;
 pub mod state;
 pub mod sweep;
 pub mod system;
+pub mod tls;
 pub mod warnings;
+pub mod windows_discovery;
 pub mod worker;
 
 pub use crypto::SecretCrypto;
@@ -72,6 +77,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .group(handlers_secrets::secrets(Arc::clone(&state)))
         .group(handlers_files::files(Arc::clone(&state)))
         .group(handlers_deployments::deployments(Arc::clone(&state)))
+        .group(handlers_domains::domains(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))
         .group(handlers_auth::auth(Arc::clone(&state)))
         .group(enrollment::enrollments(Arc::clone(&state)))

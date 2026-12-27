@@ -14,6 +14,7 @@ export const IN_MEMORY_VENDOR_KEY = "in-memory";
 const inMemoryVendor = env.VENDOR_KEY_ARN === IN_MEMORY_VENDOR_KEY;
 const vendor = inMemoryVendor ? Vendor.layerGenerated : Vendor.layerKms(env.AWS, env.VENDOR_KEY_ARN);
 const keyAudit = inMemoryVendor ? KeyAudit.layerNone : KeyAudit.layerCloudTrail(env.AWS, env.VENDOR_KEY_ARN);
+const mailer = inMemoryVendor ? Mailer.layerConsole : Mailer.layerSes(env.AWS);
 
 const freeDevices = (value: string | undefined) => {
   const parsed = Number(value);
@@ -37,7 +38,7 @@ const app = createServicesApp({
     Layer.succeed(ServicesConfig, config),
     Entropy.layerCrypto,
     Layer.succeed(StripeClient, stripe),
-    Mailer.layerSes(env.AWS),
+    mailer,
     vendor,
     keyAudit,
     VendorTrust.layerApple,

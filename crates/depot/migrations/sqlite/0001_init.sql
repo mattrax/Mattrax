@@ -6,6 +6,7 @@ CREATE TABLE tenants (
   id               TEXT PRIMARY KEY,
   name             TEXT NOT NULL,
   domain           TEXT NULL UNIQUE,
+  management_host  TEXT NULL UNIQUE,
   created_by       TEXT NOT NULL,
   created_at       TEXT NOT NULL,
   deleted_at       TEXT NULL,

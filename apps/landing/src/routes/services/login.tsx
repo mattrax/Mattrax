@@ -2,14 +2,18 @@ import { Button, CodeInput, Input } from "@mattrax/ui";
 import { onCleanup, onSettled, Show, createSignal } from "solid-js";
 import { AuthLabel, AuthShell, ServicesHead } from "~/components/services";
 import { authClient, authError, errorText, refreshSession } from "~/services/auth-client";
-import { servicesNextPath } from "~/services/paths";
+import { AUTH_PREFIX, servicesNextPath } from "~/services/paths";
 
 const CODE_LENGTH = 8;
 const RESEND_COOLDOWN_SECONDS = 30;
 
 const looksLikeEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 
-const nextPath = () => servicesNextPath(new URLSearchParams(window.location.search).get("next"), window.location.origin);
+const nextPath = () => {
+  const query = new URLSearchParams(window.location.search);
+  if (query.has("sig")) return `${AUTH_PREFIX}/oauth2/authorize${window.location.search}`;
+  return servicesNextPath(query.get("next"), window.location.origin);
+};
 
 const codeError = (cause: unknown) => {
   const code = cause && typeof cause === "object" && "code" in cause ? String(cause.code) : "";

@@ -155,6 +155,11 @@ pub struct ActivationPlan {
     pub force: bool,
     /// The configuration's `tenant.domain`, or `None` to clear it.
     pub domain: Option<String>,
+    /// The configuration's `tenant.management_host`, or `None` to clear it.
+    pub management_host: Option<String>,
+    /// Warnings the caller found about this change. They block the activation
+    /// like a deployment's own warnings, until `force` acknowledges them.
+    pub warnings: Vec<Issue>,
 }
 
 /// The outcome of approving a deployment.

@@ -14,7 +14,7 @@ use crate::android_deploy::{
 };
 use crate::apple_deploy::{PreparedApple, prepare_apple_compilation, store_apple_compilation};
 use crate::auth::{internal, invalid_config, problem_with};
-use crate::handlers_deployments::{collect_config, split_validation};
+use crate::handlers_deployments::{collect_config, management_host_of, split_validation};
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, config_key};
 
@@ -130,11 +130,16 @@ pub(crate) async fn prepare(
         None
     };
     let apple = match stage {
-        Stage::Existing => Some(
-            prepare_apple_compilation(state, tenant, &config, state.base_url())
-                .await
-                .map_err(invalid_config)?,
-        ),
+        Stage::Existing => {
+            let origin = state
+                .hosts()
+                .management_origin_for(tenant, management_host_of(&config).as_deref());
+            Some(
+                prepare_apple_compilation(state, tenant, &config, &origin)
+                    .await
+                    .map_err(invalid_config)?,
+            )
+        }
         Stage::Genesis => None,
     };
 

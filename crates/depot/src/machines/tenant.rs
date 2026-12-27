@@ -38,7 +38,6 @@ pub struct Tenant;
 
 transitions! {
     Tenant {
-        _ : Delete => Active,
         Active : Delete => Deleted,
         Deleted : Restore => Active,
         Deleted : BeginPurge => Purging,
@@ -56,10 +55,9 @@ impl Machine for Tenant {
     fn step(state: Option<&TenantState>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
         let now = timestamp(cx.now);
         let next = match (state, event) {
-            (None, Event::Delete) => TenantState::Active,
             (Some(TenantState::Active), Event::Delete) => TenantState::Deleted { at: now },
             (Some(TenantState::Deleted { at }), Event::Restore) => {
-                if now > at.add_days(RESTORE_WINDOW_DAYS) {
+                if now >= at.add_days(RESTORE_WINDOW_DAYS) {
                     return Err(Error::Expired);
                 }
                 TenantState::Active
@@ -77,7 +75,7 @@ impl Machine for Tenant {
                 return Ok(Next::new(None, Vec::new()));
             }
             (Some(TenantState::Purging { .. }), Event::Restore) => return Err(Error::Expired),
-            (None, Event::Restore | Event::BeginPurge | Event::FinishPurge) => {
+            (None, Event::Delete | Event::Restore | Event::BeginPurge | Event::FinishPurge) => {
                 return Err(Error::NotFound);
             }
             (Some(TenantState::Deleted { .. } | TenantState::Purging { .. }), Event::Delete) => {

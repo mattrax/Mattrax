@@ -40,6 +40,7 @@ mod saml;
 mod server;
 mod storage;
 mod util;
+mod web;
 
 pub use admin::{config_json, file_ref, secret_ref};
 pub use android::{
@@ -63,5 +64,6 @@ pub use saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};
 pub use server::{PUBLIC_URL, TestServer, TestServerBuilder, TestTenant, unique_email};
 pub use storage::RefusingPuts;
 pub use util::{TestClock, TestDir, eventually, minimal_config, new_id, new_ulid, now, test_rng};
+pub use web::{DNS_URL, FakeWeb};
 
 pub use http::{Method, StatusCode};

@@ -421,7 +421,7 @@ async fn cancelling_an_unenroll_before_delivery_keeps_the_device_and_drops_the_c
 }
 
 #[tokio::test]
-async fn a_delivered_action_cannot_be_cancelled() {
+async fn a_delivered_action_can_be_cancelled() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
@@ -436,14 +436,16 @@ async fn a_delivered_action_cannot_be_cancelled() {
     .await;
     device.next_command().await;
 
-    server
+    let cancelled = server
         .delete_as(
             format!("{}/{}", apple.actions_path(&device.id().await), lock.id),
             apple.token(),
         )
         .send()
         .await
-        .assert_error(StatusCode::CONFLICT, "action-already-delivered");
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(cancelled["state"], "cancelled");
 }
 
 #[tokio::test]

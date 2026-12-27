@@ -27,6 +27,7 @@ pub enum State {
         at: Timestamp,
     },
     Cancelled {
+        delivered_at: Option<Timestamp>,
         at: Timestamp,
     },
 }
@@ -95,21 +96,25 @@ transitions! {
         Queued : Cancel => Cancelled,
         Queued : CheckedIn => Completed,
         Delivered : NotNow => Deferred,
+        Delivered : Delivered => Delivered,
         Delivered : Acknowledged => Acknowledged,
         Delivered : Acknowledged => Completed,
         Delivered : Acknowledged => Failed,
         Delivered : Failed => Failed,
         Delivered : CheckedIn => Completed,
+        Delivered : Cancel => Cancelled,
         Deferred : Delivered => Delivered,
         Deferred : Acknowledged => Acknowledged,
         Deferred : Acknowledged => Completed,
         Deferred : Acknowledged => Failed,
         Deferred : Failed => Failed,
         Deferred : CheckedIn => Completed,
+        Deferred : Cancel => Cancelled,
         Acknowledged : Acknowledged => Completed,
         Acknowledged : Acknowledged => Failed,
         Acknowledged : Failed => Failed,
         Acknowledged : CheckedIn => Completed,
+        Cancelled : Acknowledged => Completed,
     }
 }
 
@@ -150,11 +155,13 @@ impl Machine for DeviceAction {
             (None, Event::Create) => State::Queued,
             (Some(_), Event::Create) => return Err(Error::AlreadyExists),
             (None, _) => return Err(Error::NotFound),
-            (Some(State::Queued), Event::Delivered { at }) => State::Delivered { at },
+            (
+                Some(State::Queued | State::Delivered { .. } | State::Deferred { .. }),
+                Event::Delivered { at },
+            ) => State::Delivered { at },
             (Some(State::Delivered { at: delivered_at }), Event::NotNow { .. }) => {
                 State::Deferred { delivered_at }
             }
-            (Some(State::Deferred { .. }), Event::Delivered { at }) => State::Delivered { at },
             (
                 Some(State::Queued),
                 Event::Acknowledged {
@@ -201,7 +208,32 @@ impl Machine for DeviceAction {
                 ),
                 Event::Failed { code, at },
             ) => State::Failed { code, at },
-            (Some(State::Queued), Event::Cancel { at }) => State::Cancelled { at },
+            (Some(State::Queued), Event::Cancel { at }) => State::Cancelled {
+                delivered_at: None,
+                at,
+            },
+            (
+                Some(State::Delivered { at: delivered_at } | State::Deferred { delivered_at }),
+                Event::Cancel { at },
+            ) => State::Cancelled {
+                delivered_at: Some(delivered_at),
+                at,
+            },
+            (
+                Some(State::Cancelled { delivered_at, .. }),
+                Event::Acknowledged {
+                    outcome: CommandOutcome::Completed,
+                    at,
+                    ..
+                },
+            ) => State::Completed {
+                delivered_at,
+                acknowledged_at: Some(at),
+                at,
+            },
+            (Some(State::Cancelled { .. }), Event::Acknowledged { .. }) => {
+                return Err(Error::Stale);
+            }
             (Some(State::Queued), Event::CheckedIn { at }) => State::Completed {
                 delivered_at: Some(at),
                 acknowledged_at: Some(at),

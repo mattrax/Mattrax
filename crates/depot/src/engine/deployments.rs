@@ -360,7 +360,12 @@ impl Depot {
     ) -> Result<DeploymentApprove, Error> {
         op("approve deployment", async {
             let now = self.clock.now();
-            let ActivationPlan { force, domain } = plan;
+            let ActivationPlan {
+                force,
+                domain,
+                management_host,
+                warnings: planned_warnings,
+            } = plan;
             let mut tx = begin_tx(&self.pool).await?;
             if !self.lock_live_tenant(&mut tx, tenant).await? {
                 return Ok(DeploymentApprove::NotFound);
@@ -396,6 +401,7 @@ impl Depot {
             if previous_activations == 0 && row.base_version != active {
                 warnings.push(stale_base_warning(row.base_version, active));
             }
+            warnings.extend(planned_warnings);
             if !warnings.is_empty() && !force {
                 return Ok(DeploymentApprove::Warnings(warnings));
             }
@@ -411,9 +417,21 @@ impl Depot {
                     return Ok(DeploymentApprove::DomainTaken);
                 }
             }
+            if let Some(host) = management_host.as_deref() {
+                let taken: Option<(TenantId,)> =
+                    mttx_sql::query("SELECT id FROM tenants WHERE management_host = ? AND id <> ?")
+                        .bind(host)
+                        .bind(tenant)
+                        .fetch_optional::<(TenantId,)>(&mut tx)
+                        .await?;
+                if taken.is_some() {
+                    return Ok(DeploymentApprove::DomainTaken);
+                }
+            }
 
-            mttx_sql::query("UPDATE tenants SET domain = ? WHERE id = ?")
+            mttx_sql::query("UPDATE tenants SET domain = ?, management_host = ? WHERE id = ?")
                 .bind(domain.as_deref())
+                .bind(management_host.as_deref())
                 .bind(tenant)
                 .execute(&mut tx)
                 .await?;

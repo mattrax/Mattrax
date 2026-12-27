@@ -672,10 +672,12 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                 }
                 DeviceActionCancelOutcome::NotFound => Err(action_not_found()),
                 DeviceActionCancelOutcome::InvalidState(record) => Err(match record.state {
-                    CommandState::Delivered
-                    | CommandState::Deferred
-                    | CommandState::Acknowledged
-                    | CommandState::Completed => action_already_delivered(),
+                    CommandState::Acknowledged => problem(
+                        StatusCode::CONFLICT,
+                        "action-already-delivered",
+                        "the device is already carrying out the action",
+                    ),
+                    CommandState::Completed => action_already_delivered(),
                     CommandState::Failed => problem(
                         StatusCode::CONFLICT,
                         "action-not-cancellable",
@@ -686,11 +688,13 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                         "action-not-cancellable",
                         "the action has already been cancelled",
                     ),
-                    CommandState::Queued => problem(
-                        StatusCode::CONFLICT,
-                        "action-not-cancellable",
-                        "the action cannot be cancelled",
-                    ),
+                    CommandState::Queued | CommandState::Delivered | CommandState::Deferred => {
+                        problem(
+                            StatusCode::CONFLICT,
+                            "action-not-cancellable",
+                            "the action cannot be cancelled",
+                        )
+                    }
                 }),
             }
         }

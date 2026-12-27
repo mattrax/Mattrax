@@ -6,13 +6,15 @@ CREATE TABLE tenants (
   id               VARCHAR(64) NOT NULL,
   name             VARCHAR(255) NOT NULL,
   domain           VARCHAR(255) NULL,
+  management_host  VARCHAR(255) NULL,
   created_by       TEXT NOT NULL,
   created_at       VARCHAR(40) NOT NULL,
   deleted_at       VARCHAR(40) NULL,
   purge_started_at VARCHAR(40) NULL,
   services_allowance TEXT NULL,
   PRIMARY KEY (id),
-  CONSTRAINT uq_tenants_domain UNIQUE (domain)
+  CONSTRAINT uq_tenants_domain UNIQUE (domain),
+  CONSTRAINT uq_tenants_management_host UNIQUE (management_host)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Deployments and secrets

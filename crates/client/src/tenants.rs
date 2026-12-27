@@ -118,6 +118,7 @@ mod tests {
                     .unwrap_or_else(|_| unreachable!("the test IDs are valid")),
                 name: "Acme".to_owned(),
                 domain: None,
+                management_host: None,
                 created_at: Timestamp::from_unix_timestamp(1)
                     .unwrap_or_else(|_| unreachable!("1 is a valid timestamp")),
                 active_deployment: None,

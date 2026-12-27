@@ -135,6 +135,8 @@ public_group!(Files, "Files", V1);
 
 public_group!(Deployments, "Deployments", V1);
 
+public_group!(Domains, "Domains", V1);
+
 public_group!(Secrets, "Secrets", V1);
 
 /// The state of one server dependency.
@@ -685,6 +687,123 @@ pub const APPROVE_DEPLOYMENT: OkRoute<
     "Approve a deployment",
     "Activates the deployment: it becomes the tenant's active version, its access rules and domain take effect, and devices receive it. Approving an earlier deployment is a rollback. Fails with `approver-locked-out` if the caller would lose access or `deployments:approve` under the new configuration, and `force` can't override that. Warnings need `force`.",
     "The activated deployment.",
+);
+
+/// Path addressing one domain of a tenant.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct DomainPath {
+    pub tenant: TenantId,
+    pub domain: String,
+}
+
+/// Which management host to check a domain's records for.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct DomainStatusQuery {
+    /// A management host to check, instead of the active configuration's when that configuration names the same domain.
+    pub management_host: Option<String>,
+}
+
+/// The type of a DNS record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum DnsRecordType {
+    Txt,
+    Cname,
+}
+
+/// What a DNS record is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum DnsRecordPurpose {
+    /// Proves the tenant controls the domain.
+    Verification,
+    /// Points Windows discovery at the management host.
+    WindowsDiscovery,
+    /// Points Android work-email discovery at the management host.
+    AndroidDiscovery,
+    /// Points a custom management host at the domain target.
+    Management,
+}
+
+/// Whether a DNS record is in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsRecordState {
+    /// The record has the expected value.
+    Ok,
+    /// No record exists.
+    Missing,
+    /// Records exist, but none has the expected value.
+    Mismatch,
+    /// The lookup failed.
+    Unknown,
+}
+
+/// A DNS record a domain needs, and what the resolver answers for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DnsRecordStatus {
+    pub name: String,
+    pub record_type: DnsRecordType,
+    /// The value the record needs: the tenant's verification text, or the host a CNAME points at.
+    pub value: String,
+    pub purpose: DnsRecordPurpose,
+    pub status: DnsRecordState,
+    /// The values the resolver returned.
+    pub found: Vec<String>,
+}
+
+/// A DNS provider's one-click setup for Mattrax.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DomainConnect {
+    pub provider_name: String,
+    /// Where to send the person to apply Mattrax's records.
+    pub apply_url: String,
+}
+
+/// A domain's records and their live status.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DomainStatus {
+    pub domain: String,
+    /// Whether the tenant's active configuration claims this domain and it was verified.
+    pub verified: bool,
+    /// Whether the operator vouches for this domain, so its verification record isn't needed.
+    pub trusted: bool,
+    pub records: Vec<DnsRecordStatus>,
+    pub domain_connect: Option<DomainConnect>,
+}
+
+/// A tenant's management URL and the DNS its active configuration's domain needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DomainsView {
+    /// The origin devices reach the tenant on.
+    pub management_url: String,
+    /// The origin the tenant reaches on when it has no custom management host.
+    pub default_management_url: String,
+    /// The hostname custom hostnames point at with a CNAME.
+    pub target: String,
+    pub domain: Option<DomainStatus>,
+}
+
+pub const GET_DOMAINS: OkRoute<
+    Input<TenantPath>,
+    DomainsView,
+    With<Domains, (InTenant<DeploymentsRead>,)>,
+> = described(
+    Endpoint::get("getDomains", "/tenants/:tenant/domains"),
+    "Get the tenant's domains",
+    "Returns the tenant's management URL and, for the domain of its active configuration, the DNS records that domain needs with their live status and the Domain Connect setup when its DNS provider offers one.",
+    "The tenant's management URL and domain.",
+);
+
+pub const GET_DOMAIN_STATUS: OkRoute<
+    Input<DomainPath, DomainStatusQuery>,
+    DomainStatus,
+    With<Domains, (InTenant<DeploymentsRead>,)>,
+> = described(
+    Endpoint::get("getDomainStatus", "/tenants/:tenant/domains/:domain"),
+    "Get a domain's DNS status",
+    "Returns the DNS records a domain needs for this tenant, with their live status, so the records can be in place before a deployment claims the domain. Pass management_host to check a custom management host, which must be the domain or under it.",
+    "The domain's records and their status.",
 );
 
 /// Path addressing one secret.

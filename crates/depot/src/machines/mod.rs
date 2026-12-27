@@ -95,4 +95,6 @@ where
 }
 
 #[cfg(test)]
+mod specs;
+#[cfg(test)]
 mod tests;

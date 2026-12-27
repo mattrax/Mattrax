@@ -134,9 +134,12 @@ async fn apns_topic(state: &ApiState, tenant: &TenantId) -> Result<String, Respo
     }
 }
 
-async fn tenant_name(state: &ApiState, tenant: &TenantId) -> Result<String, Response<Body>> {
+async fn tenant_record(
+    state: &ApiState,
+    tenant: &TenantId,
+) -> Result<mttx_domain::Tenant, Response<Body>> {
     match state.depot.tenant_get(tenant).await {
-        Ok(Some(record)) => Ok(record.name),
+        Ok(Some(record)) => Ok(record),
         _ => Err(problem(
             StatusCode::NOT_FOUND,
             "tenant-not-found",
@@ -277,7 +280,7 @@ pub(super) async fn enroll_profile_response(
     if let Err(response) = topic_check {
         return response;
     }
-    let base = state.base_url().trim_end_matches('/').to_owned();
+    let base = state.management_url(&tenant);
     let params = ProfileServiceParams {
         organization: tenant.name.clone(),
         url: format!(
@@ -366,8 +369,8 @@ pub(super) async fn enroll_device_response(
         Ok(topic) => topic,
         Err(response) => return response,
     };
-    let organization = match tenant_name(state, &tenant_id).await {
-        Ok(name) => name,
+    let tenant = match tenant_record(state, &tenant_id).await {
+        Ok(tenant) => tenant,
         Err(response) => return response,
     };
     let now = state.now();
@@ -397,9 +400,9 @@ pub(super) async fn enroll_device_response(
         Ok(false) => return internal_error("could not record the SCEP challenge"),
         Err(error) => return internal_error(error),
     }
-    let base = state.base_url().trim_end_matches('/').to_owned();
+    let base = state.management_url(&tenant);
     let params = EnrollmentProfileParams {
-        organization,
+        organization: tenant.name.clone(),
         server_url: format!("{base}/mdm/apple/mdm"),
         topic,
         scep_url: format!("{base}/mdm/apple/scep/{tenant_id}"),

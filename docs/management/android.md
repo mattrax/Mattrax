@@ -116,11 +116,11 @@ People can enroll by typing their work email into the app. The app finds your se
 To set this up:
 
 1. Set `tenant.domain` to your email domain and approve the deployment. Approval checks the DNS record below before it takes effect, so only the tenant that proves it owns a domain can use it.
-2. Create the DNS records. `mttx validate` prints them with your tenant ID:
+2. Create the DNS records. `mttx domains` prints them with your tenant ID and checks them:
 
    ```text
-   androidenrollment.acme.example  CNAME  mdm.example.com
-   _mattrax.acme.example           TXT    "<tenant-id>"
+   androidenrollment.acme.example  CNAME  <your tenant's management host>
+   _mattrax.acme.example           TXT    "mattrax-tenant=<tenant-id>"
    ```
 
 3. Make sure your server has a TLS certificate from a public certificate authority. The app won't trust a private one for this step.

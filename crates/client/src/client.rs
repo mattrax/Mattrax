@@ -505,6 +505,38 @@ impl Client {
             .map_err(CallError::into_error)
     }
 
+    /// The tenant's management URL and the DNS its active configuration's domain needs.
+    pub async fn get_domains(&self, tenant: &TenantId) -> Result<DomainsView, Error> {
+        api!(self, GET_DOMAINS, GetDomainsError, tenant_path(tenant))
+            .and_then(take)
+            .map_err(CallError::into_error)
+    }
+
+    /// The DNS records `domain` needs for `tenant`, with their live status. `management_host`
+    /// checks a custom management host instead of the active configuration's.
+    pub async fn get_domain_status(
+        &self,
+        tenant: &TenantId,
+        domain: &str,
+        management_host: Option<String>,
+    ) -> Result<DomainStatus, Error> {
+        let path = DomainPath {
+            tenant: tenant.clone(),
+            domain: domain.to_owned(),
+        };
+        let query = DomainStatusQuery { management_host };
+        api!(
+            self,
+            GET_DOMAIN_STATUS,
+            GetDomainStatusError,
+            path,
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
+    }
+
     pub async fn delete_tenant(&self, id: &TenantId) -> Result<Tenant, Error> {
         api!(self, DELETE_TENANT, DeleteTenantError, tenant_path(id))
             .and_then(take)

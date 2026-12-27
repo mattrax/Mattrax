@@ -346,25 +346,30 @@ async fn manifest_or_empty(
     state: &ApiState,
     tenant: &TenantId,
     apple: &Apple,
-) -> Result<BuiltManifest, String> {
-    if let Some(manifest) = active_manifest_for_device(state, tenant, apple).await? {
-        return Ok(manifest);
+) -> Result<BuiltManifest, Response<Body>> {
+    match active_manifest_for_device(state, tenant, apple).await {
+        Ok(Some(manifest)) => return Ok(manifest),
+        Ok(None) => {}
+        Err(error) => return Err(internal_error(error)),
     }
-    let tenant_name = state
-        .depot
-        .tenant_get(tenant)
-        .await
-        .ok()
-        .flatten()
-        .map(|tenant| tenant.name)
-        .unwrap_or_default();
+    let tenant_record = match state.depot.tenant_get(tenant).await {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return Err(problem(
+                StatusCode::NOT_FOUND,
+                "tenant-not-found",
+                "tenant not found",
+            ));
+        }
+        Err(error) => return Err(internal_error(error)),
+    };
     let facts = crate::apple_deploy::policy_facts(apple);
-    let origin = state.base_url();
+    let origin = state.management_url(&tenant_record);
     Ok(build_manifest(
         &Default::default(),
         &facts,
-        &tenant_name,
-        origin,
+        &tenant_record.name,
+        &origin,
     ))
 }
 
@@ -427,7 +432,7 @@ async fn declarative_management(
     }
     let manifest = match manifest_or_empty(state, tenant, apple).await {
         Ok(manifest) => manifest,
-        Err(error) => return internal_error(error),
+        Err(response) => return response,
     };
     match endpoint {
         endpoint @ ("tokens" | "declaration-items") => {
@@ -553,12 +558,11 @@ async fn handle_command_results(
             return internal_error(error);
         }
     }
-    // The device is busy, so answer NotNow with an empty response; the
-    // command is requeued for a later check-in.
-    if status == AppleStatus::NotNow {
-        return ok();
-    }
-    match state.depot.command_next(&tenant, &device.id, now).await {
+    match state
+        .depot
+        .command_next(&tenant, &device.id, now, status == AppleStatus::NotNow)
+        .await
+    {
         Ok(Some(command)) => {
             let (request_type, data, extra) = match build_apple_command(&state, &apple, &command) {
                 Ok(parts) => parts,
@@ -577,15 +581,12 @@ async fn handle_command_results(
         Ok(None) => {}
         Err(error) => return internal_error(error),
     }
-    // A result with nothing left to send ends the session. Answering it with
-    // another declaration sync would loop forever.
     if status != AppleStatus::Idle {
         return ok();
     }
-    // No queued command: prompt the device to sync declarations.
     let manifest = match manifest_or_empty(&state, &tenant, &apple).await {
         Ok(manifest) => manifest,
-        Err(error) => return internal_error(error),
+        Err(response) => return response,
     };
     let payload = serde_json::json!({
         "SyncTokens": {

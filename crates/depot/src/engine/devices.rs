@@ -572,9 +572,6 @@ impl Depot {
                 else {
                     continue;
                 };
-                if record.state.is_terminal() {
-                    continue;
-                }
                 let event = crate::machines::device_action::Event::Acknowledged {
                     outcome: ack.outcome,
                     detail: ack.detail.clone(),

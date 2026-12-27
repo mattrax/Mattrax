@@ -136,6 +136,7 @@ pub async fn run(depot: &Depot) {
     test_secret_versions_are_never_reused(depot).await;
     test_secret_detail(depot).await;
     test_android_policies_and_domains(depot).await;
+    test_management_hosts(depot).await;
     test_android_device_enrollment(depot).await;
     test_android_devices(depot).await;
     test_device_actions(depot).await;
@@ -187,6 +188,8 @@ fn plan(force: bool, domain: Option<&str>) -> ActivationPlan {
     ActivationPlan {
         force,
         domain: domain.map(str::to_owned),
+        management_host: None,
+        warnings: Vec::new(),
     }
 }
 
@@ -915,15 +918,14 @@ async fn create_test_tenant(depot: &Depot, name: &str) -> TenantId {
     id
 }
 
-/// Creates a deployment and activates it, setting the tenant's domain.
-async fn activate_with_domain(
+/// Creates a deployment without activating it, and returns its version.
+async fn create_deployment(
     depot: &Depot,
     tenant: &TenantId,
     owner: &Email,
     tag: &str,
-    domain: Option<&str>,
-) {
-    let created = expect!(depot
+) -> DeploymentVersion {
+    expect!(depot
         .deployment_create(
             tenant,
             NewDeployment {
@@ -936,14 +938,21 @@ async fn activate_with_domain(
                 policies: Vec::new(),
             },
             &account(owner),
-        ), DeploymentCreate::Created(deployment) => deployment);
+        ), DeploymentCreate::Created(deployment) => deployment.version)
+}
+
+/// Creates a deployment and activates it, setting the tenant's domain.
+async fn activate_with_domain(
+    depot: &Depot,
+    tenant: &TenantId,
+    owner: &Email,
+    tag: &str,
+    domain: Option<&str>,
+) {
+    let version = create_deployment(depot, tenant, owner, tag).await;
     expect!(depot
-        .deployment_approve(
-            tenant,
-            created.version,
-            &account(owner),
-            plan(false, domain),
-        ), DeploymentApprove::Approved(_) => {})
+        .deployment_approve(tenant, version, &account(owner), plan(false, domain))
+        , DeploymentApprove::Approved(_) => {})
 }
 
 async fn test_android_policies_and_domains(depot: &Depot) {
@@ -1057,6 +1066,96 @@ async fn test_android_policies_and_domains(depot: &Depot) {
     assert!(ok(depot.tenant_find_by_domain(&domain2).await).is_some());
     activate_with_domain(depot, &tenant, &owner, "android-domain-3", None).await;
     assert_eq!(ok(depot.tenant_find_by_domain(&domain2).await), None);
+}
+
+async fn test_management_hosts(depot: &Depot) {
+    let owner = email("management-host-owner");
+    let tenant = create_test_tenant(depot, "Management Hosts").await;
+    let domain = format!(
+        "{}.management.example.test",
+        new_id::<TenantId>().as_str().to_lowercase()
+    );
+    let management = format!("mdm.{domain}");
+    let discovery = format!("{}{domain}", mttx_domain::WINDOWS_DISCOVERY_HOST_PREFIX);
+    assert_eq!(ok(depot.tenant_find_by_host(&management).await), None);
+
+    let first = create_deployment(depot, &tenant, &owner, "management-host-1").await;
+    let mut hosted = plan(false, Some(domain.as_str()));
+    hosted.management_host = Some(management.clone());
+    assert!(matches!(
+        ok(depot
+            .deployment_approve(&tenant, first, &account(&owner), hosted)
+            .await),
+        DeploymentApprove::Approved(_)
+    ));
+    let by_management = some(
+        ok(depot.tenant_find_by_host(&management).await),
+        "tenant by management host",
+    );
+    assert_eq!(by_management.id, tenant);
+    assert_eq!(
+        by_management.management_host.as_deref(),
+        Some(management.as_str())
+    );
+    let by_discovery = some(
+        ok(depot.tenant_find_by_host(&discovery).await),
+        "tenant by Windows discovery host",
+    );
+    assert_eq!(by_discovery.id, tenant);
+
+    let rival = create_test_tenant(depot, "Management Rival").await;
+    let rival_version = create_deployment(depot, &rival, &owner, "management-host-rival").await;
+    let mut taken = plan(false, None);
+    taken.management_host = Some(management.clone());
+    assert_eq!(
+        ok(depot
+            .deployment_approve(&rival, rival_version, &account(&owner), taken)
+            .await),
+        DeploymentApprove::DomainTaken
+    );
+    assert_eq!(
+        some(ok(depot.tenant_get(&rival).await), "rival").management_host,
+        None
+    );
+
+    let second = create_deployment(depot, &tenant, &owner, "management-host-2").await;
+    let mut changed = plan(false, Some(domain.as_str()));
+    changed.warnings = vec![Issue {
+        code: "management-host-changed".to_owned(),
+        pointer: "/tenant/management_host".to_owned(),
+        message: "devices enrolled with the old host".to_owned(),
+    }];
+    match ok(depot
+        .deployment_approve(&tenant, second, &account(&owner), changed.clone())
+        .await)
+    {
+        DeploymentApprove::Warnings(issues) => assert_eq!(issues, changed.warnings),
+        other => panic!("unacknowledged warning was not refused: {other:?}"),
+    }
+    assert_eq!(
+        some(ok(depot.tenant_get(&tenant).await), "tenant").management_host,
+        Some(management.clone())
+    );
+    changed.force = true;
+    assert!(matches!(
+        ok(depot
+            .deployment_approve(&tenant, second, &account(&owner), changed)
+            .await),
+        DeploymentApprove::Approved(_)
+    ));
+    assert_eq!(
+        some(ok(depot.tenant_get(&tenant).await), "tenant").management_host,
+        None
+    );
+    assert_eq!(ok(depot.tenant_find_by_host(&management).await), None);
+    assert_eq!(
+        some(
+            ok(depot.tenant_find_by_host(&discovery).await),
+            "tenant by Windows discovery host after clearing"
+        )
+        .id,
+        tenant
+    );
 }
 
 async fn create_enrolled_device(depot: &Depot, tenant: &TenantId, mode: ManagementMode) -> Device {
@@ -1561,14 +1660,6 @@ async fn test_device_actions(depot: &Depot) {
         "delivered action",
     );
     assert_eq!(delivered_action.delivered_at, Some(deliver_now));
-    expect!(depot
-        .device_action_cancel(
-            &tenant,
-            &device_id,
-            &CommandId::new("act-wipe-2"),
-            deliver_now.add_seconds(1),
-        ), DeviceActionCancelOutcome::InvalidState(_) => {});
-
     let ack_now = now.add_seconds(5);
     let acknowledged = some(
         ok(depot
@@ -1598,6 +1689,13 @@ async fn test_device_actions(depot: &Depot) {
         "acknowledged action",
     );
     assert_eq!(acked_action.acknowledged_at, Some(ack_now));
+    expect!(depot
+        .device_action_cancel(
+            &tenant,
+            &device_id,
+            &CommandId::new("act-wipe-2"),
+            ack_now.add_seconds(1),
+        ), DeviceActionCancelOutcome::InvalidState(_) => {});
 
     let complete_now = now.add_seconds(6);
     let completed = some(
@@ -2054,7 +2152,7 @@ async fn test_device_actions(depot: &Depot) {
     ));
     let next = some(
         ok(depot
-            .command_next(&tenant, &apple.id, apple_now.add_seconds(1))
+            .command_next(&tenant, &apple.id, apple_now.add_seconds(1), false)
             .await),
         "apple command next",
     );
@@ -2105,7 +2203,7 @@ async fn test_device_actions(depot: &Depot) {
         DeviceActionCreateOutcome::Created(_)
     ));
     ok(depot
-        .command_next(&tenant, &apple.id, apple_now.add_seconds(4))
+        .command_next(&tenant, &apple.id, apple_now.add_seconds(4), false)
         .await);
     assert!(
         ok(depot
@@ -2155,7 +2253,7 @@ async fn test_device_actions(depot: &Depot) {
     ));
     assert!(
         ok(depot
-            .command_next(&tenant, &apple.id, apple_now.add_seconds(8))
+            .command_next(&tenant, &apple.id, apple_now.add_seconds(8), false)
             .await)
         .is_none()
     );
@@ -2612,6 +2710,7 @@ async fn test_apple(depot: &Depot) {
     test_apple_ca_certs(depot).await;
     test_apple_commands(depot).await;
     test_apple_command_not_now(depot).await;
+    test_apple_command_cancel_after_delivery(depot).await;
     test_apple_apns_requests(depot).await;
     test_apple_purge(depot).await;
 }
@@ -3436,19 +3535,15 @@ async fn test_apple_commands(depot: &Depot) {
 
     let now2 = now.add_minutes(1);
     let first = some(
-        ok(depot.command_next(&tenant, &device_id, now2).await),
+        ok(depot.command_next(&tenant, &device_id, now2, false).await),
         "first delivered command",
     );
     assert_eq!(first.id.as_str(), "apple-cmd-1");
     assert_eq!(first.state, CommandState::Delivered);
     assert_eq!(first.delivered_at, Some(now2));
     assert_eq!(
-        ok(depot.command_next(&tenant, &device_id, now2).await).map(|command| command.id),
-        Some(CommandId::new("apple-cmd-2"))
-    );
-    assert_eq!(
-        ok(depot.command_next(&tenant, &device_id, now2).await),
-        None
+        ok(depot.command_next(&tenant, &device_id, now2, false).await).map(|command| command.id),
+        Some(CommandId::new("apple-cmd-1"))
     );
 
     let now3 = now.add_minutes(2);
@@ -3505,6 +3600,11 @@ async fn test_apple_commands(depot: &Depot) {
         .is_none()
     );
 
+    assert_eq!(
+        ok(depot.command_next(&tenant, &device_id, now3, false).await).map(|command| command.id),
+        Some(CommandId::new("apple-cmd-2"))
+    );
+
     let done = some(
         ok(depot
             .device_action_get(&tenant, &device_id, &CommandId::new("apple-cmd-1"))
@@ -3549,7 +3649,7 @@ async fn test_apple_command_not_now(depot: &Depot) {
 
     let delivered = some(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(1))
+            .command_next(&tenant, &device_id, now.add_seconds(1), false)
             .await),
         "initial delivery",
     );
@@ -3578,21 +3678,10 @@ async fn test_apple_command_not_now(depot: &Depot) {
     assert_eq!(deferred.delivered_at, Some(now.add_seconds(1)));
     assert_eq!(deferred.acknowledged_at, None);
     assert_eq!(deferred.result, None);
-    assert!(matches!(
-        ok(depot
-            .device_action_cancel(
-                &tenant,
-                &device_id,
-                &CommandId::new("act-apple-notnow"),
-                now.add_seconds(2)
-            )
-            .await),
-        DeviceActionCancelOutcome::InvalidState(_)
-    ));
 
     let redelivered = some(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(3))
+            .command_next(&tenant, &device_id, now.add_seconds(3), false)
             .await),
         "redelivered command",
     );
@@ -3623,6 +3712,166 @@ async fn test_apple_command_not_now(depot: &Depot) {
     assert_eq!(completed.acknowledged_at, Some(now.add_seconds(4)));
     assert_eq!(completed.completed_at, Some(now.add_seconds(4)));
     assert_eq!(completed.failed_at, None);
+
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-apple-notnow-cancel",
+                &device_id,
+                "restart",
+                now.add_seconds(5),
+                &actor
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    some(
+        ok(depot
+            .command_next(&tenant, &device_id, now.add_seconds(6), false)
+            .await),
+        "delivery before the not-now answer",
+    );
+    assert!(
+        ok(depot
+            .command_result(
+                &tenant,
+                &device_id,
+                &CommandId::new("act-apple-notnow-cancel"),
+                AppleStatus::NotNow,
+                None,
+                now.add_seconds(7),
+            )
+            .await)
+        .is_some()
+    );
+    assert!(matches!(
+        ok(depot
+            .device_action_cancel(
+                &tenant,
+                &device_id,
+                &CommandId::new("act-apple-notnow-cancel"),
+                now.add_seconds(8)
+            )
+            .await),
+        DeviceActionCancelOutcome::Cancelled(_)
+    ));
+    assert!(
+        ok(depot
+            .command_next(&tenant, &device_id, now.add_seconds(9), false)
+            .await)
+        .is_none()
+    );
+}
+
+async fn test_apple_command_cancel_after_delivery(depot: &Depot) {
+    let tenant = create_test_tenant(depot, "Apple Command Cancel").await;
+    let actor = actor_for(email("apple-cancel-actor"));
+    let now = test_now();
+    let device = apple_authenticated(
+        depot,
+        apple_command_device_input(&tenant, "UDID-CANCEL", now),
+    )
+    .await;
+    let device_id = device.id.clone();
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-apple-late",
+                &device_id,
+                "restart",
+                now,
+                &actor
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+
+    let delivered = some(
+        ok(depot
+            .command_next(&tenant, &device_id, now.add_seconds(1), false)
+            .await),
+        "initial delivery",
+    );
+    assert_eq!(delivered.id.as_str(), "act-apple-late");
+    assert_eq!(delivered.state, CommandState::Delivered);
+    assert!(
+        ok(depot
+            .command_result(
+                &tenant,
+                &device_id,
+                &CommandId::new("act-apple-late"),
+                AppleStatus::NotNow,
+                Some("[]".to_owned()),
+                now.add_seconds(2),
+            )
+            .await)
+        .is_some()
+    );
+    assert!(
+        ok(depot
+            .command_next(&tenant, &device_id, now.add_seconds(3), true)
+            .await)
+        .is_none()
+    );
+    let resent = some(
+        ok(depot
+            .command_next(&tenant, &device_id, now.add_seconds(4), false)
+            .await),
+        "resent after NotNow",
+    );
+    assert_eq!(resent.id.as_str(), "act-apple-late");
+    assert_eq!(resent.state, CommandState::Delivered);
+
+    assert!(matches!(
+        ok(depot
+            .device_action_cancel(
+                &tenant,
+                &device_id,
+                &CommandId::new("act-apple-late"),
+                now.add_seconds(5),
+            )
+            .await),
+        DeviceActionCancelOutcome::Cancelled(_)
+    ));
+    let cancelled = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, &CommandId::new("act-apple-late"))
+            .await),
+        "cancelled action",
+    );
+    assert_eq!(cancelled.state, CommandState::Cancelled);
+    assert_eq!(cancelled.cancelled_at, Some(now.add_seconds(5)));
+    assert!(
+        ok(depot
+            .command_next(&tenant, &device_id, now.add_seconds(6), false)
+            .await)
+        .is_none()
+    );
+
+    assert!(
+        ok(depot
+            .command_result(
+                &tenant,
+                &device_id,
+                &CommandId::new("act-apple-late"),
+                AppleStatus::Acknowledged,
+                Some("{}".to_owned()),
+                now.add_seconds(7),
+            )
+            .await)
+        .is_some()
+    );
+    let healed = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, &CommandId::new("act-apple-late"))
+            .await),
+        "healed action",
+    );
+    assert_eq!(healed.state, CommandState::Completed);
+    assert_eq!(healed.completed_at, Some(now.add_seconds(7)));
+    assert_eq!(healed.cancelled_at, Some(now.add_seconds(5)));
 }
 
 async fn test_apple_apns_requests(depot: &Depot) {

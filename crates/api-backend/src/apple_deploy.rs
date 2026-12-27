@@ -605,12 +605,12 @@ pub async fn active_manifest_for_device(
         return Ok(None);
     }
     let facts = policy_facts(device);
-    let origin = state.base_url();
+    let origin = state.management_url(&tenant_record);
     Ok(Some(build_manifest(
         &bundle,
         &facts,
         &tenant_record.name,
-        origin,
+        &origin,
     )))
 }
 

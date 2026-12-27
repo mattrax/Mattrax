@@ -2257,7 +2257,8 @@ impl World {
         created_by: Option<CreatedBy>,
         reply: &Reply,
     ) -> Result<(), Failure> {
-        if matches!(created_by, Some(CreatedBy::Account(_)))
+        if creator == Creator::Services
+            && self.services_on(replica)
             && reply.status == 503
             && self.services.unverifiable()
         {

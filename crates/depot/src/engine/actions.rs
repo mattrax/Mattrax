@@ -104,6 +104,7 @@ impl Stored<DeviceActionRecord> for DeviceAction {
                 at: record.failed_at.unwrap_or(record.requested_at),
             }),
             CommandState::Cancelled => Ok(State::Cancelled {
+                delivered_at: record.delivered_at,
                 at: record.cancelled_at.unwrap_or(record.requested_at),
             }),
         }
@@ -127,7 +128,9 @@ impl Stored<DeviceActionRecord> for DeviceAction {
                 at,
             } => (*delivered_at, *acknowledged_at, Some(*at), None, None, None),
             State::Failed { code, at } => (None, None, None, None, Some(*at), Some(code.as_str())),
-            State::Cancelled { at } => (None, None, None, Some(*at), None, None),
+            State::Cancelled { delivered_at, at } => {
+                (*delivered_at, None, None, Some(*at), None, None)
+            }
         };
         record.state = state.status();
         if !matches!(state, State::Failed { .. }) {
@@ -135,7 +138,9 @@ impl Stored<DeviceActionRecord> for DeviceAction {
         }
         record.acknowledged_at = acknowledged;
         record.completed_at = completed;
-        record.cancelled_at = cancelled;
+        record.cancelled_at = cancelled.or(record
+            .cancelled_at
+            .filter(|_| matches!(state, State::Completed { .. })));
         record.failed_at = failed;
         record.error = error.map(str::to_owned);
         Ok(())
@@ -478,18 +483,26 @@ impl Depot {
     }
 
     /// Take the next Apple command for a device and mark it delivered. Oldest first.
+    /// Commands sent but not yet answered are sent again. With `skip_not_now`, deferred
+    /// commands wait for the device's next session.
     pub async fn command_next(
         &self,
         tenant: &TenantId,
         device_id: &DeviceId,
         now: Timestamp,
+        skip_not_now: bool,
     ) -> Result<Option<DeviceActionRecord>, Error> {
         op("take next device command", async {
             let mut tx = begin_tx(&self.pool).await?;
+            let states = if skip_not_now {
+                "'queued', 'delivered'"
+            } else {
+                "'queued', 'delivered', 'deferred'"
+            };
             let next: Option<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
-           AND state IN ('queued', 'deferred') AND action_type IN ({apple})
+           AND state IN ({states}) AND action_type IN ({apple})
          ORDER BY requested_at, id LIMIT 1{}",
                 DeviceActionRow::COLUMNS,
                 self.pool.dialect().lock(),
@@ -664,7 +677,10 @@ mod tests {
                 at,
             },
             5 => State::Failed { code, at },
-            _ => State::Cancelled { at },
+            _ => State::Cancelled {
+                delivered_at: delivered.map(time),
+                at,
+            },
         }
     }
 

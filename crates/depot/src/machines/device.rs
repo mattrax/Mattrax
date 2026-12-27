@@ -110,6 +110,14 @@ fn next(state: State, event: Event) -> Option<State> {
             Event::AuthenticateApple,
         ) => State::Enrolling,
         (State::Enrolling | State::Enrolled, Event::TokenUpdate) => State::Enrolled,
+        (
+            State::Unenrolling {
+                resume: Resume::Enrolling,
+            },
+            Event::TokenUpdate,
+        ) => State::Unenrolling {
+            resume: Resume::Enrolled,
+        },
         (State::Unenrolling { resume }, Event::TokenUpdate) => State::Unenrolling { resume },
         (State::Enrolling, Event::StartUnenroll) => State::Unenrolling {
             resume: Resume::Enrolling,

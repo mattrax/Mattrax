@@ -398,6 +398,7 @@ pub enum Answer {
     Acknowledged,
     Error,
     NotNow,
+    Lost,
 }
 
 impl Answer {
@@ -406,6 +407,7 @@ impl Answer {
             Self::Acknowledged => "Acknowledged",
             Self::Error => "Error",
             Self::NotNow => "NotNow",
+            Self::Lost => "Lost",
         }
     }
 }
@@ -481,6 +483,8 @@ pub(crate) const REQUIRED: &[&str] = &[
     "apple-command-acknowledged",
     "apple-command-error",
     "apple-not-now",
+    "apple-reply-lost",
+    "apple-delivered-cancelled",
     "apple-action-queued",
     "apple-action-refused",
     "apple-unenrolled",
@@ -554,6 +558,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
                     Answer::Acknowledged,
                     Answer::Error,
                     Answer::NotNow,
+                    Answer::Lost,
                 ]),
             },
             60..=84 => AppleAction::QueueAction {
@@ -1802,6 +1807,10 @@ impl World {
             }
             let command = parse_command(&reply.body)?;
             let synthetic = command.request_type == "DeclarativeManagement";
+            if !synthetic && !answered_first && answer == Answer::Lost {
+                self.coverage.insert("apple-reply-lost");
+                return Ok(());
+            }
             let status = if synthetic || answered_first {
                 Answer::Acknowledged
             } else {
@@ -1885,6 +1894,7 @@ impl World {
                 Answer::NotNow => {
                     self.coverage.insert("apple-not-now");
                 }
+                Answer::Lost => {}
             }
             let stored = self.apple_device_mut(tenant, index);
             if let Some(action) = &action
@@ -2069,20 +2079,16 @@ impl World {
             crate::world::expect_denied(&reply, "effective-access")?;
             return Ok(Outcome::Applied);
         };
-        let delivered = [
-            "delivered_at",
-            "acknowledged_at",
-            "completed_at",
-            "failed_at",
-        ]
-        .iter()
-        .any(|field| before.get(*field).is_some_and(|at| !at.is_null()));
-        if delivered {
+        let finished = ["completed_at", "failed_at", "cancelled_at"]
+            .iter()
+            .any(|field| before.get(*field).is_some_and(|at| !at.is_null()));
+        let delivered = before.get("delivered_at").is_some_and(|at| !at.is_null());
+        if finished {
             if (200..300).contains(&reply.status) {
                 return Err(failure(
                     "apple-actions",
                     format!(
-                        "a delivered {} action was cancelled: {}",
+                        "a finished {} action was cancelled: {}",
                         action.kind.name(),
                         reply.body
                     ),
@@ -2095,7 +2101,7 @@ impl World {
             return Err(failure(
                 "apple-actions",
                 format!(
-                    "cancelling an undelivered {} action returned {} {}",
+                    "cancelling an unfinished {} action returned {} {}",
                     action.kind.name(),
                     reply.status,
                     reply.body
@@ -2114,6 +2120,9 @@ impl World {
             stored.state = stored.before_unenroll();
         }
         self.coverage.insert("apple-action-cancelled");
+        if delivered {
+            self.coverage.insert("apple-delivered-cancelled");
+        }
         Ok(Outcome::Applied)
     }
 
