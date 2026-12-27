@@ -204,9 +204,8 @@ CREATE TABLE apple_ca (
   key_storage_key VARCHAR(512) NOT NULL,
   created_at      VARCHAR(40) NOT NULL,
   not_after       VARCHAR(40) NOT NULL,
-  retired_at      VARCHAR(40) NULL,
-  is_current      TINYINT NOT NULL,
-  PRIMARY KEY (tenant_id, issuer_id)
+  PRIMARY KEY (tenant_id, issuer_id),
+  UNIQUE KEY uq_apple_ca_generation (tenant_id, generation)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE apple_issued_certificates (

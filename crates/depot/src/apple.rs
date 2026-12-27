@@ -84,7 +84,8 @@ pub struct NewAppleUserChannel {
 }
 
 sql_row! {
-    /// A tenant's Apple MDM CA generation.
+    /// A tenant's Apple MDM CA generation. The current one has the highest
+    /// generation.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct AppleCaRecord {
         pub tenant_id: TenantId,
@@ -94,8 +95,6 @@ sql_row! {
         pub key_storage_key: String,
         pub created_at: Timestamp,
         pub not_after: Timestamp,
-        pub retired_at: Option<Timestamp>,
-        pub is_current: bool,
     }
 }
 

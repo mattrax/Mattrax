@@ -455,6 +455,7 @@ impl Depot {
         .await
     }
 
+    /// The tenant's current CA: the one with the highest generation.
     pub async fn apple_ca_current(
         &self,
         tenant: &TenantId,
@@ -462,8 +463,7 @@ impl Depot {
         op("get current Apple CA", async {
             let sql = format!(
                 "SELECT {columns} FROM apple_ca
-         WHERE tenant_id = ? AND is_current = 1
-         ORDER BY generation DESC LIMIT 1",
+         WHERE tenant_id = ? ORDER BY generation DESC LIMIT 1",
                 columns = AppleCaRecord::COLUMNS
             );
             let row = mttx_sql::query(sql.as_str())
@@ -491,22 +491,14 @@ impl Depot {
         .await
     }
 
+    /// Add a CA generation. A generation that already exists is reported as a
+    /// concurrent change; nothing is stored.
     pub async fn apple_ca_add(&self, ca: NewAppleCa) -> Result<AppleCaRecord, Error> {
         op("add Apple CA", async {
-            let mut tx = begin_tx(&self.pool).await?;
-            mttx_sql::query(
-                "UPDATE apple_ca SET is_current = 0, retired_at = COALESCE(retired_at, ?)
-         WHERE tenant_id = ? AND is_current = 1",
-            )
-            .bind(ca.created_at)
-            .bind(&ca.tenant_id)
-            .execute(&mut tx)
-            .await?;
             mttx_sql::query(
                 "INSERT INTO apple_ca
-            (tenant_id, issuer_id, generation, cert_pem, key_storage_key, created_at,
-             not_after, retired_at, is_current)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1)",
+            (tenant_id, issuer_id, generation, cert_pem, key_storage_key, created_at, not_after)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&ca.tenant_id)
             .bind(&ca.issuer_id)
@@ -515,9 +507,14 @@ impl Depot {
             .bind(&ca.key_storage_key)
             .bind(ca.created_at)
             .bind(ca.not_after)
-            .execute(&mut tx)
-            .await?;
-            tx.commit().await?;
+            .execute(&self.pool)
+            .await
+            .map_err(|error| match error.kind() {
+                mttx_sql::ErrorKind::UniqueViolation => {
+                    Error::data("Apple CA generation changed concurrently")
+                }
+                _ => error.into(),
+            })?;
             Ok(AppleCaRecord {
                 tenant_id: ca.tenant_id,
                 issuer_id: ca.issuer_id,
@@ -526,8 +523,6 @@ impl Depot {
                 key_storage_key: ca.key_storage_key,
                 created_at: ca.created_at,
                 not_after: ca.not_after,
-                retired_at: None,
-                is_current: true,
             })
         })
         .await

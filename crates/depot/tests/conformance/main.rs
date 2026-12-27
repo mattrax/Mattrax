@@ -3264,8 +3264,6 @@ async fn test_apple_ca_certs(depot: &Depot) {
         })
         .await);
     assert_eq!(first.generation, 1);
-    assert!(first.is_current);
-    assert_eq!(first.retired_at, None);
     assert_eq!(
         ok(depot.apple_ca_current(&tenant).await),
         Some(first.clone())
@@ -3284,18 +3282,30 @@ async fn test_apple_ca_certs(depot: &Depot) {
         })
         .await);
     assert_eq!(second.generation, 2);
-    assert!(second.is_current);
-    assert_eq!(second.retired_at, None);
+    assert_eq!(
+        ok(depot.apple_ca_current(&tenant).await),
+        Some(second.clone())
+    );
+    assert!(
+        depot
+            .apple_ca_add(NewAppleCa {
+                tenant_id: tenant.clone(),
+                issuer_id: "issuer-3".to_owned(),
+                generation: 2,
+                cert_pem: "ca3".to_owned(),
+                key_storage_key: "apple-ca-key-3".to_owned(),
+                created_at: now2,
+                not_after: now2.add_days(365),
+            })
+            .await
+            .is_err()
+    );
     assert_eq!(
         ok(depot.apple_ca_current(&tenant).await),
         Some(second.clone())
     );
     let history = ok(depot.apple_ca_history(&tenant).await);
-    assert_eq!(history.len(), 2);
-    assert_eq!(history[0], second);
-    assert_eq!(history[1].generation, 1);
-    assert!(!history[1].is_current);
-    assert_eq!(history[1].retired_at, Some(now2));
+    assert_eq!(history, vec![second, first]);
 
     let serial = format!("apple-cert-serial-{}", new_id::<TenantId>());
     let certificate = ok(depot

@@ -188,9 +188,8 @@ CREATE TABLE apple_ca (
   key_storage_key TEXT NOT NULL,
   created_at      TEXT NOT NULL,
   not_after       TEXT NOT NULL,
-  retired_at      TEXT NULL,
-  is_current      INTEGER NOT NULL,
-  PRIMARY KEY (tenant_id, issuer_id)
+  PRIMARY KEY (tenant_id, issuer_id),
+  UNIQUE (tenant_id, generation)
 );
 
 CREATE TABLE apple_issued_certificates (
