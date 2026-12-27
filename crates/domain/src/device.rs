@@ -268,6 +268,51 @@ mod tests {
     }
 
     #[test]
+    fn unset_action_fields_are_omitted_and_may_be_absent() {
+        let lock = DeviceActionType::Lock {
+            message: None,
+            phone_number: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&lock).expect("a lock serializes"),
+            serde_json::json!({ "type": "lock" })
+        );
+        let lost_mode = DeviceActionType::EnableLostMode {
+            message: None,
+            phone_number: None,
+            footnote: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&lost_mode).expect("lost mode serializes"),
+            serde_json::json!({ "type": "enable_lost_mode" })
+        );
+
+        let lock: DeviceActionType = serde_json::from_value(serde_json::json!({ "type": "lock" }))
+            .expect("a lock without fields deserializes");
+        assert_eq!(
+            lock,
+            DeviceActionType::Lock {
+                message: None,
+                phone_number: None,
+            }
+        );
+        let lost_mode: DeviceActionType = serde_json::from_value(serde_json::json!({
+            "type": "enable_lost_mode",
+            "message": "Call us",
+            "footnote": null
+        }))
+        .expect("lost mode with a null footnote deserializes");
+        assert_eq!(
+            lost_mode,
+            DeviceActionType::EnableLostMode {
+                message: Some("Call us".into()),
+                phone_number: None,
+                footnote: None,
+            }
+        );
+    }
+
+    #[test]
     fn every_action_kind_is_sent_to_some_platform() {
         for kind in DeviceActionKind::ALL {
             assert!(

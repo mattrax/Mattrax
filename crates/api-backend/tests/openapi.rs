@@ -365,3 +365,66 @@ async fn undecodable_requests_explain_the_decode_error_body() {
         "#/components/schemas/RestoreTenantError"
     );
 }
+
+#[tokio::test]
+async fn no_schema_is_split_by_phase() {
+    let document = document().await;
+    let schemas = document["components"]["schemas"].as_object().unwrap();
+    for name in schemas.keys() {
+        assert!(
+            !name.ends_with("_Serialize") && !name.ends_with("_Deserialize"),
+            "{name} is a phase twin"
+        );
+    }
+}
+
+#[tokio::test]
+async fn device_action_type_is_one_schema_with_optional_string_fields() {
+    let document = document().await;
+    let schemas = &document["components"]["schemas"];
+    let action_type = &schemas["DeviceActionType"];
+    assert_eq!(action_type["title"], "DeviceActionType");
+
+    let variants = action_type["oneOf"].as_array().unwrap();
+    for (kind, fields) in [
+        ("lock", vec!["message", "phone_number"]),
+        (
+            "enable_lost_mode",
+            vec!["message", "phone_number", "footnote"],
+        ),
+    ] {
+        let variant = variants
+            .iter()
+            .find(|variant| variant["properties"]["type"]["const"] == kind)
+            .unwrap_or_else(|| panic!("no {kind} variant"));
+        assert_eq!(variant["required"], serde_json::json!(["type"]));
+        for field in fields {
+            let property = &variant["properties"][field];
+            assert_eq!(property["type"], "string", "{kind}.{field}");
+            assert!(
+                property.get("anyOf").is_none(),
+                "{kind}.{field} is nullable"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn device_action_type_is_referenced_by_request_and_response() {
+    let document = document().await;
+    let schemas = &document["components"]["schemas"];
+    let reference = "#/components/schemas/DeviceActionType";
+
+    let create = operation(&document, "createDeviceAction");
+    assert_eq!(
+        create["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        reference
+    );
+
+    let mut refs = Vec::new();
+    collect_refs(&schemas["DeviceAction"], &mut refs);
+    assert!(
+        refs.contains(&reference),
+        "DeviceAction does not reference {reference}"
+    );
+}

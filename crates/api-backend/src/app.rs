@@ -25,7 +25,7 @@ pub fn app_router(state: Arc<ApiState>) -> Router {
         .with(well_known(Arc::clone(&state)))
         .with(tls::ask_endpoint(Arc::clone(&state)))
         .with(root())
-        .annotate(OpenAPI::Transform(mttx_api::openapi::collapse_config_twins));
+        .annotate(OpenAPI::Transform(mttx_api::openapi::collapse_phase_twins));
     for endpoint in apple_device::routes(Arc::clone(&state))
         .into_iter()
         .chain(windows_discovery::routes(state))
