@@ -27,9 +27,8 @@ use url::Url;
 
 use crate::context::{Context, GithubOidc};
 use crate::credentials::StoredCredential;
-use crate::deployment::ApproveDeploymentError;
 use crate::dpop::DpopKey;
-use crate::error::{ApiError, ApiFailure, CallError, Error};
+use crate::error::{ApiFailure, CallError, Error};
 use crate::machines::CreationCredential;
 use crate::transport::{Auth, RuseTransport};
 
@@ -49,15 +48,6 @@ pub struct Client {
     /// per client rather than once per request.
     key: OnceLock<DpopKey>,
     context: Context,
-}
-
-/// One poll of the device sign-in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeviceTokenOutcome {
-    Granted(TokenResponse),
-    Pending,
-    Denied,
-    Expired,
 }
 
 macro_rules! platform_ruse_client {
@@ -268,7 +258,7 @@ impl Client {
             ruse::NoPayload
         )
         .map(drop)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     /// GET /health (no authentication).
@@ -295,7 +285,7 @@ impl Client {
                 .take::<HealthUnavailable, _>()
                 .map(|HealthUnavailable(health)| health)
                 .map_err(|_| unexpected()),
-            Err(error) => Err(map_ruse_error_other(error)),
+            Err(error) => Err(map_ruse_error(error)),
         }
     }
 
@@ -323,7 +313,7 @@ impl Client {
     }
 
     /// Polls the device sign-in with the key the session will be bound to.
-    pub async fn device_token_typed(
+    pub async fn device_token(
         &self,
         key: &DpopKey,
         device_code: &str,
@@ -365,38 +355,12 @@ impl Client {
             return serde_json::from_slice::<TokenResponse>(&bytes)
                 .map_err(|error| CallError::Other(Error::Json(error)));
         }
-        let problem = parse_problem_bytes(status, &bytes);
-        let error = serde_json::from_slice::<PostOAuthTokenError>(&bytes)
-            .unwrap_or(PostOAuthTokenError::Unrecognised);
-        Err(CallError::Api(Box::new(ApiFailure {
-            status,
-            problem,
-            error,
-        })))
+        Err(typed_failure(status, &bytes))
     }
 
-    /// Polls the device sign-in.
-    pub async fn device_token(
-        &self,
-        key: &DpopKey,
-        device_code: &str,
-    ) -> Result<DeviceTokenOutcome, Error> {
-        match self.device_token_typed(key, device_code).await {
-            Ok(grant) => Ok(DeviceTokenOutcome::Granted(grant)),
-            Err(CallError::Api(failure)) => match failure.error {
-                PostOAuthTokenError::AuthorizationPending => Ok(DeviceTokenOutcome::Pending),
-                PostOAuthTokenError::AccessDenied => Ok(DeviceTokenOutcome::Denied),
-                PostOAuthTokenError::ExpiredToken => Ok(DeviceTokenOutcome::Expired),
-                PostOAuthTokenError::InvalidGrant => Ok(DeviceTokenOutcome::Denied),
-                PostOAuthTokenError::ServerError | PostOAuthTokenError::Unrecognised => {
-                    Err(failure.into_error())
-                }
-            },
-            Err(other) => Err(other.into_error()),
-        }
-    }
-
-    async fn session_as(&self, auth: Auth) -> Result<Session, CallError<GetSessionError>> {
+    /// The signed-in session, as the stored credential presents it.
+    pub async fn session(&self) -> Result<Session, CallError<GetSessionError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
         call!(
             self,
             self.api_base(),
@@ -408,17 +372,6 @@ impl Client {
             ruse::NoPayload
         )
         .and_then(take)
-    }
-
-    /// The signed-in session, as the stored credential presents it.
-    pub async fn session_typed(&self) -> Result<Session, CallError<GetSessionError>> {
-        let auth = self.current_auth().await.map_err(CallError::Other)?;
-        self.session_as(auth).await
-    }
-
-    /// The signed-in session, as the stored credential presents it.
-    pub async fn session(&self) -> Result<Session, Error> {
-        self.session_typed().await.map_err(CallError::into_error)
     }
 
     /// The ways to sign in to `tenant`, or without a tenant, each with the
@@ -442,7 +395,7 @@ impl Client {
         )
         .and_then(take::<SignInProvidersResponse, GetAuthProvidersError, _, _>)
         .map(|response| response.providers)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn list_tenants(&self, state: ListState) -> Result<TenantList, Error> {
@@ -456,12 +409,12 @@ impl Client {
             ruse::NoPayload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     /// Creates a tenant under the client-chosen `tenant_id` with a creation
     /// grant. Retrying with the same ID and grant is recognised by the server.
-    pub async fn create_tenant_typed(
+    pub async fn create_tenant(
         &self,
         tenant_id: &TenantId,
         name: &str,
@@ -492,24 +445,17 @@ impl Client {
         .and_then(take)
     }
 
-    pub async fn get_tenant_typed(
-        &self,
-        id: &TenantId,
-    ) -> Result<TenantView, CallError<GetTenantError>> {
-        api!(self, GET_TENANT, GetTenantError, tenant_path(id)).and_then(take)
-    }
-
     pub async fn get_tenant(&self, id: &TenantId) -> Result<TenantView, Error> {
-        self.get_tenant_typed(id)
-            .await
-            .map_err(CallError::into_error)
+        api!(self, GET_TENANT, GetTenantError, tenant_path(id))
+            .and_then(take)
+            .map_err(Error::from)
     }
 
     /// The tenant's management URL and the DNS its active configuration's domain needs.
     pub async fn get_domains(&self, tenant: &TenantId) -> Result<DomainsView, Error> {
         api!(self, GET_DOMAINS, GetDomainsError, tenant_path(tenant))
             .and_then(take)
-            .map_err(CallError::into_error)
+            .map_err(Error::from)
     }
 
     /// The DNS records `domain` needs for `tenant`, with their live status. `management_host`
@@ -534,19 +480,19 @@ impl Client {
             ruse::NoPayload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn delete_tenant(&self, id: &TenantId) -> Result<Tenant, Error> {
         api!(self, DELETE_TENANT, DeleteTenantError, tenant_path(id))
             .and_then(take)
-            .map_err(CallError::into_error)
+            .map_err(Error::from)
     }
 
     pub async fn restore_tenant(&self, id: &TenantId) -> Result<Tenant, Error> {
         api!(self, RESTORE_TENANT, RestoreTenantError, tenant_path(id))
             .and_then(take)
-            .map_err(CallError::into_error)
+            .map_err(Error::from)
     }
 
     pub async fn list_secrets(
@@ -564,7 +510,7 @@ impl Client {
             ruse::NoPayload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn get_secret(
@@ -578,7 +524,7 @@ impl Client {
         };
         api!(self, GET_SECRET, GetSecretError, path)
             .and_then(take)
-            .map_err(CallError::into_error)
+            .map_err(Error::from)
     }
 
     pub async fn create_secret_version(
@@ -603,7 +549,7 @@ impl Client {
             payload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn delete_secret(&self, tenant: &TenantId, name: &SecretName) -> Result<(), Error> {
@@ -613,7 +559,7 @@ impl Client {
         };
         api!(self, DELETE_SECRET, DeleteSecretError, path)
             .map(drop)
-            .map_err(CallError::into_error)
+            .map_err(Error::from)
     }
 
     pub async fn create_deployment(
@@ -632,7 +578,7 @@ impl Client {
             payload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn list_deployments(
@@ -651,7 +597,7 @@ impl Client {
             ruse::NoPayload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn get_deployment(
@@ -666,7 +612,7 @@ impl Client {
             deployment_path(tenant, version)
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn get_deployment_config(
@@ -688,14 +634,14 @@ impl Client {
             )
             .await
             .map_err(map_ruse_error::<GetDeploymentConfigError, _>)
-            .map_err(CallError::into_error)?
+            .map_err(Error::from)?
             .take_representation::<ruse::codec::Json, _>()
             .map_err(|_| Error::Other("the server returned an unexpected response".to_owned()))
     }
 
     /// The deployment's configuration as the YAML a tenant repository holds.
     /// The client adds `tenant.id` and `tenant.server`.
-    pub async fn get_deployment_config_yaml_typed(
+    pub async fn get_deployment_config_yaml(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
@@ -733,47 +679,26 @@ impl Client {
         })
     }
 
-    /// Approves a deployment, returning the endpoint's typed error.
-    pub async fn approve_deployment_typed(
+    /// Approves a deployment, which activates it. The failures a caller can act
+    /// on are typed.
+    pub async fn approve_deployment(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
         force: bool,
-    ) -> Result<Deployment, CallError<mttx_api::ApproveDeploymentError>> {
+    ) -> Result<Deployment, CallError<ApproveDeploymentError>> {
         let payload = ApproveDeploymentRequest {
             force: force.then_some(true),
         };
         api!(
             self,
             APPROVE_DEPLOYMENT,
-            mttx_api::ApproveDeploymentError,
+            ApproveDeploymentError,
             deployment_path(tenant, version),
             (),
             payload
         )
         .and_then(take)
-    }
-
-    /// Approves a deployment, which activates it. The failures a caller can act
-    /// on are typed; see [`ApproveDeploymentError`].
-    pub async fn approve_deployment(
-        &self,
-        tenant: &TenantId,
-        version: DeploymentVersion,
-        force: bool,
-    ) -> Result<Deployment, ApproveDeploymentError> {
-        match self.approve_deployment_typed(tenant, version, force).await {
-            Ok(deployment) => Ok(deployment),
-            Err(CallError::Api(failure)) => {
-                let failure = *failure;
-                let fallback = Error::Api(Box::new(ApiError {
-                    status: failure.status,
-                    problem: failure.problem,
-                }));
-                Err(ApproveDeploymentError::from_api(failure.error, fallback))
-            }
-            Err(CallError::Other(error)) => Err(ApproveDeploymentError::Failed(error)),
-        }
     }
 
     pub async fn create_file_uploads(
@@ -791,7 +716,7 @@ impl Client {
             payload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn create_file_upload_parts(
@@ -810,7 +735,7 @@ impl Client {
             payload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn complete_file_upload(
@@ -829,7 +754,7 @@ impl Client {
             payload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn abort_file_upload(&self, tenant: &TenantId, upload_id: &str) -> Result<(), Error> {
@@ -840,7 +765,7 @@ impl Client {
             upload_path(tenant, upload_id)
         )
         .map(drop)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn create_file_downloads(
@@ -858,7 +783,7 @@ impl Client {
             payload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -889,7 +814,7 @@ impl Client {
             ruse::NoPayload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn get_device(&self, tenant: &TenantId, device: &str) -> Result<DeviceDetail, Error> {
@@ -900,7 +825,7 @@ impl Client {
             device_path(tenant, device)
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn create_device_action(
@@ -918,7 +843,7 @@ impl Client {
             action_type
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn get_device_action(
@@ -934,7 +859,7 @@ impl Client {
             device_action_path(tenant, device, action)
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn list_device_actions(
@@ -959,7 +884,7 @@ impl Client {
             ruse::NoPayload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn cancel_device_action(
@@ -975,7 +900,7 @@ impl Client {
             device_action_path(tenant, device, action)
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn delete_device(&self, tenant: &TenantId, device: &str) -> Result<(), Error> {
@@ -986,7 +911,7 @@ impl Client {
             device_path(tenant, device)
         )
         .map(drop)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn start_apple_apns_request(
@@ -1006,14 +931,14 @@ impl Client {
             payload
         )
         .and_then(take)
-        .map_err(CallError::into_error)
+        .map_err(Error::from)
     }
 
     pub async fn import_apple_apns(
         &self,
         tenant: &TenantId,
         request: &ImportAppleApnsRequest,
-    ) -> Result<AppleApnsCertificateSummary, Error> {
+    ) -> Result<AppleApnsCertificateSummary, CallError<ImportAppleApnsCertificateError>> {
         api!(
             self,
             IMPORT_APPLE_APNS_CERTIFICATE,
@@ -1023,13 +948,12 @@ impl Client {
             request.clone()
         )
         .and_then(take)
-        .map_err(CallError::into_error)
     }
 
     pub async fn get_apple_apns(&self, tenant: &TenantId) -> Result<AppleApnsStatus, Error> {
         api!(self, GET_APPLE_APNS, GetAppleApnsError, tenant_path(tenant))
             .and_then(take)
-            .map_err(CallError::into_error)
+            .map_err(Error::from)
     }
 }
 
@@ -1078,36 +1002,12 @@ where
         ))
     })
 }
-fn map_ruse_error<E: DeserializeOwned, L: ruse::ResponseSet>(
+
+fn map_ruse_error<E: EndpointError + DeserializeOwned, L: ruse::ResponseSet>(
     error: ClientError<ruse::Errors<L>>,
 ) -> CallError<E> {
     match error {
         ClientError::Unexpected { status, body, .. } => typed_failure(status, &body),
-        other => map_ruse_error_other(other),
-    }
-}
-
-/// A failed response's typed error, or the problem alone when the body isn't one of the endpoint's errors.
-fn typed_failure<E: DeserializeOwned>(status: StatusCode, body: &[u8]) -> CallError<E> {
-    let problem = parse_problem_bytes(status, body);
-    match serde_json::from_slice::<E>(body) {
-        Ok(error) => CallError::Api(Box::new(ApiFailure {
-            status,
-            problem,
-            error,
-        })),
-        Err(_) => CallError::Other(Error::Api(Box::new(ApiError { status, problem }))),
-    }
-}
-
-fn map_ruse_error_other<L: ruse::ResponseSet, E>(
-    error: ClientError<ruse::Errors<L>>,
-) -> CallError<E> {
-    match error {
-        ClientError::Unexpected { status, body, .. } => {
-            let problem = parse_problem_bytes(status, &body);
-            CallError::Other(Error::Api(Box::new(ApiError { status, problem })))
-        }
         ClientError::Transport(error) => match error.downcast::<mttx_egress::Error>() {
             Ok(error) => CallError::Other(Error::Http(*error)),
             Err(error) => CallError::Other(Error::Other(format!("request failed: {error}"))),
@@ -1127,6 +1027,29 @@ fn map_ruse_error_other<L: ruse::ResponseSet, E>(
         ClientError::Declared(_) => CallError::Other(Error::Other(
             "the server returned an unexpected error".to_owned(),
         )),
+    }
+}
+
+/// A failed response as the endpoint's typed error. A body that isn't one of
+/// its errors becomes the endpoint's HTTP error, with the body as its detail.
+fn typed_failure<E: EndpointError + DeserializeOwned>(
+    status: StatusCode,
+    body: &[u8],
+) -> CallError<E> {
+    let error = serde_json::from_slice::<E>(body)
+        .unwrap_or_else(|_| E::http_error(body_detail(status, body)));
+    CallError::Api(Box::new(ApiFailure { status, error }))
+}
+
+fn body_detail(status: StatusCode, body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body).trim().to_owned();
+    if text.is_empty() {
+        status
+            .canonical_reason()
+            .unwrap_or("request failed")
+            .to_owned()
+    } else {
+        text
     }
 }
 
@@ -1172,21 +1095,29 @@ pub fn normalise_server(server: &str) -> String {
     base.to_owned()
 }
 
-fn parse_problem_bytes(status: StatusCode, bytes: &[u8]) -> Problem {
-    if let Ok(problem) = serde_json::from_slice::<Problem>(bytes) {
-        return problem;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mttx_api::CommonError;
+
+    #[tear_pbt::test]
+    fn a_failed_body_decodes_to_one_typed_error_and_keeps_its_detail(status: u16, body: Vec<u8>) {
+        let status = StatusCode::from_u16(100 + status % 500).expect("a status in range");
+        let CallError::Api(failure) = typed_failure::<CommonError>(status, &body) else {
+            panic!("a failed response always decodes to a typed error");
+        };
+        match serde_json::from_slice::<CommonError>(&body) {
+            Ok(declared) => assert_eq!(failure.error, declared),
+            Err(_) => {
+                let detail = match String::from_utf8_lossy(&body).trim() {
+                    "" => status
+                        .canonical_reason()
+                        .unwrap_or("request failed")
+                        .to_owned(),
+                    text => text.to_owned(),
+                };
+                assert_eq!(failure.error, CommonError::HttpError { detail });
+            }
+        }
     }
-    let detail = String::from_utf8_lossy(bytes).trim().to_owned();
-    Problem::new(
-        status,
-        "http-error",
-        if detail.is_empty() {
-            status
-                .canonical_reason()
-                .unwrap_or("request failed")
-                .to_owned()
-        } else {
-            detail
-        },
-    )
 }

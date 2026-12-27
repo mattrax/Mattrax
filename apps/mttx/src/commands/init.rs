@@ -136,12 +136,7 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                     config,
                 } => {
                     let result = Client::new(&server, context.clone())
-                        .create_tenant_typed(
-                            &tenant_id,
-                            &name,
-                            &credential,
-                            config.map(|config| *config),
-                        )
+                        .create_tenant(&tenant_id, &name, &credential, config.map(|config| *config))
                         .await;
                     if let Ok(tenant) = &result {
                         println!("Created tenant {} ({})", tenant.id, tenant.name);
@@ -157,7 +152,7 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                     let client = tenant_client(&server, &tenant_id).await?;
                     InitEvent::ConfigExported(
                         client
-                            .get_deployment_config_yaml_typed(&tenant_id, first_version()?)
+                            .get_deployment_config_yaml(&tenant_id, first_version()?)
                             .await,
                     )
                 }

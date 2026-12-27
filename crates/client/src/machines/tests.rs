@@ -6,7 +6,9 @@ use crate::machines::{
     SignInState, Target,
 };
 use crate::setup_secret::SetupSecret;
-use mttx_api::{Health, HealthStatus, ServicesHealth, ServicesState, TenantCreation, Version};
+use mttx_api::{
+    EndpointError, Health, HealthStatus, ServicesHealth, ServicesState, TenantCreation, Version,
+};
 use mttx_domain::{Actor, Tenant, TenantId, Timestamp};
 use mttx_machine::check::{Limits, Spec, Stepped, explore};
 use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, WaitState, run};

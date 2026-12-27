@@ -66,23 +66,24 @@ impl Remote {
     async fn poll(&self, device_code: &str, key: Option<&crate::DpopKey>) -> Result<Grant, Poll> {
         match (self, key) {
             (Self::Server { client, .. }, Some(key)) => client
-                .device_token_typed(key, device_code)
+                .device_token(key, device_code)
                 .await
                 .map(|grant| Grant::Session {
                     token: grant.access_token,
                     actor: grant.actor,
                 })
                 .map_err(|error| match error {
-                    CallError::Api(failure) => match failure.error {
-                        PostOAuthTokenError::AuthorizationPending => Poll::Pending,
-                        PostOAuthTokenError::AccessDenied | PostOAuthTokenError::InvalidGrant => {
-                            Poll::Denied
+                    CallError::Api(failure) => {
+                        let text = failure.to_string();
+                        match failure.error {
+                            PostOAuthTokenError::AuthorizationPending => Poll::Pending,
+                            PostOAuthTokenError::AccessDenied
+                            | PostOAuthTokenError::InvalidGrant => Poll::Denied,
+                            PostOAuthTokenError::ExpiredToken => Poll::Expired,
+                            PostOAuthTokenError::ServerError
+                            | PostOAuthTokenError::Unrecognised => Poll::Failed(text),
                         }
-                        PostOAuthTokenError::ExpiredToken => Poll::Expired,
-                        PostOAuthTokenError::ServerError | PostOAuthTokenError::Unrecognised => {
-                            Poll::Failed(failure.into_error().to_string())
-                        }
-                    },
+                    }
                     CallError::Other(error) => Poll::Failed(error.to_string()),
                 }),
             (Self::Account(services), None) => services

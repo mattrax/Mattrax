@@ -6,7 +6,11 @@
 use std::path::{Path, PathBuf};
 
 use lexopt::prelude::*;
-use mttx_api::{AppleApnsCertificateSummary, ImportAppleApnsRequest};
+use mttx_api::{
+    AppleApnsCertificateSummary, EndpointError, ImportAppleApnsCertificateError,
+    ImportAppleApnsRequest,
+};
+use mttx_client::CallError;
 use mttx_config::{PolicyEntry, ResolvedConfig};
 
 use super::{Action, Command, print_action_help, with_tenant};
@@ -177,15 +181,23 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
     with_tenant(async |client, tenant| {
         let mut request = request.clone();
         let imported = match client.import_apple_apns(tenant, &request).await {
-            Err(mttx_client::Error::Api(api)) if api.problem.code == "apns-topic-change" => {
-                eprintln!("warning: {}", api.problem.detail);
+            Err(CallError::Api(failure))
+                if matches!(
+                    failure.error,
+                    ImportAppleApnsCertificateError::ApnsTopicChange { .. }
+                ) =>
+            {
+                eprintln!("warning: {}", failure.error.detail());
                 if !prompt::confirm("Replace the active certificate anyway?", false, "--force")? {
                     return Err("import cancelled".into());
                 }
                 request.force = true;
-                client.import_apple_apns(tenant, &request).await?
+                client
+                    .import_apple_apns(tenant, &request)
+                    .await
+                    .map_err(mttx_client::Error::from)?
             }
-            result => result?,
+            result => result.map_err(mttx_client::Error::from)?,
         };
         println!("Imported and activated the APNs certificate.");
         print_certificate("", &imported);

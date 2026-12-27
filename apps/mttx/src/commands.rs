@@ -240,9 +240,10 @@ pub async fn signed_in<T>(
     }
 }
 fn is_session_expired(error: &Error) -> bool {
-    error
-        .downcast_ref::<mttx_client::Error>()
-        .is_some_and(mttx_client::Error::is_session_expired)
+    matches!(
+        error.downcast_ref::<mttx_client::Error>(),
+        Some(mttx_client::Error::SessionExpired { .. })
+    )
 }
 
 /// The server a resolved configuration targets, defaulting to Mattrax Cloud.

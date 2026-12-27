@@ -31,11 +31,10 @@ pub use auth::{
     AccountSignOut, SignOut, SignedOut, Stored, parse_duration, sign_out, sign_out_account,
     store_account, store_sign_in,
 };
-pub use client::{CLOUD_URL, Client, DeviceTokenOutcome, Session, normalise_server};
+pub use client::{CLOUD_URL, Client, Session, normalise_server};
 pub use context::{Context, GithubOidc};
 pub use credentials::{Credentials, StoredAccount, StoredCredential, StoredKey};
-pub use deployment::ApproveDeploymentError;
 pub use dpop::{DpopKey, KeyProtection, KeyStore, NewKey, create_key, create_key_with};
-pub use error::{ApiError, ApiFailure, CallError, Error};
+pub use error::{ApiFailure, CallError, Error};
 pub use files::{Files, Mode};
 pub use wait::Polled;

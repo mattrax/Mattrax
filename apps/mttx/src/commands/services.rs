@@ -28,7 +28,7 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         let health = client
             .health()
             .await
-            .map_err(|error| crate::error::client(error.into_error()))?;
+            .map_err(|error| crate::error::client(mttx_client::Error::from(error)))?;
         let view = client
             .get_tenant(tenant)
             .await

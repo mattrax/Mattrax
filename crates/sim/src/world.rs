@@ -1654,8 +1654,10 @@ impl World {
             self.coverage.insert("cli-account-token");
         }
         let mut renewed = false;
+        let mut answered_expired = false;
         let shown = match client.get_tenant(&tenant_id).await {
-            Err(error) if error.is_session_expired() => {
+            Err(error) if matches!(error, mttx_client::Error::SessionExpired { .. }) => {
+                answered_expired = true;
                 match mttx_client::select::renew(&context, &client)
                     .await
                     .map_err(|error| Failure::new("cli", format!("renewing: {error}")))?
@@ -1671,6 +1673,22 @@ impl World {
         };
         self.cli_errors()?;
         let mattrax = self.config().provider == Provider::Mattrax;
+        let mattrax_identity = offered
+            .iter()
+            .find(|provider| provider.id == mttx_config_schema::MATTRAX_PROVIDER)
+            .map(|provider| provider.identity.as_str());
+        let renewable = mattrax
+            && account
+            && mattrax_identity == Some(identity.as_str())
+            && !self.services.is_down();
+        if answered_expired && renewable && !renewed {
+            return Err(Failure::new(
+                "cli-renew",
+                format!(
+                    "the server answered session-expired to {id} and the CLI holds a Mattrax account, but it didn't renew"
+                ),
+            ));
+        }
         if renewed {
             if !(mattrax && account) {
                 return Err(Failure::new(
@@ -1771,7 +1789,7 @@ impl World {
                     self.cli_context(actor, other),
                     Some(credential.clone()),
                 );
-                match client.session_typed().await {
+                match client.session().await {
                     Err(mttx_client::CallError::Api(failure))
                         if failure.status == StatusCode::UNAUTHORIZED => {}
                     Err(error) => {
@@ -1779,7 +1797,7 @@ impl World {
                             "sign-out-immediate",
                             format!(
                                 "a signed-out CLI session failed on replica {other} with {}",
-                                error.into_error()
+                                mttx_client::Error::from(error)
                             ),
                         ));
                     }

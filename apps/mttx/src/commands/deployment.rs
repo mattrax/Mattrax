@@ -12,6 +12,7 @@ use super::{
 };
 use crate::error::{Error, Usage};
 use crate::prompt;
+use mttx_api::EndpointError;
 use mttx_client::CallError;
 use mttx_client::deployment;
 
@@ -267,21 +268,22 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
                 return Ok(());
             }
         }
-        let deployment = match client
-            .approve_deployment_typed(tenant, version, force)
-            .await
-        {
+        let deployment = match client.approve_deployment(tenant, version, force).await {
             Ok(deployment) => deployment,
-            Err(CallError::Api(failure)) => match failure.error {
-                mttx_api::ApproveDeploymentError::UnacknowledgedWarnings { issues, .. } => {
-                    print_warnings(&issues);
-                    return Err(crate::error::msg(format!(
-                        "deployment v{version} has warnings; approve with `--force` to acknowledge them"
-                    )));
-                }
-                other => return Err(crate::error::msg(other.to_string())),
-            },
-            Err(CallError::Other(error)) => return Err(crate::error::client(error)),
+            Err(CallError::Api(failure))
+                if matches!(
+                    failure.error,
+                    mttx_api::ApproveDeploymentError::UnacknowledgedWarnings { .. }
+                ) =>
+            {
+                print_warnings(failure.error.issues());
+                return Err(crate::error::msg(format!(
+                    "deployment v{version} has warnings; approve with `--force` to acknowledge them"
+                )));
+            }
+            Err(error) => {
+                return Err(crate::error::client(mttx_client::Error::from(error)));
+            }
         };
         println!("Approved deployment v{}", deployment.version);
         if !deployment.warnings.is_empty() {

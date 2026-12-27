@@ -14,11 +14,11 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::{HeaderMap, StatusCode};
-use mttx_api::{Issue, ListState, Problem};
+use mttx_api::{EndpointError, ListState};
 use mttx_client::Files as _;
 use mttx_client::{
-    ApiError, ApproveDeploymentError, Client, Context, Credentials, DpopKey, StoredAccount,
-    StoredCredential, StoredKey, auth, select, signin,
+    Client, Context, Credentials, DpopKey, StoredAccount, StoredCredential, StoredKey, auth,
+    select, signin,
 };
 use mttx_domain::{Clock, SystemClock, TenantId};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
@@ -289,13 +289,10 @@ async fn signing_out_removes_the_record_even_when_the_server_refuses() {
     let outcome = auth::sign_out(&world.context, SERVER, None).await.unwrap();
 
     assert_eq!(outcome.sessions.len(), 1);
-    assert!(
-        outcome.sessions[0]
-            .logout_error
-            .as_ref()
-            .unwrap()
-            .is_session_expired()
-    );
+    assert!(matches!(
+        outcome.sessions[0].logout_error,
+        Some(mttx_client::Error::SessionExpired { .. })
+    ));
     assert!(stored_credentials(&world.files).servers.is_empty());
 }
 
@@ -313,7 +310,9 @@ async fn a_session_the_server_has_expired_is_recognised_for_re_signing_in() {
     .await
     .unwrap_err();
 
-    assert!(error.is_session_expired());
+    assert!(
+        matches!(error, mttx_client::CallError::Api(failure) if failure.error.is_session_expired())
+    );
 }
 
 #[tokio::test]
@@ -424,40 +423,6 @@ async fn a_poll_past_its_deadline_times_out_after_one_poll() {
         .filter(|s| s.url.ends_with("/oauth/token"))
         .count();
     assert_eq!(polls, 1);
-}
-
-#[test]
-fn an_approval_refused_for_unacknowledged_warnings_says_which_warnings() {
-    let problem = Problem::new(StatusCode::CONFLICT, "unacknowledged-warnings", "warnings")
-        .with_issues(vec![Issue {
-            code: "stale-base".to_owned(),
-            pointer: String::new(),
-            message: "built on an old version".to_owned(),
-        }]);
-    let error = mttx_client::Error::Api(Box::new(ApiError {
-        status: StatusCode::CONFLICT,
-        problem,
-    }));
-
-    match ApproveDeploymentError::from_error(error) {
-        ApproveDeploymentError::UnacknowledgedWarnings(issues) => {
-            assert_eq!(issues[0].code, "stale-base");
-        }
-        other => panic!("expected unacknowledged warnings, got {other:?}"),
-    }
-}
-
-#[test]
-fn a_code_from_a_newer_server_is_a_plain_failure() {
-    let problem = Problem::new(StatusCode::CONFLICT, "a-new-code", "new");
-    let error = mttx_client::Error::Api(Box::new(ApiError {
-        status: StatusCode::CONFLICT,
-        problem,
-    }));
-    assert!(matches!(
-        ApproveDeploymentError::from_error(error),
-        ApproveDeploymentError::Failed(_)
-    ));
 }
 
 const SERVICES: &str = "https://services.example";
