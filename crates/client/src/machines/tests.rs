@@ -11,7 +11,7 @@ use crate::setup_secret::SetupSecret;
 use mttx_api::{
     EndpointError, Health, HealthStatus, ServicesHealth, ServicesState, TenantCreation, Version,
 };
-use mttx_domain::{Actor, Tenant, TenantId, Timestamp};
+use mttx_domain::{Tenant, TenantId, Timestamp};
 use mttx_machine::check::{Limits, Spec, Stepped, explore};
 use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, WaitState, run};
 use std::marker::PhantomData;
@@ -82,24 +82,22 @@ impl Sample for ServerFlow {
     fn grant() -> ServerGrant {
         ServerGrant {
             token: "secret-token".to_owned(),
-            actor: Actor {
-                provider: "server".to_owned(),
-                subject: "subject-1".to_owned(),
-                email: None,
-            },
+            identity: "saml:server".parse().expect("a provider identity"),
+            email: None,
+            subject: "subject-1".to_owned(),
         }
     }
 
     fn saved() -> (StoredCredential, Stored) {
         let credential = StoredCredential {
             email: None,
-            provider: "server".to_owned(),
             subject: "subject-1".to_owned(),
             token: "secret-token".to_owned(),
             key: StoredKey::from_key(&Self::key()),
         };
         let stored = Stored {
             server: "https://mdm.example".to_owned(),
+            identity: "saml:server".parse().expect("a provider identity"),
             replaced: false,
             previous_sign_out_error: None,
         };
@@ -203,7 +201,7 @@ fn server_sign_in_saves_the_session_it_is_granted() {
     let (state, effects) = polled_until_granted(state, &mut coverage);
     assert!(matches!(
         effects.as_slice(),
-        [SignInEffect::Save(credential)] if credential.token == "secret-token"
+        [SignInEffect::Save((_, credential))] if credential.token == "secret-token"
     ));
     let (state, effects) = step::<SignIn<ServerFlow>>(
         state.as_ref(),
@@ -358,7 +356,7 @@ fn a_server_sign_in_saves_the_key_it_polled_with(seed: Vec<u8>) {
         &cx_at(0),
         &mut coverage,
     );
-    let [SignInEffect::Save(credential)] = effects.as_slice() else {
+    let [SignInEffect::Save((_, credential))] = effects.as_slice() else {
         panic!("sign-in did not save");
     };
     let saved = StoredKey::load(&credential.key)

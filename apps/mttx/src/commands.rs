@@ -204,10 +204,10 @@ pub async fn signed_in<T>(
             {
                 return run(&mut fresh).await;
             }
-            let Some(expired) = client.stored() else {
+            let Some((identity, _)) = client.stored() else {
                 return Err(error);
             };
-            mttx_client::sign_out(&context, server, Some(&expired.provider))
+            mttx_client::sign_out(&context, server, Some(identity))
                 .await
                 .map_err(crate::error::client)?;
             if !interactive {

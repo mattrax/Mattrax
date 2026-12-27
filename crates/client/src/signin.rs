@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use mttx_api::PostOAuthTokenError;
+use mttx_config_schema::ProviderIdentity;
 use mttx_domain::TenantId;
 use mttx_machine::{Cx, run as run_machine};
 
@@ -78,29 +79,31 @@ impl Remote<ServerFlow> for ServerRemote {
     }
 
     async fn poll(&self, device_code: &str, key: &DpopKey) -> Result<ServerGrant, Poll> {
-        self.client
-            .device_token(key, device_code)
-            .await
-            .map(|grant| ServerGrant {
-                token: grant.access_token,
-                actor: grant.actor,
-            })
-            .map_err(|error| match error {
-                CallError::Api(failure) => {
-                    let text = failure.to_string();
-                    match failure.error {
-                        PostOAuthTokenError::AuthorizationPending => Poll::Pending,
-                        PostOAuthTokenError::AccessDenied | PostOAuthTokenError::InvalidGrant => {
-                            Poll::Denied
-                        }
-                        PostOAuthTokenError::ExpiredToken => Poll::Expired,
-                        PostOAuthTokenError::ServerError | PostOAuthTokenError::Unrecognised => {
-                            Poll::Failed(text)
+        let grant =
+            self.client
+                .device_token(key, device_code)
+                .await
+                .map_err(|error| match error {
+                    CallError::Api(failure) => {
+                        let text = failure.to_string();
+                        match failure.error {
+                            PostOAuthTokenError::AuthorizationPending => Poll::Pending,
+                            PostOAuthTokenError::AccessDenied
+                            | PostOAuthTokenError::InvalidGrant => Poll::Denied,
+                            PostOAuthTokenError::ExpiredToken => Poll::Expired,
+                            PostOAuthTokenError::ServerError
+                            | PostOAuthTokenError::Unrecognised => Poll::Failed(text),
                         }
                     }
-                }
-                CallError::Other(error) => Poll::Failed(error.to_string()),
-            })
+                    CallError::Other(error) => Poll::Failed(error.to_string()),
+                })?;
+        let identity = grant.actor.provider.parse().map_err(Poll::Failed)?;
+        Ok(ServerGrant {
+            token: grant.access_token,
+            identity,
+            email: grant.actor.email.map(|email| email.to_string()),
+            subject: grant.actor.subject,
+        })
     }
 
     async fn identify(&self, pending: &Infallible) -> Result<Option<String>, String> {
@@ -110,9 +113,10 @@ impl Remote<ServerFlow> for ServerRemote {
     async fn save(
         &self,
         context: &Context,
-        credential: StoredCredential,
+        (identity, credential): (ProviderIdentity, StoredCredential),
     ) -> Result<(StoredCredential, Stored), Error> {
-        let stored = store_sign_in(context, self.client.server(), credential.clone()).await?;
+        let stored =
+            store_sign_in(context, self.client.server(), identity, credential.clone()).await?;
         Ok((credential, stored))
     }
 }

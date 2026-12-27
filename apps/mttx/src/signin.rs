@@ -44,7 +44,7 @@ pub fn report_stored(credential: &StoredCredential, stored: &Stored) {
         stored.server,
         credential.display_name()
     );
-    println!("Provider: {}", credential.provider);
+    println!("Provider: {}", stored.identity);
     println!("Key: {}", key_label(credential.key.protection()));
 }
 

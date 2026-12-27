@@ -15,3 +15,6 @@ base64 = "0.23"
 mttx-domain.workspace = true
 serde = { version = "1", features = ["derive"] }
 specta = { version = "2.0.0-rc.29", features = ["derive"] }
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }

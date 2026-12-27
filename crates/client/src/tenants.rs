@@ -2,12 +2,13 @@
 //! there and the Mattrax account.
 
 use mttx_api::{ListState, TenantEntry, TenantList};
+use mttx_config_schema::ProviderIdentity;
 
 use crate::client::{Client, normalise_server};
 use crate::context::Context;
-use crate::credentials::Credentials;
+use crate::credentials::{Credentials, StoredCredential};
 use crate::error::Error;
-use crate::select::{account_audience, account_credential, mattrax_identity};
+use crate::select::{account_credential, mattrax_identity};
 
 /// Merges tenant lists: one entry per tenant ID, with every list's
 /// permissions in it, in the order the tenants first appear.
@@ -34,7 +35,7 @@ pub fn merge(lists: impl IntoIterator<Item = TenantList>) -> TenantList {
 pub struct Listed {
     pub list: TenantList,
     /// Sessions that couldn't list, by provider identity, and why.
-    pub skipped: Vec<(String, Error)>,
+    pub skipped: Vec<(ProviderIdentity, Error)>,
 }
 
 /// Lists the tenants every stored session on `server` can reach, and those
@@ -57,17 +58,17 @@ pub async fn list_all(context: &Context, server: &str, state: ListState) -> Resu
     let mattrax = match &credentials.account {
         Some(account) => mattrax_identity(context, &server)
             .await?
-            .filter(|identity| account_audience(identity, &account.services_url).is_some()),
+            .filter(|identity| identity.audience_for(&account.services_url).is_some()),
         None => None,
     };
-    let mut sessions: Vec<_> = credentials
+    let mut sessions: Vec<(ProviderIdentity, StoredCredential)> = credentials
         .sessions(&server)
-        .filter(|credential| mattrax.as_ref() != Some(&credential.provider))
-        .cloned()
+        .filter(|(identity, _)| mattrax.as_ref() != Some(identity))
+        .map(|(identity, credential)| (identity.clone(), credential.clone()))
         .collect();
     if let Some(identity) = &mattrax {
         match account_credential(context, &server, identity).await {
-            Ok(credential) => sessions.push(credential),
+            Ok(credential) => sessions.push((identity.clone(), credential)),
             Err(error) => skipped.push((identity.clone(), error)),
         }
     }
@@ -75,11 +76,14 @@ pub async fn list_all(context: &Context, server: &str, state: ListState) -> Resu
         return Err(Error::NotSignedIn { server });
     }
     let mut lists = Vec::new();
-    for credential in sessions {
-        let identity = credential.provider.clone();
-        let listed = Client::with_credential(&server, context.clone(), Some(credential))
-            .list_tenants(state)
-            .await;
+    for (identity, credential) in sessions {
+        let listed = Client::with_credential(
+            &server,
+            context.clone(),
+            Some((identity.clone(), credential)),
+        )
+        .list_tenants(state)
+        .await;
         match listed {
             Ok(list) => lists.push(list),
             Err(error) => skipped.push((identity, error)),

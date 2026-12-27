@@ -1,7 +1,8 @@
 use std::convert::Infallible;
 use std::marker::PhantomData;
 
-use mttx_domain::{Actor, TenantId};
+use mttx_config_schema::ProviderIdentity;
+use mttx_domain::TenantId;
 use mttx_machine::{
     Answer, Cx, Kind, Machine, Next, Row, Table, Wait, WaitEffect, WaitEvent, WaitFailure,
     WaitState,
@@ -87,11 +88,13 @@ pub struct ServerFlow;
 #[derive(Clone, Copy, Debug)]
 pub struct AccountFlow;
 
-/// A granted server sign-in: the session's token and the identity the server
-/// issued it for.
+/// A granted server sign-in: the session's token, the identity of the provider
+/// it came through, and the person it was issued for.
 pub struct ServerGrant {
     pub token: String,
-    pub actor: Actor,
+    pub identity: ProviderIdentity,
+    pub email: Option<String>,
+    pub subject: String,
 }
 
 /// An identified account token, ready to save.
@@ -361,7 +364,7 @@ impl Flow for ServerFlow {
     type Key = DpopKey;
     type Grant = ServerGrant;
     type Pending = Infallible;
-    type Save = StoredCredential;
+    type Save = (ProviderIdentity, StoredCredential);
     type Saved = (StoredCredential, Stored);
     const TRANSITIONS: &'static [Row] = mttx_machine::rows! {
         _ : Begin => CreatingKey,
@@ -384,15 +387,14 @@ impl Flow for ServerFlow {
 
     fn granted(grant: ServerGrant, key: DpopKey) -> Next<SignIn<Self>> {
         let credential = StoredCredential {
-            email: grant.actor.email.as_ref().map(ToString::to_string),
-            provider: grant.actor.provider,
-            subject: grant.actor.subject,
+            email: grant.email,
+            subject: grant.subject,
             token: grant.token,
             key: StoredKey::from_key(&key),
         };
         Next::new(
             Some(SignInState::Saving),
-            vec![SignInEffect::Save(credential)],
+            vec![SignInEffect::Save((grant.identity, credential))],
         )
     }
 

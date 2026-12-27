@@ -14,6 +14,7 @@ use http::header::{ACCEPT, AUTHORIZATION};
 use http::{HeaderValue, Method, StatusCode};
 use mttx_api::*;
 use mttx_config::ResolvedConfig;
+use mttx_config_schema::ProviderIdentity;
 use mttx_domain::{
     Deployment, DeploymentDetail, DeploymentVersion, FileInfo, SecretDetail, SecretName,
     SecretVersionInfo, Sha256, Tenant, TenantId,
@@ -42,8 +43,8 @@ pub const CLOUD_URL: &str = "https://manage.mattrax.app";
 pub struct Client {
     /// Normalised server base URL, without a trailing slash.
     server: String,
-    /// The stored session this client presents, if any.
-    stored: Option<StoredCredential>,
+    /// The stored session this client presents, with the identity of the provider it came through.
+    stored: Option<(ProviderIdentity, StoredCredential)>,
     /// The stored session's key, once opened. A hardware key is opened once
     /// per client rather than once per request.
     key: OnceLock<DpopKey>,
@@ -138,7 +139,7 @@ impl Client {
     pub fn with_credential(
         server: impl Into<String>,
         context: Context,
-        stored: Option<StoredCredential>,
+        stored: Option<(ProviderIdentity, StoredCredential)>,
     ) -> Self {
         Self {
             server: normalise_server(&server.into()),
@@ -157,9 +158,11 @@ impl Client {
         &self.context
     }
 
-    /// The stored session this client presents.
-    pub fn stored(&self) -> Option<&StoredCredential> {
-        self.stored.as_ref()
+    /// The stored session this client presents, and the identity of its provider.
+    pub fn stored(&self) -> Option<(&ProviderIdentity, &StoredCredential)> {
+        self.stored
+            .as_ref()
+            .map(|(identity, credential)| (identity, credential))
     }
 
     fn api_base(&self) -> String {
@@ -188,7 +191,7 @@ impl Client {
 
     /// The stored session, as its DPoP proof presents it.
     fn stored_auth(&self) -> Result<Auth, Error> {
-        let Some(stored) = &self.stored else {
+        let Some((_, stored)) = &self.stored else {
             return Err(Error::NotSignedIn {
                 server: self.server.clone(),
             });

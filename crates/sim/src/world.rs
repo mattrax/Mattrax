@@ -410,7 +410,7 @@ fn stored_sessions(context: &Context) -> Result<BTreeMap<String, String>, Failur
     Ok(mttx_client::Credentials::load(context)
         .map_err(|error| Failure::new("cli", error))?
         .sessions(PUBLIC_URL)
-        .map(|credential| (credential.provider.clone(), credential.token.clone()))
+        .map(|(identity, credential)| (identity.to_string(), credential.token.clone()))
         .collect())
 }
 
@@ -1441,22 +1441,24 @@ impl World {
             ));
         }
         let credential = signed.map_err(|error| Failure::new("cli-sign-in", error.to_string()))?;
+        let after = stored_sessions(&context)?;
+        let identity = after
+            .iter()
+            .find(|(_, token)| **token == credential.token)
+            .map(|(identity, _)| identity.clone())
+            .unwrap_or_default();
         if credential.email.as_deref() != Some(actor.email().as_str())
-            || credential.provider != self.people_identity()
+            || identity != self.people_identity()
         {
             return Err(Failure::new(
                 "cli-identity",
                 format!(
-                    "{actor:?} signed in to the CLI as {:?} through {}",
-                    credential.email, credential.provider
+                    "{actor:?} signed in to the CLI as {:?} through {identity}",
+                    credential.email
                 ),
             ));
         }
-        judge_replacement(
-            &before,
-            &stored_sessions(&context)?,
-            Some((&credential.provider, &credential.token)),
-        )?;
+        judge_replacement(&before, &after, Some((&identity, &credential.token)))?;
         let refresh = self
             .shared
             .idp
@@ -1639,7 +1641,7 @@ impl World {
         };
         let identity = client
             .stored()
-            .map(|credential| credential.provider.clone())
+            .map(|(identity, _)| identity.to_string())
             .unwrap_or_default();
         if !identities.contains(&identity) {
             return Err(Failure::new(
@@ -1760,10 +1762,10 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let context = self.cli_context(actor, replica);
-        let stored: Vec<mttx_client::StoredCredential> = mttx_client::Credentials::load(&context)
+        let stored: Vec<_> = mttx_client::Credentials::load(&context)
             .map_err(|error| Failure::new("cli", error))?
             .sessions(PUBLIC_URL)
-            .cloned()
+            .map(|(identity, credential)| (identity.clone(), credential.clone()))
             .collect();
         let signed_out = mttx_client::sign_out(&context, PUBLIC_URL, None)
             .await
@@ -1773,7 +1775,7 @@ impl World {
         if let Some(error) = signed_out
             .sessions
             .into_iter()
-            .filter(|session| session.credential.provider == people)
+            .filter(|session| session.identity.to_string() == people)
             .find_map(|session| session.logout_error)
         {
             return Err(Failure::new(
@@ -1782,12 +1784,12 @@ impl World {
             ));
         }
         self.cli(actor).session = None;
-        for credential in stored {
+        for (identity, credential) in stored {
             for other in 0..self.replicas.len() {
                 let client = mttx_client::Client::with_credential(
                     PUBLIC_URL,
                     self.cli_context(actor, other),
-                    Some(credential.clone()),
+                    Some((identity.clone(), credential.clone())),
                 );
                 match client.session().await {
                     Err(mttx_client::CallError::Api(failure))

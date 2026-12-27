@@ -6,7 +6,7 @@
 //! the tenant's providers instead, and keeps the session under that provider.
 
 use lexopt::prelude::*;
-use mttx_client::{Credentials, StoredCredential, auth, normalise_server};
+use mttx_client::{Credentials, ProviderIdentity, StoredCredential, auth, normalise_server};
 use mttx_domain::TenantId;
 
 use super::{
@@ -47,7 +47,7 @@ const STATUS: Action = Action {
 struct Options {
     server: Option<String>,
     tenant: Option<TenantId>,
-    provider: Option<String>,
+    provider: Option<ProviderIdentity>,
 }
 
 /// Parses the options `action` accepts. `None` after `--help`.
@@ -74,7 +74,10 @@ fn parse(
                                 Usage::new(format!("'{value}' is not a tenant ID"))
                             })?);
                     }
-                    _ => options.provider = Some(value),
+                    _ => {
+                        options.provider =
+                            Some(value.parse::<ProviderIdentity>().map_err(Usage::new)?);
+                    }
                 }
             }
             arg => return Err(Usage::unexpected(arg).into()),
@@ -125,7 +128,7 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         });
     };
     block_on(async {
-        let outcome = auth::sign_out(&context, &server, options.provider.as_deref())
+        let outcome = auth::sign_out(&context, &server, options.provider.as_ref())
             .await
             .map_err(crate::error::client)?;
         if outcome.sessions.is_empty() {
@@ -140,7 +143,7 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 "Signed out of {} ({} through {})",
                 outcome.server,
                 session.credential.display_name(),
-                session.credential.provider
+                session.identity
             );
         }
         Ok(())
@@ -161,7 +164,7 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         ),
         None => println!("Mattrax account: not signed in"),
     }
-    let servers: Vec<(&String, Vec<&StoredCredential>)> = credentials
+    let servers: Vec<(&String, Vec<(&ProviderIdentity, &StoredCredential)>)> = credentials
         .servers
         .iter()
         .filter(|(server, _)| {
@@ -170,7 +173,7 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 .as_ref()
                 .is_none_or(|wanted| wanted == *server)
         })
-        .map(|(server, sessions)| (server, sessions.values().collect()))
+        .map(|(server, sessions)| (server, sessions.iter().collect()))
         .collect();
     if servers.is_empty() {
         println!("Server sessions: none");
@@ -178,11 +181,10 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     for (server, sessions) in servers {
         println!();
         println!("{server}");
-        for session in sessions {
+        for (identity, session) in sessions {
             println!(
-                "  {} through {} (key: {})",
+                "  {} through {identity} (key: {})",
                 session.display_name(),
-                session.provider,
                 signin::key_label(session.key.protection())
             );
         }
@@ -210,13 +212,7 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             .map_err(crate::error::client)?;
         let via = client
             .stored()
-            .map(|session| {
-                format!(
-                    " as {} through {}",
-                    session.display_name(),
-                    session.provider
-                )
-            })
+            .map(|(identity, session)| format!(" as {} through {identity}", session.display_name()))
             .unwrap_or_default();
         if view.permissions.is_empty() {
             println!("Tenant {tenant}{via}: no permissions");

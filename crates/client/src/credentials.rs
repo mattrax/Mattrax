@@ -9,19 +9,19 @@ use std::io;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use keygu::Protection;
+use mttx_config_schema::ProviderIdentity;
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
 use crate::dpop::{DpopKey, KeyProtection};
 use crate::files::Mode;
 
-/// A session `mttx` holds on one server, through one provider.
+/// A session `mttx` holds on one server, through one provider. The provider is
+/// the key it is stored under.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredCredential {
     /// The verified email address, when the provider asserted one.
     pub email: Option<String>,
-    /// The identity key of the provider the session came through.
-    pub provider: String,
     /// The provider's subject for the person.
     pub subject: String,
     /// The session secret. Presented with a proof made by `key`.
@@ -109,7 +109,6 @@ impl fmt::Debug for StoredCredential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StoredCredential")
             .field("email", &self.email)
-            .field("provider", &self.provider)
             .field("subject", &self.subject)
             .finish_non_exhaustive()
     }
@@ -140,9 +139,9 @@ impl fmt::Debug for StoredAccount {
 pub struct Credentials {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<StoredAccount>,
-    /// Sessions by normalised server URL, then by provider identity.
+    /// Sessions by normalised server URL, then by the identity of the provider each came through.
     #[serde(default)]
-    pub servers: BTreeMap<String, BTreeMap<String, StoredCredential>>,
+    pub servers: BTreeMap<String, BTreeMap<ProviderIdentity, StoredCredential>>,
 }
 
 impl Credentials {
@@ -173,31 +172,39 @@ impl Credentials {
     }
 
     /// The session on `server` through the provider with `identity`.
-    pub fn get(&self, server: &str, identity: &str) -> Option<&StoredCredential> {
+    pub fn get(&self, server: &str, identity: &ProviderIdentity) -> Option<&StoredCredential> {
         self.servers.get(server)?.get(identity)
     }
 
     /// Every session on `server`, by provider identity.
-    pub fn sessions(&self, server: &str) -> impl Iterator<Item = &StoredCredential> {
+    pub fn sessions(
+        &self,
+        server: &str,
+    ) -> impl Iterator<Item = (&ProviderIdentity, &StoredCredential)> {
         self.servers
             .get(server)
             .into_iter()
-            .flat_map(BTreeMap::values)
+            .flat_map(BTreeMap::iter)
     }
 
-    /// Stores `credential` under its provider, returning the session it replaced.
+    /// Stores `credential` under `identity`, returning the session it replaced.
     pub fn insert(
         &mut self,
         server: impl Into<String>,
+        identity: ProviderIdentity,
         credential: StoredCredential,
     ) -> Option<StoredCredential> {
         self.servers
             .entry(server.into())
             .or_default()
-            .insert(credential.provider.clone(), credential)
+            .insert(identity, credential)
     }
 
-    pub fn remove(&mut self, server: &str, identity: &str) -> Option<StoredCredential> {
+    pub fn remove(
+        &mut self,
+        server: &str,
+        identity: &ProviderIdentity,
+    ) -> Option<StoredCredential> {
         let sessions = self.servers.get_mut(server)?;
         let removed = sessions.remove(identity);
         if sessions.is_empty() {
@@ -207,10 +214,10 @@ impl Credentials {
     }
 
     /// Removes every session on `server`.
-    pub fn remove_server(&mut self, server: &str) -> Vec<StoredCredential> {
+    pub fn remove_server(&mut self, server: &str) -> Vec<(ProviderIdentity, StoredCredential)> {
         self.servers
             .remove(server)
-            .map(|sessions| sessions.into_values().collect())
+            .map(|sessions| sessions.into_iter().collect())
             .unwrap_or_default()
     }
 }
