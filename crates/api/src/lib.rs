@@ -24,6 +24,7 @@ use specta::Type;
 
 pub mod access;
 pub mod errors;
+pub mod openapi;
 pub use access::*;
 pub use errors::*;
 

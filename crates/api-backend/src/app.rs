@@ -24,7 +24,8 @@ pub fn app_router(state: Arc<ApiState>) -> Router {
         .merge(root_auth_router(Arc::clone(&state)))
         .with(well_known(Arc::clone(&state)))
         .with(tls::ask_endpoint(Arc::clone(&state)))
-        .with(root());
+        .with(root())
+        .annotate(OpenAPI::Transform(mttx_api::openapi::collapse_config_twins));
     for endpoint in apple_device::routes(Arc::clone(&state))
         .into_iter()
         .chain(windows_discovery::routes(state))
