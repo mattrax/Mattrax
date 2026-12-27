@@ -77,7 +77,7 @@ pub async fn prepare_apple_compilation(
             continue;
         };
         let mut bytes = policy.content.bytes.clone();
-        if policy.kind == ApplePolicyKind::Profile && !policy.raw {
+        if policy.kind == ApplePolicyKind::Profile && policy.validate && !policy.raw {
             let signed = match apple_dm_policy::validate_profile(&bytes) {
                 Ok(info) => info.is_signed,
                 Err(profile_issues) => {
@@ -136,6 +136,7 @@ pub async fn prepare_apple_compilation(
             policy.kind,
             &bytes,
             origin,
+            policy.validate,
         ) {
             Ok(compiled) => compiled,
             Err(error) => {

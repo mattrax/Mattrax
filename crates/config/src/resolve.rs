@@ -396,16 +396,6 @@ impl Resolver<'_> {
             conditions,
             validate,
         } = spec;
-        if !validate {
-            self.warnings.push(
-                Diagnostic::warning(
-                    "policy-validate-unsupported",
-                    "`validate: false` is not supported yet; the policy is still validated",
-                    entry_span.clone(),
-                )
-                .with_help("remove `validate: false` or fix the reported issues"),
-            );
-        }
         // Like `extends` and `!File`, policy paths resolve from the file that lists them, which
         // may be an extended file in another directory.
         let base = entry_span
@@ -515,32 +505,34 @@ impl Resolver<'_> {
 
         match kind {
             apple_dm_policy::ApplePolicyKind::Profile => {
-                match apple_dm_policy::validate_profile(&bytes) {
-                    Ok(info) => {
-                        if !send_raw && !info.is_signed {
-                            self.warnings.push(Diagnostic::warning(
-                                "unverified-profile",
-                                format!(
-                                    "profile `{raw_path}` is unsigned and will be signed by the tenant CA; devices will show it as unverified unless `raw: true` is set"
-                                ),
-                                entry_span.clone(),
-                            ));
+                if validate {
+                    match apple_dm_policy::validate_profile(&bytes) {
+                        Ok(info) => {
+                            if !send_raw && !info.is_signed {
+                                self.warnings.push(Diagnostic::warning(
+                                    "unverified-profile",
+                                    format!(
+                                        "profile `{raw_path}` is unsigned and will be signed by the tenant CA; devices will show it as unverified unless `raw: true` is set"
+                                    ),
+                                    entry_span.clone(),
+                                ));
+                            }
                         }
-                    }
-                    Err(issues) => {
-                        for issue in issues {
-                            let code = match issue.code {
-                                "profile-too-large" => "profile-too-large",
-                                "mdm-payload" => "profile-mdm-payload",
-                                _ => "profile-invalid",
-                            };
-                            self.diagnostics.push(Diagnostic::new(
-                                code,
-                                format!("{}: {}", raw_path, issue.message),
-                                entry_span.clone(),
-                            ));
+                        Err(issues) => {
+                            for issue in issues {
+                                let code = match issue.code {
+                                    "profile-too-large" => "profile-too-large",
+                                    "mdm-payload" => "profile-mdm-payload",
+                                    _ => "profile-invalid",
+                                };
+                                self.diagnostics.push(Diagnostic::new(
+                                    code,
+                                    format!("{}: {}", raw_path, issue.message),
+                                    entry_span.clone(),
+                                ));
+                            }
+                            return None;
                         }
-                        return None;
                     }
                 }
             }
@@ -555,7 +547,7 @@ impl Resolver<'_> {
                 }
             }
             apple_dm_policy::ApplePolicyKind::Certificate => {
-                if let Err(error) = apple_dm_policy::validate_certificate(&bytes) {
+                if validate && let Err(error) = apple_dm_policy::validate_certificate(&bytes) {
                     self.diagnostics.push(Diagnostic::new(
                         "policy-invalid-certificate",
                         format!("{}: {}", raw_path, error),

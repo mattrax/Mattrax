@@ -560,6 +560,15 @@ impl ResolvedConfig {
                     format!("two policies use the same source key '{source}'"),
                 );
             }
+            if let PolicyEntry::Android(policy) = entry
+                && !policy.validate
+            {
+                issue(
+                    "policy-validate-unsupported",
+                    format!("/policies/{index}/validate"),
+                    "`validate: false` is only supported for Apple policies; Android policies are compiled from their settings, which needs validation".to_owned(),
+                );
+            }
         }
 
         // Roles.
@@ -909,6 +918,8 @@ pub struct ApplePolicy {
     pub conditions: Option<apple_dm_policy::PolicyConditions>,
     /// Validated content bytes.
     pub content: ApplePolicyContent,
+    /// Whether Mattrax checks the file. When false, the profile and certificate
+    /// checks are skipped and a profile is sent as written.
     #[serde(default = "default_true")]
     pub validate: bool,
 }

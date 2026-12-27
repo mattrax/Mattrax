@@ -609,6 +609,57 @@ policies:
 }
 
 #[test]
+fn validate_false_skips_apple_checks_and_is_rejected_for_android() {
+    let dir = TempDir::new();
+    let mdm = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadIdentifier</key><string>com.acme.mdm</string>
+  <key>PayloadUUID</key><string>12345678-1234-1234-1234-123456789ABE</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.mdm</string>
+  </dict></array>
+</dict></plist>
+"#;
+    dir.write("policies/apple/mdm.mobileconfig", mdm);
+    dir.write("policies/apple/broken.pem", "not a certificate");
+    dir.write(
+        "policies/hello_android.yaml",
+        "type: android\npayload:\n  cameraDisabled: true\n",
+    );
+    let access = "tenant:\n  name: Acme\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\npolicies:\n";
+    let apple_config = dir.write(
+        "apple.yaml",
+        format!(
+            "{access}  - path: policies/apple/mdm.mobileconfig\n    validate: false\n  - path: policies/apple/broken.pem\n    kind: certificate\n    validate: false\n"
+        ),
+    );
+    let resolved = resolve(&apple_config, &DiskFiles).expect("unvalidated Apple policies resolve");
+    assert!(resolved.warnings.is_empty());
+    let apple: Vec<_> = resolved
+        .config
+        .policies
+        .iter()
+        .filter_map(|entry| match entry {
+            mttx_config::PolicyEntry::Apple(policy) => Some(policy),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(apple.len(), 2);
+    assert!(apple.iter().all(|policy| !policy.validate));
+    assert_eq!(apple[0].content.bytes, mdm.as_bytes());
+
+    let android_config = dir.write(
+        "android.yaml",
+        format!("{access}  - path: policies/hello_android.yaml\n    validate: false\n"),
+    );
+    let diagnostics =
+        resolve(&android_config, &DiskFiles).expect_err("Android policies must be validated");
+    assert!(first_code(&diagnostics, "policy-validate-unsupported"));
+}
+
+#[test]
 fn android_enrollment_config_defaults_and_overrides() {
     let dir = TempDir::new();
     let defaults_path = dir.write(

@@ -704,12 +704,15 @@ fn make_declaration(
 #[cfg(feature = "validation")]
 /// Compile one Apple policy into a content-addressed declaration (and asset).
 /// For profiles, `bytes` must already be the final bytes to serve (signed if
-/// the deployment wanted signing).
+/// the deployment wanted signing). When `validate` is false, profiles and
+/// certificates are compiled without the checks in `validate_profile` and
+/// `validate_certificate`. Declarations always need their `Type` and `Payload`.
 pub fn compile_policy(
     source: &str,
     kind: ApplePolicyKind,
     bytes: &[u8],
     origin: &str,
+    validate: bool,
 ) -> Result<CompiledPolicy, String> {
     let identifier = declaration_identifier(source);
     let asset_id = asset_identifier(source);
@@ -722,13 +725,15 @@ pub fn compile_policy(
     };
     let (declaration, asset) = match kind {
         ApplePolicyKind::Profile => {
-            validate_profile(bytes).map_err(|issues| {
-                issues
-                    .into_iter()
-                    .map(|issue| issue.message)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })?;
+            if validate {
+                validate_profile(bytes).map_err(|issues| {
+                    issues
+                        .into_iter()
+                        .map(|issue| issue.message)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })?;
+            }
             let payload = serde_json::json!({
                 "ProfileURL": format!("{origin}/mdm/apple/assets/{asset_id}"),
                 "Authentication": { "Type": "MDM" },
@@ -739,7 +744,9 @@ pub fn compile_policy(
             (declaration, Some(asset))
         }
         ApplePolicyKind::Certificate => {
-            validate_certificate(bytes)?;
+            if validate {
+                validate_certificate(bytes)?;
+            }
             let payload = serde_json::json!({
                 "CredentialAssetReference": asset_id,
             });
@@ -988,6 +995,7 @@ mod tests {
             ApplePolicyKind::Profile,
             &profile,
             "https://mattrax.test",
+            true,
         )
         .expect("compile profile");
         assert_eq!(compiled.declaration.ty, "com.apple.configuration.legacy");
@@ -1010,6 +1018,7 @@ mod tests {
             ApplePolicyKind::Declaration,
             declaration,
             "https://mattrax.test",
+            true,
         )
         .expect("compile declaration");
         assert_eq!(
@@ -1023,6 +1032,7 @@ mod tests {
             ApplePolicyKind::Certificate,
             apple_certs::APPLE_ROOT_CA.as_bytes(),
             "https://mattrax.test",
+            true,
         )
         .expect("compile certificate");
         assert_eq!(
@@ -1043,6 +1053,73 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_eq!(a.as_hex().len(), 64);
+    }
+
+    #[test]
+    fn unvalidated_policies_skip_profile_and_certificate_checks() {
+        let mdm = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.mdm</string>
+  </dict></array>
+</dict></plist>"#;
+        let origin = "https://mattrax.test";
+        assert!(
+            compile_policy(
+                "policies/mdm.mobileconfig",
+                ApplePolicyKind::Profile,
+                mdm,
+                origin,
+                true
+            )
+            .is_err()
+        );
+        let profile = compile_policy(
+            "policies/mdm.mobileconfig",
+            ApplePolicyKind::Profile,
+            mdm,
+            origin,
+            false,
+        )
+        .expect("unvalidated profile compiles");
+        assert_eq!(profile.asset.expect("asset").data, mdm);
+
+        let not_a_cert = b"not a cert";
+        assert!(
+            compile_policy(
+                "policies/root.pem",
+                ApplePolicyKind::Certificate,
+                not_a_cert,
+                origin,
+                true
+            )
+            .is_err()
+        );
+        let cert = compile_policy(
+            "policies/root.pem",
+            ApplePolicyKind::Certificate,
+            not_a_cert,
+            origin,
+            false,
+        )
+        .expect("unvalidated certificate compiles");
+        let asset = cert.asset.expect("asset");
+        assert_eq!(asset.data, not_a_cert);
+        assert_eq!(
+            asset.declaration.expect("asset declaration").payload["Reference"]["Size"],
+            serde_json::json!(not_a_cert.len())
+        );
+
+        assert!(
+            compile_policy(
+                "policies/custom.json",
+                ApplePolicyKind::Declaration,
+                b"{}",
+                origin,
+                false
+            )
+            .is_err()
+        );
     }
 
     fn compiled_cert_ty(compiled: &CompiledPolicy) -> &str {

@@ -623,6 +623,56 @@ async fn policy_assets_are_served_only_to_signed_requests_from_enrolled_devices(
 }
 
 #[tokio::test]
+async fn unvalidated_profiles_are_served_exactly_as_written() {
+    let profile = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.mdm</string>
+  </dict></array>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadIdentifier</key><string>com.acme.unchecked</string>
+  <key>PayloadUUID</key><string>12345678-1234-1234-1234-123456789ABE</string>
+  <key>PayloadVersion</key><integer>1</integer>
+</dict></plist>"#
+        .to_vec();
+    let server = TestServer::builder().build().await;
+    let apple = server
+        .apple_tenant_with(|config| {
+            config.policies.push(PolicyEntry::Apple(ApplePolicy {
+                source: PolicySource::try_from("policies/apple/unchecked.mobileconfig".to_owned())
+                    .expect("valid source"),
+                kind: ApplePolicyKind::Profile,
+                raw: false,
+                conditions: None,
+                content: ApplePolicyContent::from_bytes(profile.clone()),
+                validate: false,
+            }))
+        })
+        .await;
+    let device = server
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
+        .await;
+    report_os_version(&device, "18.0").await;
+    let mut asset_path = None;
+    for id in configuration_ids(&ddm(&device, "declaration-items").await) {
+        let declaration = ddm(&device, &format!("declaration/configuration/{id}")).await;
+        if let Some(url) = declaration["Payload"]["ProfileURL"].as_str() {
+            asset_path = Some(url.strip_prefix("http://mattrax.test").unwrap().to_owned());
+        }
+    }
+    let asset_path = asset_path.expect("a profile asset");
+
+    let signature = mdm_signature(&[], &device.certificate, &device.key);
+    let asset = server
+        .get(&asset_path)
+        .header("mdm-signature", &signature)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(asset.body, profile);
+}
+
+#[tokio::test]
 async fn a_push_token_apple_rejects_is_cleared() {
     let apns = FakeHttp::start().await;
     apns.set_fallback(FakeResponse::json(
