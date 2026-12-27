@@ -3,7 +3,6 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// How a file is created when it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,11 +28,6 @@ pub trait Files: Send + Sync {
 
     fn is_file(&self, path: &Path) -> bool;
 
-    fn is_dir(&self, path: &Path) -> bool;
-
     /// The absolute path with symbolic links resolved.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
-
-    /// How long ago the file was last written, or `None` if it does not exist.
-    fn age(&self, path: &Path) -> io::Result<Option<Duration>>;
 }

@@ -135,32 +135,3 @@ pub async fn sign_out_account(context: &Context) -> Result<AccountSignOut, Error
         logout_error,
     })
 }
-
-/// Parse a human-readable duration such as `7d`, `12h` or `30m`.
-pub fn parse_duration(value: &str) -> Result<std::time::Duration, String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Err("duration is empty".to_owned());
-    }
-    let (number, unit) = value.split_at(value.len() - 1);
-    let amount: u64 = number
-        .parse()
-        .map_err(|_| format!("invalid duration '{value}'; try 7d, 12h or 30m"))?;
-    let seconds = match unit {
-        "s" => amount,
-        "m" => amount * 60,
-        "h" => amount * 60 * 60,
-        "d" => amount * 24 * 60 * 60,
-        "w" => amount * 7 * 24 * 60 * 60,
-        "y" => amount * 365 * 24 * 60 * 60,
-        _ => {
-            return Err(format!(
-                "invalid duration unit in '{value}'; use s, m, h, d, w or y"
-            ));
-        }
-    };
-    if seconds == 0 {
-        return Err("duration must be positive".to_owned());
-    }
-    Ok(std::time::Duration::from_secs(seconds))
-}

@@ -15,14 +15,13 @@ use mttx_client::{CLOUD_URL, Client, normalise_server, select};
 use mttx_config::Resolved;
 use mttx_domain::TenantId;
 
-use crate::error::{Error, Reported, Usage, not_implemented};
+use crate::error::{Error, Reported, Usage};
 
 mod apple;
 mod auth;
 mod deployment;
 mod devices;
 mod domains;
-mod groups;
 mod init;
 mod policies;
 mod secret;
@@ -70,7 +69,6 @@ const COMMANDS: &[Command] = &[
     domains::COMMAND,
     devices::COMMAND,
     policies::COMMAND,
-    groups::COMMAND,
     version::COMMAND,
 ];
 
@@ -120,22 +118,6 @@ pub fn run(command: &'static Command, parser: &mut lexopt::Parser) -> Result<(),
             action_names(command)
         ))
         .into()),
-    }
-}
-
-/// Shared body for actions that are wired up but not built yet.
-pub fn stub(
-    parser: &mut lexopt::Parser,
-    action: &'static Action,
-    label: &'static str,
-) -> Result<(), Error> {
-    match parser.next()? {
-        Some(Short('h') | Long("help")) => {
-            print_action_help(action);
-            Ok(())
-        }
-        Some(arg) => Err(Usage::unexpected(arg).into()),
-        None => Err(not_implemented(label)),
     }
 }
 

@@ -166,10 +166,6 @@ impl Client {
         format!("{}/api/v1", self.server)
     }
 
-    pub fn api_url(&self, path: &str) -> String {
-        format!("{}/api/v1{path}", self.server)
-    }
-
     async fn send(&self, request: Request) -> Result<Response, Error> {
         self.context
             .egress

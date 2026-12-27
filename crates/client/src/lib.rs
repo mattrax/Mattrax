@@ -25,16 +25,11 @@ pub mod signin;
 pub mod tenants;
 pub mod transfer;
 mod transport;
-pub mod wait;
 
-pub use auth::{
-    AccountSignOut, SignOut, SignedOut, Stored, parse_duration, sign_out, sign_out_account,
-    store_account, store_sign_in,
-};
-pub use client::{CLOUD_URL, Client, Session, normalise_server};
+pub use auth::{Stored, sign_out, sign_out_account};
+pub use client::{CLOUD_URL, Client, normalise_server};
 pub use context::{Context, GithubOidc};
 pub use credentials::{Credentials, StoredAccount, StoredCredential, StoredKey};
-pub use dpop::{DpopKey, KeyProtection, KeyStore, NewKey, create_key, create_key_with};
-pub use error::{ApiFailure, CallError, Error};
+pub use dpop::{DpopKey, KeyProtection, KeyStore, create_key, create_key_with};
+pub use error::{CallError, Error};
 pub use files::{Files, Mode};
-pub use wait::Polled;
