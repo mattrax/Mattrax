@@ -28,6 +28,7 @@ use crate::creators::{CreatedBy, Creator, OPERATOR_SECRET, WRONG_SECRET};
 use crate::faults::{CrashGate, Sched};
 use crate::idp::{self, SimIdp};
 use crate::net::Net;
+use crate::race::{Prepared, version_of};
 use crate::seams::{Background, MemStorage, SimEntropy, VirtualClock};
 use android_dm_policy::DeviceFacts;
 use android_dm_policy::ManagementMode;
@@ -194,6 +195,23 @@ pub(crate) struct DeploymentModel {
     pub android: bool,
     pub max_devices: Option<u32>,
     pub extras: Extras,
+}
+
+/// What a request sent to the server is meant to make the model record.
+#[derive(Clone, Debug)]
+pub(crate) enum Intent {
+    /// A tenant creation: the ID it asks for, who asked, and the creator the
+    /// server records if it trusts the grant.
+    Creation {
+        id: String,
+        actor: Actor,
+        created_by: Option<CreatedBy>,
+    },
+    /// A deployment on tenant index `tenant`. Its version is 0 until the depot names it.
+    Deployment {
+        tenant: usize,
+        deployment: DeploymentModel,
+    },
 }
 
 /// A device as the server holds it, and as the simulated client lives it.
@@ -655,6 +673,9 @@ pub struct World {
     pub(crate) allowance_checked: Option<crate::properties::AllowanceCheck>,
     /// Counts commits and crashes a delivery after its k-th.
     pub(crate) gate: Arc<CrashGate>,
+    /// The solo request in flight whose reply the model hasn't read back. A call
+    /// that times out, or a crash after a commit, leaves it for resync.
+    pub(crate) intent: Option<Intent>,
     /// Interleaves concurrent steps and records the picks.
     pub(crate) sched: Sched,
     /// The depot, typed, for reading rows the traits don't expose.
@@ -765,6 +786,7 @@ impl World {
             shared,
             replicas: built,
             actors: BTreeMap::new(),
+            intent: None,
             signed_out: Vec::new(),
             ended: Vec::new(),
             secrets: Vec::new(),
@@ -1962,51 +1984,16 @@ impl World {
                 self.create_tenant(*actor, *replica, *tenant, *creator)
                     .await?
             }
-            Action::Deploy {
-                actor,
-                replica,
-                tenant,
-                grants,
-                max_devices,
-                extras,
-            } => {
-                self.deploy(*actor, *replica, *tenant, grants, *max_devices, extras)
-                    .await?
-            }
-            Action::DeleteTenant {
-                actor,
-                replica,
-                tenant,
-            } => self.delete_tenant(*actor, *replica, *tenant).await?,
-            Action::RestoreTenant {
-                actor,
-                replica,
-                tenant,
-            } => self.restore_tenant(*actor, *replica, *tenant).await?,
+            Action::Deploy { .. } => self.solo(action).await?,
+            Action::DeleteTenant { .. } => self.solo(action).await?,
+            Action::RestoreTenant { .. } => self.solo(action).await?,
             Action::EnrollByDomain {
                 actor,
                 replica,
                 tenant,
             } => self.enroll_by_domain(*actor, *replica, *tenant).await?,
-            Action::QueueDeviceAction {
-                actor,
-                replica,
-                tenant,
-                device,
-                kind,
-            } => {
-                self.queue_device_action(*actor, *replica, *tenant, *device, *kind)
-                    .await?
-            }
-            Action::CancelDeviceAction {
-                actor,
-                replica,
-                tenant,
-                device,
-            } => {
-                self.cancel_device_action(*actor, *replica, *tenant, *device)
-                    .await?
-            }
+            Action::QueueDeviceAction { .. } => self.solo(action).await?,
+            Action::CancelDeviceAction { .. } => self.solo(action).await?,
             Action::RunJob { replica, job } => self.run_job(*replica, *job).await?,
             Action::RestartWithEnv { replica, services } => {
                 self.restart_with_env(*replica, *services).await?
@@ -2037,16 +2024,7 @@ impl World {
                 self.enroll_android(*actor, *replica, *tenant, *shared, *twist, false)
                     .await?
             }
-            Action::Approve {
-                actor,
-                replica,
-                tenant,
-                version,
-                force,
-            } => {
-                self.approve(*actor, *replica, *tenant, *version, *force)
-                    .await?
-            }
+            Action::Approve { .. } => self.solo(action).await?,
             Action::ConcurrentApprove {
                 tenant,
                 first,
@@ -2444,107 +2422,48 @@ impl World {
         Ok(())
     }
 
-    async fn deploy(
+    /// Judges a deployment's reply: an administrator's is stored under the
+    /// version the server names, anyone else's is denied.
+    pub(crate) fn judge_deploy(
         &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        grants: &[Grant],
-        max_devices: Option<u32>,
-        extras: &Extras,
-    ) -> Result<Outcome, Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
-        };
-        let creator = self.tenants[tenant].creator;
-        let access = deploy_access(creator, grants);
-        let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
-        let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
-        };
-        let id = self.tenants[tenant].id.clone();
-        if extras.domain {
-            self.dns.publish(&id);
-        }
-        let reply = self
-            .call(
-                replica,
-                Method::POST,
-                &format!("/api/v1/tenants/{id}/deployments"),
-                Auth::Bearer(&credential),
-                Some(json!({ "config": self.config_with(&id, &access, max_devices, true, extras), "message": "simulation" })),
-            )
-            .await?;
-        if allowed {
-            expect(&reply, "deploy", |status| (200..300).contains(&status))?;
-            let version = reply
-                .body
-                .get("version")
-                .and_then(Value::as_u64)
-                .and_then(|version| u32::try_from(version).ok())
-                .ok_or_else(|| Failure::new("deploy", format!("no version in {}", reply.body)))?;
-            self.tenants[tenant].deployments.push(DeploymentModel {
-                version,
-                access,
-                android: true,
-                max_devices,
-                extras: extras.clone(),
-            });
-        } else {
-            expect_denied(&reply, "effective-access")?;
+        request: &Prepared,
+        reply: &Reply,
+    ) -> Result<(), Failure> {
+        let tenant = request.tenant_index();
+        if self.role_of(request.actor, tenant) != Some(Role::Administrator) {
+            expect_denied(reply, "effective-access")?;
             self.coverage.insert("denied-write");
+            return Ok(());
         }
-        Ok(Outcome::Applied)
-    }
-
-    pub(crate) async fn approve_request(
-        &self,
-        replica: usize,
-        tenant: usize,
-        version: u32,
-        actor: Actor,
-        force: bool,
-    ) -> Result<Reply, Failure> {
-        let Some(credential) = self.first_credential(actor) else {
-            return Err(Failure::new("setup", "actor has no sessions"));
+        expect(reply, "deploy", |status| (200..300).contains(&status))?;
+        let Some(Intent::Deployment { deployment, .. }) = &request.intent else {
+            return Err(Failure::new(
+                "setup",
+                "a deployment request carries its deployment",
+            ));
         };
-        let id = &self.tenants[tenant].id;
-        self.call(
-            replica,
-            Method::POST,
-            &format!("/api/v1/tenants/{id}/deployments/{version}/approve"),
-            Auth::Bearer(credential),
-            Some(json!({ "force": force })),
-        )
-        .await
+        self.record_deployment(tenant, version_of(reply)?, deployment);
+        Ok(())
     }
 
-    async fn approve(
+    pub(crate) fn judge_approve(
         &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
+        request: &Prepared,
+        reply: &Reply,
         version: u32,
         force: bool,
-    ) -> Result<Outcome, Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
-        };
-        if self.first_credential(actor).is_none() {
-            return Ok(Outcome::Skipped);
-        }
+    ) -> Result<(), Failure> {
+        let tenant = request.tenant_index();
+        let actor = request.actor;
         let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
-        let reply = self
-            .approve_request(replica, tenant, version, actor, force)
-            .await?;
         if !allowed {
-            expect_denied(&reply, "effective-access")?;
+            expect_denied(reply, "effective-access")?;
             self.coverage.insert("denied-approve");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if self.tenants[tenant].deployment(version).is_none() {
-            expect(&reply, "approve", |status| status == 404)?;
-            return Ok(Outcome::Applied);
+            expect(reply, "approve", |status| status == 404)?;
+            return Ok(());
         }
         let code = reply.body.get("code").and_then(Value::as_str);
         let keeps_access = self.tenants[tenant]
@@ -2555,7 +2474,7 @@ impl World {
             // The approver would lose `deployments:approve`, and `force` can't override that.
             if reply.status == 409 && code == Some("approver-locked-out") {
                 self.coverage.insert("lockout-refused");
-                return Ok(Outcome::Applied);
+                return Ok(());
             }
             return Err(Failure::new(
                 "approver-locked-out",
@@ -2612,7 +2531,7 @@ impl World {
                 ),
             ));
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     async fn concurrent_approve(
@@ -2634,21 +2553,35 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let creator = model.creator;
-        if self.first_credential(creator).is_none() {
-            return Ok(Outcome::Skipped);
-        }
         let (a, b) = (self.replica(replicas.0), self.replica(replicas.1));
+        let (Some(first_request), Some(second_request)) = (
+            self.request_for(&Action::Approve {
+                actor: creator,
+                replica: a,
+                tenant,
+                version: first,
+                force: true,
+            })?,
+            self.request_for(&Action::Approve {
+                actor: creator,
+                replica: b,
+                tenant,
+                version: second,
+                force: true,
+            })?,
+        ) else {
+            return Ok(Outcome::Skipped);
+        };
         let replies = self
             .sched
             .run(vec![
                 (
                     format!("approve v{first} on replica {a}"),
-                    Box::pin(self.approve_request(a, tenant, first, creator, true))
-                        as crate::faults::Task<'_, _>,
+                    Box::pin(self.send(&first_request)) as crate::faults::Task<'_, _>,
                 ),
                 (
                     format!("approve v{second} on replica {b}"),
-                    Box::pin(self.approve_request(b, tenant, second, creator, true)),
+                    Box::pin(self.send(&second_request)),
                 ),
             ])
             .await?;

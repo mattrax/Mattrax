@@ -1089,7 +1089,13 @@ impl World {
             extras,
         });
         let approved = self
-            .approve_request(replica, tenant, version, creator, true)
+            .send_once(&Action::Approve {
+                actor: creator,
+                replica,
+                tenant,
+                version,
+                force: true,
+            })
             .await?;
         expect(&approved, "approve", |status| (200..300).contains(&status))?;
         self.tenants[tenant].active = Some(version);

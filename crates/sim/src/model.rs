@@ -265,7 +265,8 @@ type TenantRow = (String, Option<i64>, Option<String>, Option<String>);
 impl World {
     /// After a delivery crashed or timed out, reads back what the depot holds
     /// for what the action touched.
-    pub(crate) async fn resync(&mut self, action: &Action) -> Result<(), Failure> {
+    pub(crate) async fn resync(&mut self) -> Result<(), Failure> {
+        let intent = self.intent.take();
         let pool = self.sqlite.pool();
         let fail = |error: mttx_sql::Error| Failure::new("resync", error.to_string());
         let rows: Vec<TenantRow> = mttx_sql::query(
@@ -286,16 +287,18 @@ impl World {
             {
                 Some(index) => index,
                 None => {
-                    let Action::CreateTenant {
+                    let Some(crate::world::Intent::Creation {
+                        id: created,
                         actor,
-                        replica,
-                        creator,
-                        ..
-                    } = action
+                        created_by,
+                    }) = &intent
                     else {
                         continue;
                     };
-                    let Some(created_by) = self.trusted_creator(*actor, *replica, *creator) else {
+                    if *created != id {
+                        continue;
+                    }
+                    let Some(created_by) = *created_by else {
                         return Err(Failure::new(
                             "tenant-creators",
                             format!(
@@ -303,8 +306,7 @@ impl World {
                             ),
                         ));
                     };
-                    let mut model = TenantModel::genesis(id.clone(), *actor, created_by);
-                    model.deployments.clear();
+                    let model = TenantModel::genesis(id.clone(), *actor, created_by);
                     match self.tenants.iter().position(|tenant| tenant.id == id) {
                         Some(index) => self.tenants[index] = model,
                         None => self.tenants.push(model),
@@ -325,27 +327,26 @@ impl World {
                 if self.tenants[index].deployment(version).is_some() {
                     continue;
                 }
-                let deployment = match action {
-                    Action::Deploy {
-                        grants,
-                        max_devices,
-                        extras,
-                        ..
-                    } if version > 1 => crate::world::DeploymentModel {
-                        version,
-                        access: crate::world::deploy_access(self.tenants[index].creator, grants),
-                        android: true,
-                        max_devices: *max_devices,
-                        extras: extras.clone(),
-                    },
-                    _ => {
-                        let creator = self.tenants[index].creator;
-                        let created_by = self.tenants[index].created_by;
-                        let mut genesis = TenantModel::genesis(id.clone(), creator, created_by);
-                        genesis.deployments.remove(0)
+                match &intent {
+                    Some(crate::world::Intent::Deployment { tenant, deployment })
+                        if *tenant == index =>
+                    {
+                        self.tenants[index]
+                            .deployments
+                            .push(crate::world::DeploymentModel {
+                                version,
+                                ..deployment.clone()
+                            });
                     }
-                };
-                self.tenants[index].deployments.push(deployment);
+                    _ => {
+                        return Err(Failure::new(
+                            "resync",
+                            format!(
+                                "the depot holds v{version} of {id} that the model didn't send"
+                            ),
+                        ));
+                    }
+                }
             }
             let tenant = &mut self.tenants[index];
             tenant.active = active.and_then(|version| u32::try_from(version).ok());
@@ -630,7 +631,7 @@ impl SimModel {
                 world
                     .restart_replica(destination(&msg).unwrap_or(0))
                     .await?;
-                world.resync(&msg).await?;
+                world.resync().await?;
                 world.load_refresh_claims().await?;
                 return Ok(true);
             }
@@ -644,7 +645,7 @@ impl SimModel {
                 Ok(_) => Ok(false),
                 Err(_) if timed_out => {
                     world.coverage.insert("call-timed-out");
-                    world.resync(&msg).await?;
+                    world.resync().await?;
                     Ok(true)
                 }
                 Err(failure) => Err(failure),

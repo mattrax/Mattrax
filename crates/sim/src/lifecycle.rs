@@ -20,6 +20,7 @@ use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use serde_json::{Value, json};
 
 use crate::actions::{Action, Actor, CsrfTarget, EnrollTwist, Job, Role};
+use crate::race::Prepared;
 use crate::trial::Prng;
 use crate::world::{
     ActionModel, Auth, EVIL_ORIGIN, Failure, Outcome, PUBLIC_URL, Replica, Reply, SESSION_COOKIE,
@@ -212,77 +213,42 @@ impl World {
         format!("/api/v1/tenants/{}", self.tenants[tenant].id)
     }
 
-    pub(crate) async fn delete_tenant(
+    /// Judges a tenant deletion: an administrator's deletes the tenant, anyone
+    /// else's is denied.
+    pub(crate) fn judge_delete(
         &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-    ) -> Result<Outcome, Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
-        };
-        let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
-        };
-        if self.tenants[tenant].purged {
-            return Ok(Outcome::Skipped);
-        }
-        let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
-        let reply = self
-            .call(
-                replica,
-                Method::DELETE,
-                &self.tenant_path(tenant),
-                Auth::Bearer(&credential),
-                None,
-            )
-            .await?;
-        if !allowed {
-            expect_denied(&reply, "effective-access")?;
+        request: &Prepared,
+        reply: &Reply,
+    ) -> Result<(), Failure> {
+        let tenant = request.tenant_index();
+        if self.role_of(request.actor, tenant) != Some(Role::Administrator) {
+            expect_denied(reply, "effective-access")?;
             if self.tenants[tenant].deleted_at.is_some() {
                 self.coverage.insert("delete-deleted-refused");
             }
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
-        expect(&reply, "tenant-delete", |status| {
+        expect(reply, "tenant-delete", |status| {
             (200..300).contains(&status)
         })?;
         self.tenants[tenant].deleted_at = Some(self.now_unix());
         self.coverage.insert("tenant-deleted");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
-    pub(crate) async fn restore_tenant(
+    /// Judges a tenant restore against the window it can be restored in.
+    pub(crate) fn judge_restore(
         &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-    ) -> Result<Outcome, Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
-        };
-        let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
-        };
-        if self.tenants[tenant].purged {
-            return Ok(Outcome::Skipped);
-        }
-        let allowed = self.admin_including_deleted(actor, tenant);
-        let reply = self
-            .call(
-                replica,
-                Method::POST,
-                &format!("{}/restore", self.tenant_path(tenant)),
-                Auth::Bearer(&credential),
-                None,
-            )
-            .await?;
-        if !allowed {
-            expect_denied(&reply, "effective-access")?;
-            return Ok(Outcome::Applied);
+        request: &Prepared,
+        reply: &Reply,
+    ) -> Result<(), Failure> {
+        let tenant = request.tenant_index();
+        if !self.admin_including_deleted(request.actor, tenant) {
+            expect_denied(reply, "effective-access")?;
+            return Ok(());
         }
         let Some(deleted_at) = self.tenants[tenant].deleted_at else {
-            if reply.status != 409 || code(&reply) != Some("not-deleted") {
+            if reply.status != 409 || code(reply) != Some("not-deleted") {
                 return Err(Failure::new(
                     "tenant-restore",
                     format!(
@@ -292,10 +258,10 @@ impl World {
                 ));
             }
             self.coverage.insert("restore-live-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         let age = self.now_unix() - deleted_at;
-        if ok(&reply) {
+        if ok(reply) {
             if age > RESTORE_WINDOW + 1 {
                 return Err(Failure::new(
                     "restore-window",
@@ -304,7 +270,7 @@ impl World {
             }
             self.tenants[tenant].deleted_at = None;
             self.coverage.insert("tenant-restored");
-        } else if reply.status == 410 && code(&reply) == Some("tenant-expired") {
+        } else if reply.status == 410 && code(reply) == Some("tenant-expired") {
             if age < RESTORE_WINDOW - 1 {
                 return Err(Failure::new(
                     "restore-window",
@@ -324,7 +290,7 @@ impl World {
                 ),
             ));
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     async fn discover(&self, replica: usize, query: &str) -> Result<Reply, Failure> {
@@ -401,74 +367,48 @@ impl World {
         self.tenants[tenant].device_index(DevicePlatform::Android, device)
     }
 
-    pub(crate) async fn queue_device_action(
+    /// Judges a device action's reply. A removal request, which the request
+    /// builder makes for an unenroll of a device already unenrolled, removes the
+    /// device; any other reply is judged against the one-pending rule.
+    pub(crate) async fn judge_queue(
         &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
+        request: &Prepared,
+        reply: &Reply,
         device: usize,
         kind: DeviceActionKind,
-    ) -> Result<Outcome, Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
-        };
-        if !self.tenants[tenant].live() {
-            return Ok(Outcome::Skipped);
-        }
-        let Some(index) = self.device_index(tenant, device) else {
-            return Ok(Outcome::Skipped);
-        };
-        let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
-        };
-        let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
+    ) -> Result<(), Failure> {
+        let tenant = request.tenant_index();
+        let allowed = self.role_of(request.actor, tenant) == Some(Role::Administrator);
+        let index = self
+            .device_index(tenant, device)
+            .expect("a queued action names an existing device");
         let model = self.tenants[tenant].devices[index].clone();
         let device_id = model
             .server()
             .expect("an enrolled device has a server row")
             .id
             .clone();
-        let device_path = format!("{}/devices/{}", self.tenant_path(tenant), device_id);
-        if kind == DeviceActionKind::Unenroll && model.unenrolled() {
-            let reply = self
-                .call(
-                    replica,
-                    Method::DELETE,
-                    &device_path,
-                    Auth::Bearer(&credential),
-                    None,
-                )
-                .await?;
+        if request.method == Method::DELETE {
             if !allowed {
-                expect_denied(&reply, "effective-access")?;
-                return Ok(Outcome::Applied);
+                expect_denied(reply, "effective-access")?;
+                return Ok(());
             }
-            expect(&reply, "device-remove", |status| {
+            expect(reply, "device-remove", |status| {
                 (200..300).contains(&status)
             })?;
             self.tenants[tenant].devices.remove(index);
             self.coverage.insert("device-removed");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
-        let body = json!({ "type": kind.as_str() });
-        let reply = self
-            .call(
-                replica,
-                Method::POST,
-                &format!("{device_path}/actions"),
-                Auth::Bearer(&credential),
-                Some(body),
-            )
-            .await?;
         if !allowed {
-            expect_denied(&reply, "effective-access")?;
-            return Ok(Outcome::Applied);
+            expect_denied(reply, "effective-access")?;
+            return Ok(());
         }
         let pending = model
             .actions
             .iter()
             .any(|action| action.kind == kind && action.pending());
-        if ok(&reply) {
+        if ok(reply) {
             if pending {
                 return Err(Failure::new(
                     "one-pending-action",
@@ -489,7 +429,7 @@ impl World {
                     state: CommandState::Queued,
                 });
             self.coverage.insert("action-queued");
-        } else if reply.status == 409 && code(&reply) == Some("action-pending") {
+        } else if reply.status == 409 && code(reply) == Some("action-pending") {
             if !pending {
                 return Err(Failure::new(
                     "one-pending-action",
@@ -500,7 +440,7 @@ impl World {
                 ));
             }
             self.coverage.insert("action-pending");
-        } else if reply.status == 409 && code(&reply) == Some("action-unsupported") {
+        } else if reply.status == 409 && code(reply) == Some("action-unsupported") {
             self.coverage.insert("action-unsupported");
         } else {
             return Err(Failure::new(
@@ -508,13 +448,14 @@ impl World {
                 format!("queueing {kind:?} returned {} {}", reply.status, reply.body),
             ));
         }
-        if kind == DeviceActionKind::Unenroll && ok(&reply) {
+        if kind == DeviceActionKind::Unenroll && ok(reply) {
+            let device_path = format!("{}/devices/{device_id}", self.tenant_path(tenant));
             let removed = self
                 .call(
-                    replica,
+                    request.replica,
                     Method::DELETE,
                     &device_path,
-                    Auth::Bearer(&credential),
+                    Auth::Bearer(&request.credential),
                     None,
                 )
                 .await?;
@@ -529,59 +470,34 @@ impl World {
             }
             self.coverage.insert("remove-managed-refused");
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
-    pub(crate) async fn cancel_device_action(
+    /// Judges a cancellation: a queued action is cancelled, a delivered one is refused.
+    pub(crate) fn judge_cancel(
         &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
+        request: &Prepared,
+        reply: &Reply,
         device: usize,
-    ) -> Result<Outcome, Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
-        };
-        if !self.tenants[tenant].live() {
-            return Ok(Outcome::Skipped);
-        }
-        let Some(index) = self.device_index(tenant, device) else {
-            return Ok(Outcome::Skipped);
-        };
-        let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
-        };
+    ) -> Result<(), Failure> {
+        let tenant = request.tenant_index();
+        let index = self
+            .device_index(tenant, device)
+            .expect("a cancelled action names an existing device");
         let model = &self.tenants[tenant].devices[index];
-        let Some(position) = model.actions.iter().position(ActionModel::pending) else {
-            return Ok(Outcome::Skipped);
-        };
-        let action = model.actions[position].clone();
-        let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
-        let path = format!(
-            "{}/devices/{}/actions/{}",
-            self.tenant_path(tenant),
-            model
-                .server()
-                .expect("an enrolled device has a server row")
-                .id,
-            action.id
-        );
-        let reply = self
-            .call(
-                replica,
-                Method::DELETE,
-                &path,
-                Auth::Bearer(&credential),
-                None,
-            )
-            .await?;
-        if !allowed {
-            expect_denied(&reply, "effective-access")?;
-            return Ok(Outcome::Applied);
+        let position = model
+            .actions
+            .iter()
+            .position(ActionModel::pending)
+            .expect("a cancelled action has a pending action");
+        let state = model.actions[position].state;
+        if self.role_of(request.actor, tenant) != Some(Role::Administrator) {
+            expect_denied(reply, "effective-access")?;
+            return Ok(());
         }
-        match action.state {
+        match state {
             CommandState::Queued => {
-                expect(&reply, "action-cancel", |status| status == 200)?;
+                expect(reply, "action-cancel", |status| status == 200)?;
                 self.tenants[tenant].devices[index].actions[position].state =
                     CommandState::Cancelled;
                 self.coverage.insert("action-cancelled");
@@ -599,7 +515,7 @@ impl World {
                 self.coverage.insert("cancel-delivered-refused");
             }
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// Sends a sealed management request from an enrolled device and returns

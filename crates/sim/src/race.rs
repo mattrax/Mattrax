@@ -13,25 +13,43 @@ use mttx_testkit::Credential;
 use serde_json::{Value, json};
 
 use crate::actions::{Action, Actor, Role};
-use crate::creators::CreatedBy;
 use crate::faults::Task;
-use crate::world::{Auth, DeploymentModel, Failure, Reply, TenantModel, World, deploy_access};
+use crate::world::{
+    Auth, DeploymentModel, Failure, Intent, Outcome, Reply, TenantModel, World, deploy_access,
+};
 use mttx_domain::{DeviceActionKind, DevicePlatform};
 
-/// One action's request, built before the race from the model as it stood.
-struct Prepared {
-    action: Action,
-    label: String,
-    replica: usize,
-    method: Method,
-    path: String,
-    credential: Credential,
-    body: Option<Value>,
-    actor: Actor,
-    tenant: Option<usize>,
-    /// The tenant ID a create asked for, and who the server records as its
-    /// creator when it trusts the grant.
-    created: Option<(String, Option<CreatedBy>)>,
+/// One action's request, built from the model as it stood before anything was
+/// sent. A solo step and a racing round both send it through `send`, and
+/// the model records what it intended once the server answers.
+pub(crate) struct Prepared {
+    pub(crate) action: Action,
+    pub(crate) replica: usize,
+    pub(crate) method: Method,
+    pub(crate) path: String,
+    pub(crate) credential: Credential,
+    pub(crate) body: Option<Value>,
+    pub(crate) actor: Actor,
+    pub(crate) tenant: Option<usize>,
+    pub(crate) intent: Option<Intent>,
+}
+
+impl Prepared {
+    /// The index of the existing tenant a request names.
+    pub(crate) fn tenant_index(&self) -> usize {
+        self.tenant
+            .expect("a tenant-scoped request names an existing tenant")
+    }
+}
+
+/// The version a deployment's reply names.
+pub(crate) fn version_of(reply: &Reply) -> Result<u32, Failure> {
+    reply
+        .body
+        .get("version")
+        .and_then(Value::as_u64)
+        .and_then(|version| u32::try_from(version).ok())
+        .ok_or_else(|| Failure::new("deploy", format!("no version in {}", reply.body)))
 }
 
 fn kind(action: &Action) -> &'static str {
@@ -94,7 +112,10 @@ impl World {
         access.and_then(|access| access.get(&actor)) == Some(&Role::Administrator)
     }
 
-    fn prepare(&mut self, index: usize, action: &Action) -> Result<Option<Prepared>, Failure> {
+    /// Builds the request an action sends, from the model as it stands: the
+    /// replica, the credential, and what the model should record if the server
+    /// applies it. `None` when there is nothing to send.
+    pub(crate) fn request_for(&mut self, action: &Action) -> Result<Option<Prepared>, Failure> {
         let (actor, replica, tenant) = match action {
             Action::CreateTenant {
                 actor,
@@ -142,10 +163,8 @@ impl World {
             return Ok(None);
         };
         let replica = self.replica(replica);
-        let label = format!("{index}: {} on replica-{replica}", kind(action));
         let mut prepared = Prepared {
             action: action.clone(),
-            label,
             replica,
             method: Method::POST,
             path: String::new(),
@@ -153,7 +172,7 @@ impl World {
             body: None,
             actor,
             tenant: self.tenant(tenant),
-            created: None,
+            intent: None,
         };
         if let Action::CreateTenant { creator, .. } = action {
             let id = self.creation_id(tenant);
@@ -162,15 +181,16 @@ impl World {
             };
             prepared.path = "/api/v1/tenants".to_owned();
             prepared.body = Some(body);
-            prepared.created = Some((id, created_by));
+            prepared.intent = Some(Intent::Creation {
+                id,
+                actor,
+                created_by,
+            });
             return Ok(Some(prepared));
         }
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(None);
         };
-        if self.tenants[tenant].purged {
-            return Ok(None);
-        }
         let id = self.tenants[tenant].id.clone();
         let base = format!("/api/v1/tenants/{id}");
         match action {
@@ -189,6 +209,16 @@ impl World {
                     "config": self.config_with(&id, &access, *max_devices, true, extras),
                     "message": "simulation",
                 }));
+                prepared.intent = Some(Intent::Deployment {
+                    tenant,
+                    deployment: DeploymentModel {
+                        version: 0,
+                        access,
+                        android: true,
+                        max_devices: *max_devices,
+                        extras: extras.clone(),
+                    },
+                });
             }
             Action::Approve { version, force, .. } => {
                 prepared.path = format!("{base}/deployments/{version}/approve");
@@ -210,8 +240,14 @@ impl World {
                 }
                 let model = &self.tenants[tenant].devices[index];
                 let server = model.server().expect("an enrolled device has a server row");
-                prepared.path = format!("{base}/devices/{}/actions", server.id);
-                prepared.body = Some(json!({ "type": kind.as_str() }));
+                let device_path = format!("{base}/devices/{}", server.id);
+                if *kind == DeviceActionKind::Unenroll && model.unenrolled() {
+                    prepared.method = Method::DELETE;
+                    prepared.path = device_path;
+                } else {
+                    prepared.path = format!("{device_path}/actions");
+                    prepared.body = Some(json!({ "type": kind.as_str() }));
+                }
             }
             Action::CancelDeviceAction { device, .. } => {
                 let Some(index) =
@@ -235,12 +271,85 @@ impl World {
         Ok(Some(prepared))
     }
 
+    /// Sends one prepared request to its replica.
+    pub(crate) async fn send(&self, request: &Prepared) -> Result<Reply, Failure> {
+        self.call(
+            request.replica,
+            request.method.clone(),
+            &request.path,
+            Auth::Bearer(&request.credential),
+            request.body.clone(),
+        )
+        .await
+    }
+
+    /// Builds and sends the request for an action whose reply the caller
+    /// judges itself.
+    pub(crate) async fn send_once(&mut self, action: &Action) -> Result<Reply, Failure> {
+        let Some(request) = self.request_for(action)? else {
+            return Err(Failure::new("setup", "the action has no request to send"));
+        };
+        self.send(&request).await
+    }
+
+    /// Runs one action on its own: its request, then its strict judge. The
+    /// intent stays in flight until the judge has read the reply, so a call
+    /// that times out or a crash after a commit leaves it for `resync`.
+    pub(crate) async fn solo(&mut self, action: &Action) -> Result<Outcome, Failure> {
+        let Some(request) = self.request_for(action)? else {
+            return Ok(Outcome::Skipped);
+        };
+        self.intent = request.intent.clone();
+        let reply = self.send(&request).await?;
+        match action {
+            Action::Deploy { .. } => self.judge_deploy(&request, &reply)?,
+            Action::Approve { version, force, .. } => {
+                self.judge_approve(&request, &reply, *version, *force)?
+            }
+            Action::DeleteTenant { .. } => self.judge_delete(&request, &reply)?,
+            Action::RestoreTenant { .. } => self.judge_restore(&request, &reply)?,
+            Action::QueueDeviceAction { device, kind, .. } => {
+                self.judge_queue(&request, &reply, *device, *kind).await?
+            }
+            Action::CancelDeviceAction { device, .. } => {
+                self.judge_cancel(&request, &reply, *device)?
+            }
+            _ => return Err(Failure::new("setup", "only solo actions are judged alone")),
+        }
+        self.intent = None;
+        Ok(Outcome::Applied)
+    }
+
+    /// Records a deployment the server named `version`, unless the model has it.
+    pub(crate) fn record_deployment(
+        &mut self,
+        tenant: usize,
+        version: u32,
+        deployment: &DeploymentModel,
+    ) {
+        let model = &mut self.tenants[tenant];
+        if model.deployment(version).is_none() {
+            model.deployments.push(DeploymentModel {
+                version,
+                ..deployment.clone()
+            });
+            model
+                .deployments
+                .sort_by_key(|deployment| deployment.version);
+        }
+    }
+
     /// Runs `actions` as one concurrent step. Returns, for each, whether it
     /// applied, so a lost response can be retried by its sender.
     pub(crate) async fn race(&mut self, actions: &[Action]) -> Result<Vec<bool>, Failure> {
         let mut prepared = Vec::new();
-        for (index, action) in actions.iter().enumerate() {
-            prepared.push(self.prepare(index, action)?);
+        for action in actions {
+            prepared.push(self.request_for(action)?.filter(|request| {
+                matches!(request.action, Action::CreateTenant { .. })
+                    || !request
+                        .tenant
+                        .is_some_and(|tenant| self.tenants[tenant].purged)
+            }));
         }
         let before: Vec<Option<bool>> = prepared
             .iter()
@@ -251,22 +360,24 @@ impl World {
                 })
             })
             .collect();
-        let racing: Vec<&Prepared> = prepared.iter().flatten().collect();
+        let racing: Vec<(usize, &Prepared)> = prepared
+            .iter()
+            .enumerate()
+            .filter_map(|(index, part)| part.as_ref().map(|part| (index, part)))
+            .collect();
         let replies = self
             .sched
             .run(
                 racing
                     .iter()
-                    .map(|part| {
+                    .map(|(index, part)| {
                         (
-                            part.label.clone(),
-                            Box::pin(self.call(
-                                part.replica,
-                                part.method.clone(),
-                                &part.path,
-                                Auth::Bearer(&part.credential),
-                                part.body.clone(),
-                            )) as Task<'_, Result<Reply, Failure>>,
+                            format!(
+                                "{index}: {} on replica-{}",
+                                kind(&part.action),
+                                part.replica
+                            ),
+                            Box::pin(self.send(part)) as Task<'_, Result<Reply, Failure>>,
                         )
                     })
                     .collect(),
@@ -322,11 +433,12 @@ impl World {
             let (Some(part), Some(reply)) = (part, reply) else {
                 continue;
             };
-            match &part.action {
-                Action::CreateTenant { actor, .. } if ok(reply) => {
-                    let Some((id, created_by)) = &part.created else {
-                        continue;
-                    };
+            match &part.intent {
+                Some(Intent::Creation {
+                    id,
+                    actor,
+                    created_by,
+                }) if ok(reply) => {
                     let Some(created_by) = *created_by else {
                         return Err(Failure::new(
                             "tenant-creators",
@@ -360,50 +472,26 @@ impl World {
                         }
                     }
                 }
-                Action::CreateTenant { .. } => {
-                    match reply.body.get("code").and_then(Value::as_str) {
-                        Some("tenant-id-taken") => {
-                            self.coverage.insert("tenant-id-taken");
+                Some(Intent::Deployment { tenant, deployment }) if ok(reply) => {
+                    let version = version_of(reply)?;
+                    self.record_deployment(*tenant, version, deployment);
+                }
+                _ => {
+                    if matches!(part.action, Action::CreateTenant { .. }) {
+                        match reply.body.get("code").and_then(Value::as_str) {
+                            Some("tenant-id-taken") => {
+                                self.coverage.insert("tenant-id-taken");
+                            }
+                            Some("invalid-grant") => {
+                                self.coverage.insert("grant-refused");
+                            }
+                            _ => {}
                         }
-                        Some("invalid-grant") => {
-                            self.coverage.insert("grant-refused");
-                        }
-                        _ => {}
                     }
                 }
-                Action::Deploy {
-                    grants,
-                    max_devices,
-                    extras,
-                    ..
-                } if ok(reply) => {
-                    let Some(tenant) = part.tenant else { continue };
-                    let version = reply
-                        .body
-                        .get("version")
-                        .and_then(Value::as_u64)
-                        .and_then(|version| u32::try_from(version).ok())
-                        .ok_or_else(|| {
-                            Failure::new("deploy", format!("no version in {}", reply.body))
-                        })?;
-                    if self.tenants[tenant].deployment(version).is_none() {
-                        let access = deploy_access(self.tenants[tenant].creator, grants);
-                        self.tenants[tenant].deployments.push(DeploymentModel {
-                            version,
-                            access,
-                            android: true,
-                            max_devices: *max_devices,
-                            extras: extras.clone(),
-                        });
-                        self.tenants[tenant]
-                            .deployments
-                            .sort_by_key(|deployment| deployment.version);
-                    }
-                }
-                _ => {}
             }
         }
-        self.resync(&Action::Restart { replica: 0 }).await
+        self.resync().await
     }
 
     /// A raced reply is wrong when no order of the race could have produced
