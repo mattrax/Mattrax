@@ -18,12 +18,19 @@ pub enum CommandState {
 }
 
 impl CommandState {
-    pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
-    }
+    /// States a command never leaves.
+    pub const TERMINAL: &'static [Self] = &[Self::Completed, Self::Failed, Self::Cancelled];
 
-    pub fn is_active(self) -> bool {
-        !self.is_terminal()
+    /// States a command can still move from.
+    pub const ACTIVE: &'static [Self] = &[
+        Self::Queued,
+        Self::Delivered,
+        Self::Deferred,
+        Self::Acknowledged,
+    ];
+
+    pub fn is_terminal(self) -> bool {
+        Self::TERMINAL.contains(&self)
     }
 }
 

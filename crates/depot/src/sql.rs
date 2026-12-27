@@ -5,7 +5,7 @@ use std::future::Future;
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{CommandId, DeviceId, WakeReason};
-use mttx_domain::{DeploymentVersion, Issue, Sha256, Timestamp};
+use mttx_domain::{CommandKind, DeploymentVersion, Issue, Sha256, Timestamp};
 use mttx_sql::{Encode, FromValue, Value};
 
 use crate::Error;
@@ -141,6 +141,25 @@ impl TextCode for Resume {
             _ => None,
         }
     }
+}
+
+impl TextCode for CommandKind {
+    fn to_code(&self) -> String {
+        self.as_str().to_owned()
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        CommandKind::parse(code)
+    }
+}
+
+/// The SQL text of a list of values, for an `IN (…)` or a `NOT IN (…)` clause.
+pub fn sql_list<T>(values: &[T], text: fn(&T) -> &'static str) -> String {
+    values
+        .iter()
+        .map(|value| format!("'{}'", text(value)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn placeholders(count: usize) -> String {

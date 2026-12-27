@@ -6,6 +6,9 @@ use crate::device::{
 use crate::machines::device as machine;
 use crate::machines::device_action::DeviceAction;
 use crate::machines::step;
+use crate::sql::sql_list;
+use android_dm_protocol::{Command, CommandId};
+use mttx_domain::{CommandKind, DeviceActionKind};
 
 sql_row! {
     pub(super) struct DeviceRow {
@@ -338,6 +341,22 @@ pub(super) fn apply_change(
     Ok(())
 }
 
+/// The Android command that carries an action, or `None` for an action Android devices are not sent.
+fn android_command(kind: DeviceActionKind, id: CommandId) -> Option<Command> {
+    Some(match kind {
+        DeviceActionKind::Sync => Command::Sync { id },
+        DeviceActionKind::Restart => Command::Restart { id },
+        DeviceActionKind::Lock => Command::Lock { id },
+        DeviceActionKind::Wipe => Command::Wipe { id },
+        DeviceActionKind::Unenroll => Command::Unenroll { id },
+        DeviceActionKind::Shutdown
+        | DeviceActionKind::ClearPasscode
+        | DeviceActionKind::EnableLostMode
+        | DeviceActionKind::DisableLostMode
+        | DeviceActionKind::PlayLostModeSound => return None,
+    })
+}
+
 /// Applies the lifecycle move an action at `point` causes to `device`, returning
 /// whether the device changed. The caller writes the device in the same transaction.
 /// A failed or cancelled action reverts only when no other unenroll or wipe is still
@@ -345,25 +364,30 @@ pub(super) fn apply_change(
 pub(super) async fn apply_action_point<E>(
     executor: E,
     device: &mut Device,
-    action_type: &str,
+    action: CommandKind,
     point: machine::ActionPoint,
     now: Timestamp,
 ) -> Result<bool, Error>
 where
     E: mttx_sql::Executor,
 {
-    let Some(event) = machine::device_event_for(&device.platform, action_type, point) else {
+    let Some(event) = action
+        .action()
+        .and_then(|kind| machine::device_event_for(&device.platform, kind, point))
+    else {
         return Ok(false);
     };
     if matches!(
         point,
         machine::ActionPoint::Failed | machine::ActionPoint::Cancelled
     ) {
-        let in_progress = mttx_sql::query(
+        let in_progress = mttx_sql::query(format!(
             "SELECT COUNT(*) FROM device_actions
-             WHERE tenant_id = ? AND device_id = ? AND action_type IN ('unenroll', 'wipe')
-               AND state NOT IN ('completed', 'failed', 'cancelled')",
-        )
+             WHERE tenant_id = ? AND device_id = ? AND action_type IN ({lifecycle})
+               AND state NOT IN ({terminal})",
+            lifecycle = sql_list(DeviceActionKind::LIFECYCLE, DeviceActionKind::as_str),
+            terminal = sql_list(CommandState::TERMINAL, CommandState::as_str),
+        ))
         .bind(&device.tenant_id)
         .bind(Text(device.id.clone()))
         .fetch_one::<(u32,)>(executor)
@@ -381,7 +405,7 @@ pub(super) async fn move_for_action(
     tx: &mut Transaction,
     tenant: &TenantId,
     device_id: &DeviceId,
-    action_type: &str,
+    action_type: CommandKind,
     point: machine::ActionPoint,
     now: Timestamp,
 ) -> Result<(), Error> {
@@ -567,7 +591,7 @@ impl Depot {
                         machine::ActionPoint::Failed
                     }
                 };
-                apply_action_point(&mut tx, &mut device, &record.action_type, point, update.now)
+                apply_action_point(&mut tx, &mut device, record.action_type, point, update.now)
                     .await?;
             }
 
@@ -576,12 +600,13 @@ impl Depot {
             let command_records: Vec<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
-           AND action_type IN ('sync', 'unenroll', 'wipe', 'restart', 'lock')
+           AND action_type IN ({android})
            AND state IN ('queued', 'delivered')
            AND cancelled_at IS NULL AND completed_at IS NULL AND failed_at IS NULL
            AND acknowledged_at IS NULL
          ORDER BY requested_at, id",
-                DeviceActionRow::COLUMNS
+                DeviceActionRow::COLUMNS,
+                android = sql_list(DeviceActionKind::ANDROID, DeviceActionKind::as_str),
             ))
             .bind(&update.tenant_id)
             .bind(Text(update.device_id.clone()))
@@ -592,21 +617,19 @@ impl Depot {
             .collect();
             let mut commands = Vec::with_capacity(command_records.len());
             for record in &command_records {
+                let Some(command) = record
+                    .action_type
+                    .action()
+                    .and_then(|kind| android_command(kind, record.id.clone()))
+                else {
+                    continue;
+                };
                 if record.state == CommandState::Queued {
                     let event = crate::machines::device_action::Event::Delivered { at: update.now };
                     if let Some(mut next) = step::<DeviceAction, _>(record, event, update.now)? {
                         write_device_action_state(&mut tx, &mut next).await?;
                     }
                 }
-                let id = record.id.clone();
-                let command = match record.action_type.as_str() {
-                    "sync" => Command::Sync { id },
-                    "unenroll" => Command::Unenroll { id },
-                    "wipe" => Command::Wipe { id },
-                    "restart" => Command::Restart { id },
-                    "lock" => Command::Lock { id },
-                    _ => continue,
-                };
                 commands.push(command);
             }
 
@@ -711,9 +734,11 @@ impl Depot {
             let actions: Vec<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
-           AND action_type IN ('unenroll', 'wipe')
-           AND state NOT IN ('completed', 'failed', 'cancelled')",
-                DeviceActionRow::COLUMNS
+           AND action_type IN ({lifecycle})
+           AND state NOT IN ({terminal})",
+                DeviceActionRow::COLUMNS,
+                lifecycle = sql_list(DeviceActionKind::LIFECYCLE, DeviceActionKind::as_str),
+                terminal = sql_list(CommandState::TERMINAL, CommandState::as_str),
             ))
             .bind(tenant)
             .bind(Text(id.clone()))
@@ -804,5 +829,21 @@ impl Depot {
             Ok(result.rows_affected() > 0)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_action_has_an_android_command_exactly_when_android_is_sent_it() {
+        for kind in DeviceActionKind::ALL {
+            assert_eq!(
+                android_command(kind, CommandId::new("cmd")).is_some(),
+                DeviceActionKind::ANDROID.contains(&kind),
+                "{kind:?}"
+            );
+        }
     }
 }

@@ -129,6 +129,73 @@ impl DeviceActionKind {
         Self::DisableLostMode,
         Self::PlayLostModeSound,
     ];
+
+    /// Actions sent to Android devices as management commands.
+    pub const ANDROID: &'static [Self] = &[
+        Self::Sync,
+        Self::Restart,
+        Self::Lock,
+        Self::Wipe,
+        Self::Unenroll,
+    ];
+
+    /// Actions sent to Apple devices as MDM commands. A sync is sent to an Apple device as a push instead.
+    pub const APPLE: &'static [Self] = &[
+        Self::Restart,
+        Self::Shutdown,
+        Self::Lock,
+        Self::Wipe,
+        Self::Unenroll,
+        Self::ClearPasscode,
+        Self::EnableLostMode,
+        Self::DisableLostMode,
+        Self::PlayLostModeSound,
+    ];
+
+    /// Actions that move a device's lifecycle when they are requested, delivered or finished.
+    pub const LIFECYCLE: &'static [Self] = &[Self::Unenroll, Self::Wipe];
+}
+
+/// What a device is sent as a command: an action someone requested, or the
+/// internal DeviceInformation query Apple devices are asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandKind {
+    Action(DeviceActionKind),
+    DeviceInformation,
+}
+
+impl CommandKind {
+    /// Every command kind: each device action, then the internal query.
+    pub fn all() -> impl Iterator<Item = Self> {
+        DeviceActionKind::ALL
+            .into_iter()
+            .map(Self::Action)
+            .chain([Self::DeviceInformation])
+    }
+
+    /// The stored name of the command.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Action(kind) => kind.as_str(),
+            Self::DeviceInformation => "device_information",
+        }
+    }
+
+    /// The command a stored name names, or `None` for any other name.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "device_information" => Some(Self::DeviceInformation),
+            _ => DeviceActionKind::parse(value).map(Self::Action),
+        }
+    }
+
+    /// The requested action this command carries, if it is one.
+    pub fn action(self) -> Option<DeviceActionKind> {
+        match self {
+            Self::Action(kind) => Some(kind),
+            Self::DeviceInformation => None,
+        }
+    }
 }
 
 /// Where a device action is in its lifecycle.
@@ -147,4 +214,35 @@ pub enum DeviceActionState {
     Failed,
     /// The action was cancelled before it reached the device.
     Cancelled,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tear_pbt::test]
+    fn every_command_kind_round_trips_through_its_stored_name(index: u8) {
+        let kinds: Vec<CommandKind> = CommandKind::all().collect();
+        let kind = kinds[usize::from(index) % kinds.len()];
+        assert_eq!(CommandKind::parse(kind.as_str()), Some(kind));
+    }
+
+    #[test]
+    fn every_action_kind_is_stored_under_its_name() {
+        assert_eq!(
+            DeviceActionKind::ALL.map(|kind| kind.as_str()).as_slice(),
+            DeviceActionKind::STORED
+        );
+    }
+
+    #[test]
+    fn every_action_kind_is_sent_to_some_platform() {
+        for kind in DeviceActionKind::ALL {
+            assert!(
+                DeviceActionKind::ANDROID.contains(&kind)
+                    || DeviceActionKind::APPLE.contains(&kind),
+                "{kind:?} is never sent"
+            );
+        }
+    }
 }

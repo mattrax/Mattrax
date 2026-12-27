@@ -18,7 +18,7 @@ use mttx_depot::{
     AppleIssuedCertificateRecord, AppleTokenUpdateInput, Device, DeviceActionCreateOutcome,
     NewAppleUserChannel, NewDeviceAction,
 };
-use mttx_domain::{TenantId, Timestamp, percent_decode, percent_encode};
+use mttx_domain::{CommandKind, TenantId, Timestamp, percent_decode, percent_encode};
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
 use ruse_openapi::OpenAPI;
 use serde::Deserialize;
@@ -28,7 +28,6 @@ use crate::apple_deploy::{
 };
 use crate::apple_push;
 use crate::crypto;
-use crate::device_actions::CommandKind;
 use crate::http_util::{build, problem_body};
 use crate::state::ApiState;
 
@@ -104,7 +103,7 @@ pub(crate) async fn ensure_device_information_queued(
             id: state.new_id(),
             tenant_id: tenant.clone(),
             device_id: device_id.clone(),
-            action_type: CommandKind::DeviceInformation.as_str().to_owned(),
+            action_type: CommandKind::DeviceInformation,
             parameters: "{}".to_owned(),
             encrypted_secret: None,
             requested_at: now,

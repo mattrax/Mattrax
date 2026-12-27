@@ -56,6 +56,7 @@ use mttx_depot::{
     NewDeployment, NewDeviceAction, NewDeviceEnrollment, NewTenant, Page, Resume, SecretRejection,
     TenantCreate,
 };
+use mttx_domain::{CommandKind, DeviceActionKind};
 
 use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
 
@@ -1403,7 +1404,7 @@ fn action_request(
         id: CommandId::new(id),
         tenant_id: tenant.clone(),
         device_id: device_id.clone(),
-        action_type: action_type.to_owned(),
+        action_type: CommandKind::parse(action_type).expect("a known command kind"),
         parameters: "{}".to_owned(),
         encrypted_secret: None,
         requested_at,
@@ -1444,7 +1445,10 @@ async fn test_device_actions(depot: &Depot) {
     assert_eq!(wipe.id.as_str(), "act-wipe-1");
     assert_eq!(wipe.tenant_id, tenant);
     assert_eq!(wipe.device_id, device_id);
-    assert_eq!(wipe.action_type, "wipe");
+    assert_eq!(
+        wipe.action_type,
+        CommandKind::Action(DeviceActionKind::Wipe)
+    );
     assert_eq!(wipe.requested_at, now);
     assert_eq!(wipe.requested_by, Some(actor.clone()));
     assert_eq!(wipe.delivered_at, None);
@@ -1847,7 +1851,12 @@ async fn test_device_actions(depot: &Depot) {
         DeviceActionCreateOutcome::Created(_)
     ));
     let completed_pending = ok(depot
-        .device_action_complete_pending(&tenant, &sync_device_id, "sync", sync_now.add_seconds(3))
+        .device_action_complete_pending(
+            &tenant,
+            &sync_device_id,
+            CommandKind::Action(DeviceActionKind::Sync),
+            sync_now.add_seconds(3),
+        )
         .await);
     assert_eq!(completed_pending.len(), 1);
     assert_eq!(completed_pending[0].id.as_str(), "act-sync-2");
@@ -1888,7 +1897,7 @@ async fn test_device_actions(depot: &Depot) {
                 .device_action_complete_pending(
                     &tenant,
                     &sync_device_id,
-                    "sync",
+                    CommandKind::Action(DeviceActionKind::Sync),
                     sync_now.add_seconds(5),
                 )
                 .await);
@@ -2177,7 +2186,12 @@ async fn test_device_action_pages(depot: &Depot) {
             .await);
     }
     let completed = ok(depot
-        .device_action_complete_pending(&tenant, &device_id, "wipe", now.add_seconds(3))
+        .device_action_complete_pending(
+            &tenant,
+            &device_id,
+            CommandKind::Action(DeviceActionKind::Wipe),
+            now.add_seconds(3),
+        )
         .await);
     assert_eq!(completed.len(), 1);
     assert_eq!(completed[0].id.as_str(), "act-page-1");
@@ -3353,7 +3367,7 @@ fn internal_command(
         id: CommandId::new(id),
         tenant_id: tenant.clone(),
         device_id: device_id.clone(),
-        action_type: "device_information".to_owned(),
+        action_type: CommandKind::DeviceInformation,
         parameters: "{}".to_owned(),
         encrypted_secret: None,
         requested_at,

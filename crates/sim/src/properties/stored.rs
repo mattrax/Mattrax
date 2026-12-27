@@ -53,6 +53,7 @@ impl World {
             self.coverage.insert("transitions-observed");
         }
         self.check_stored_states().await?;
+        self.check_acknowledged_actions().await?;
         self.check_deployment_manifests().await
     }
 
@@ -92,6 +93,46 @@ impl World {
                 return Err(fail(format!(
                     "deployment {version} of tenant {tenant} has an Android manifest: {}, but its Android policies: {has_android}",
                     manifest.is_some()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every action a device acknowledges was sent to it first, and its kind is one
+    /// its platform is sent: a command, or for Apple a sync push.
+    async fn check_acknowledged_actions(&self) -> Result<(), Failure> {
+        let fail = |detail: String| Failure::new("acknowledged-sent", detail);
+        let rows: Vec<(String, String, String, i64)> = mttx_sql::query(
+            "SELECT a.id, d.platform, a.action_type, a.delivered_at IS NOT NULL
+             FROM device_actions a
+             JOIN devices d ON d.tenant_id = a.tenant_id AND d.id = a.device_id
+             WHERE a.acknowledged_at IS NOT NULL",
+        )
+        .fetch_all(self.sqlite.pool())
+        .await
+        .map_err(|error| fail(error.to_string()))?;
+        for (id, platform, action_type, delivered) in rows {
+            let kind = mttx_domain::CommandKind::parse(&action_type)
+                .ok_or_else(|| fail(format!("action {id} has unknown type {action_type:?}")))?;
+            let sent_to_platform = match (mttx_domain::DevicePlatform::parse(&platform), kind) {
+                (
+                    Some(mttx_domain::DevicePlatform::Android),
+                    mttx_domain::CommandKind::Action(kind),
+                ) => mttx_domain::DeviceActionKind::ANDROID.contains(&kind),
+                (Some(mttx_domain::DevicePlatform::Apple), _) => match kind {
+                    mttx_domain::CommandKind::Action(kind) => {
+                        kind == mttx_domain::DeviceActionKind::Sync
+                            || mttx_domain::DeviceActionKind::APPLE.contains(&kind)
+                    }
+                    mttx_domain::CommandKind::DeviceInformation => true,
+                },
+                _ => false,
+            };
+            if delivered == 0 || !sent_to_platform {
+                return Err(fail(format!(
+                    "action {id} ({action_type}) on a {platform} device was acknowledged, delivered: {}, sent to its platform: {sent_to_platform}",
+                    delivered == 1
                 )));
             }
         }

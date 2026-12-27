@@ -6,7 +6,8 @@ use mttx_depot::{Apple, AppleStatus, Device, DeviceActionRecord, DeviceChange, D
 
 use super::*;
 use crate::apple_deploy::BuiltManifest;
-use crate::device_actions::{CommandKind, action_from_record, pin_purpose};
+use crate::device_actions::{action_from_record, pin_purpose};
+use mttx_domain::{CommandKind, DeviceActionKind};
 
 enum MdmMessage {
     Checkin(CheckinRequest),
@@ -72,7 +73,12 @@ pub(super) async fn mdm_response(
         let now = state.now();
         let _ = state
             .depot
-            .device_action_complete_pending(tenant, &device.id, "sync", now)
+            .device_action_complete_pending(
+                tenant,
+                &device.id,
+                CommandKind::Action(DeviceActionKind::Sync),
+                now,
+            )
             .await;
         if device.state == DeviceState::Enrolled && apple.facts.supervised.is_none() {
             let _ = ensure_device_information_queued(&state, tenant, &device.id, now).await;
@@ -635,9 +641,7 @@ fn build_apple_command(
     command: &DeviceActionRecord,
 ) -> Result<AppleCommandParts, String> {
     let mut extra = std::collections::BTreeMap::new();
-    let kind = CommandKind::parse(&command.action_type)
-        .ok_or_else(|| format!("device command {} has unknown type", command.id))?;
-    let action = match kind {
+    let action = match command.action_type {
         CommandKind::DeviceInformation => {
             extra.insert(
                 "Queries".to_owned(),

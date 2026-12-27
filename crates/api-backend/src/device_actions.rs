@@ -293,32 +293,6 @@ pub fn pin_purpose(action_id: &CommandId) -> String {
     format!("device action pin v1:{action_id}")
 }
 
-/// What a device is sent as a command: an action someone requested, or the
-/// internal DeviceInformation query Apple devices are asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CommandKind {
-    Action(DeviceActionKind),
-    DeviceInformation,
-}
-
-impl CommandKind {
-    pub fn parse(value: &str) -> Option<Self> {
-        if value == "device_information" {
-            return Some(Self::DeviceInformation);
-        }
-        serde_json::from_value(serde_json::Value::String(value.to_owned()))
-            .ok()
-            .map(Self::Action)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Action(kind) => kind.as_str(),
-            Self::DeviceInformation => "device_information",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,13 +440,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn every_action_kind_is_listed() {
-        assert_eq!(
-            DeviceActionKind::ALL.map(|kind| kind.as_str()).as_slice(),
-            DeviceActionKind::STORED
-        );
     }
 }

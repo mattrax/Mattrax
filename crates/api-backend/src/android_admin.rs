@@ -18,7 +18,7 @@ use mttx_depot::{
     DeviceActionCursor, DeviceActionListFilter, DeviceActionRecord, DeviceDeleteOutcome,
     DeviceListFilter, NewDeviceAction, Platform,
 };
-use mttx_domain::TenantId;
+use mttx_domain::{CommandKind, TenantId};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
@@ -441,7 +441,8 @@ fn action_pending<L: ruse::ResponseSet>(record: &DeviceActionRecord) -> ruse::Er
         "action-pending",
         format!(
             "an '{}' action is already pending for the device (action {})",
-            record.action_type, record.id
+            record.action_type.as_str(),
+            record.id
         ),
     )
 }
@@ -483,7 +484,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             id: action_id,
                             tenant_id: tenant.clone(),
                             device_id,
-                            action_type: kind.as_str().to_owned(),
+                            action_type: CommandKind::Action(kind),
                             parameters,
                             encrypted_secret: None,
                             requested_at: now,
@@ -555,7 +556,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             id: action_id.clone(),
                             tenant_id: tenant.clone(),
                             device_id: apple.id.clone(),
-                            action_type: kind.as_str().to_owned(),
+                            action_type: CommandKind::Action(kind),
                             parameters: parameters.clone(),
                             encrypted_secret,
                             requested_at: now,

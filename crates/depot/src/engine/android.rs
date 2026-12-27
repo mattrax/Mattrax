@@ -1,6 +1,7 @@
 use super::*;
 use crate::machines::device as machine;
-use crate::sql::Text;
+use crate::sql::{Text, sql_list};
+use mttx_domain::DeviceActionKind;
 use std::num::NonZeroU64;
 
 sql_row! {
@@ -92,18 +93,19 @@ impl Depot {
     ) -> Result<(), Error> {
         op("Android cleanup", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let due: Vec<(TenantId, String)> = mttx_sql::query(
+            let due: Vec<(TenantId, String)> = mttx_sql::query(format!(
                 "SELECT tenant_id, id FROM devices
          WHERE platform = 'android' AND state = 'unenrolling'
            AND EXISTS (
                SELECT 1 FROM device_actions a
                WHERE a.tenant_id = devices.tenant_id AND a.device_id = devices.id
-                 AND a.action_type IN ('unenroll', 'wipe')
+                 AND a.action_type IN ({lifecycle})
                  AND a.cancelled_at IS NULL AND a.failed_at IS NULL
                  AND a.completed_at IS NULL
                  AND COALESCE(a.acknowledged_at, a.delivered_at, a.requested_at) < ?
            )",
-            )
+                lifecycle = sql_list(DeviceActionKind::LIFECYCLE, DeviceActionKind::as_str),
+            ))
             .bind(unenroll_window_cutoff)
             .fetch_all(&mut tx)
             .await?;

@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 
-use mttx_domain::Timestamp;
+use mttx_domain::{DeviceActionKind, Timestamp};
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 
 use super::{machine_cx, machine_run};
@@ -254,15 +254,15 @@ pub enum ActionPoint {
 /// Only unenroll and wipe actions move the lifecycle.
 pub fn device_event_for(
     platform: &Platform,
-    action_type: &str,
+    kind: DeviceActionKind,
     point: ActionPoint,
 ) -> Option<Event> {
-    if !matches!(action_type, "unenroll" | "wipe") {
+    if !DeviceActionKind::LIFECYCLE.contains(&kind) {
         return None;
     }
     match point {
         ActionPoint::Created => (matches!(platform, Platform::Apple(_))
-            && action_type == "unenroll")
+            && kind == DeviceActionKind::Unenroll)
             .then_some(Event::StartUnenroll),
         ActionPoint::Received => {
             matches!(platform, Platform::Android(_)).then_some(Event::StartUnenroll)

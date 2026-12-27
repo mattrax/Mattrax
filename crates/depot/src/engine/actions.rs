@@ -1,5 +1,5 @@
 use android_dm_protocol::{CommandId, CommandOutcome, DeviceId};
-use mttx_domain::DeviceActionState;
+use mttx_domain::{CommandKind, DeviceActionKind, DeviceActionState};
 
 use super::*;
 use crate::AppleStatus;
@@ -14,7 +14,7 @@ sql_row! {
         id: String,
         tenant_id: TenantId,
         device_id: String,
-        action_type: String,
+        action_type: Text<CommandKind>,
         parameters: String,
         encrypted_secret: Option<String>,
         requested_at: Timestamp,
@@ -37,7 +37,7 @@ impl From<DeviceActionRow> for DeviceActionRecord {
             id: CommandId::new(row.id),
             tenant_id: row.tenant_id,
             device_id: DeviceId::new(row.device_id),
-            action_type: row.action_type,
+            action_type: row.action_type.0,
             parameters: row.parameters,
             encrypted_secret: row.encrypted_secret,
             requested_at: row.requested_at,
@@ -180,6 +180,16 @@ where
     Ok(())
 }
 
+/// The commands an Apple device is sent: every action with an Apple command, and the internal query.
+fn apple_commands() -> Vec<CommandKind> {
+    DeviceActionKind::APPLE
+        .iter()
+        .copied()
+        .map(CommandKind::Action)
+        .chain([CommandKind::DeviceInformation])
+        .collect()
+}
+
 impl Depot {
     /// Create a device action, or return the pending one of the same type.
     pub async fn device_action_create(
@@ -216,13 +226,14 @@ impl Depot {
             let pending = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ? AND action_type = ?
-           AND state NOT IN ('completed', 'failed', 'cancelled')
+           AND state NOT IN ({terminal})
          ORDER BY requested_at, id LIMIT 1",
-                DeviceActionRow::COLUMNS
+                DeviceActionRow::COLUMNS,
+                terminal = sql_list(CommandState::TERMINAL, CommandState::as_str),
             ))
             .bind(&tenant_id)
             .bind(Text(device_id.clone()))
-            .bind(action_type.as_str())
+            .bind(Text(action_type))
             .fetch_optional::<DeviceActionRow>(&mut tx)
             .await?;
             if let Some(row) = pending {
@@ -243,7 +254,7 @@ impl Depot {
             .bind(Text(id.clone()))
             .bind(&tenant_id)
             .bind(Text(device_id.clone()))
-            .bind(action_type.as_str())
+            .bind(Text(action_type))
             .bind(parameters.as_str())
             .bind(encrypted_secret.as_deref())
             .bind(requested_at)
@@ -264,7 +275,7 @@ impl Depot {
             if apply_action_point(
                 &mut tx,
                 &mut device,
-                &action_type,
+                action_type,
                 machine::ActionPoint::Created,
                 requested_at,
             )
@@ -368,9 +379,10 @@ impl Depot {
                 "SELECT device_id, COUNT(*) FROM device_actions
          WHERE tenant_id = ? AND device_id IN ({})
            AND requested_by IS NOT NULL
-           AND state IN ('queued', 'delivered', 'deferred', 'acknowledged')
+           AND state IN ({active})
          GROUP BY device_id",
-                placeholders(device_ids.len())
+                placeholders(device_ids.len()),
+                active = sql_list(CommandState::ACTIVE, CommandState::as_str),
             );
             let mut query = mttx_sql::query(sql.as_str()).bind(tenant);
             for device_id in device_ids {
@@ -410,7 +422,7 @@ impl Depot {
                 &mut tx,
                 tenant,
                 device_id,
-                &updated.action_type,
+                updated.action_type,
                 machine::ActionPoint::Cancelled,
                 now,
             )
@@ -426,7 +438,7 @@ impl Depot {
         &self,
         tenant: &TenantId,
         device_id: &DeviceId,
-        action_type: &str,
+        action_type: CommandKind,
         now: Timestamp,
     ) -> Result<Vec<DeviceActionRecord>, Error> {
         op("complete pending device actions", async {
@@ -434,14 +446,15 @@ impl Depot {
             let records: Vec<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ? AND action_type = ?
-           AND state NOT IN ('completed', 'failed', 'cancelled')
+           AND state NOT IN ({terminal})
          ORDER BY requested_at ASC, id ASC{}",
                 DeviceActionRow::COLUMNS,
-                self.pool.dialect().lock()
+                self.pool.dialect().lock(),
+                terminal = sql_list(CommandState::TERMINAL, CommandState::as_str),
             ))
             .bind(tenant)
             .bind(Text(device_id.clone()))
-            .bind(action_type)
+            .bind(Text(action_type))
             .fetch_all::<DeviceActionRow>(&mut tx)
             .await?
             .into_iter()
@@ -465,7 +478,6 @@ impl Depot {
     }
 
     /// Take the next Apple command for a device and mark it delivered. Oldest first.
-    /// Sync actions are not sent as commands.
     pub async fn command_next(
         &self,
         tenant: &TenantId,
@@ -477,10 +489,11 @@ impl Depot {
             let next: Option<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
-           AND state IN ('queued', 'deferred') AND action_type <> 'sync'
+           AND state IN ('queued', 'deferred') AND action_type IN ({apple})
          ORDER BY requested_at, id LIMIT 1{}",
                 DeviceActionRow::COLUMNS,
-                self.pool.dialect().lock()
+                self.pool.dialect().lock(),
+                apple = sql_list(&apple_commands(), CommandKind::as_str),
             ))
             .bind(tenant)
             .bind(Text(device_id.clone()))
@@ -547,7 +560,7 @@ impl Depot {
             }
             write_device_action_state(&mut tx, &mut next).await?;
             if let Some(point) = point {
-                move_for_action(&mut tx, tenant, device_id, &next.action_type, point, now).await?;
+                move_for_action(&mut tx, tenant, device_id, next.action_type, point, now).await?;
             }
             tx.commit().await?;
             Ok(Some(next))
@@ -607,7 +620,7 @@ impl Depot {
                         &mut tx,
                         tenant,
                         device_id,
-                        &next.action_type,
+                        next.action_type,
                         machine::ActionPoint::Failed,
                         now,
                     )
@@ -660,7 +673,7 @@ mod tests {
             id: CommandId::new("action"),
             tenant_id: TenantId::generate(&SystemClock, &SystemEntropy),
             device_id: DeviceId::new("device"),
-            action_type: "sync".to_owned(),
+            action_type: CommandKind::Action(DeviceActionKind::Sync),
             parameters: "{}".to_owned(),
             encrypted_secret: None,
             requested_at: time(0),

@@ -1,7 +1,7 @@
 //! Platform-neutral device actions.
 
 use android_dm_protocol::{CommandId, DeviceId};
-use mttx_domain::{Actor, DeviceActionState, TenantId, Timestamp};
+use mttx_domain::{Actor, CommandKind, DeviceActionState, TenantId, Timestamp};
 
 use crate::lifecycle::CommandState;
 
@@ -50,7 +50,7 @@ pub struct DeviceActionRecord {
     pub id: CommandId,
     pub tenant_id: TenantId,
     pub device_id: DeviceId,
-    pub action_type: String,
+    pub action_type: CommandKind,
     pub parameters: String,
     pub encrypted_secret: Option<String>,
     pub requested_at: Timestamp,
@@ -97,7 +97,7 @@ pub struct NewDeviceAction {
     pub id: CommandId,
     pub tenant_id: TenantId,
     pub device_id: DeviceId,
-    pub action_type: String,
+    pub action_type: CommandKind,
     pub parameters: String,
     pub encrypted_secret: Option<String>,
     pub requested_at: Timestamp,

@@ -90,13 +90,18 @@ impl World {
                     .into_iter()
                     .flatten()
                     .any(|action| {
-                        matches!(
-                            action.get("type").and_then(Value::as_str),
-                            Some("unenroll" | "wipe")
-                        ) && !matches!(
-                            action.get("state").and_then(Value::as_str),
-                            Some("completed" | "failed" | "cancelled")
-                        )
+                        action
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .and_then(mttx_domain::DeviceActionKind::parse)
+                            .is_some_and(|kind| {
+                                mttx_domain::DeviceActionKind::LIFECYCLE.contains(&kind)
+                            })
+                            && !action
+                                .get("state")
+                                .and_then(Value::as_str)
+                                .and_then(mttx_depot::CommandState::parse)
+                                .is_some_and(mttx_depot::CommandState::is_terminal)
                     });
                 if !in_progress {
                     return Err(Failure::new(
