@@ -1,5 +1,6 @@
 //! `mttx deployment ...`: create, inspect, approve and export deployments.
 
+use mttx_api::{ApproveDeploymentRequest, DeploymentPath, TenantPath};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -7,56 +8,60 @@ use lexopt::prelude::*;
 use mttx_domain::{DeploymentDetail, DeploymentState, DeploymentVersion};
 
 use super::{
-    Action, Command, block_on, print_action_help, print_config_warnings, selected_config,
-    server_url, with_tenant,
+    Configured, Kind, Node, block_on, print_config_warnings, print_help, selected_config,
+    with_tenant,
 };
 use crate::error::{Error, Usage};
 use crate::prompt;
+use mttx_api::EndpointError;
 use mttx_client::CallError;
 use mttx_client::deployment;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "deployment",
     about: "Stage, inspect, approve and export deployments",
-    actions: &[CREATE, LIST, LS, GET, APPROVE, EXPORT],
-    run: None,
+    usage: "mttx deployment <action>",
+    kind: Kind::Group {
+        children: &[CREATE, LIST, LS, GET, APPROVE, EXPORT],
+        default: None,
+    },
 };
 
-const CREATE: Action = Action {
+const CREATE: Node = Node {
     name: "create",
     about: "Resolve, validate and stage a new deployment",
     usage: "mttx deployment create [-m <message>] [--jobs <n>]",
-    run: create,
+    kind: Kind::Leaf(create),
 };
-const LIST: Action = Action {
+const LIST: Node = Node {
     name: "list",
     about: "List deployments",
     usage: "mttx deployment list",
-    run: list,
+    kind: Kind::Leaf(list),
 };
-const LS: Action = Action {
+const LS: Node = Node {
     name: "ls",
     about: "List deployments",
     usage: "mttx deployment ls",
-    run: list,
+    kind: Kind::Leaf(list),
 };
-const GET: Action = Action {
+const GET: Node = Node {
     name: "get",
     about: "Show one deployment",
     usage: "mttx deployment get <version>",
-    run: get,
+    kind: Kind::Leaf(get),
 };
-const APPROVE: Action = Action {
+const APPROVE: Node = Node {
     name: "approve",
     about: "Approve a pending deployment and make it active",
     usage: "mttx deployment approve [version] [--force] [--yes]",
-    run: approve,
+    kind: Kind::Leaf(approve),
 };
-const EXPORT: Action = Action {
+const EXPORT: Node = Node {
     name: "export",
     about: "Download a deployment's configuration to a directory",
     usage: "mttx deployment export <version> <dir> [--jobs <n>]",
-    run: export,
+    kind: Kind::Leaf(export),
 };
 
 fn default_jobs(value: Option<usize>) -> Result<usize, Error> {
@@ -73,13 +78,13 @@ fn print_warnings(warnings: &[mttx_domain::Issue]) {
     }
 }
 
-fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut message = None;
     let mut jobs = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Short('m') | Long("message") => message = Some(parser.value()?.string()?),
@@ -96,18 +101,17 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     }
     let jobs = default_jobs(jobs)?;
 
-    let (_, resolved) = selected_config()?;
+    let (path, resolved) = selected_config()?;
     print_config_warnings(&resolved);
-    let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
-        crate::error::msg(
-            "the configuration does not set `tenant.id`; run `mttx init` or add it".to_owned(),
-        )
-    })?;
-    let server = server_url(&resolved);
+    let Configured { tenant, server } = Configured::new(&path, &resolved)?;
 
     block_on(super::signed_in(&server, &tenant, true, async |client| {
         if super::apple::uses_apple(&resolved.config)
-            && let Ok(status) = client.get_apple_apns(&tenant).await
+            && let Ok(status) = client
+                .get_apple_apns(TenantPath {
+                    tenant: tenant.clone(),
+                })
+                .await
         {
             print_warnings(&status.warnings);
         }
@@ -129,7 +133,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     }))
 }
 
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn list(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     if !super::no_args(parser, action)? {
         return Ok(());
     }
@@ -165,12 +169,12 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     })
 }
 
-fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn get(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut version_arg = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Value(value) => version_arg = Some(value.string()?),
@@ -180,7 +184,12 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
     let version_text = version_arg.ok_or_else(|| Usage::new("a deployment version is required"))?;
     let version = DeploymentVersion::from_str(&version_text).map_err(|error| error.to_string())?;
     with_tenant(async |client, tenant| {
-        let detail = client.get_deployment(tenant, version).await?;
+        let detail = client
+            .get_deployment(DeploymentPath {
+                tenant: tenant.clone(),
+                version,
+            })
+            .await?;
         print_detail(&detail);
         Ok::<(), Error>(())
     })
@@ -233,14 +242,14 @@ fn print_detail(detail: &DeploymentDetail) {
     }
 }
 
-fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn approve(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut version_arg = None;
     let mut force = false;
     let mut yes = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Long("force") => force = true,
@@ -268,20 +277,32 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
             }
         }
         let deployment = match client
-            .approve_deployment_typed(tenant, version, force)
+            .approve_deployment(
+                DeploymentPath {
+                    tenant: tenant.clone(),
+                    version,
+                },
+                ApproveDeploymentRequest {
+                    force: force.then_some(true),
+                },
+            )
             .await
         {
             Ok(deployment) => deployment,
-            Err(CallError::Api(failure)) => match failure.error {
-                mttx_api::ApproveDeploymentError::UnacknowledgedWarnings { issues, .. } => {
-                    print_warnings(&issues);
-                    return Err(crate::error::msg(format!(
-                        "deployment v{version} has warnings; approve with `--force` to acknowledge them"
-                    )));
-                }
-                other => return Err(crate::error::msg(other.to_string())),
-            },
-            Err(CallError::Other(error)) => return Err(crate::error::client(error)),
+            Err(CallError::Api(failure))
+                if matches!(
+                    failure.error,
+                    mttx_api::ApproveDeploymentError::UnacknowledgedWarnings { .. }
+                ) =>
+            {
+                print_warnings(failure.error.issues());
+                return Err(crate::error::msg(format!(
+                    "deployment v{version} has warnings; approve with `--force` to acknowledge them"
+                )));
+            }
+            Err(error) => {
+                return Err(crate::error::client(mttx_client::Error::from(error)));
+            }
         };
         println!("Approved deployment v{}", deployment.version);
         if !deployment.warnings.is_empty() {
@@ -291,13 +312,13 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
     })
 }
 
-fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn export(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut jobs = None;
     let mut positionals: Vec<String> = Vec::new();
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Long("jobs") => {
@@ -318,10 +339,10 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     let version =
         DeploymentVersion::from_str(&positionals[0]).map_err(|error| error.to_string())?;
     let directory = PathBuf::from(&positionals[1]);
-    let _ = default_jobs(jobs)?;
+    let jobs = default_jobs(jobs)?;
 
     with_tenant(async |client, tenant| {
-        deployment::export(client, tenant, version, &directory).await?;
+        deployment::export(client, tenant, version, &directory, jobs).await?;
         println!("Exported deployment v{version} to {}", directory.display());
         Ok::<(), Error>(())
     })

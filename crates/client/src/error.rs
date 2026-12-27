@@ -3,97 +3,66 @@
 use std::fmt;
 
 use http::StatusCode;
-use mttx_api::Problem;
+use mttx_api::EndpointError;
 use mttx_config::Diagnostics;
 
-/// An API error response.
-#[derive(Debug, Clone)]
-pub struct ApiError {
-    pub status: StatusCode,
-    pub problem: Problem,
-}
-
-impl fmt::Display for ApiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.problem.code, self.problem.detail)?;
-        write_hint(f, &self.problem.code)
-    }
-}
-
-fn write_hint(f: &mut fmt::Formatter<'_>, code: &str) -> fmt::Result {
-    let hint = match code {
-        "device-limit-reached" => {
-            "the tenant's `max_devices` is reached, or on Mattrax Cloud it has used its free devices without a subscription; subscribe on mattrax.app (`mttx services status` shows the tenant's device allowance)"
-        }
-        "services-unavailable" => "Mattrax Cloud Services is having an issue, try again",
-        _ => return Ok(()),
-    };
-    write!(f, "\nhint: {hint}")
-}
-
-impl std::error::Error for ApiError {}
-
-/// A typed API error response, with its problem body and status.
+/// A typed error response: the endpoint's error, and the status it was sent with.
 #[derive(Debug)]
 pub struct ApiFailure<E> {
     pub status: StatusCode,
-    pub problem: Problem,
     pub error: E,
 }
 
-impl<E> ApiFailure<E> {
-    pub fn into_error(self) -> Error {
-        Error::Api(Box::new(ApiError {
-            status: self.status,
-            problem: self.problem,
-        }))
+impl<E: EndpointError> fmt::Display for ApiFailure<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let code = self.error.code();
+        let detail = self.error.detail();
+        if code.is_empty() {
+            f.write_str(detail)?;
+        } else {
+            write!(f, "{code}: {detail}")?;
+        }
+        let hint = match code {
+            "device-limit-reached" => {
+                "the tenant's `max_devices` is reached, or on Mattrax Cloud it has used its free devices without a subscription; subscribe on mattrax.app (`mttx services status` shows the tenant's device allowance)"
+            }
+            "services-unavailable" => "Mattrax Cloud Services is having an issue, try again",
+            _ => return Ok(()),
+        };
+        write!(f, "\nhint: {hint}")
     }
 }
 
 /// The result of a typed client call: the endpoint's typed error, or another
 /// client failure such as transport.
+///
+/// Not a `std::error::Error`, so `?` can't box it into an untyped error and
+/// lose a session that has expired. Convert it with `Error::from`.
 #[derive(Debug)]
 pub enum CallError<E> {
     Api(Box<ApiFailure<E>>),
     Other(Error),
 }
 
-impl<E> CallError<E> {
-    pub fn into_error(self) -> Error {
-        match self {
-            Self::Api(failure) => failure.into_error(),
-            Self::Other(error) => error,
-        }
-    }
-
-    pub fn api(&self) -> Option<&E> {
-        match self {
-            Self::Api(failure) => Some(&failure.error),
-            Self::Other(_) => None,
-        }
-    }
-}
-
-impl<E: fmt::Display> fmt::Display for CallError<E> {
+impl<E: EndpointError> fmt::Display for CallError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Api(failure) => {
-                write!(f, "{}: {}", failure.problem.code, failure.error)?;
-                write_hint(f, &failure.problem.code)
-            }
+            Self::Api(failure) => write!(f, "{failure}"),
             Self::Other(error) => write!(f, "{error}"),
         }
     }
 }
-
-impl<E: fmt::Debug + fmt::Display> std::error::Error for CallError<E> {}
 
 /// Anything that can go wrong in a client call.
 #[derive(Debug)]
 pub enum Error {
     Http(mttx_egress::Error),
     Json(serde_json::Error),
-    Api(Box<ApiError>),
+    /// The server refused the session because it expired. Signing in again
+    /// fixes it, so `mttx` does that and retries the command.
+    SessionExpired {
+        detail: String,
+    },
     Credentials(String),
     /// No credential is available for the server. Run `mttx auth login`.
     NotSignedIn {
@@ -114,39 +83,12 @@ pub enum Error {
     Config(Diagnostics),
 }
 
-impl Error {
-    pub fn session_expired() -> Self {
-        Self::Api(Box::new(ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            problem: Problem::new(
-                StatusCode::UNAUTHORIZED,
-                "session-expired",
-                "this sign-in has expired; sign in again",
-            ),
-        }))
-    }
-
-    /// The server refused the session because it expired. Signing in again
-    /// fixes it, so `mttx` does that and retries the command.
-    pub fn is_session_expired(&self) -> bool {
-        matches!(self, Self::Api(error) if error.problem.code == "session-expired")
-    }
-
-    /// The API problem code, when the server answered with one.
-    pub fn api_code(&self) -> Option<&str> {
-        match self {
-            Self::Api(error) => Some(error.problem.code.as_str()),
-            _ => None,
-        }
-    }
-}
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Http(error) => write!(f, "request failed: {error}"),
             Self::Json(error) => write!(f, "could not parse response: {error}"),
-            Self::Api(error) => write!(f, "{error}"),
+            Self::SessionExpired { detail } => write!(f, "session-expired: {detail}"),
             Self::Credentials(message) | Self::Other(message) => f.write_str(message),
             Self::NotSignedIn { server } => {
                 write!(
@@ -181,9 +123,20 @@ impl std::error::Error for Error {
         match self {
             Self::Http(error) => Some(error),
             Self::Json(error) => Some(error),
-            Self::Api(error) => Some(error.as_ref()),
             Self::Config(diagnostics) => Some(diagnostics),
             _ => None,
+        }
+    }
+}
+
+impl<E: EndpointError> From<CallError<E>> for Error {
+    fn from(error: CallError<E>) -> Self {
+        match error {
+            CallError::Api(failure) if failure.error.is_session_expired() => Self::SessionExpired {
+                detail: failure.error.detail().to_owned(),
+            },
+            CallError::Api(failure) => Self::Other(failure.to_string()),
+            CallError::Other(error) => error,
         }
     }
 }

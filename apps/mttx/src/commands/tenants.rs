@@ -4,37 +4,40 @@
 use lexopt::prelude::*;
 use mttx_api::ListState;
 
-use super::{Action, Command, block_on, print_action_help, target_server};
+use super::{Kind, Node, block_on, print_help, target_server};
 use crate::error::{Error, Usage};
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "tenants",
     about: "List the tenants you can reach on a server",
-    actions: &[LIST, LS],
-    run: None,
+    usage: "mttx tenants <action>",
+    kind: Kind::Group {
+        children: &[LIST, LS],
+        default: None,
+    },
 };
 
-const LIST: Action = Action {
+const LIST: Node = Node {
     name: "list",
     about: "List tenants you can reach",
     usage: "mttx tenants list [--deleted | --all] [--server <url>]",
-    run: list,
+    kind: Kind::Leaf(list),
 };
 
-const LS: Action = Action {
+const LS: Node = Node {
     name: "ls",
     about: "List tenants you can reach",
     usage: "mttx tenants ls [--deleted | --all] [--server <url>]",
-    run: list,
+    kind: Kind::Leaf(list),
 };
 
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn list(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut state = ListState::Active;
     let mut server = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Long("deleted") => state = ListState::Deleted,

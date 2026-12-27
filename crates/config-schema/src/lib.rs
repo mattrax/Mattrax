@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::str::FromStr;
 
 pub use mttx_domain::normalise_hostname;
 use mttx_domain::{
@@ -165,6 +166,106 @@ pub fn oidc_identity(issuer: &str, client_id: &str) -> String {
 /// The identity key of an OIDC token provider: `oidc-token:{issuer}#{audience}`.
 pub fn oidc_token_identity(issuer: &str, audience: &str) -> String {
     format!("oidc-token:{}#{audience}", normalise_issuer(issuer))
+}
+
+/// The identity key of a provider a session can come through, as the server
+/// reports it: `oidc:{issuer}#{client_id}`, `oidc-token:{issuer}#{audience}` or
+/// `saml:…`. Parsing checks that shape and that the issuer is normalised, so
+/// a value is always the key a server would issue.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct ProviderIdentity(String);
+
+impl ProviderIdentity {
+    /// The audience of the ID token the Mattrax account of `services_url` signs
+    /// in with through this provider: the server key ID that is its client ID.
+    /// `None` unless this is an OIDC sign-in provider whose issuer is that
+    /// Cloud Services, so no ID token is minted for a server naming another issuer.
+    pub fn audience_for(&self, services_url: &str) -> Option<&str> {
+        let (issuer, audience) = self.0.strip_prefix("oidc:")?.rsplit_once('#')?;
+        (normalise_issuer(issuer) == normalise_issuer(services_url)).then_some(audience)
+    }
+}
+
+impl FromStr for ProviderIdentity {
+    type Err = String;
+
+    fn from_str(identity: &str) -> Result<Self, String> {
+        let well_formed = match identity.split_once(':') {
+            Some(("saml", rest)) => !rest.is_empty(),
+            Some(("oidc" | "oidc-token", rest)) => {
+                rest.rsplit_once('#').is_some_and(|(issuer, client)| {
+                    !client.is_empty() && !issuer.is_empty() && normalise_issuer(issuer) == issuer
+                })
+            }
+            _ => false,
+        };
+        if well_formed {
+            Ok(Self(identity.to_owned()))
+        } else {
+            Err(format!("'{identity}' is not a provider identity"))
+        }
+    }
+}
+
+impl TryFrom<String> for ProviderIdentity {
+    type Error = String;
+
+    fn try_from(identity: String) -> Result<Self, String> {
+        identity.parse()
+    }
+}
+
+impl From<ProviderIdentity> for String {
+    fn from(identity: ProviderIdentity) -> String {
+        identity.0
+    }
+}
+
+impl fmt::Display for ProviderIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod provider_identity_tests {
+    use super::*;
+
+    const ISSUERS: [&str; 3] = [
+        "https://mattrax.app",
+        "https://mattrax.app/",
+        "https://idp.example",
+    ];
+
+    #[tear_pbt::test]
+    fn provider_identities_round_trip(input: String) {
+        if let Ok(identity) = input.parse::<ProviderIdentity>() {
+            assert_eq!(identity.to_string(), input);
+            assert_eq!(identity.to_string().parse(), Ok(identity));
+        }
+    }
+
+    #[tear_pbt::test]
+    fn audience_is_some_only_for_the_accounts_issuer(issuer: u8, services: u8, client: u8) {
+        let issuer = ISSUERS[usize::from(issuer) % ISSUERS.len()];
+        let services = ISSUERS[usize::from(services) % ISSUERS.len()];
+        let client = if client.is_multiple_of(2) {
+            "sha256:aa"
+        } else {
+            "sha256:bb"
+        };
+        let identity: ProviderIdentity = oidc_identity(issuer, client)
+            .parse()
+            .expect("an OIDC identity");
+        assert_eq!(
+            identity.audience_for(services).is_some(),
+            normalise_issuer(issuer) == normalise_issuer(services)
+        );
+        if let Some(audience) = identity.audience_for(services) {
+            assert_eq!(audience, client);
+        }
+    }
 }
 
 /// Parses `max_session_age`, such as `12h`, into seconds. Accepts `s`, `m`, `h` and `d`.

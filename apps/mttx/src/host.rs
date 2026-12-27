@@ -12,7 +12,6 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use mttx_client::services::configured_url;
 use mttx_client::setup_secret::SETUP_SECRET_ENV;
@@ -238,19 +237,7 @@ impl Files for FsFiles {
         path.is_file()
     }
 
-    fn is_dir(&self, path: &Path) -> bool {
-        path.is_dir()
-    }
-
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         fs::canonicalize(path)
-    }
-
-    fn age(&self, path: &Path) -> io::Result<Option<Duration>> {
-        match fs::metadata(path).and_then(|metadata| metadata.modified()) {
-            Ok(modified) => Ok(modified.elapsed().ok()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
     }
 }

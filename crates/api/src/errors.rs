@@ -11,6 +11,22 @@ use specta::Type;
 use crate::Issue;
 use mttx_domain::TenantId;
 
+/// A typed error response, decoded by its `code`. Every endpoint's error enum implements it.
+pub trait EndpointError: Sized {
+    /// The wire code, empty when this version doesn't recognise it.
+    fn code(&self) -> &'static str;
+    /// The human-readable detail from the problem, when there is one.
+    fn detail(&self) -> &str;
+    /// The issue list on a validation or warning error, when present.
+    fn issues(&self) -> &[Issue];
+    /// A failure whose body isn't one of this endpoint's errors, with the body as its detail.
+    fn http_error(detail: String) -> Self;
+    /// Whether the server needs the caller to sign in again.
+    fn is_session_expired(&self) -> bool {
+        self.code() == "session-expired"
+    }
+}
+
 trait FieldIssues {
     fn field_issues(&self) -> Option<&[Issue]>;
 }
@@ -95,44 +111,6 @@ macro_rules! endpoint_error {
             /// `500` for an unexpected failure.
             pub const STATUSES: &'static [u16] = &[$($status,)* 500];
 
-            /// The wire code of this error, empty when this version doesn't recognise it.
-            pub fn code(&self) -> &'static str {
-                match self {
-                    $( Self::$variant { .. } => $code, )*
-                    Self::InternalError { .. } => "internal-error",
-                    Self::HttpError { .. } => "http-error",
-                    Self::Unrecognised => "",
-                }
-            }
-
-            /// The human-readable detail from the problem, when there is one.
-            pub fn detail(&self) -> &str {
-                match self {
-                    $( Self::$variant { detail, .. } => detail, )*
-                    Self::InternalError { detail, .. } => detail,
-                    Self::HttpError { detail, .. } => detail,
-                    Self::Unrecognised => "the server returned an error this version of mttx doesn't recognise; upgrade mttx",
-                }
-            }
-
-            /// Whether the server needs the caller to sign in again.
-            pub fn is_session_expired(&self) -> bool {
-                self.code() == "session-expired"
-            }
-
-            /// The issue list on a validation or warning error, when present.
-            pub fn issues(&self) -> &[Issue] {
-                match self {
-                    $(
-                        Self::$variant { $($field,)* .. } => {
-                            $( if let Some(issues) = FieldIssues::field_issues($field) { return issues; } )*
-                            &[]
-                        }
-                    )*
-                    Self::InternalError { .. } | Self::HttpError { .. } | Self::Unrecognised => &[],
-                }
-            }
-
             /// The shared error this is, when it is one every endpoint can return.
             pub fn common(&self) -> Option<CommonError> {
                 match self {
@@ -144,6 +122,42 @@ macro_rules! endpoint_error {
                     }),
                     _ => None,
                 }
+            }
+        }
+
+        impl EndpointError for $name {
+            fn code(&self) -> &'static str {
+                match self {
+                    $( Self::$variant { .. } => $code, )*
+                    Self::InternalError { .. } => "internal-error",
+                    Self::HttpError { .. } => "http-error",
+                    Self::Unrecognised => "",
+                }
+            }
+
+            fn detail(&self) -> &str {
+                match self {
+                    $( Self::$variant { detail, .. } => detail, )*
+                    Self::InternalError { detail, .. } => detail,
+                    Self::HttpError { detail, .. } => detail,
+                    Self::Unrecognised => "the server returned an error this version of mttx doesn't recognise; upgrade mttx",
+                }
+            }
+
+            fn issues(&self) -> &[Issue] {
+                match self {
+                    $(
+                        Self::$variant { $($field,)* .. } => {
+                            $( if let Some(issues) = FieldIssues::field_issues($field) { return issues; } )*
+                            &[]
+                        }
+                    )*
+                    Self::InternalError { .. } | Self::HttpError { .. } | Self::Unrecognised => &[],
+                }
+            }
+
+            fn http_error(detail: String) -> Self {
+                Self::HttpError { detail }
             }
         }
     };
@@ -382,6 +396,40 @@ pub enum PostOAuthTokenError {
 
 impl PostOAuthTokenError {
     pub const STATUSES: &'static [u16] = &[400, 500];
+}
+
+impl EndpointError for PostOAuthTokenError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::AuthorizationPending => "authorization_pending",
+            Self::AccessDenied => "access_denied",
+            Self::ExpiredToken => "expired_token",
+            Self::InvalidGrant => "invalid_grant",
+            Self::ServerError => "server_error",
+            Self::Unrecognised => "",
+        }
+    }
+
+    fn detail(&self) -> &str {
+        match self {
+            Self::AuthorizationPending => "the sign-in is waiting for approval",
+            Self::AccessDenied => "the sign-in was refused",
+            Self::ExpiredToken => "the sign-in expired",
+            Self::InvalidGrant => "the sign-in is no longer valid",
+            Self::ServerError => "the server failed while signing in",
+            Self::Unrecognised => {
+                "the server returned an error this version of mttx doesn't recognise; upgrade mttx"
+            }
+        }
+    }
+
+    fn issues(&self) -> &[Issue] {
+        &[]
+    }
+
+    fn http_error(_detail: String) -> Self {
+        Self::ServerError
+    }
 }
 
 endpoint_error!(StartAppleApnsRequestError [tenant] {

@@ -8,7 +8,7 @@ use crate::actions::Role;
 use crate::world::{Auth, Failure, World, expect};
 use http::Method;
 use mttx_depot::CommandState;
-use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState};
+use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, still_managed};
 use serde_json::Value;
 
 impl World {
@@ -239,6 +239,37 @@ impl World {
                                 ),
                             ));
                         }
+                    }
+                }
+                let removable = detail.body.get("removable").and_then(Value::as_bool);
+                let expected = !still_managed(device.kind(), server.state);
+                if removable != Some(expected) {
+                    return Err(Failure::new(
+                        "device-removable",
+                        format!(
+                            "device {} is reported removable {removable:?}, the model says removable: {expected} in {:?}",
+                            server.id, server.state
+                        ),
+                    ));
+                }
+                if removable == Some(false) {
+                    let refused = self
+                        .call(
+                            replica,
+                            Method::DELETE,
+                            &format!("/api/v1/tenants/{}/devices/{}", model.id, server.id),
+                            Auth::Bearer(credential),
+                            None,
+                        )
+                        .await?;
+                    expect(&refused, "device-still-managed", |status| status == 409)?;
+                    if refused.body.get("code").and_then(Value::as_str)
+                        != Some("device-still-managed")
+                    {
+                        return Err(Failure::new(
+                            "device-still-managed",
+                            format!("device {} was refused with {}", server.id, refused.body),
+                        ));
                     }
                 }
             }

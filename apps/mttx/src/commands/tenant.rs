@@ -1,48 +1,54 @@
 //! `mttx tenant ...`: show, delete and restore the configuration's tenant.
 
 use lexopt::prelude::*;
+use mttx_api::TenantPath;
 use mttx_client::Client;
 use mttx_domain::TenantId;
 
-use super::{Action, Command, no_args, print_action_help, with_tenant};
+use super::{Kind, Node, no_args, print_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "tenant",
     about: "Show, delete and restore the configuration's tenant",
-    actions: &[SHOW, DELETE, RESTORE],
-    run: None,
+    usage: "mttx tenant <action>",
+    kind: Kind::Group {
+        children: &[SHOW, DELETE, RESTORE],
+        default: None,
+    },
 };
 
-const SHOW: Action = Action {
+const SHOW: Node = Node {
     name: "show",
     about: "Show the tenant, your permissions and its warnings",
     usage: "mttx tenant show",
-    run: show,
+    kind: Kind::Leaf(show),
 };
 
-const DELETE: Action = Action {
+const DELETE: Node = Node {
     name: "delete",
     about: "Delete the tenant (recoverable until its restore date)",
     usage: "mttx tenant delete [--yes]",
-    run: delete,
+    kind: Kind::Leaf(delete),
 };
 
-const RESTORE: Action = Action {
+const RESTORE: Node = Node {
     name: "restore",
     about: "Restore a deleted tenant",
     usage: "mttx tenant restore",
-    run: restore,
+    kind: Kind::Leaf(restore),
 };
 
-fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn show(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     if !no_args(parser, action)? {
         return Ok(());
     }
     with_tenant(async |client, tenant| {
         let view = client
-            .get_tenant(tenant)
+            .get_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         let server = client.server().to_owned();
@@ -77,12 +83,12 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     })
 }
 
-fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn delete(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut yes = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Short('y') | Long("yes") => yes = true,
@@ -94,7 +100,9 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             confirm_name(client, tenant).await?;
         }
         let deleted = client
-            .delete_tenant(tenant)
+            .delete_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         println!("Deleted tenant {} ({})", deleted.id, deleted.name);
@@ -108,7 +116,9 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 /// Asks the person to type the tenant's name before deleting it.
 async fn confirm_name(client: &Client, tenant: &TenantId) -> Result<(), Error> {
     let name = client
-        .get_tenant(tenant)
+        .get_tenant(TenantPath {
+            tenant: tenant.clone(),
+        })
         .await
         .map_err(crate::error::client)?
         .tenant
@@ -124,13 +134,15 @@ async fn confirm_name(client: &Client, tenant: &TenantId) -> Result<(), Error> {
     Ok(())
 }
 
-fn restore(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn restore(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     if !no_args(parser, action)? {
         return Ok(());
     }
     with_tenant(async |client, tenant| {
         let restored = client
-            .restore_tenant(tenant)
+            .restore_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         println!("Restored tenant {} ({})", restored.id, restored.name);

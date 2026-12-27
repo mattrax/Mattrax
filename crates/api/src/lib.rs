@@ -14,6 +14,7 @@ use mttx_domain::{
     SecretDetail, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
     UploadTarget,
 };
+use mttx_machine::StoredState;
 use ruse::{
     Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Representations, Response,
     StatusCode, With, Yaml, codec, response,
@@ -884,7 +885,7 @@ public_group!(Devices, "Devices", V1);
 public_group!(Enrollments, "Enrollment", V1);
 
 /// How an Android device is managed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type, StoredState)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceMode {
     /// Mattrax manages the whole device.
@@ -915,7 +916,7 @@ pub struct DeviceAction {
 }
 
 /// The state of one declaration on a device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type, StoredState)]
 #[serde(rename_all = "snake_case")]
 pub enum DeclarationState {
     /// The declaration exists on the device but is not active.
@@ -998,6 +999,8 @@ pub struct DeviceDetail {
     pub user: Option<Actor>,
     /// Actions this device currently supports.
     pub available_actions: Vec<DeviceActionKind>,
+    /// Whether the device is no longer managed, so `DELETE /devices/:id` removes it. A managed device is refused until it unenrolls.
+    pub removable: bool,
 }
 
 /// Facts a device reported about itself, common to every platform.

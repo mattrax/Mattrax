@@ -1936,6 +1936,7 @@ dependencies = [
  "rpassword",
  "rustls",
  "serde_json",
+ "tear-pbt",
  "tokio",
 ]
 
@@ -1946,6 +1947,7 @@ dependencies = [
  "android-dm-policy",
  "mttx-config-schema",
  "mttx-domain",
+ "mttx-machine",
  "ruse",
  "ruse-openapi",
  "serde",
@@ -2113,6 +2115,7 @@ dependencies = [
  "mttx-sql",
  "rand 0.10.5",
  "serde",
+ "serde_json",
  "specta",
  "tear-pbt",
  "time",

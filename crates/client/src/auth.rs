@@ -1,6 +1,8 @@
 //! Storing and ending sign-ins: server sessions, keyed by server and provider
 //! identity, and the Mattrax account.
 
+use mttx_config_schema::ProviderIdentity;
+
 use crate::client::{Client, normalise_server};
 use crate::context::Context;
 use crate::credentials::{Credentials, StoredAccount, StoredCredential};
@@ -12,6 +14,8 @@ use crate::services::Services;
 pub struct Stored {
     /// The normalised server URL the sign-in is stored under.
     pub server: String,
+    /// The identity of the provider the sign-in came through.
+    pub identity: ProviderIdentity,
     /// Whether an earlier session on the server through the same provider was replaced.
     pub replaced: bool,
     /// Why the earlier session could not be ended on the server. Its key and
@@ -25,19 +29,21 @@ pub struct Stored {
 pub async fn store_sign_in(
     context: &Context,
     server: &str,
+    identity: ProviderIdentity,
     credential: StoredCredential,
 ) -> Result<Stored, Error> {
     let server = normalise_server(server);
     let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    let previous = credentials.insert(server.clone(), credential);
+    let previous = credentials.insert(server.clone(), identity.clone(), credential);
     credentials.save(context).map_err(Error::Credentials)?;
     let replaced = previous.is_some();
     let previous_sign_out_error = match previous {
-        Some(previous) => end_session(context, &server, previous).await,
+        Some(previous) => end_session(context, &server, (identity.clone(), previous)).await,
         None => None,
     };
     Ok(Stored {
         server,
+        identity,
         replaced,
         previous_sign_out_error,
     })
@@ -45,8 +51,12 @@ pub async fn store_sign_in(
 
 /// Ends `stored` on the server and deletes its key, returning why the server
 /// call failed, if it did.
-async fn end_session(context: &Context, server: &str, stored: StoredCredential) -> Option<Error> {
-    let key = stored.key.clone();
+async fn end_session(
+    context: &Context,
+    server: &str,
+    stored: (ProviderIdentity, StoredCredential),
+) -> Option<Error> {
+    let key = stored.1.key.clone();
     let client = Client::with_credential(server, context.clone(), Some(stored));
     let error = client.sign_out_stored().await.err();
     drop(client);
@@ -57,6 +67,8 @@ async fn end_session(context: &Context, server: &str, stored: StoredCredential) 
 /// One session that was signed out.
 #[derive(Debug)]
 pub struct SignedOut {
+    /// The identity of the provider the session came through.
+    pub identity: ProviderIdentity,
     pub credential: StoredCredential,
     /// An error from ending the session on the server, if any.
     pub logout_error: Option<Error>,
@@ -76,19 +88,25 @@ pub struct SignOut {
 pub async fn sign_out(
     context: &Context,
     server: &str,
-    provider: Option<&str>,
+    provider: Option<&ProviderIdentity>,
 ) -> Result<SignOut, Error> {
     let server = normalise_server(server);
     let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    let removed = match provider {
-        Some(provider) => credentials.remove(&server, provider).into_iter().collect(),
+    let removed: Vec<(ProviderIdentity, StoredCredential)> = match provider {
+        Some(identity) => credentials
+            .remove(&server, identity)
+            .map(|credential| (identity.clone(), credential))
+            .into_iter()
+            .collect(),
         None => credentials.remove_server(&server),
     };
     credentials.save(context).map_err(Error::Credentials)?;
     let mut sessions = Vec::new();
-    for credential in removed {
-        let logout_error = end_session(context, &server, credential.clone()).await;
+    for (identity, credential) in removed {
+        let logout_error =
+            end_session(context, &server, (identity.clone(), credential.clone())).await;
         sessions.push(SignedOut {
+            identity,
             credential,
             logout_error,
         });
@@ -134,33 +152,4 @@ pub async fn sign_out_account(context: &Context) -> Result<AccountSignOut, Error
         account,
         logout_error,
     })
-}
-
-/// Parse a human-readable duration such as `7d`, `12h` or `30m`.
-pub fn parse_duration(value: &str) -> Result<std::time::Duration, String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Err("duration is empty".to_owned());
-    }
-    let (number, unit) = value.split_at(value.len() - 1);
-    let amount: u64 = number
-        .parse()
-        .map_err(|_| format!("invalid duration '{value}'; try 7d, 12h or 30m"))?;
-    let seconds = match unit {
-        "s" => amount,
-        "m" => amount * 60,
-        "h" => amount * 60 * 60,
-        "d" => amount * 24 * 60 * 60,
-        "w" => amount * 7 * 24 * 60 * 60,
-        "y" => amount * 365 * 24 * 60 * 60,
-        _ => {
-            return Err(format!(
-                "invalid duration unit in '{value}'; use s, m, h, d, w or y"
-            ));
-        }
-    };
-    if seconds == 0 {
-        return Err("duration must be positive".to_owned());
-    }
-    Ok(std::time::Duration::from_secs(seconds))
 }

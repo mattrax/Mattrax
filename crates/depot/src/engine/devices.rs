@@ -662,18 +662,7 @@ impl Depot {
             let Some((platform, state)) = row else {
                 return Ok(DeviceDeleteOutcome::NotFound);
             };
-            let still_managed = match platform {
-                DevicePlatform::Android => !matches!(
-                    state,
-                    DeviceState::Unenrolled
-                        | DeviceState::UnenrollUnconfirmed
-                        | DeviceState::Revoked
-                ),
-                DevicePlatform::Apple => {
-                    matches!(state, DeviceState::Enrolled | DeviceState::Unenrolling)
-                }
-            };
-            if still_managed {
+            if mttx_domain::still_managed(platform, state) {
                 return Ok(DeviceDeleteOutcome::StillManaged);
             }
             mttx_sql::query("DELETE FROM device_actions WHERE tenant_id = ? AND device_id = ?")

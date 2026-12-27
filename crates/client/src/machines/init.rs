@@ -181,10 +181,7 @@ fn generate_id(cx: &Cx<'_>) -> TenantId {
     let millis = u64::try_from(cx.now.unix_timestamp_nanos() / 1_000_000).unwrap_or(0);
     let mut random = [0u8; 16];
     cx.entropy.fill_bytes(&mut random[6..]);
-    let ulid = ulid::Ulid::from_parts(millis, u128::from_be_bytes(random));
-    TenantId::parse(format!("tnt_{ulid}")).unwrap_or_else(|_| {
-        TenantId::parse("tnt_00000000000000000000000000").expect("constant ULID is valid")
-    })
+    TenantId::from_ulid(ulid::Ulid::from_parts(millis, u128::from_be_bytes(random)))
 }
 
 enum Choice {

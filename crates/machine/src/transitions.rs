@@ -29,3 +29,16 @@ macro_rules! transitions {
         }
     };
 }
+
+/// The rows of a transition table written as [`transitions!`] writes them,
+/// as a slice for a flow's `TRANSITIONS` constant.
+#[macro_export]
+macro_rules! rows {
+    ($( $from:tt : $event:ident => $to:tt ),* $(,)?) => {
+        &[ $( $crate::Row {
+            from: ::core::stringify!($from),
+            event: ::core::stringify!($event),
+            to: ::core::stringify!($to),
+        }, )* ]
+    };
+}

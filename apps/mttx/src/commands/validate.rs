@@ -4,37 +4,29 @@
 //! against the same permission catalogue the server uses. Secret checks and
 //! APNs status need the server, and are skipped when there is no sign-in.
 
+use std::path::Path;
+
 use lexopt::prelude::*;
+use mttx_api::TenantPath;
 use mttx_client::deployment;
 use mttx_config::{Resolved, ResolvedConfig};
 
-use super::{Action, Command, block_on, print_config_warnings, selected_config, server_url};
+use super::{Configured, Kind, Node, block_on, print_config_warnings, selected_config};
 use crate::error::{Error, Reported, Usage};
 
-pub const COMMAND: Command = Command {
-    name: "validate",
-    about: "Resolve and validate the configuration",
-    actions: &[],
-    run: Some(run),
-};
-
-pub const ACTION: Action = Action {
+pub const COMMAND: Node = Node {
     name: "validate",
     about: "Resolve and validate the configuration",
     usage: "mttx validate [--offline] [--config <path>]",
-    run: run_action,
+    kind: Kind::Leaf(run),
 };
 
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    run_action(parser, &ACTION)
-}
-
-fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut offline = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                super::print_action_help(action);
+                super::print_help(action);
                 return Ok(());
             }
             Long("offline") => offline = true,
@@ -49,7 +41,7 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
     if offline {
         println!("warning: --offline: skipping secret checks");
     } else {
-        check_with_server(&resolved)?;
+        check_with_server(&path, &resolved)?;
     }
 
     println!(
@@ -63,12 +55,15 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
 
 /// Checks that need the server: secret references and APNs state. Skipped with
 /// a warning when there is no sign-in for the server.
-fn check_with_server(resolved: &Resolved) -> Result<(), Error> {
-    let Some(tenant_id) = resolved.config.tenant.id.clone() else {
+fn check_with_server(path: &Path, resolved: &Resolved) -> Result<(), Error> {
+    if resolved.config.tenant.id.is_none() {
         println!("warning: tenant.id is not set: skipping secret checks");
         return Ok(());
-    };
-    let server = server_url(resolved);
+    }
+    let Configured {
+        tenant: tenant_id,
+        server,
+    } = Configured::new(path, resolved)?;
     let outcome = block_on(super::signed_in(
         &server,
         &tenant_id,
@@ -78,7 +73,7 @@ fn check_with_server(resolved: &Resolved) -> Result<(), Error> {
                 .await
                 .map_err(crate::error::client)?;
             let warnings = if super::apple::uses_apple(&resolved.config) {
-                match client.get_apple_apns(&tenant_id).await {
+                match client.get_apple_apns(TenantPath { tenant: tenant_id.clone() }).await {
                 Ok(status) if status.certificates.is_empty() => vec![
                     "Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned(),
                 ],

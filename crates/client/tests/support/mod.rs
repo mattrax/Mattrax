@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use mttx_client::{Context, Files, Mode};
 use mttx_domain::{Clock, Entropy, Timestamp};
@@ -121,22 +120,8 @@ impl Files for MemoryFiles {
         self.files.lock().unwrap().contains_key(path)
     }
 
-    fn is_dir(&self, path: &Path) -> bool {
-        let files = self.files.lock().unwrap();
-        files
-            .keys()
-            .any(|file| file.starts_with(path) && file != path)
-    }
-
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         Ok(path.to_path_buf())
-    }
-
-    fn age(&self, path: &Path) -> io::Result<Option<Duration>> {
-        let now = self.clock.now().unix_millis();
-        Ok(self.files.lock().unwrap().get(path).map(|(_, modified)| {
-            Duration::from_millis(u64::try_from((now - modified.unix_millis()).max(0)).unwrap_or(0))
-        }))
     }
 }
 

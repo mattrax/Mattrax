@@ -2,20 +2,20 @@
 
 use lexopt::prelude::*;
 
-use super::Command;
+use super::{Kind, Node, print_help};
 use crate::error::{Error, Usage};
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "version",
     about: "Print the CLI version",
-    actions: &[],
-    run: Some(run),
+    usage: "mttx version",
+    kind: Kind::Leaf(run),
 };
 
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
+fn run(parser: &mut lexopt::Parser, node: &'static Node) -> Result<(), Error> {
     match parser.next()? {
         Some(Short('h') | Long("help")) => {
-            super::print_command_help(&COMMAND);
+            print_help(node);
             Ok(())
         }
         Some(arg) => Err(Usage::unexpected(arg).into()),

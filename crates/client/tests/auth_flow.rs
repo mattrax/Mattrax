@@ -14,12 +14,13 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::{HeaderMap, StatusCode};
-use mttx_api::{Issue, ListState, Problem};
+use mttx_api::{EndpointError, ListState};
 use mttx_client::Files as _;
 use mttx_client::{
-    ApiError, ApproveDeploymentError, Client, Context, Credentials, DpopKey, StoredAccount,
-    StoredCredential, StoredKey, auth, select, signin,
+    Client, Context, Credentials, DpopKey, StoredAccount, StoredCredential, StoredKey, auth,
+    select, signin,
 };
+use mttx_config_schema::ProviderIdentity;
 use mttx_domain::{Clock, SystemClock, TenantId};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use support::{FixedEntropy, MemoryFiles, clock_at};
@@ -110,7 +111,6 @@ fn stored(token: &str, email: &str) -> StoredCredential {
     let key = DpopKey::generate(&FixedEntropy(9)).unwrap();
     StoredCredential {
         email: Some(email.to_owned()),
-        provider: PROVIDER.to_owned(),
         subject: "subject-1".to_owned(),
         token: token.to_owned(),
         key: StoredKey::from_key(&key),
@@ -119,8 +119,12 @@ fn stored(token: &str, email: &str) -> StoredCredential {
 
 fn save_credentials(context: &Context, credential: StoredCredential) {
     let mut credentials = Credentials::default();
-    credentials.insert(SERVER, credential);
+    credentials.insert(SERVER, identity_of(PROVIDER), credential);
     credentials.save(context).unwrap();
+}
+
+fn identity_of(provider: &str) -> ProviderIdentity {
+    provider.parse().unwrap()
 }
 
 fn stored_credentials(files: &MemoryFiles) -> Credentials {
@@ -201,7 +205,10 @@ async fn the_stored_session_is_sent_with_a_proof_bound_to_the_request() {
     Client::with_credential(
         SERVER,
         world.context.clone(),
-        Some(stored("session-token", "ada@example.com")),
+        Some((
+            identity_of(PROVIDER),
+            stored("session-token", "ada@example.com"),
+        )),
     )
     .session()
     .await
@@ -238,6 +245,7 @@ async fn storing_a_new_sign_in_signs_the_previous_session_out_first() {
     let outcome = auth::store_sign_in(
         &world.context,
         SERVER,
+        identity_of(PROVIDER),
         stored("new-token", "new@example.com"),
     )
     .await
@@ -251,7 +259,7 @@ async fn storing_a_new_sign_in_signs_the_previous_session_out_first() {
     assert_eq!(seen[0].authorization.as_deref(), Some("DPoP old-token"));
     assert_eq!(
         stored_credentials(&world.files)
-            .get(SERVER, PROVIDER)
+            .get(SERVER, &identity_of(PROVIDER))
             .unwrap()
             .token,
         "new-token"
@@ -266,6 +274,7 @@ async fn a_failed_sign_out_of_the_previous_session_still_replaces_it() {
     let outcome = auth::store_sign_in(
         &world.context,
         SERVER,
+        identity_of(PROVIDER),
         stored("new-token", "new@example.com"),
     )
     .await
@@ -274,7 +283,7 @@ async fn a_failed_sign_out_of_the_previous_session_still_replaces_it() {
     assert!(outcome.previous_sign_out_error.is_some());
     assert_eq!(
         stored_credentials(&world.files)
-            .get(SERVER, PROVIDER)
+            .get(SERVER, &identity_of(PROVIDER))
             .unwrap()
             .token,
         "new-token"
@@ -289,13 +298,10 @@ async fn signing_out_removes_the_record_even_when_the_server_refuses() {
     let outcome = auth::sign_out(&world.context, SERVER, None).await.unwrap();
 
     assert_eq!(outcome.sessions.len(), 1);
-    assert!(
-        outcome.sessions[0]
-            .logout_error
-            .as_ref()
-            .unwrap()
-            .is_session_expired()
-    );
+    assert!(matches!(
+        outcome.sessions[0].logout_error,
+        Some(mttx_client::Error::SessionExpired { .. })
+    ));
     assert!(stored_credentials(&world.files).servers.is_empty());
 }
 
@@ -307,13 +313,18 @@ async fn a_session_the_server_has_expired_is_recognised_for_re_signing_in() {
     let error = Client::with_credential(
         SERVER,
         world.context.clone(),
-        Some(stored("session-token", "ada@example.com")),
+        Some((
+            identity_of(PROVIDER),
+            stored("session-token", "ada@example.com"),
+        )),
     )
     .session()
     .await
     .unwrap_err();
 
-    assert!(error.is_session_expired());
+    assert!(
+        matches!(error, mttx_client::CallError::Api(failure) if failure.error.is_session_expired())
+    );
 }
 
 #[tokio::test]
@@ -426,38 +437,6 @@ async fn a_poll_past_its_deadline_times_out_after_one_poll() {
     assert_eq!(polls, 1);
 }
 
-#[test]
-fn an_approval_refused_for_unacknowledged_warnings_says_which_warnings() {
-    let problem =
-        Problem::new(StatusCode::CONFLICT, "unacknowledged-warnings", "warnings").with_issues(
-            vec![Issue::warning("stale-base", "", "built on an old version")],
-        );
-    let error = mttx_client::Error::Api(Box::new(ApiError {
-        status: StatusCode::CONFLICT,
-        problem,
-    }));
-
-    match ApproveDeploymentError::from_error(error) {
-        ApproveDeploymentError::UnacknowledgedWarnings(issues) => {
-            assert_eq!(issues[0].code, "stale-base");
-        }
-        other => panic!("expected unacknowledged warnings, got {other:?}"),
-    }
-}
-
-#[test]
-fn a_code_from_a_newer_server_is_a_plain_failure() {
-    let problem = Problem::new(StatusCode::CONFLICT, "a-new-code", "new");
-    let error = mttx_client::Error::Api(Box::new(ApiError {
-        status: StatusCode::CONFLICT,
-        problem,
-    }));
-    assert!(matches!(
-        ApproveDeploymentError::from_error(error),
-        ApproveDeploymentError::Failed(_)
-    ));
-}
-
 const SERVICES: &str = "https://services.example";
 const MATTRAX: &str = "oidc:https://services.example#https://mdm.example";
 const TENANT: &str = "tnt_01J0000000000000000000000Z";
@@ -476,7 +455,7 @@ fn providers(entries: &[(&str, &str)]) -> String {
     serde_json::json!({ "providers": providers }).to_string()
 }
 
-fn with_account(context: &Context, sessions: Vec<StoredCredential>) {
+fn with_account(context: &Context, sessions: Vec<(ProviderIdentity, StoredCredential)>) {
     let mut credentials = Credentials {
         account: Some(StoredAccount {
             services_url: SERVICES.to_owned(),
@@ -485,17 +464,14 @@ fn with_account(context: &Context, sessions: Vec<StoredCredential>) {
         }),
         ..Credentials::default()
     };
-    for session in sessions {
-        credentials.insert(SERVER, session);
+    for (identity, session) in sessions {
+        credentials.insert(SERVER, identity, session);
     }
     credentials.save(context).unwrap();
 }
 
-fn through(provider: &str, token: &str) -> StoredCredential {
-    StoredCredential {
-        provider: provider.to_owned(),
-        ..stored(token, "ada@example.com")
-    }
+fn through(provider: &str, token: &str) -> (ProviderIdentity, StoredCredential) {
+    (identity_of(provider), stored(token, "ada@example.com"))
 }
 
 #[tokio::test]
@@ -503,19 +479,30 @@ async fn a_sign_in_through_another_provider_keeps_the_first() {
     let world = world(clock_at(1_000_000), |_| (204, String::new()));
     save_credentials(&world.context, stored("first-token", "ada@example.com"));
 
-    let outcome = auth::store_sign_in(&world.context, SERVER, through(MATTRAX, "second-token"))
-        .await
-        .unwrap();
+    let outcome = auth::store_sign_in(
+        &world.context,
+        SERVER,
+        identity_of(MATTRAX),
+        stored("second-token", "ada@example.com"),
+    )
+    .await
+    .unwrap();
 
     assert!(!outcome.replaced);
     assert!(world.seen.lock().unwrap().is_empty());
     let credentials = stored_credentials(&world.files);
     assert_eq!(
-        credentials.get(SERVER, PROVIDER).unwrap().token,
+        credentials
+            .get(SERVER, &identity_of(PROVIDER))
+            .unwrap()
+            .token,
         "first-token"
     );
     assert_eq!(
-        credentials.get(SERVER, MATTRAX).unwrap().token,
+        credentials
+            .get(SERVER, &identity_of(MATTRAX))
+            .unwrap()
+            .token,
         "second-token"
     );
 }
@@ -559,14 +546,17 @@ async fn a_tenant_offering_mattrax_gets_a_bound_id_token_from_the_account() {
         .await
         .unwrap();
 
-    let credential = client.stored().unwrap();
+    let (identity, credential) = client.stored().unwrap();
+    assert_eq!(identity, &identity_of(MATTRAX));
     assert_eq!(credential.token, id_token);
-    assert_eq!(credential.provider, MATTRAX);
     assert_eq!(credential.subject, "acct-1");
     let credentials = stored_credentials(&world.files);
-    assert!(credentials.get(SERVER, MATTRAX).is_none());
+    assert!(credentials.get(SERVER, &identity_of(MATTRAX)).is_none());
     assert_eq!(
-        credentials.get(SERVER, "saml:okta").unwrap().token,
+        credentials
+            .get(SERVER, &identity_of("saml:okta"))
+            .unwrap()
+            .token,
         "okta-token"
     );
 }
@@ -581,14 +571,17 @@ async fn a_stored_session_through_an_offered_provider_is_used_before_the_account
     });
     with_account(
         &world.context,
-        vec![stored("entra-token", "ada@example.com")],
+        vec![(
+            identity_of(PROVIDER),
+            stored("entra-token", "ada@example.com"),
+        )],
     );
 
     let client = select::tenant_client(&world.context, SERVER, &tenant())
         .await
         .unwrap();
 
-    assert_eq!(client.stored().unwrap().token, "entra-token");
+    assert_eq!(client.stored().unwrap().1.token, "entra-token");
     assert_eq!(world.seen.lock().unwrap().len(), 1);
 }
 
@@ -648,8 +641,13 @@ async fn listing_tenants_merges_every_session_on_the_server() {
         (500, "unexpected".to_owned())
     });
     let mut credentials = Credentials::default();
-    credentials.insert(SERVER, stored("one", "ada@example.com"));
-    credentials.insert(SERVER, through("saml:okta", "two"));
+    credentials.insert(
+        SERVER,
+        identity_of(PROVIDER),
+        stored("one", "ada@example.com"),
+    );
+    let (okta, two) = through("saml:okta", "two");
+    credentials.insert(SERVER, okta, two);
     credentials.save(&world.context).unwrap();
 
     let listed = mttx_client::tenants::list_all(&world.context, SERVER, ListState::Active)

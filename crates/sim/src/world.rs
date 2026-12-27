@@ -538,7 +538,7 @@ fn stored_sessions(context: &Context) -> Result<BTreeMap<String, String>, Failur
     Ok(mttx_client::Credentials::load(context)
         .map_err(|error| Failure::new("cli", error))?
         .sessions(PUBLIC_URL)
-        .map(|credential| (credential.provider.clone(), credential.token.clone()))
+        .map(|(identity, credential)| (identity.to_string(), credential.token.clone()))
         .collect())
 }
 
@@ -1542,22 +1542,24 @@ impl World {
             ));
         }
         let credential = signed.map_err(|error| Failure::new("cli-sign-in", error.to_string()))?;
+        let after = stored_sessions(&context)?;
+        let identity = after
+            .iter()
+            .find(|(_, token)| **token == credential.token)
+            .map(|(identity, _)| identity.clone())
+            .unwrap_or_default();
         if credential.email.as_deref() != Some(actor.email().as_str())
-            || credential.provider != self.people_identity()
+            || identity != self.people_identity()
         {
             return Err(Failure::new(
                 "cli-identity",
                 format!(
-                    "{actor:?} signed in to the CLI as {:?} through {}",
-                    credential.email, credential.provider
+                    "{actor:?} signed in to the CLI as {:?} through {identity}",
+                    credential.email
                 ),
             ));
         }
-        judge_replacement(
-            &before,
-            &stored_sessions(&context)?,
-            Some((&credential.provider, &credential.token)),
-        )?;
+        judge_replacement(&before, &after, Some((&identity, &credential.token)))?;
         let refresh = self
             .shared
             .idp
@@ -1700,7 +1702,9 @@ impl World {
         self.cli(actor);
         let context = self.cli_context(actor, replica);
         let offered = mttx_client::Client::new(PUBLIC_URL, context.clone())
-            .auth_providers(Some(&id))
+            .auth_providers(mttx_api::SignInProvidersQuery {
+                tenant: Some(id.clone()),
+            })
             .await
             .map_err(|error| Failure::new("cli", format!("reading sign-in options: {error}")))?;
         let identities: BTreeSet<String> = offered
@@ -1741,7 +1745,7 @@ impl World {
         };
         let identity = client
             .stored()
-            .map(|credential| credential.provider.clone())
+            .map(|(identity, _)| identity.to_string())
             .unwrap_or_default();
         if !identities.contains(&identity) {
             return Err(Failure::new(
@@ -1756,15 +1760,22 @@ impl World {
             self.coverage.insert("cli-account-token");
         }
         let mut renewed = false;
-        let shown = match client.get_tenant(&id).await {
-            Err(error) if error.is_session_expired() => {
+        let mut answered_expired = false;
+        let shown = match client
+            .get_tenant(mttx_api::TenantPath { tenant: id.clone() })
+            .await
+        {
+            Err(error) if matches!(error, mttx_client::Error::SessionExpired { .. }) => {
+                answered_expired = true;
                 match mttx_client::select::renew(&context, &client)
                     .await
                     .map_err(|error| Failure::new("cli", format!("renewing: {error}")))?
                 {
                     Some(again) => {
                         renewed = true;
-                        again.get_tenant(&id).await
+                        again
+                            .get_tenant(mttx_api::TenantPath { tenant: id.clone() })
+                            .await
                     }
                     None => Err(error),
                 }
@@ -1773,6 +1784,22 @@ impl World {
         };
         self.cli_errors()?;
         let mattrax = self.config().provider == Provider::Mattrax;
+        let mattrax_identity = offered
+            .iter()
+            .find(|provider| provider.id == mttx_config_schema::MATTRAX_PROVIDER)
+            .map(|provider| provider.identity.as_str());
+        let renewable = mattrax
+            && account
+            && mattrax_identity == Some(identity.as_str())
+            && !self.services.is_down();
+        if answered_expired && renewable && !renewed {
+            return Err(Failure::new(
+                "cli-renew",
+                format!(
+                    "the server answered session-expired to {id} and the CLI holds a Mattrax account, but it didn't renew"
+                ),
+            ));
+        }
         if renewed {
             if !(mattrax && account) {
                 return Err(Failure::new(
@@ -1844,10 +1871,10 @@ impl World {
             return Ok(());
         }
         let context = self.cli_context(actor, replica);
-        let stored: Vec<mttx_client::StoredCredential> = mttx_client::Credentials::load(&context)
+        let stored: Vec<_> = mttx_client::Credentials::load(&context)
             .map_err(|error| Failure::new("cli", error))?
             .sessions(PUBLIC_URL)
-            .cloned()
+            .map(|(identity, credential)| (identity.clone(), credential.clone()))
             .collect();
         let signed_out = mttx_client::sign_out(&context, PUBLIC_URL, None)
             .await
@@ -1857,7 +1884,7 @@ impl World {
         if let Some(error) = signed_out
             .sessions
             .into_iter()
-            .filter(|session| session.credential.provider == people)
+            .filter(|session| session.identity.to_string() == people)
             .find_map(|session| session.logout_error)
         {
             return Err(Failure::new(
@@ -1866,14 +1893,14 @@ impl World {
             ));
         }
         self.cli(actor).session = None;
-        for credential in stored {
+        for (identity, credential) in stored {
             for other in 0..self.replicas.len() {
                 let client = mttx_client::Client::with_credential(
                     PUBLIC_URL,
                     self.cli_context(actor, other),
-                    Some(credential.clone()),
+                    Some((identity.clone(), credential.clone())),
                 );
-                match client.session_typed().await {
+                match client.session().await {
                     Err(mttx_client::CallError::Api(failure))
                         if failure.status == StatusCode::UNAUTHORIZED => {}
                     Err(error) => {
@@ -1881,7 +1908,7 @@ impl World {
                             "sign-out-immediate",
                             format!(
                                 "a signed-out CLI session failed on replica {other} with {}",
-                                error.into_error()
+                                mttx_client::Error::from(error)
                             ),
                         ));
                     }

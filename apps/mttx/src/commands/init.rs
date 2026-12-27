@@ -6,8 +6,8 @@
 //! After creating, `mttx init` signs in to the tenant, which proves its
 //! genesis configuration lets someone in.
 
+use mttx_api::{DeploymentPath, TenantPath};
 use std::path::Path;
-use std::str::FromStr as _;
 
 use lexopt::prelude::*;
 use mttx_client::init::{AdministratorBy, GenesisProvider};
@@ -18,7 +18,7 @@ use mttx_client::{CLOUD_URL, Client, Context, Credentials, normalise_server};
 use mttx_domain::{DeploymentVersion, TenantId};
 use mttx_machine::{Cx, run as run_machine};
 
-use super::{Action, Command, print_action_help, tenant_client};
+use super::{Kind, Node, print_help, tenant_client};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use crate::signin;
@@ -26,32 +26,21 @@ use crate::signin;
 /// Guidance for coding agents working in a tenant's configuration repository.
 const AGENTS_MD: &str = include_str!("../../templates/AGENTS.md");
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "init",
     about: "Create a tenant and write its configuration",
-    actions: &[],
-    run: Some(run),
-};
-
-pub const ACTION: Action = Action {
-    name: "init",
-    about: "Create a tenant and write its configuration at --config (default ./mattrax.yaml)",
     usage: "mttx init [--config <path>] [--server <url>] [--name <name>] [--secret <setup secret>]",
-    run: run_action,
+    kind: Kind::Leaf(run),
 };
 
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    run_action(parser, &ACTION)
-}
-
-fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut server = None;
     let mut name = None;
     let mut secret = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Long("server") => server = Some(parser.value()?.string()?),
@@ -136,12 +125,7 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                     config,
                 } => {
                     let result = Client::new(&server, context.clone())
-                        .create_tenant_typed(
-                            &tenant_id,
-                            &name,
-                            &credential,
-                            config.map(|config| *config),
-                        )
+                        .create_tenant(&tenant_id, &name, &credential, config.map(|config| *config))
                         .await;
                     if let Ok(tenant) = &result {
                         println!("Created tenant {} ({})", tenant.id, tenant.name);
@@ -157,7 +141,10 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                     let client = tenant_client(&server, &tenant_id).await?;
                     InitEvent::ConfigExported(
                         client
-                            .get_deployment_config_yaml_typed(&tenant_id, first_version()?)
+                            .get_deployment_config_yaml(DeploymentPath {
+                                tenant: tenant_id.clone(),
+                                version: DeploymentVersion::FIRST,
+                            })
                             .await,
                     )
                 }
@@ -272,7 +259,9 @@ async fn sign_in_to_tenant(server: &str, tenant: &TenantId) -> Result<(), Error>
         Err(error) => return Err(error),
     };
     let view = client
-        .get_tenant(tenant)
+        .get_tenant(TenantPath {
+            tenant: tenant.clone(),
+        })
         .await
         .map_err(crate::error::client)?;
     if view.permissions.is_empty() {
@@ -297,8 +286,4 @@ fn write_agents_md(config_path: &Path) -> Result<(), Error> {
         println!("Wrote {}", agents_path.display());
     }
     Ok(())
-}
-
-fn first_version() -> Result<DeploymentVersion, Error> {
-    DeploymentVersion::from_str("1").map_err(|error| crate::error::msg(error.to_string()))
 }
