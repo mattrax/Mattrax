@@ -214,8 +214,12 @@ fn slow_down(
     let WaitState::Polling { interval, deadline } = wait else {
         return Err(SignInError::Invalid("polling was not waiting"));
     };
-    let interval = interval + SLOW_DOWN;
-    let next_at = cx.now + interval;
+    let Some(interval) = interval.checked_add(SLOW_DOWN) else {
+        return Ok(gone(GoneReason::TimedOut));
+    };
+    let Some(next_at) = cx.now.checked_add(interval) else {
+        return Ok(gone(GoneReason::TimedOut));
+    };
     if next_at >= deadline {
         return Ok(gone(GoneReason::TimedOut));
     }
@@ -268,12 +272,15 @@ impl Machine for SignIn {
             }
             (Some(SignInState::Starting { key }), SignInEvent::Authorized(result)) => {
                 let authorization = result.map_err(SignInError::Failed)?;
-                let wait = Wait::<String>::start(
-                    seconds(authorization.interval.max(1)),
-                    cx.now + seconds(authorization.expires_in),
-                    cx,
-                )
-                .map_err(SignInError::Invalid)?;
+                let expires_at = cx
+                    .now
+                    .checked_add(seconds(authorization.expires_in))
+                    .ok_or(SignInError::Invalid(
+                        "the server sent an expiry that is out of range",
+                    ))?;
+                let wait =
+                    Wait::<String>::start(seconds(authorization.interval.max(1)), expires_at, cx)
+                        .map_err(SignInError::Invalid)?;
                 Ok(Next::new(
                     waiting(&authorization.device_code, key, wait),
                     vec![

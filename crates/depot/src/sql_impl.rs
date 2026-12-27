@@ -315,13 +315,12 @@ fn apple_platform_state_of(record: &AppleDeviceRecord) -> ApplePlatformState {
 fn android_device_machine_state(
     device: &DeviceRecord,
 ) -> Result<mttx_depot::machines::device::State, Error> {
-    use mttx_depot::machines::device::{PlatformChannel, Resume, State};
+    use mttx_depot::machines::device::{PlatformChannel, State};
     let data = android_platform_state_of(device);
     match device.state {
         DeviceState::Enrolled => Ok(State::Enrolled(PlatformChannel::Android(data))),
         DeviceState::Unenrolling => Ok(State::Unenrolling {
             data: PlatformChannel::Android(data),
-            resume: Resume::Enrolled,
         }),
         DeviceState::UnenrollUnconfirmed => Ok(State::UnenrollUnconfirmed(data)),
         DeviceState::Unenrolled => Ok(State::Unenrolled(PlatformChannel::Android(data))),
@@ -336,14 +335,13 @@ fn android_device_machine_state(
 fn apple_device_machine_state(
     record: &AppleDeviceRecord,
 ) -> Result<mttx_depot::machines::device::State, Error> {
-    use mttx_depot::machines::device::{PlatformChannel, Resume, State};
+    use mttx_depot::machines::device::{PlatformChannel, State};
     let data = apple_platform_state_of(record);
     match record.state {
         AppleDeviceState::Enrolling => Ok(State::Enrolling(data)),
         AppleDeviceState::Enrolled => Ok(State::Enrolled(PlatformChannel::Apple(data))),
         AppleDeviceState::Unenrolling => Ok(State::Unenrolling {
             data: PlatformChannel::Apple(data),
-            resume: Resume::Enrolled,
         }),
         AppleDeviceState::Unenrolled => Ok(State::Unenrolled(PlatformChannel::Apple(data))),
         AppleDeviceState::Revoked => Ok(State::Revoked(PlatformChannel::Apple(data))),
@@ -458,10 +456,10 @@ fn apple_command_machine_state(
                 .result
                 .clone()
                 .or_else(|| value.get("result").and_then(|v| v.as_str()).map(str::to_owned));
-            let outcome = if value.get("outcome").and_then(|v| v.as_str()) == Some("acknowledged") {
-                Outcome::Acknowledged { status, result }
-            } else {
-                Outcome::Failed { status, result }
+            let outcome = match value.get("outcome").and_then(|v| v.as_str()) {
+                Some("cancelled") => Outcome::Cancelled,
+                Some("acknowledged") => Outcome::Acknowledged { status, result },
+                _ => Outcome::Failed { status, result },
             };
             Ok(State::Done {
                 outcome,
@@ -489,6 +487,7 @@ where
             | mttx_depot::machines::apple_command::Outcome::Failed { result, .. } => {
                 (None, Some(*at), result.as_deref())
             }
+            mttx_depot::machines::apple_command::Outcome::Cancelled => (None, None, None),
         },
     };
     let state_data = state.encode_data();
@@ -1558,8 +1557,9 @@ impl Depot for $depot {
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
+        skip_not_now: bool,
     ) -> Result<Option<AppleCommandRecord>, Error> {
-        backend_apple_command_next(&self.pool, tenant, device_id, now).await
+        backend_apple_command_next(&self.pool, tenant, device_id, now, skip_not_now).await
     }
 
     async fn file_record(&self, tenant: &TenantId, file: &FileInfo) -> Result<(), Error> {
@@ -1956,7 +1956,7 @@ impl Depot for $depot {
             }))
         }
 
-        async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error> {
+        async fn tenant_purge_finish(&self, id: &TenantId, now: Timestamp) -> Result<bool, Error> {
             const OP: &str = "finish tenant purge";
             let mut tx = begin_tx(&self.pool, OP).await?;
             let sql = format!("SELECT deleted_at FROM tenants WHERE id = ?{}", row_lock_clause());
@@ -1976,7 +1976,7 @@ impl Depot for $depot {
             let state = mttx_depot::machines::tenant::TenantState::Deleted {
                 at: decode_ts(&deleted_at_value, OP)?,
             };
-            let cx = mttx_depot::machines::machine_cx(self.clock.now());
+            let cx = mttx_depot::machines::machine_cx(now);
             match mttx_depot::machines::machine_run::<mttx_depot::machines::tenant::Tenant>(
                 Some(&state),
                 mttx_depot::machines::tenant::Event::Purge,
@@ -3300,9 +3300,6 @@ impl Depot for $depot {
             else {
                 continue;
             };
-            if record.state.is_terminal() {
-                continue;
-            }
             let event = mttx_depot::machines::device_action::Event::Acknowledged {
                 outcome: ack.outcome,
                 detail: ack.detail.clone(),
@@ -3653,7 +3650,7 @@ impl Depot for $depot {
         if record.platform == DevicePlatform::Apple {
             let sql = format!(
                 "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
-                 WHERE tenant_id = ? AND state = 'queued'
+                 WHERE tenant_id = ? AND state IN ('queued', 'delivered')
                    AND (device_action_id = ? OR id = ?)"
             );
             let rows = mttx_sql::query(sql.as_str())
@@ -3670,12 +3667,21 @@ impl Depot for $depot {
             for command in commands {
                 let state = apple_command_machine_state(&command)?;
                 let cx = mttx_depot::machines::machine_cx(now);
-                match mttx_depot::machines::machine_run::<mttx_depot::machines::apple_command::AppleCommand>(
+                let transition = mttx_depot::machines::machine_run::<
+                    mttx_depot::machines::apple_command::AppleCommand,
+                >(
                     Some(&state),
                     mttx_depot::machines::apple_command::Event::Cancel,
                     &cx,
-                ) {
-                    Ok(transition) if transition.to().is_none() => {
+                );
+                let Ok(transition) = transition else {
+                    continue;
+                };
+                match transition.to() {
+                    Some(next) => {
+                        write_apple_command_state(&mut *tx, &command, next, OP).await?;
+                    }
+                    None => {
                         let deleted = mttx_sql::query(
                             "DELETE FROM apple_commands WHERE tenant_id = ? AND id = ? AND version = ?",
                         )
@@ -3689,7 +3695,6 @@ impl Depot for $depot {
                             return Err(data_error(OP, "Apple command changed concurrently".to_owned()));
                         }
                     }
-                    _ => {}
                 }
             }
         }
@@ -5412,7 +5417,6 @@ impl Depot for $depot {
                 .unwrap_or(command.id.as_str());
             if let Some(action) =
                 load_device_action(&mut *tx, tenant, &command.device_id, action_id, OP).await?
-                && !action.state.is_terminal()
             {
                 let action_event = if acknowledged {
                     mttx_depot::machines::device_action::Event::Acknowledged {

@@ -27,6 +27,7 @@ pub enum Outcome {
         status: String,
         result: Option<String>,
     },
+    Cancelled,
 }
 
 impl State {
@@ -55,6 +56,7 @@ impl State {
                     "result": result,
                 })
                 .to_string(),
+                Outcome::Cancelled => r#"{"outcome":"cancelled"}"#.to_owned(),
             },
         }
     }
@@ -92,9 +94,12 @@ transitions! {
     AppleCommand {
         _ : Create => Queued,
         Queued : Deliver => Delivered,
+        Delivered : Deliver => Delivered,
         Delivered : Complete => Done,
         Delivered : Complete => Queued,
+        Delivered : Cancel => Done,
         Queued : Cancel => _,
+        Done : Complete => Done,
     }
 }
 
@@ -111,6 +116,27 @@ impl Machine for AppleCommand {
             (Some(_), Event::Create) => return Err(Error::AlreadyExists),
             (None, _) => return Err(Error::NotFound),
             (Some(State::Queued { .. }), Event::Deliver { at }) => State::Delivered { at },
+            (Some(State::Delivered { .. }), Event::Deliver { at }) => State::Delivered { at },
+            (Some(State::Delivered { .. }), Event::Cancel) => State::Done {
+                outcome: Outcome::Cancelled,
+                at: now,
+            },
+            (
+                Some(State::Done {
+                    outcome: Outcome::Cancelled,
+                    ..
+                }),
+                Event::Complete {
+                    status,
+                    result,
+                    acknowledged: true,
+                    not_now: false,
+                    at,
+                },
+            ) => State::Done {
+                outcome: Outcome::Acknowledged { status, result },
+                at,
+            },
             (Some(State::Queued { .. }), Event::Cancel) => {
                 return Ok(Next::new(None, Vec::new()));
             }
@@ -136,7 +162,6 @@ impl Machine for AppleCommand {
             }
             (Some(_), _) => return Err(Error::InvalidState),
         };
-        let _ = now;
         Ok(Next::new(Some(next), Vec::new()))
     }
 }

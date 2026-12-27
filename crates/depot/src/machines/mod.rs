@@ -48,4 +48,6 @@ pub fn timestamp(now: OffsetDateTime) -> Timestamp {
 }
 
 #[cfg(test)]
+mod specs;
+#[cfg(test)]
 mod tests;

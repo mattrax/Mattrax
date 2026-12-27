@@ -614,9 +614,6 @@ pub(super) async fn handle_command_results(
     let status = report.status.as_str();
     let not_now = status.eq_ignore_ascii_case("NotNow");
     if let Some(command_uuid) = report.command_uuid.as_deref() {
-        // Only accept a result for a command this device was actually sent.
-        // Command UUIDs are not secret, so without this check one device could
-        // complete or fail another device's command, such as a pending wipe.
         let command = match state.depot.apple_command_list(&tenant, &device.id).await {
             Ok(commands) => commands
                 .into_iter()
@@ -632,18 +629,19 @@ pub(super) async fn handle_command_results(
                     Err(error) => return internal_error(error),
                 }
             };
-            if let Err(error) = state
+            let accepted = match state
                 .depot
                 .apple_command_complete(&tenant, &command.id, status, result.as_deref(), now)
                 .await
             {
-                return internal_error(error);
-            }
+                Ok(accepted) => accepted,
+                Err(error) => return internal_error(error),
+            };
             let terminating = matches!(
                 AppleCommandKind::parse(&command.command_type),
                 Some(AppleCommandKind::Unenroll | AppleCommandKind::Wipe)
             );
-            if status.eq_ignore_ascii_case("Acknowledged") {
+            if accepted && status.eq_ignore_ascii_case("Acknowledged") {
                 if terminating
                     && let Err(error) = state
                         .depot
@@ -657,7 +655,11 @@ pub(super) async fn handle_command_results(
                 {
                     return internal_error(error);
                 }
-            } else if !not_now && terminating && device.state == AppleDeviceState::Unenrolling {
+            } else if accepted
+                && !not_now
+                && terminating
+                && device.state == AppleDeviceState::Unenrolling
+            {
                 let next_state = if device.enrolled_at.is_some() {
                     AppleDeviceState::Enrolled
                 } else {
@@ -673,15 +675,10 @@ pub(super) async fn handle_command_results(
             }
         }
     }
-    // The device is busy, so answer NotNow with an empty response; the
-    // command is requeued for a later check-in.
-    if not_now {
-        return ok();
-    }
     let idle = status.eq_ignore_ascii_case("Idle");
     if let Ok(Some(command)) = state
         .depot
-        .apple_command_next(&tenant, &device.id, now)
+        .apple_command_next(&tenant, &device.id, now, not_now)
         .await
     {
         let (request_type, data, extra) =
@@ -696,12 +693,9 @@ pub(super) async fn handle_command_results(
         };
         return plist_response(&output);
     }
-    // A result with nothing left to send ends the session. Answering it with
-    // another declaration sync would loop forever.
     if !idle {
         return ok();
     }
-    // No queued command: prompt the device to sync declarations.
     let manifest = match active_manifest_for_device(&state, &tenant, &device).await {
         Ok(Some(manifest)) => manifest,
         _ => {

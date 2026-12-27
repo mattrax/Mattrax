@@ -147,7 +147,11 @@ pub enum Event {
         device_user: DeviceUserFact,
     },
     Take {
-        device_secret_sha256: Option<String>,
+        device_secret_sha256: String,
+    },
+    Grant {
+        tenant: String,
+        device_key: String,
     },
 }
 
@@ -163,6 +167,9 @@ pub enum Error {
     Forbidden { code: String, detail: String },
     Pending,
     InvalidGrant,
+    InvalidTtl,
+    WrongTenant,
+    WrongKey,
 }
 
 pub struct Approval;
@@ -175,6 +182,7 @@ transitions! {
         SignedIn : Decide => Approved,
         SignedIn : Decide => _,
         Approved : Take => _,
+        Approved : Grant => Approved,
     }
 }
 
@@ -196,17 +204,25 @@ impl Machine for Approval {
                     android,
                     ttl_seconds,
                 },
-            ) => ApprovalState::Pending(Pending {
-                base: ApprovalBase {
-                    kind,
-                    tenant,
-                    user_code: random_code(cx),
-                    device_secret_sha256,
-                    android,
-                    started_at: now,
-                    expires_at: now.add_seconds(ttl_seconds),
-                },
-            }),
+            ) => {
+                if ttl_seconds <= 0 {
+                    return Err(Error::InvalidTtl);
+                }
+                if device_secret_sha256.is_some() == android.is_some() {
+                    return Err(Error::InvalidGrant);
+                }
+                ApprovalState::Pending(Pending {
+                    base: ApprovalBase {
+                        kind,
+                        tenant,
+                        user_code: random_code(cx),
+                        device_secret_sha256,
+                        android,
+                        started_at: now,
+                        expires_at: now.add_seconds(ttl_seconds),
+                    },
+                })
+            }
             (Some(ApprovalState::Pending(pending)), Event::SignIn { binding, identity }) => {
                 ApprovalState::SignedIn(SignedIn {
                     base: pending.base.clone(),
@@ -269,13 +285,30 @@ impl Machine for Approval {
                     device_secret_sha256,
                 },
             ) => {
-                if state.base().device_secret_sha256 != device_secret_sha256 {
+                if state.base().device_secret_sha256.as_deref()
+                    != Some(device_secret_sha256.as_str())
+                {
                     return Err(Error::InvalidGrant);
                 }
                 return match state {
                     ApprovalState::Pending(_) | ApprovalState::SignedIn(_) => Err(Error::Pending),
                     ApprovalState::Approved(_) => Ok(Next::new(None, Vec::new())),
                 };
+            }
+            (Some(state), Event::Grant { tenant, device_key }) => {
+                let ApprovalState::Approved(approved) = state else {
+                    return Err(Error::Pending);
+                };
+                let Some(device) = approved.base.android.as_ref() else {
+                    return Err(Error::InvalidGrant);
+                };
+                if approved.base.tenant.as_deref() != Some(tenant.as_str()) {
+                    return Err(Error::WrongTenant);
+                }
+                if device.device_public_key_spki != device_key {
+                    return Err(Error::WrongKey);
+                }
+                return Ok(Next::new(Some(state.clone()), Vec::new()));
             }
             (Some(_), Event::Start { .. }) => return Err(Error::Finished),
         };
@@ -285,127 +318,212 @@ impl Machine for Approval {
 
 #[cfg(test)]
 mod tests {
-    use mttx_machine::{Coverage, Cx, run};
-    use time::{Duration, OffsetDateTime};
+    use mttx_machine::check::{Limits, Spec, Stepped, explore};
 
     use super::*;
+    use time::OffsetDateTime;
 
-    struct Fixed;
-
-    impl mttx_machine::Entropy for Fixed {
-        fn fill_bytes(&self, dst: &mut [u8]) {
-            dst.fill(3);
+    fn android_device() -> AndroidDevice {
+        AndroidDevice {
+            device_public_key_spki: "k".to_owned(),
+            model: "m".to_owned(),
+            os: "o".to_owned(),
+            mode: ManagementMode::DeviceOwner,
         }
     }
 
-    static FIXED: Fixed = Fixed;
-
-    fn cx() -> Cx<'static> {
-        Cx {
-            now: OffsetDateTime::UNIX_EPOCH + Duration::seconds(100),
-            entropy: &FIXED,
-        }
-    }
-
-    fn start() -> Event {
+    fn android_start() -> Event {
         Event::Start {
-            kind: "cli".to_owned(),
-            tenant: None,
-            device_secret_sha256: Some("secret".to_owned()),
-            android: None,
-            ttl_seconds: 600,
+            kind: "android".to_owned(),
+            tenant: Some("t".to_owned()),
+            device_secret_sha256: None,
+            android: Some(android_device()),
+            ttl_seconds: 900,
         }
     }
 
-    fn sign_in() -> Event {
-        Event::SignIn {
-            binding: "binding".to_owned(),
-            identity: StoredIdentity {
-                provider: "mattrax".to_owned(),
-                subject: "ada".to_owned(),
-                email: None,
-                claims: serde_json::json!({}),
-                origin: Origin::Mattrax,
-                refresh_token: None,
-            },
+    fn approval_identity(subject: &str) -> StoredIdentity {
+        StoredIdentity {
+            provider: "mattrax".to_owned(),
+            subject: subject.to_owned(),
+            email: None,
+            claims: serde_json::json!({}),
+            origin: Origin::Mattrax,
+            refresh_token: None,
+        }
+    }
+
+    struct ApprovalSpec;
+
+    impl Spec for ApprovalSpec {
+        type Machine = Approval;
+        type Key = String;
+
+        fn key(&self, state: Option<&ApprovalState>) -> String {
+            format!("{state:?}")
+        }
+
+        fn events(&self, state: Option<&ApprovalState>, _now: OffsetDateTime) -> Vec<Event> {
+            let mut codes = vec!["WRONG".to_owned()];
+            codes.extend(state.map(|state| state.base().user_code.clone()));
+            let mut events = Vec::new();
+            for ttl_seconds in [600, 0, -1] {
+                for device_secret_sha256 in [Some("s".to_owned()), None] {
+                    events.push(Event::Start {
+                        kind: "cli".to_owned(),
+                        tenant: None,
+                        device_secret_sha256,
+                        android: None,
+                        ttl_seconds,
+                    });
+                }
+            }
+            events.push(android_start());
+            for binding in ["b1", "b2"] {
+                for subject in ["ada", "grace"] {
+                    events.push(Event::SignIn {
+                        binding: binding.to_owned(),
+                        identity: approval_identity(subject),
+                    });
+                }
+            }
+            for binding in [Some("b1".to_owned()), Some("b2".to_owned()), None] {
+                for decision in [Decision::Approve, Decision::Deny] {
+                    for typed_code in &codes {
+                        for device_user in [
+                            DeviceUserFact::Allowed(None),
+                            DeviceUserFact::Refused {
+                                code: "forbidden".to_owned(),
+                                detail: "no".to_owned(),
+                            },
+                        ] {
+                            events.push(Event::Decide {
+                                binding: binding.clone(),
+                                decision,
+                                typed_code: typed_code.clone(),
+                                device_user,
+                            });
+                        }
+                    }
+                }
+            }
+            for device_secret_sha256 in ["s", "x"] {
+                events.push(Event::Take {
+                    device_secret_sha256: device_secret_sha256.to_owned(),
+                });
+            }
+            for tenant in ["t", "u"] {
+                for device_key in ["k", "j"] {
+                    events.push(Event::Grant {
+                        tenant: tenant.to_owned(),
+                        device_key: device_key.to_owned(),
+                    });
+                }
+            }
+            events
+        }
+
+        fn label(&self, event: &Event) -> String {
+            format!("{event:?}")
+        }
+
+        fn invariant(&self, state: Option<&ApprovalState>) -> Result<(), String> {
+            let Some(state) = state else {
+                return Ok(());
+            };
+            let base = state.base();
+            if base.expires_at.unix_timestamp() <= base.started_at.unix_timestamp() {
+                return Err("expires_at not after started_at".to_owned());
+            }
+            if base.device_secret_sha256.is_some() == base.android.is_some() {
+                return Err(
+                    "an approval has exactly one of a device secret and an android device"
+                        .to_owned(),
+                );
+            }
+            let code = &state.base().user_code;
+            if code.len() == 8 && code.bytes().all(|byte| CODE_ALPHABET.contains(&byte)) {
+                Ok(())
+            } else {
+                Err(format!("user code {code:?} is not eight code characters"))
+            }
+        }
+
+        fn step(&self, stepped: &Stepped<'_, Approval>) -> Result<(), String> {
+            let Ok(next) = stepped.outcome else {
+                return Ok(());
+            };
+            match (stepped.from, stepped.event, next.state.as_ref()) {
+                (
+                    Some(ApprovalState::SignedIn(signed)),
+                    Event::Decide { binding, .. },
+                    Some(ApprovalState::Approved(approved)),
+                ) => {
+                    if binding.as_deref() != Some(signed.binding.as_str()) {
+                        Err(format!(
+                            "approved under binding {binding:?}, signed in as {}",
+                            signed.binding
+                        ))
+                    } else if approved.identity != signed.identity {
+                        Err("the approval changed the identity it was signed in with".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                }
+                (
+                    from,
+                    Event::Take {
+                        device_secret_sha256,
+                    },
+                    None,
+                ) => match from {
+                    Some(ApprovalState::Approved(approved))
+                        if approved.base.device_secret_sha256.as_deref()
+                            == Some(device_secret_sha256.as_str()) =>
+                    {
+                        Ok(())
+                    }
+                    _ => Err(format!(
+                        "a take of {device_secret_sha256:?} finished {from:?}"
+                    )),
+                },
+                (Some(from), Event::Grant { tenant, device_key }, Some(to)) => {
+                    let ApprovalState::Approved(approved) = from else {
+                        return Err(format!("a grant finished {from:?}"));
+                    };
+                    let key_matches = approved
+                        .base
+                        .android
+                        .as_ref()
+                        .is_some_and(|device| device.device_public_key_spki == *device_key);
+                    if !key_matches || approved.base.tenant.as_deref() != Some(tenant.as_str()) {
+                        Err(format!(
+                            "a grant for {tenant}/{device_key} finished {from:?}"
+                        ))
+                    } else if to != from {
+                        Err("a grant changed the approval".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                }
+                _ => Ok(()),
+            }
+        }
+
+        fn terminal(&self, state: Option<&ApprovalState>) -> bool {
+            match state {
+                None => true,
+                Some(ApprovalState::Approved(approved)) => approved.base.android.is_some(),
+                Some(_) => false,
+            }
         }
     }
 
     #[test]
-    fn approval_transitions_cover_every_table_row() {
-        let cx = cx();
-        let mut coverage = Coverage::new::<Approval>();
-        let started = run::<Approval>(None, start(), &cx).expect("start");
-        coverage.record(&started).expect("start row");
-        let signed = run::<Approval>(started.to(), sign_in(), &cx).expect("sign in");
-        coverage.record(&signed).expect("sign in row");
-        let signed_again = run::<Approval>(signed.to(), sign_in(), &cx).expect("sign in again");
-        coverage.record(&signed_again).expect("sign in again row");
-        let code = signed_again.to().expect("state").base().user_code.clone();
-        let approved = run::<Approval>(
-            signed_again.to(),
-            Event::Decide {
-                binding: Some("binding".to_owned()),
-                decision: Decision::Approve,
-                typed_code: code.clone(),
-                device_user: DeviceUserFact::Allowed(Some("self".to_owned())),
-            },
-            &cx,
-        )
-        .expect("approve");
-        coverage.record(&approved).expect("approve row");
-        assert!(matches!(approved.to(), Some(ApprovalState::Approved(_))));
-        let taken = run::<Approval>(
-            approved.to(),
-            Event::Take {
-                device_secret_sha256: Some("secret".to_owned()),
-            },
-            &cx,
-        )
-        .expect("take");
-        coverage.record(&taken).expect("take row");
-        assert_eq!(taken.to(), None);
-
-        let pending = run::<Approval>(None, start(), &cx).expect("start");
-        let refused = run::<Approval>(
-            pending.to(),
-            Event::Decide {
-                binding: None,
-                decision: Decision::Deny,
-                typed_code: String::new(),
-                device_user: DeviceUserFact::Allowed(None),
-            },
-            &cx,
-        );
-        assert!(refused.is_err());
-        let signed = run::<Approval>(pending.to(), sign_in(), &cx).expect("sign in");
-        let wrong = run::<Approval>(
-            signed.to(),
-            Event::Decide {
-                binding: Some("binding".to_owned()),
-                decision: Decision::Approve,
-                typed_code: "WRONG".to_owned(),
-                device_user: DeviceUserFact::Allowed(None),
-            },
-            &cx,
-        )
-        .expect("wrong code denies");
-        coverage.record(&wrong).expect("deny row");
-        assert_eq!(wrong.to(), None);
-        let signed = run::<Approval>(pending.to(), sign_in(), &cx).expect("sign in");
-        let deny = run::<Approval>(
-            signed.to(),
-            Event::Decide {
-                binding: Some("binding".to_owned()),
-                decision: Decision::Deny,
-                typed_code: code,
-                device_user: DeviceUserFact::Allowed(None),
-            },
-            &cx,
-        )
-        .expect("deny");
-        coverage.record(&deny).expect("deny row");
-        assert_eq!(deny.to(), None);
-        assert_eq!(coverage.missing(), Vec::new());
+    fn approval_is_explored_without_violation_and_covers_its_table() {
+        let report = explore(&ApprovalSpec, Limits::default())
+            .unwrap_or_else(|violation| panic!("{violation}"));
+        assert!(report.exhausted);
+        assert_eq!(report.missing, Vec::new());
     }
 }

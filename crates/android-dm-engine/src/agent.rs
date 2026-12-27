@@ -261,6 +261,7 @@ pub(crate) struct Agent;
 
 transitions! {
     Agent {
+        _ : Enroll => Enrolling,
         Unenrolled : Enroll => Enrolling,
         Wiped : Enroll => Enrolling,
         Enrolling : Discovered => Enrolling,
@@ -278,6 +279,7 @@ transitions! {
         Enrolling : Callback => Unenrolled,
         Enrolling : Completed => Unenrolled,
         Enrolled : Unenroll => Unenrolling,
+        Unenrolling : Unenroll => Unenrolling,
         Unenrolling : Released => Unenrolled,
         Enrolled : Wipe => Wiped,
         Unenrolling : Wipe => Wiped,
@@ -327,6 +329,9 @@ impl Machine for Agent {
             }
             (AgentState::Enrolling(flow), event) => step_enrollment(flow, event, cx),
             (AgentState::Enrolled(enrollment), Event::Unenroll) => {
+                Ok(next(AgentState::Unenrolling(enrollment), Vec::new()))
+            }
+            (AgentState::Unenrolling(enrollment), Event::Unenroll) => {
                 Ok(next(AgentState::Unenrolling(enrollment), Vec::new()))
             }
             (AgentState::Unenrolling(enrollment), Event::Released) => Ok(next(
@@ -576,7 +581,10 @@ fn step_enrollment(
                     EngineError::new("enrollment_expired", "enrollment session has expired"),
                 ));
             }
-            let message = proof_input(&pending)?;
+            let message = match proof_input(&pending) {
+                Ok(message) => message,
+                Err(error) => return Ok(abort(Some(&pending.key), error)),
+            };
             let alias = pending.key.alias.clone();
             enrolling(
                 EnrollFlow::Approved(pending),
@@ -588,9 +596,14 @@ fn step_enrollment(
         }
         (EnrollFlow::Approved(pending), Event::Signed(result)) => match result {
             Ok(signature) => {
-                let input = proof_input(&pending)?;
-                let proof = envelope::assemble_enrollment_proof(&input, &signature)
-                    .map_err(|error| EngineError::new("invalid_proof", error.to_string()))?;
+                let assembled = proof_input(&pending).and_then(|input| {
+                    envelope::assemble_enrollment_proof(&input, &signature)
+                        .map_err(|error| EngineError::new("invalid_proof", error.to_string()))
+                });
+                let proof = match assembled {
+                    Ok(proof) => proof,
+                    Err(error) => return Ok(abort(Some(&pending.key), error)),
+                };
                 let request = EnrollmentCompleteRequest {
                     tenant_id: pending.tenant_id.clone(),
                     proof,
@@ -824,6 +837,12 @@ fn finish(
             "server returned a different management mode",
         ));
     }
+    if pending.tenant_id != response.tenant_id {
+        return Err(EngineError::new(
+            "tenant_mismatch",
+            "server completed the enrollment for a different tenant than it started",
+        ));
+    }
     decode_server_key(&response.server_public_key_spki_b64)?;
     Ok(EnrollmentState {
         device_id: response.device_id,
@@ -858,6 +877,7 @@ mod tests {
     use android_dm_policy::ManagementMode;
     use android_dm_protocol::{DeviceId, EnrollmentSessionId, envelope};
     use mttx_domain::{EntropyRng, SystemEntropy};
+    use mttx_machine::check::{Limits, Spec, Stepped, explore};
     use mttx_machine::{Coverage, Cx};
     use p256::PublicKey;
     use p256::ecdsa::signature::Signer as _;
@@ -983,10 +1003,18 @@ mod tests {
         }
     }
 
+    fn other_tenant() -> TenantId {
+        TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAW").expect("tenant id")
+    }
+
     fn completed(fixture: &Fixture) -> EnrollmentCompleteResponse {
+        completed_for(fixture, tenant())
+    }
+
+    fn completed_for(fixture: &Fixture, tenant_id: TenantId) -> EnrollmentCompleteResponse {
         EnrollmentCompleteResponse {
             device_id: DeviceId::new("dev_1"),
-            tenant_id: tenant(),
+            tenant_id,
             mode: ManagementMode::DeviceOwner,
             server_url: "https://mdm.example".into(),
             server_key_id: fixture.server_key_id.clone(),
@@ -1043,17 +1071,6 @@ mod tests {
             .expect("completion signed");
         assert!(matches!(effects.as_slice(), [Effect::Complete { .. }]));
         effects
-    }
-
-    fn enrol_by_token(world: &mut World, fixture: &Fixture) {
-        await_approval(world, fixture);
-        approve(world, fixture);
-        let effects = world
-            .step(Event::Completed(Ok(completed(fixture))))
-            .expect("completed");
-        assert!(effects.contains(&Effect::ResetManaged));
-        assert!(effects.contains(&Effect::FirstSync));
-        assert!(matches!(world.state(), AgentState::Enrolled(_)));
     }
 
     fn abort_error(effects: &[Effect]) -> Option<&str> {
@@ -1169,208 +1186,6 @@ mod tests {
     }
 
     #[test]
-    fn scripted_runs_reach_every_row_of_the_table() {
-        let fixture = fixture();
-        let mut world = World::new();
-
-        enrol_by_token(&mut world, &fixture);
-        let effects = world.step(Event::Unenroll).expect("unenroll");
-        assert!(effects.is_empty());
-        let effects = world.step(Event::Wipe).expect("wipe while unenrolling");
-        assert!(effects.contains(&Effect::DeleteKey {
-            alias: "dev-key-1".into()
-        }));
-        assert_eq!(world.state(), &AgentState::Wiped);
-
-        enrol_by_token(&mut world, &fixture);
-        world.step(Event::Wipe).expect("wipe");
-        assert_eq!(world.state(), &AgentState::Wiped);
-
-        world = World {
-            coverage: world.coverage,
-            ..World::new()
-        };
-        enrol_by_token(&mut world, &fixture);
-        let effects = world.step(Event::Unenroll).expect("unenroll");
-        assert!(effects.is_empty());
-        let effects = world.step(Event::Released).expect("released");
-        assert!(effects.contains(&Effect::ResetManaged));
-        assert_eq!(world.state(), &AgentState::Unenrolled);
-
-        let discovery = DiscoveryDocument {
-            tenant_id: tenant(),
-            tenant_name: "Acme".into(),
-            domain: Some("example.com".into()),
-            server_url: "https://mdm.example".into(),
-            server_key_id: fixture.server_key_id.clone(),
-            server_public_key_spki_b64: fixture.server_spki.clone(),
-            supported_modes: vec![ManagementMode::DeviceOwner],
-            enrollment_session_url: "https://mdm.example/mdm/v1/enroll/sessions".into(),
-        };
-        let effects = world
-            .step(enroll(EnrollRequest::Email {
-                email: Email::parse("alice@example.com").expect("email"),
-                mode: None,
-            }))
-            .expect("email enroll");
-        assert_eq!(
-            effects,
-            vec![Effect::Discover(DiscoveryQuery::Domain(
-                "example.com".into()
-            ))]
-        );
-        let effects = world
-            .step(Event::Discovered(Ok(discovery)))
-            .expect("discovered");
-        assert_eq!(effects, vec![Effect::GenerateKey]);
-        let effects = world.step(Event::KeyReady(Ok(key(&fixture)))).expect("key");
-        let effects = world.step(sign(&fixture, &effects)).expect("signed");
-        let [Effect::Start { request, .. }] = effects.as_slice() else {
-            panic!("expected the start request");
-        };
-        assert_eq!(
-            request.email.as_ref().map(Email::as_str),
-            Some("alice@example.com")
-        );
-        world
-            .step(Event::Started(Ok(started(&fixture))))
-            .expect("started");
-        approve(&mut world, &fixture);
-        world
-            .step(Event::Completed(Ok(completed(&fixture))))
-            .expect("completed");
-        world.step(Event::Unenroll).expect("unenroll");
-        world.step(Event::Released).expect("released");
-
-        world = World {
-            coverage: world.coverage,
-            ..World::new()
-        };
-        world
-            .step(enroll(EnrollRequest::Email {
-                email: Email::parse("bob@example.com").expect("email"),
-                mode: None,
-            }))
-            .expect("email enroll");
-        let effects = world
-            .step(Event::Discovered(Err(EngineError::new(
-                "discovery_not_found",
-                "missing",
-            ))))
-            .expect("discovery failure is a step, not a refusal");
-        assert_eq!(abort_error(&effects), Some("discovery_not_found"));
-        assert_eq!(world.state(), &AgentState::Unenrolled);
-
-        world = World {
-            coverage: world.coverage,
-            ..World::new()
-        };
-        world.step(enroll(token_request(&fixture))).expect("enroll");
-        let effects = world
-            .step(Event::KeyReady(Err(EngineError::new("keystore", "no key"))))
-            .expect("key failure");
-        assert_eq!(abort_error(&effects), Some("keystore"));
-        assert_eq!(world.state(), &AgentState::Unenrolled);
-
-        world = World {
-            coverage: world.coverage,
-            ..World::new()
-        };
-        world.step(enroll(token_request(&fixture))).expect("enroll");
-        world.step(Event::KeyReady(Ok(key(&fixture)))).expect("key");
-        let effects = world
-            .step(Event::Signed(Err(EngineError::new(
-                "keystore_sign",
-                "locked",
-            ))))
-            .expect("sign failure");
-        assert!(effects.contains(&Effect::DeleteKey {
-            alias: "dev-key-1".into()
-        }));
-        assert_eq!(world.state(), &AgentState::Unenrolled);
-
-        world = World {
-            coverage: world.coverage,
-            ..World::new()
-        };
-        world.step(enroll(token_request(&fixture))).expect("enroll");
-        world.step(Event::KeyReady(Ok(key(&fixture)))).expect("key");
-        world
-            .step(Event::Signed(Ok(vec![0x30, 0x00])))
-            .expect("signed");
-        let mut mismatched = started(&fixture);
-        mismatched.server_public_key_spki_b64 = fixture.device_spki.clone();
-        let effects = world
-            .step(Event::Started(Ok(mismatched)))
-            .expect("pin failure");
-        assert!(abort_error(&effects).is_some());
-        assert_eq!(world.state(), &AgentState::Unenrolled);
-
-        world = World {
-            coverage: world.coverage,
-            ..World::new()
-        };
-        await_approval(&mut world, &fixture);
-        world.now = OffsetDateTime::UNIX_EPOCH + time::Duration::hours(2);
-        let effects = world
-            .step(Event::Callback(EnrollCallback {
-                id: EnrollmentSessionId::new("ens_1"),
-            }))
-            .expect("expired callback");
-        assert_eq!(abort_error(&effects), Some("enrollment_expired"));
-        world.now = OffsetDateTime::UNIX_EPOCH;
-
-        world = World {
-            coverage: world.coverage,
-            ..World::new()
-        };
-        await_approval(&mut world, &fixture);
-        approve(&mut world, &fixture);
-        let effects = world
-            .step(Event::Completed(Err(EngineError::new(
-                "tenant_mismatch",
-                "bad",
-            ))))
-            .expect("completion failure");
-        assert_eq!(abort_error(&effects), Some("tenant_mismatch"));
-        assert_eq!(world.state(), &AgentState::Unenrolled);
-
-        world = World {
-            coverage: world.coverage,
-            ..World::new()
-        };
-        await_approval(&mut world, &fixture);
-        let effects = world
-            .step(Event::Restarted)
-            .expect("restart keeps approval");
-        assert!(effects.is_empty());
-        assert!(matches!(
-            world.state(),
-            AgentState::Enrolling(EnrollFlow::AwaitingApproval(_))
-        ));
-        let effects = world
-            .step(Event::Callback(EnrollCallback {
-                id: EnrollmentSessionId::new("ens_1"),
-            }))
-            .expect("callback after restart");
-        assert!(matches!(effects.as_slice(), [Effect::Sign { .. }]));
-
-        world = World {
-            coverage: world.coverage,
-            ..World::new()
-        };
-        world.step(enroll(token_request(&fixture))).expect("enroll");
-        let effects = world
-            .step(Event::Restarted)
-            .expect("restart stops the enrollment");
-        assert_eq!(abort_error(&effects), Some("enrollment_interrupted"));
-        assert_eq!(world.state(), &AgentState::Unenrolled);
-        assert_eq!(world.state(), &AgentState::Unenrolled);
-
-        assert_eq!(world.coverage.missing(), Vec::new(), "rows never reached");
-    }
-
-    #[test]
     fn refusals_leave_the_state_unchanged() {
         let fixture = fixture();
         let mut world = World::new();
@@ -1401,5 +1216,197 @@ mod tests {
             world.state(),
             AgentState::Enrolling(EnrollFlow::GeneratingKey(_))
         ));
+    }
+
+    #[test]
+    fn a_token_completion_for_another_tenant_aborts_and_deletes_the_key() {
+        let fixture = fixture();
+        let mut world = World::new();
+        await_approval(&mut world, &fixture);
+        approve(&mut world, &fixture);
+        let effects = world
+            .step(Event::Completed(Ok(completed_for(
+                &fixture,
+                other_tenant(),
+            ))))
+            .expect("a refusal is a step");
+        assert_eq!(abort_error(&effects), Some("tenant_mismatch"));
+        assert!(effects.contains(&Effect::DeleteKey {
+            alias: "dev-key-1".into()
+        }));
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+    }
+
+    struct AgentSpec {
+        fixture: Fixture,
+        valid_der: Vec<u8>,
+    }
+
+    impl AgentSpec {
+        fn new() -> Self {
+            let fixture = fixture();
+            let signature: Signature = fixture.device.sign(b"enrollment proof");
+            Self {
+                valid_der: signature.to_der().as_bytes().to_vec(),
+                fixture,
+            }
+        }
+
+        fn discovery(&self) -> DiscoveryDocument {
+            url_discovery(&self.fixture, vec![ManagementMode::DeviceOwner])
+        }
+
+        fn failure(code: &str) -> EngineError {
+            EngineError::new(code, "failed")
+        }
+    }
+
+    impl Spec for AgentSpec {
+        type Machine = Agent;
+        type Key = String;
+
+        fn initial(&self) -> Vec<Option<AgentState>> {
+            vec![None, Some(AgentState::Unenrolled)]
+        }
+
+        fn key(&self, state: Option<&AgentState>) -> String {
+            format!("{state:?}")
+        }
+
+        fn clocks(&self, state: Option<&AgentState>) -> Vec<OffsetDateTime> {
+            match state {
+                Some(AgentState::Enrolling(EnrollFlow::AwaitingApproval(pending))) => {
+                    let expires = OffsetDateTime::UNIX_EPOCH
+                        + time::Duration::milliseconds(pending.expires_at.unix_millis());
+                    let just_before = expires
+                        .checked_sub(time::Duration::milliseconds(1))
+                        .unwrap_or(expires);
+                    vec![OffsetDateTime::UNIX_EPOCH, just_before, expires]
+                }
+                _ => vec![OffsetDateTime::UNIX_EPOCH],
+            }
+        }
+
+        fn events(&self, _state: Option<&AgentState>, _now: OffsetDateTime) -> Vec<Event> {
+            let fixture = &self.fixture;
+            vec![
+                enroll(token_request(fixture)),
+                Event::Enroll {
+                    request: token_request(fixture),
+                    device: device_descriptor(),
+                    role: Some(ManagementMode::DeviceOwner),
+                    online: false,
+                },
+                Event::Enroll {
+                    request: token_request(fixture),
+                    device: device_descriptor(),
+                    role: None,
+                    online: true,
+                },
+                enroll(url_request(fixture, None)),
+                Event::Discovered(Ok(self.discovery())),
+                Event::Discovered(Err(Self::failure("discovery_failed"))),
+                Event::KeyReady(Ok(key(fixture))),
+                Event::KeyReady(Err(Self::failure("keystore"))),
+                Event::Signed(Ok(self.valid_der.clone())),
+                Event::Signed(Ok(vec![0])),
+                Event::Signed(Err(Self::failure("keystore_sign"))),
+                Event::Restarted,
+                Event::Started(Ok(started(fixture))),
+                Event::Started(Err(Self::failure("start_failed"))),
+                Event::Callback(EnrollCallback {
+                    id: EnrollmentSessionId::new("ens_1"),
+                }),
+                Event::Callback(EnrollCallback {
+                    id: EnrollmentSessionId::new("ens_2"),
+                }),
+                Event::Completed(Ok(completed(fixture))),
+                Event::Completed(Ok(completed_for(fixture, other_tenant()))),
+                Event::Completed(Err(Self::failure("complete_failed"))),
+                Event::Unenroll,
+                Event::Released,
+                Event::Wipe,
+            ]
+        }
+
+        fn label(&self, event: &Event) -> String {
+            format!("{event:?}")
+        }
+
+        fn answers(&self, effect: &Effect) -> Vec<Event> {
+            let fixture = &self.fixture;
+            match effect {
+                Effect::GenerateKey => vec![
+                    Event::KeyReady(Ok(key(fixture))),
+                    Event::KeyReady(Err(Self::failure("keystore"))),
+                ],
+                Effect::Discover(_) => vec![
+                    Event::Discovered(Ok(self.discovery())),
+                    Event::Discovered(Err(Self::failure("discovery_failed"))),
+                ],
+                Effect::Sign { .. } => vec![
+                    Event::Signed(Ok(self.valid_der.clone())),
+                    Event::Signed(Ok(vec![0])),
+                    Event::Signed(Err(Self::failure("keystore_sign"))),
+                ],
+                Effect::Start { .. } => vec![
+                    Event::Started(Ok(started(fixture))),
+                    Event::Started(Err(Self::failure("start_failed"))),
+                ],
+                Effect::Complete { .. } => vec![
+                    Event::Completed(Ok(completed(fixture))),
+                    Event::Completed(Ok(completed_for(fixture, other_tenant()))),
+                    Event::Completed(Err(Self::failure("complete_failed"))),
+                ],
+                Effect::DeleteKey { .. }
+                | Effect::RecordError(_)
+                | Effect::ResetManaged
+                | Effect::Schedule(_)
+                | Effect::Notify(_)
+                | Effect::FirstSync => Vec::new(),
+            }
+        }
+
+        fn step(&self, stepped: &Stepped<'_, Agent>) -> Result<(), String> {
+            if let (Some(AgentState::Enrolling(EnrollFlow::Completing(pending))), Ok(next)) =
+                (stepped.from, stepped.outcome)
+                && let Some(AgentState::Enrolled(enrollment)) = next.state.as_ref()
+                && enrollment.tenant_id != pending.tenant_id
+            {
+                return Err(format!(
+                    "enrolled in {} after starting in {}",
+                    enrollment.tenant_id, pending.tenant_id
+                ));
+            }
+            if matches!(stepped.event, Event::Unenroll)
+                && matches!(
+                    stepped.from,
+                    Some(AgentState::Enrolled(_) | AgentState::Unenrolling(_))
+                )
+                && stepped.outcome.is_err()
+            {
+                return Err("unenroll refused while enrolled or unenrolling".into());
+            }
+            Ok(())
+        }
+
+        fn terminal(&self, state: Option<&AgentState>) -> bool {
+            matches!(
+                state,
+                None | Some(AgentState::Unenrolled | AgentState::Wiped)
+            )
+        }
+    }
+
+    #[test]
+    fn the_agent_is_consistent_with_its_table_and_answers() {
+        let report = explore(&AgentSpec::new(), Limits::default())
+            .unwrap_or_else(|violation| panic!("{violation}"));
+        assert!(
+            report.exhausted,
+            "the search hit a limit after {} states",
+            report.states
+        );
+        assert_eq!(report.missing, Vec::new(), "rows never reached");
     }
 }

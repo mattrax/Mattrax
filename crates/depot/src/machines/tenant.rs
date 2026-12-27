@@ -24,13 +24,13 @@ pub enum Error {
     NotFound,
     NotDeleted,
     Expired,
+    NotDue,
 }
 
 pub struct Tenant;
 
 transitions! {
     Tenant {
-        _ : Delete => Active,
         Active : Delete => Deleted,
         Deleted : Restore => Active,
         Deleted : Purge => _,
@@ -45,21 +45,23 @@ impl Machine for Tenant {
 
     fn step(state: Option<&TenantState>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
         let next = match (state, event) {
-            (None, Event::Delete) => TenantState::Active,
+            (None, Event::Delete | Event::Restore | Event::Purge) => return Err(Error::NotFound),
             (Some(TenantState::Active), Event::Delete) => TenantState::Deleted {
                 at: timestamp(cx.now),
             },
             (Some(TenantState::Deleted { at }), Event::Restore) => {
                 let now = timestamp(cx.now);
-                if now > at.add_days(30) {
+                if now >= at.add_days(30) {
                     return Err(Error::Expired);
                 }
                 TenantState::Active
             }
-            (Some(TenantState::Deleted { .. }), Event::Purge) => {
+            (Some(TenantState::Deleted { at }), Event::Purge) => {
+                if timestamp(cx.now) < at.add_days(30) {
+                    return Err(Error::NotDue);
+                }
                 return Ok(Next::new(None, Vec::new()));
             }
-            (None, Event::Restore | Event::Purge) => return Err(Error::NotFound),
             (Some(TenantState::Active), Event::Restore) => return Err(Error::NotDeleted),
             (Some(TenantState::Active), Event::Purge) => return Err(Error::NotDeleted),
             (Some(TenantState::Deleted { .. }), Event::Delete) => return Err(Error::NotFound),

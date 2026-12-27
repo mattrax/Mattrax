@@ -187,14 +187,17 @@ impl<T> Machine for Wait<T> {
                     )),
                     Answer::Refused => Ok(failed(WaitFailure::Refused)),
                     Answer::Pending if now >= *deadline => Ok(failed(WaitFailure::TimedOut)),
-                    Answer::Pending => Ok(Next::new(
-                        Some(WaitState::Sleeping {
-                            interval: *interval,
-                            deadline: *deadline,
-                            next_at: now + *interval,
-                        }),
-                        vec![WaitEffect::Sleep(*interval)],
-                    )),
+                    Answer::Pending => match now.checked_add(*interval) {
+                        None => Ok(failed(WaitFailure::TimedOut)),
+                        Some(next_at) => Ok(Next::new(
+                            Some(WaitState::Sleeping {
+                                interval: *interval,
+                                deadline: *deadline,
+                                next_at,
+                            }),
+                            vec![WaitEffect::Sleep(*interval)],
+                        )),
+                    },
                 }
             }
             (

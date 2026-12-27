@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use time::{Duration, OffsetDateTime};
 
 use super::{
-    Action, CallFate, Choice, Config, Delivery, Driver, Env, FailureKind, Model, Offer, Replay,
-    World, label, offers, run,
+    Action, CallFate, Choice, Config, Delivery, Driver, Env, Exhaust, FailureKind, Model, Offer,
+    Replay, World, exhaust, label, offers, run,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -651,4 +651,114 @@ mod interleaving {
         let back: Trace = serde_json::from_str(&json).expect("the trace parses");
         assert_eq!(back, trace);
     }
+}
+
+/// Two requests race. The client sends `1` and `2`, and the server records
+/// arrival order. The check fails only when `2` arrives before `1`, so a
+/// search has to pick that interleaving.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Racy {
+    sent: BTreeSet<u32>,
+    received: Vec<u32>,
+}
+
+impl Model for Racy {
+    type Node = &'static str;
+    type Msg = u32;
+    type Timer = ();
+    type Input = u32;
+
+    fn nodes(&self) -> Vec<&'static str> {
+        vec![CLIENT, SERVER]
+    }
+
+    fn message_label(&self, msg: &u32) -> String {
+        format!("request {msg}")
+    }
+
+    fn inputs(&self, _now: OffsetDateTime) -> Vec<u32> {
+        [1, 2]
+            .into_iter()
+            .filter(|n| !self.sent.contains(n))
+            .collect()
+    }
+
+    fn input_label(input: &u32) -> String {
+        format!("send {input}")
+    }
+
+    fn deliver(
+        &mut self,
+        _env: &mut Env<'_, Self>,
+        _from: &'static str,
+        to: &'static str,
+        msg: u32,
+        _delivery: &Delivery,
+    ) {
+        if to == SERVER {
+            self.received.push(msg);
+        }
+    }
+
+    fn fire(&mut self, _env: &mut Env<'_, Self>, _timer: ()) {}
+
+    fn apply_input(&mut self, env: &mut Env<'_, Self>, input: u32, _payload: Option<&str>) {
+        self.sent.insert(input);
+        env.send(CLIENT, SERVER, input);
+    }
+
+    fn restart(&mut self, _env: &mut Env<'_, Self>, _node: &&'static str) {}
+
+    fn check(&self, _now: OffsetDateTime) -> Result<(), String> {
+        if self.received == [2] && self.sent.contains(&1) {
+            Err("2 arrived before 1".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn converged(&self, _now: OffsetDateTime) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_toy_is_exhausted_at_a_small_step_limit() {
+    let make = |limit| World::new(Toy::default(), start(), config_with_limit(0, limit));
+    let deepened = exhaust(make, 3, &Exhaust::default()).expect("the toy converges");
+    assert!(deepened.complete);
+    assert!(deepened.runs > 1);
+
+    let single = exhaust(
+        make,
+        3,
+        &Exhaust {
+            deepen: false,
+            ..Exhaust::default()
+        },
+    )
+    .expect("the toy converges");
+    assert!(single.complete);
+    assert!(single.runs < deepened.runs);
+}
+
+#[test]
+fn a_bug_at_one_interleaving_is_found_with_its_shortest_trace() {
+    let make = |limit| World::new(Racy::default(), start(), config_with_limit(0, limit));
+    let failure =
+        exhaust(make, 3, &Exhaust::default()).expect_err("the race is found within 3 steps");
+    assert_eq!(failure.kind, FailureKind::Safety);
+    assert_eq!(failure.reason, "2 arrived before 1");
+    let offered = failure
+        .trace
+        .steps
+        .iter()
+        .filter(|step| matches!(step, super::Step::Offer { label, .. } if label != "heal"))
+        .count();
+    assert_eq!(offered, 3, "{:?}", failure.trace);
+
+    let mut replayed = World::new(Racy::default(), start(), config_with_limit(0, 3));
+    let replay = run(&mut replayed, &mut Replay::new(&failure.trace))
+        .expect_err("the trace reproduces the failure");
+    assert_eq!(replay.reason, failure.reason);
 }

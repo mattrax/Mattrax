@@ -18,9 +18,12 @@ use std::fmt::{self, Debug, Display};
 
 use time::{Duration, OffsetDateTime};
 
+mod exhaust;
 mod network;
 mod schedule;
 mod trace;
+
+pub use exhaust::{Exhaust, Exhausted, exhaust};
 
 pub use network::{Message, MsgId, Network, Timer, TimerId, Timers};
 pub use schedule::{FirstReady, Picker, Recording, Scripted, interleave, pick_label};

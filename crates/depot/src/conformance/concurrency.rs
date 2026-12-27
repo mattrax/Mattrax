@@ -224,7 +224,7 @@ async fn concurrent_purge_claims_are_disjoint(depot: &dyn Depot) {
     assert_eq!(total, claimed.len(), "a tenant was claimed by two replicas");
     assert_eq!(claimed.len(), tenants.len());
     for id in &tenants {
-        ok(depot.tenant_purge_finish(id).await);
+        ok(depot.tenant_purge_finish(id, future).await);
     }
 }
 

@@ -156,7 +156,11 @@ fn map_machine_error(error: approval_machine::Error) -> Errors<()> {
             bad_request("approval-not-signed-in", "sign in before approving")
         }
         approval_machine::Error::Forbidden { code, detail } => forbidden(&code, detail),
-        approval_machine::Error::Pending | approval_machine::Error::InvalidGrant => {
+        approval_machine::Error::Pending
+        | approval_machine::Error::InvalidGrant
+        | approval_machine::Error::InvalidTtl
+        | approval_machine::Error::WrongTenant
+        | approval_machine::Error::WrongKey => {
             unauthorized_code("approval-invalid", "this approval can't be used here")
         }
     }
@@ -403,7 +407,7 @@ pub async fn token(state: &ApiState, device_code: &str, jkt: &str) -> Result<Str
     let transition = match run::<Approval>(
         Some(&approval),
         Event::Take {
-            device_secret_sha256: Some(secret_hash),
+            device_secret_sha256: secret_hash,
         },
         &cx(state, &entropy),
     ) {
@@ -589,18 +593,26 @@ pub async fn android_grant(
         .await
         .map_err(|_| GrantError::Failed("could not read the approval".to_owned()))?
         .ok_or(GrantError::Gone)?;
-    let Some(device) = approval.base().android.clone() else {
-        return Err(GrantError::Gone);
-    };
-    let Some(approved) = approval.approved() else {
-        return Err(GrantError::Pending);
-    };
-    if approved.base.tenant.as_deref() != Some(tenant.as_str()) {
-        return Err(GrantError::WrongTenant);
-    }
-    if device.device_public_key_spki != device_key {
-        return Err(GrantError::WrongKey);
-    }
+    let entropy = ApprovalEntropy(&*state.entropy);
+    let transition = run::<Approval>(
+        Some(&approval),
+        Event::Grant {
+            tenant: tenant.to_string(),
+            device_key: device_key.to_owned(),
+        },
+        &cx(state, &entropy),
+    )
+    .map_err(|error| match error {
+        approval_machine::Error::Pending => GrantError::Pending,
+        approval_machine::Error::WrongTenant => GrantError::WrongTenant,
+        approval_machine::Error::WrongKey => GrantError::WrongKey,
+        _ => GrantError::Gone,
+    })?;
+    let approved = transition
+        .to()
+        .and_then(ApprovalState::approved)
+        .ok_or(GrantError::Gone)?;
+    let device = approved.base.android.clone().ok_or(GrantError::Gone)?;
     let enrolled_user = if approved.device_user.as_deref() == Some("shared") {
         None
     } else {

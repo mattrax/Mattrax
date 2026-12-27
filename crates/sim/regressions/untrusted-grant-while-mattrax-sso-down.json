@@ -1,0 +1,216 @@
+{
+  "seed": 2436171890252829228,
+  "property": "tenant-creators",
+  "steps": [
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[2,0],\"wait\":400}"
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-2 | list tenants on replica-0",
+      "index": 1
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[2,0],\"wait\":400}",
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[2,0],\"wait\":400}"
+        },
+        {
+          "label": "act",
+          "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[2,0],\"wait\":400}"
+        }
+      ]
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-2 | list tenants on replica-0",
+      "index": 1
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-2 | list tenants on replica-0",
+      "index": 1
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-2 | list tenants on replica-0",
+      "index": 1
+    },
+    {
+      "step": "offer",
+      "label": "fire sweep"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[0,1],\"wait\":400}",
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[0,1],\"wait\":400}"
+        }
+      ]
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-0 | list tenants on replica-1",
+      "index": 0
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-0 | list tenants on replica-1",
+      "index": 0
+    },
+    {
+      "step": "offer",
+      "label": "partition replica-2"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[2,0],\"wait\":400}",
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"create_tenant\",\"actor\":\"bob\",\"replica\":1,\"tenant\":0,\"creator\":\"services\"}"
+        }
+      ]
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-2 | list tenants on replica-0",
+      "index": 1
+    },
+    {
+      "step": "offer",
+      "label": "partition replica-1"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[0,1],\"wait\":400}",
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"create_tenant\",\"actor\":\"mallory\",\"replica\":0,\"tenant\":0}"
+        }
+      ]
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-0 | list tenants on replica-1",
+      "index": 0
+    },
+    {
+      "step": "offer",
+      "label": "fire apple check-in"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[1,2],\"wait\":400}",
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[0,1],\"wait\":400}"
+        }
+      ]
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-1 | list tenants on replica-2",
+      "index": 0
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-0 | list tenants on replica-1",
+      "index": 0
+    },
+    {
+      "step": "offer",
+      "label": "deliver client#2 {\"op\":\"create_tenant\",\"actor\":\"mallory\",\"replica\":0,\"tenant\":0}",
+      "fate": {}
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[2,0],\"wait\":400}",
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"services\",\"kind\":\"squat\",\"on\":true}"
+        }
+      ]
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-2 | list tenants on replica-0",
+      "index": 1
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"idp_outage\",\"down\":true}",
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[1,2],\"wait\":400}"
+        },
+        {
+          "label": "act",
+          "payload": "{\"op\":\"refresh_race\",\"actor\":\"alice\",\"index\":0,\"replicas\":[1,2],\"wait\":400}"
+        }
+      ]
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-1 | list tenants on replica-2",
+      "index": 0
+    },
+    {
+      "step": "pick",
+      "label": "list tenants on replica-1 | list tenants on replica-2",
+      "index": 0
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"sign_in\",\"actor\":\"alice\"}",
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"sign_in\",\"actor\":\"alice\"}"
+        }
+      ]
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"sign_in\",\"actor\":\"alice\"}"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"sign_in\",\"actor\":\"alice\"}"
+    },
+    {
+      "step": "offer",
+      "label": "reconnect replica-1"
+    },
+    {
+      "step": "offer",
+      "label": "restart replica-1"
+    },
+    {
+      "step": "offer",
+      "label": "deliver client#1 {\"op\":\"create_tenant\",\"actor\":\"bob\",\"replica\":1,\"tenant\":0,\"creator\":\"services\"}",
+      "fate": {}
+    }
+  ]
+}
