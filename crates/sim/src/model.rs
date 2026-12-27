@@ -270,7 +270,7 @@ impl World {
         let tenants = depot.tenant_list(true).await.map_err(fail)?;
         let now = self.now_unix();
         for row in tenants {
-            let id = row.id.as_str().to_owned();
+            let id = row.id.clone();
             if self.home.as_ref().map(TenantId::as_str) == Some(id.as_str()) {
                 continue;
             }

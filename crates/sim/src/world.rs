@@ -14,7 +14,7 @@ use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_access};
 use mttx_depot::{CommandState, Depot};
-use mttx_domain::{Clock, DeviceActionKind, DevicePlatform, DeviceState, Email, Entropy, TenantId};
+use mttx_domain::{Clock, DeviceActionKind, DevicePlatform, DeviceState, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey, TestRequest};
 use serde::{Deserialize, Serialize};
@@ -129,7 +129,7 @@ impl fmt::Display for Failure {
 /// The world's own record of what each tenant should look like.
 #[derive(Clone, Debug)]
 pub(crate) struct TenantModel {
-    pub id: String,
+    pub id: TenantId,
     /// The actor its genesis made administrator. Every generated
     /// configuration keeps them one.
     pub creator: Actor,
@@ -149,7 +149,7 @@ pub(crate) struct TenantModel {
 impl TenantModel {
     /// A tenant whose genesis grants `creator` administrator, created with a
     /// grant from `created_by`.
-    pub fn genesis(id: String, creator: Actor, created_by: CreatedBy) -> Self {
+    pub fn genesis(id: TenantId, creator: Actor, created_by: CreatedBy) -> Self {
         Self {
             id,
             creator,
@@ -212,7 +212,7 @@ pub(crate) enum Intent {
     /// A tenant creation: the ID it asks for, who asked, and the creator the
     /// server records if it trusts the grant.
     Creation {
-        id: String,
+        id: TenantId,
         actor: Actor,
         created_by: Option<CreatedBy>,
     },
@@ -538,7 +538,7 @@ struct CliSession {
     /// The session token the CLI stored.
     secret: String,
     /// The tenant whose provider it came through (`None` for `mattrax`).
-    tenant: Option<String>,
+    tenant: Option<TenantId>,
 }
 
 /// One person's CLI: its credentials file, the session it holds and whether
@@ -907,13 +907,12 @@ impl World {
     /// Signs `actor` in at the IdP and creates a DPoP-bound session holding the
     /// IdP's refresh token, as the CLI's device flow does.
     pub(crate) async fn sign_in(&mut self, actor: Actor) -> Result<Outcome, Failure> {
-        let Some(refresh) = self.shared.idp.sign_in(&actor.email()) else {
+        let Some(refresh) = self.shared.idp.sign_in(actor.email().as_str()) else {
             self.coverage.insert("idp-refused-sign-in");
             return Ok(Outcome::Skipped);
         };
         let key = DpopKey::generate_from(&*self.shared.entropy);
-        let email = Email::parse(actor.email())
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let email = actor.email();
         let state = Arc::clone(&self.replicas[0].state);
         let claims =
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
@@ -973,7 +972,7 @@ impl World {
         age <= MAX_SESSION_AGE
             && !self.refreshing(session)
             && (!self.needs_refresh(session)
-                || (!self.idp_down_anywhere() && self.shared.idp.is_active(&actor.email())))
+                || (!self.idp_down_anywhere() && self.shared.idp.is_active(actor.email().as_str())))
     }
 
     /// Whether `replica` can't reach the people's IdP: it is down, or the people sign
@@ -1056,7 +1055,7 @@ impl World {
     }
 
     /// The tenants that `actor` should see: those whose active configuration names them.
-    pub(crate) fn visible(&self, actor: Actor) -> BTreeSet<String> {
+    pub(crate) fn visible(&self, actor: Actor) -> BTreeSet<TenantId> {
         self.tenants
             .iter()
             .filter(|tenant| tenant.live())
@@ -1256,7 +1255,7 @@ impl World {
                 ),
             ));
         };
-        let Some(code) = self.shared.idp.authorize(&actor.email(), &nonce) else {
+        let Some(code) = self.shared.idp.authorize(actor.email().as_str(), &nonce) else {
             return Ok(None);
         };
         let callback = self
@@ -1432,7 +1431,7 @@ impl World {
         }
         self.idp_down_anywhere()
             || self.services.is_down()
-            || !self.shared.idp.is_active(&actor.email())
+            || !self.shared.idp.is_active(actor.email().as_str())
     }
 
     /// Fails the step if the CLI saw a server error that no outage explains.
@@ -1468,18 +1467,13 @@ impl World {
         if self.cli_session_usable(actor) {
             return Ok(Outcome::Skipped);
         }
-        let tenant = match self.config().provider {
+        let tenant_id = match self.config().provider {
             Provider::Tenant => match self.visible(actor).into_iter().next() {
                 Some(tenant) => Some(tenant),
                 None => return Ok(Outcome::Skipped),
             },
             Provider::Mattrax => None,
         };
-        let tenant_id = tenant
-            .as_deref()
-            .map(TenantId::parse)
-            .transpose()
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         self.cli(actor);
         let context = self.cli_context(actor, replica);
         let before = stored_sessions(&context)?;
@@ -1509,7 +1503,7 @@ impl World {
                 self.browser_approve(
                     replica,
                     actor,
-                    tenant.as_deref(),
+                    tenant_id.as_ref().map(TenantId::as_str),
                     &approval,
                     &user_code,
                     None,
@@ -1584,14 +1578,14 @@ impl World {
         let refresh = self
             .shared
             .idp
-            .latest_grant(&actor.email())
+            .latest_grant(actor.email().as_str())
             .ok_or_else(|| Failure::new("cli-sign-in", "the IdP granted nothing"))?;
         self.secrets.push(credential.token.clone());
         self.secrets.push(refresh.clone());
         self.cli(actor).session = Some(CliSession {
             refresh,
             secret: credential.token,
-            tenant,
+            tenant: tenant_id,
         });
         self.coverage.insert("cli-sign-in");
         Ok(Outcome::Applied)
@@ -1608,7 +1602,7 @@ impl World {
         if self.config().services == ServicesMode::Off
             || self.cli_account(actor)
             || self.services.is_down()
-            || !self.services.fake.account_active(&actor.email())
+            || !self.services.fake.account_active(actor.email().as_str())
         {
             return Ok(Outcome::Skipped);
         }
@@ -1625,7 +1619,7 @@ impl World {
         });
         let browser = async {
             if let Ok(user_code) = receiver.await {
-                fake.decide_device(&user_code, &actor.email(), !wrong_code);
+                fake.decide_device(&user_code, actor.email().as_str(), !wrong_code);
             }
         };
         let (signed, ()) = tokio::join!(cli, browser);
@@ -1683,8 +1677,11 @@ impl World {
             .into_iter()
             .map(|entry| entry.tenant.id.as_str().to_owned())
             .collect();
-        let expected = if sees {
+        let expected: BTreeSet<String> = if sees {
             self.visible(actor)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
         } else {
             BTreeSet::new()
         };
@@ -1721,12 +1718,10 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let id = self.tenants[tenant].id.clone();
-        let tenant_id =
-            TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         self.cli(actor);
         let context = self.cli_context(actor, replica);
         let offered = mttx_client::Client::new(PUBLIC_URL, context.clone())
-            .auth_providers(Some(&tenant_id))
+            .auth_providers(Some(&id))
             .await
             .map_err(|error| Failure::new("cli", format!("reading sign-in options: {error}")))?;
         let identities: BTreeSet<String> = offered
@@ -1739,7 +1734,7 @@ impl World {
         let stored: BTreeSet<String> = stored_sessions(&context)?.into_keys().collect();
         let account = self.cli_account(actor);
         let session_ok = self.cli_session_usable(actor);
-        let chosen = mttx_client::select::tenant_client(&context, PUBLIC_URL, &tenant_id).await;
+        let chosen = mttx_client::select::tenant_client(&context, PUBLIC_URL, &id).await;
         self.cli_errors()?;
         let client = match chosen {
             Ok(client) => client,
@@ -1782,7 +1777,7 @@ impl World {
             self.coverage.insert("cli-account-token");
         }
         let mut renewed = false;
-        let shown = match client.get_tenant(&tenant_id).await {
+        let shown = match client.get_tenant(&id).await {
             Err(error) if error.is_session_expired() => {
                 match mttx_client::select::renew(&context, &client)
                     .await
@@ -1790,7 +1785,7 @@ impl World {
                 {
                     Some(again) => {
                         renewed = true;
-                        again.get_tenant(&tenant_id).await
+                        again.get_tenant(&id).await
                     }
                     None => Err(error),
                 }
@@ -1953,11 +1948,11 @@ impl World {
                 account,
             } => self.cli_sign_out(*actor, *replica, *account).await?,
             Action::IdpRemove { actor } => {
-                self.shared.idp.remove(&actor.email());
+                self.shared.idp.remove(actor.email().as_str());
                 Outcome::Applied
             }
             Action::IdpRestore { actor } => {
-                self.shared.idp.restore(&actor.email());
+                self.shared.idp.restore(actor.email().as_str());
                 Outcome::Applied
             }
             Action::IdpOutage { down } => {
@@ -2110,7 +2105,7 @@ impl World {
         let age = self.age(view);
         let refresh = self.needs_refresh(view);
         let held = self.refreshing(view);
-        let active = self.shared.idp.is_active(&actor.email());
+        let active = self.shared.idp.is_active(actor.email().as_str());
         let expected_on = |replica: usize| match (refresh, held, self.idp_down_for(replica), active)
         {
             (false, ..) => 200,
@@ -2236,7 +2231,7 @@ impl World {
         actor: Actor,
         replica: usize,
         creator: Creator,
-        id: &str,
+        id: &TenantId,
     ) -> Result<Option<(Value, Option<CreatedBy>)>, Failure> {
         let mut body = match creator {
             Creator::Secret => {
@@ -2245,7 +2240,7 @@ impl World {
             Creator::WrongSecret => {
                 json!({ "tenant_id": id, "name": TENANT_NAME, "setup_secret": WRONG_SECRET })
             }
-            Creator::Services => match self.services_grant(actor, replica, id)? {
+            Creator::Services => match self.services_grant(actor, replica, id.as_str())? {
                 Some((grant, true)) => {
                     json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant })
                 }
@@ -2300,14 +2295,10 @@ impl World {
 
     /// The ID a creation of tenant index `tenant` names: the tenant's own, or
     /// a new one past the last.
-    pub(crate) fn creation_id(&self, tenant: usize) -> String {
+    pub(crate) fn creation_id(&self, tenant: usize) -> TenantId {
         match self.tenant(tenant) {
             Some(index) => self.tenants[index].id.clone(),
-            None => self.replicas[0]
-                .state
-                .new_id::<TenantId>()
-                .as_str()
-                .to_owned(),
+            None => self.replicas[0].state.new_id::<TenantId>(),
         }
     }
 
@@ -2337,7 +2328,7 @@ impl World {
     pub(crate) async fn judge_creation(
         &mut self,
         existing: Option<usize>,
-        id: &str,
+        id: &TenantId,
         (actor, creator, replica): (Actor, Creator, usize),
         created_by: Option<CreatedBy>,
         reply: &Reply,
@@ -2388,7 +2379,7 @@ impl World {
                         .fake
                         .cloud()
                         .purges
-                        .remove(&(key, id.to_owned()));
+                        .remove(&(key, id.to_string()));
                 }
                 self.tenants[index] = TenantModel::genesis(id.to_owned(), actor, created_by);
                 self.coverage.insert("purged-id-reused");
@@ -2698,7 +2689,7 @@ impl World {
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/deployments"),
                 Auth::Cookie(&credential, EVIL_ORIGIN),
-                Some(json!({ "config": config_json(self.config().provider, &id, &access, None, false), "message": "cross-site" })),
+                Some(json!({ "config": config_json(self.config().provider, id.as_str(), &access, None, false), "message": "cross-site" })),
             )
             .await?;
         if (200..300).contains(&reply.status) {
@@ -2789,7 +2780,7 @@ impl World {
     pub(crate) async fn complete(
         &self,
         replica: usize,
-        tenant: &str,
+        tenant: &TenantId,
         session: &str,
         key: &DeviceKey,
     ) -> Result<Reply, Failure> {
@@ -2829,12 +2820,10 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let id = model.id.clone();
-        let tenant_id =
-            TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         if self
             .shared
             .depot
-            .tenant_record(&tenant_id)
+            .tenant_record(&id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
             .map(|record| record.tenant)
@@ -2852,12 +2841,11 @@ impl World {
             .filter(|device| device.counted())
             .count();
         let live = model.live();
-        let email = Email::parse(actor.email())
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let email = actor.email();
         let start = EnrollmentStart {
             key: DeviceKey::generate_from(&*self.shared.entropy),
             mode: ManagementMode::DeviceOwner,
-            tenant: (!by_email).then_some(tenant_id),
+            tenant: (!by_email).then_some(id.clone()),
             email: by_email.then_some(email),
             device: DeviceDescriptor {
                 model: "Pixel".to_owned(),
@@ -2937,7 +2925,7 @@ impl World {
             .browser_approve(
                 replica,
                 actor,
-                Some(&id),
+                Some(id.as_str()),
                 &session,
                 &user_code,
                 Some(device_user),
@@ -3139,8 +3127,7 @@ impl World {
         tenant: usize,
         replica: usize,
     ) -> Result<bool, Failure> {
-        let id = TenantId::parse(&self.tenants[tenant].id)
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let id = self.tenants[tenant].id.clone();
         let stored = mttx_api_backend::services::allowance(&self.replicas[0].state, &id)
             .await
             .map_err(|error| Failure::new("setup", error))?;
@@ -3406,19 +3393,25 @@ impl World {
     /// provider, with each module's part from `extras`.
     pub(crate) fn config_with(
         &self,
-        tenant: &str,
+        tenant: &TenantId,
         access: &BTreeMap<Actor, Role>,
         max_devices: Option<u32>,
         android: bool,
         extras: &Extras,
     ) -> Value {
-        let mut config = config_json(self.config().provider, tenant, access, max_devices, android);
+        let mut config = config_json(
+            self.config().provider,
+            tenant.as_str(),
+            access,
+            max_devices,
+            android,
+        );
         if extras.domain {
             config["tenant"]["domain"] = json!("example.test");
         }
-        crate::apple::extend_config(self, tenant, extras, &mut config);
-        crate::ci::extend_config(self, tenant, extras, &mut config);
-        crate::saml::extend_config(self, tenant, extras, &mut config);
+        crate::apple::extend_config(self, tenant.as_str(), extras, &mut config);
+        crate::ci::extend_config(self, tenant.as_str(), extras, &mut config);
+        crate::saml::extend_config(self, tenant.as_str(), extras, &mut config);
         config
     }
 }

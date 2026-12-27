@@ -18,7 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use mttx_domain::{EntropyRng, TenantId};
+use mttx_domain::EntropyRng;
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::TestRequest;
 use p256::ecdsa::signature::Signer as _;
@@ -135,7 +135,7 @@ impl CiSubject {
             Self::Branch => "repo:acme/fleet:pull_request".to_owned(),
             Self::Deploy => format!("arn:aws:iam::{AWS_ACCOUNT}:role/deploy"),
             Self::Other => format!("arn:aws:iam::{AWS_ACCOUNT}:role/other"),
-            Self::Person(actor) => actor.email(),
+            Self::Person(actor) => actor.email().to_string(),
         }
     }
 
@@ -795,8 +795,7 @@ impl World {
 
     /// Whether the depot holds `tenant` as soft-deleted, or not at all.
     pub(crate) async fn tenant_deleted(&self, tenant: usize) -> Result<bool, Failure> {
-        let id = TenantId::parse(&self.tenants[tenant].id)
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let id = self.tenants[tenant].id.clone();
         Ok(self
             .shared
             .depot

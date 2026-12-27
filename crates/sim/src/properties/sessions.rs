@@ -71,7 +71,7 @@ impl World {
                     ));
                 }
                 self.coverage.insert("idp-unavailable");
-            } else if self.shared.idp.is_active(&actor.email()) {
+            } else if self.shared.idp.is_active(actor.email().as_str()) {
                 if reply.status != 200 {
                     return Err(Failure::new(
                         "sessions-follow-idp",

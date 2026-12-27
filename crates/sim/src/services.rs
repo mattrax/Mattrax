@@ -18,7 +18,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use mttx_domain::{Clock, Entropy, Timestamp};
+use mttx_domain::{Clock, Entropy, TenantId, Timestamp};
 use mttx_egress::{
     ConnectFuture, Egress, Policy, Request, Response, SendFuture, WebSocket, WebSocketRequest,
 };
@@ -713,7 +713,7 @@ impl World {
                 tenant
                     .active_access()
                     .and_then(|access| access.get(&actor))
-                    .map(|role| (tenant.id.clone(), *role))
+                    .map(|role| (tenant.id.to_string(), *role))
             })
             .collect()
     }
@@ -745,7 +745,7 @@ impl World {
             Some(key) => self
                 .services
                 .fake
-                .creation_grant(&actor.email(), &key, tenant),
+                .creation_grant(actor.email().as_str(), &key, tenant),
             None => Err(GrantRefused::Unknown),
         };
         match requested {
@@ -807,12 +807,12 @@ impl World {
     /// with no tenants forgets the route; a key that isn't connected is offline.
     pub(crate) async fn dashboard(&mut self, actor: Actor) -> Result<Vec<DashboardEntry>, Failure> {
         let subject = actor.email();
-        let keys = self.services.fake.mattrax.routes_of(&subject);
+        let keys = self.services.fake.mattrax.routes_of(subject.as_str());
         let mut entries = Vec::new();
         for key in keys {
             let before = self.services.fake.cloud().requests.clone();
             let request = CloudRequest::Access(AccessRequest {
-                account: account(&subject),
+                account: account(subject.as_str()),
             });
             let answer = match self.cloud_request_for(&key, request).await? {
                 Some((_, CloudOutcome::Ok(body))) => {
@@ -824,7 +824,7 @@ impl World {
                             )
                         })?;
                     if reply.tenants.is_empty() {
-                        self.services.fake.mattrax.unroute(&subject, &key);
+                        self.services.fake.mattrax.unroute(subject.as_str(), &key);
                     }
                     Some(reply.tenants)
                 }
@@ -860,7 +860,7 @@ impl World {
             self.coverage.insert("services-outage");
             return Ok(Outcome::Applied);
         }
-        if !self.services.fake.account_active(&actor.email()) {
+        if !self.services.fake.account_active(actor.email().as_str()) {
             return Ok(Outcome::Skipped);
         }
         let entries = self.dashboard(actor).await?;
@@ -894,7 +894,7 @@ impl World {
             self.coverage.insert("services-outage");
             return Ok(Outcome::Applied);
         }
-        if !self.services.fake.account_active(&actor.email()) {
+        if !self.services.fake.account_active(actor.email().as_str()) {
             return Ok(Outcome::Skipped);
         }
         let id = self.tenants[index].id.clone();
@@ -902,9 +902,9 @@ impl World {
             self.coverage.insert("billing-not-hosted");
             return Ok(Outcome::Applied);
         }
-        let subscribed = self.services.fake.cloud().subscribed(&key, &id);
+        let subscribed = self.services.fake.cloud().subscribed(&key, id.as_str());
         let request = CloudRequest::Access(AccessRequest {
-            account: account(&actor.email()),
+            account: account(actor.email().as_str()),
         });
         let allowed = match self.cloud_request(request).await? {
             None => {
@@ -919,7 +919,7 @@ impl World {
                     )
                 })?;
                 let allowed = reply.tenants.iter().any(|tenant| {
-                    tenant.tenant_id.as_str() == id
+                    tenant.tenant_id == id
                         && tenant
                             .permissions
                             .iter()
@@ -927,7 +927,7 @@ impl World {
                 });
                 let administers = self
                     .expected_access(actor)
-                    .get(&id)
+                    .get(id.as_str())
                     .is_some_and(|role| *role == Role::Administrator);
                 if allowed != administers {
                     return Err(Failure::new(
@@ -968,7 +968,7 @@ impl World {
             self.services
                 .fake
                 .cloud()
-                .subscribe(&key, &id, "active", now);
+                .subscribe(&key, id.as_str(), "active", now);
             self.coverage.insert("subscribed");
         }
         Ok(Outcome::Applied)
@@ -1032,10 +1032,10 @@ impl World {
         let now = self.shared.clock.now().unix_timestamp();
         {
             let mut cloud = self.services.fake.cloud();
-            if !cloud.subscribed(&key, &id) {
+            if !cloud.subscribed(&key, id.as_str()) {
                 return Ok(Outcome::Skipped);
             }
-            cloud.subscribe(&key, &id, "canceled", now);
+            cloud.subscribe(&key, id.as_str(), "canceled", now);
         }
         self.coverage.insert("subscription-lapsed");
         Ok(Outcome::Applied)
@@ -1055,8 +1055,7 @@ impl World {
             return Ok(Outcome::Applied);
         }
         for tenant in (0..self.tenants.len()).filter(|tenant| self.tenants[*tenant].live()) {
-            let id = mttx_domain::TenantId::parse(&self.tenants[tenant].id)
-                .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+            let id = self.tenants[tenant].id.clone();
             let reported = mttx_api_backend::services::report_usage(&state, &id).await;
             let counted = self.counted(tenant);
             let now = self.shared.clock.now().unix_timestamp();
@@ -1179,13 +1178,11 @@ impl World {
     }
 
     /// Whether the tenant exists, deleted or not.
-    pub(crate) async fn tenant_exists(&self, tenant: &str) -> Result<bool, Failure> {
-        let id = mttx_domain::TenantId::parse(tenant)
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+    pub(crate) async fn tenant_exists(&self, tenant: &TenantId) -> Result<bool, Failure> {
         Ok(self
             .shared
             .depot
-            .tenant_record(&id)
+            .tenant_record(tenant)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
             .map(|record| record.tenant)

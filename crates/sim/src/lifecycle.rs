@@ -15,7 +15,7 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use mttx_api_backend::sso::BINDING_COOKIE;
 use mttx_depot::CommandState;
-use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, EntropyRng, TenantId};
+use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, EntropyRng};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use serde_json::{Value, json};
 
@@ -668,8 +668,7 @@ impl World {
             if self.tenants[tenant].purged {
                 continue;
             }
-            let id = TenantId::parse(&self.tenants[tenant].id)
-                .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+            let id = self.tenants[tenant].id.clone();
             let present = self
                 .shared
                 .depot
@@ -868,7 +867,7 @@ impl World {
                 "the sign-in start lacks a nonce, state or binding",
             ));
         };
-        let Some(code) = self.shared.idp.authorize(&attacker.email(), &nonce) else {
+        let Some(code) = self.shared.idp.authorize(attacker.email().as_str(), &nonce) else {
             return Ok(Outcome::Skipped);
         };
         let callback = self

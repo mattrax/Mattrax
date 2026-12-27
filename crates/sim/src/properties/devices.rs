@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::actions::{Actor, Role};
+use crate::actions::Role;
 use crate::world::{Auth, Failure, World, expect};
 use http::Method;
 use mttx_depot::CommandState;
@@ -114,7 +114,7 @@ impl World {
                     .filter(|user| !user.is_null())
                     .and_then(|user| user.get("email"))
                     .and_then(Value::as_str);
-                let expected_user = server.user.map(Actor::email);
+                let expected_user = server.user.map(|actor| actor.email().to_string());
                 if user != expected_user.as_deref() {
                     return Err(Failure::new(
                         "device-user",

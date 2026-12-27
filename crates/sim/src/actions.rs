@@ -2,7 +2,9 @@
 //! format: a recorded trace is a seed and a list of these, and it replays
 //! exactly under `cargo test`.
 
-use mttx_domain::DeviceActionKind;
+use std::sync::OnceLock;
+
+use mttx_domain::{DeviceActionKind, Email};
 use serde::{Deserialize, Serialize};
 
 /// The people in the world. Each one signs in through the world's people
@@ -19,13 +21,15 @@ pub enum Actor {
 impl Actor {
     pub const ALL: [Actor; 3] = [Actor::Alice, Actor::Bob, Actor::Mallory];
 
-    pub fn email(self) -> String {
-        let name = match self {
-            Actor::Alice => "alice",
-            Actor::Bob => "bob",
-            Actor::Mallory => "mallory",
-        };
-        format!("{name}@example.test")
+    pub fn email(self) -> Email {
+        static EMAILS: OnceLock<[Email; 3]> = OnceLock::new();
+        EMAILS.get_or_init(|| {
+            ["alice", "bob", "mallory"].map(|name| {
+                Email::parse(format!("{name}@example.test"))
+                    .expect("fixed example addresses are valid")
+            })
+        })[self as usize]
+            .clone()
     }
 }
 

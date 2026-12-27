@@ -32,7 +32,7 @@ impl World {
                 match self
                     .tenants
                     .iter()
-                    .find(|tenant| tenant.id == id && !tenant.purged)
+                    .find(|tenant| tenant.id.as_str() == id && !tenant.purged)
                 {
                     Some(tenant) => tenant.created_by,
                     None => {
@@ -52,7 +52,7 @@ impl World {
                 .map(|record| record.created_by);
             let (provider, subject) = match expected {
                 CreatedBy::Secret => (SETUP_SECRET_PROVIDER.to_owned(), secret.clone()),
-                CreatedBy::Account(actor) => (account.clone(), actor.email()),
+                CreatedBy::Account(actor) => (account.clone(), actor.email().to_string()),
             };
             if recorded
                 .as_ref()

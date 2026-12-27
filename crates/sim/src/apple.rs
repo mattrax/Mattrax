@@ -17,7 +17,7 @@ use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
 use mttx_api_backend::state::ApiState;
 use mttx_depot::{CommandState, DeviceListFilter, DevicePlatform};
-use mttx_domain::{Clock, DeviceActionKind, DeviceState, EntropyRng, TenantId, Timestamp};
+use mttx_domain::{Clock, DeviceActionKind, DeviceState, EntropyRng, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::{Credential, TestRequest};
 use serde::{Deserialize, Serialize};
@@ -1099,10 +1099,8 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let model = &self.tenants[tenant];
-        let tenant_id = TenantId::parse(&model.id)
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
-        let owner = mttx_domain::Email::parse(model.creator.email())
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let tenant_id = model.id.clone();
+        let owner = model.creator.email();
         let now = self.shared.clock.now();
         let certificate = Certificate::self_signed_with_uid(
             &mut self.apple_rng(),
@@ -1224,9 +1222,7 @@ impl World {
         let Some(credential) = self.first_credential(actor).cloned() else {
             return Ok(Outcome::Skipped);
         };
-        let id = self.tenants[tenant].id.clone();
-        let tenant_id =
-            TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let tenant_id = self.tenants[tenant].id.clone();
         if self
             .shared
             .depot
@@ -1489,8 +1485,7 @@ impl World {
                 ),
             ));
         }
-        let tenant_id = TenantId::parse(&self.tenants[tenant].id)
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let tenant_id = self.tenants[tenant].id.clone();
         let record = self
             .shared
             .depot

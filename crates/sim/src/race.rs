@@ -202,7 +202,7 @@ impl World {
             } => {
                 let access = deploy_access(self.tenants[tenant].creator, grants);
                 if extras.domain {
-                    self.dns.publish(&id);
+                    self.dns.publish(id.as_str());
                 }
                 prepared.path = format!("{base}/deployments");
                 prepared.body = Some(json!({

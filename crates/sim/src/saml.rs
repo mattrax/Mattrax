@@ -595,9 +595,9 @@ impl World {
         let nonce = u64::from_le_bytes(nonce);
         let name_id = match twist {
             SamlTwist::Transient => NameId::new(format!("_t{nonce:016x}"), NameIdFormat::Transient),
-            _ => NameId::email(actor.email()),
+            _ => NameId::email(actor.email().to_string()),
         };
-        let mut attributes = vec![Attribute::new("email", vec![actor.email()])];
+        let mut attributes = vec![Attribute::new("email", vec![actor.email().to_string()])];
         let groups: Vec<String> = self
             .saml
             .groups
@@ -638,8 +638,8 @@ impl World {
                 let xml = STANDARD
                     .decode(&form.saml_response)
                     .map_err(|error| idp_failure(error.to_string()))?;
-                let forged =
-                    String::from_utf8_lossy(&xml).replace(&actor.email(), "intruder@example.test");
+                let forged = String::from_utf8_lossy(&xml)
+                    .replace(actor.email().as_str(), "intruder@example.test");
                 STANDARD.encode(forged)
             }
             SamlTwist::Garbage => STANDARD.encode("<samlp:Response>not signed</samlp:Response>"),
