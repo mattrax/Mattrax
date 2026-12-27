@@ -12,10 +12,10 @@ use std::time::SystemTime;
 
 use mttx_api::access::{Caller, Identity};
 use mttx_config_schema::{
-    ClaimValue, ConfigIssue, MATTRAX_PROVIDER, OidcConfig, Provider, Validated, ValidatedProvider,
+    ClaimValue, MATTRAX_PROVIDER, OidcConfig, Provider, Validated, ValidatedProvider,
     oidc_token_identity, parse_max_session_age,
 };
-use mttx_domain::{PermissionSet, Timestamp};
+use mttx_domain::{Issue, PermissionSet, Timestamp};
 use mttx_domain::{SecretRef, Tenant, TenantId};
 use mttx_services_sdk::{Account, TenantAccess};
 use serde::{Deserialize, Serialize};
@@ -191,7 +191,7 @@ impl CompiledAccess {
         public_url: &str,
         secrets: &BTreeMap<SecretRef, String>,
         now: SystemTime,
-    ) -> Result<Self, Vec<ConfigIssue>> {
+    ) -> Result<Self, Vec<Issue>> {
         let mut providers = Vec::new();
         let mut entries = Vec::new();
         let mut valid_until: Option<Timestamp> = None;
@@ -207,12 +207,11 @@ impl CompiledAccess {
                     _ => {
                         let (runtime, until) = sso::tenant_runtime(provider, secrets, now)
                             .map_err(|message| {
-                                vec![ConfigIssue {
-                                    code: "provider-missing-settings",
-                                    pointer: format!("/tenant/providers/{}", provider.id),
+                                vec![Issue::error(
+                                    "provider-missing-settings",
+                                    format!("/tenant/providers/{}", provider.id),
                                     message,
-                                    warning: false,
-                                }]
+                                )]
                             })?;
                         valid_until = until.into_iter().chain(valid_until).min();
                         CompiledProvider::SignIn(runtime)

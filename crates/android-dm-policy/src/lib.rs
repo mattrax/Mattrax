@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use mttx_domain::Sha256;
+use mttx_domain::{Issue, Sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -60,31 +60,6 @@ pub struct PolicyPayload {
     pub settings: BTreeMap<String, Value>,
 }
 
-/// A validation issue found while checking a policy document.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PolicyIssue {
-    /// Stable issue code.
-    pub code: String,
-    /// JSON pointer into the policy document.
-    pub pointer: String,
-    /// Human readable explanation.
-    pub message: String,
-}
-
-impl PolicyIssue {
-    pub fn new(
-        code: impl Into<String>,
-        pointer: impl Into<String>,
-        message: impl Into<String>,
-    ) -> Self {
-        Self {
-            code: code.into(),
-            pointer: pointer.into(),
-            message: message.into(),
-        }
-    }
-}
-
 /// A validated, canonical policy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidatedPolicy {
@@ -100,27 +75,33 @@ pub struct ValidatedPolicy {
 impl PolicyDocument {
     /// Parse a policy document from YAML or JSON.
     #[cfg(feature = "parse")]
-    pub fn parse(text: &str, json: bool) -> Result<Self, PolicyIssue> {
+    pub fn parse(text: &str, json: bool) -> Result<Self, Issue> {
         let value: Value = if json {
-            serde_json::from_str(text)
-                .map_err(|error| PolicyIssue::new("parse", "", format!("invalid JSON: {error}")))?
+            serde_json::from_str(text).map_err(|error| {
+                Issue::error("policy-parse", "", format!("invalid JSON: {error}"))
+            })?
         } else {
-            let yaml: serde_norway::Value = serde_norway::from_str(text)
-                .map_err(|error| PolicyIssue::new("parse", "", format!("invalid YAML: {error}")))?;
+            let yaml: serde_norway::Value = serde_norway::from_str(text).map_err(|error| {
+                Issue::error("policy-parse", "", format!("invalid YAML: {error}"))
+            })?;
             serde_json::to_value(yaml).map_err(|error| {
-                PolicyIssue::new("parse", "", format!("could not convert YAML: {error}"))
+                Issue::error(
+                    "policy-parse",
+                    "",
+                    format!("could not convert YAML: {error}"),
+                )
             })?
         };
         serde_json::from_value(value)
-            .map_err(|error| PolicyIssue::new("schema", "", format!("invalid policy: {error}")))
+            .map_err(|error| Issue::error("policy-schema", "", format!("invalid policy: {error}")))
     }
 
     /// Validate this policy against the setting registry and condition parser.
-    pub fn validate(&self) -> Result<ValidatedPolicy, Vec<PolicyIssue>> {
+    pub fn validate(&self) -> Result<ValidatedPolicy, Vec<Issue>> {
         let mut issues = Vec::new();
         if self.platform != PolicyPlatform::Android {
-            issues.push(PolicyIssue::new(
-                "unsupported-platform",
+            issues.push(Issue::error(
+                "policy-unsupported-platform",
                 "/type",
                 "only android policies are supported",
             ));
@@ -128,8 +109,8 @@ impl PolicyDocument {
         if let Some(id) = &self.id
             && (id.trim().is_empty() || id.len() > 128)
         {
-            issues.push(PolicyIssue::new(
-                "invalid-id",
+            issues.push(Issue::error(
+                "policy-invalid-id",
                 "/id",
                 "policy id must be 1-128 characters",
             ));
@@ -142,15 +123,15 @@ impl PolicyDocument {
         for (key, value) in &self.settings_or_grouped() {
             let pointer = format!("/payload/{}", escape_pointer(key));
             match registry::normalize_key(key) {
-                None => issues.push(PolicyIssue::new(
-                    "unknown-setting",
+                None => issues.push(Issue::error(
+                    "policy-unknown-setting",
                     pointer,
                     format!("unknown Android policy setting '{key}'"),
                 )),
                 Some(canonical) => {
                     let Some(spec) = registry::get(&canonical) else {
-                        issues.push(PolicyIssue::new(
-                            "unknown-setting",
+                        issues.push(Issue::error(
+                            "policy-unknown-setting",
                             pointer,
                             format!("unknown Android policy setting '{key}'"),
                         ));
@@ -163,8 +144,8 @@ impl PolicyDocument {
                                     Ok(merged) => {
                                         settings.insert(canonical, merged);
                                     }
-                                    Err(error) => issues.push(PolicyIssue::new(
-                                        "conflicting-setting",
+                                    Err(error) => issues.push(Issue::error(
+                                        "policy-conflicting-setting",
                                         pointer,
                                         error.to_string(),
                                     )),
@@ -173,8 +154,8 @@ impl PolicyDocument {
                                 settings.insert(canonical, parsed);
                             }
                         }
-                        Err(message) => issues.push(PolicyIssue::new(
-                            "invalid-setting",
+                        Err(message) => issues.push(Issue::error(
+                            "policy-invalid-setting",
                             pointer,
                             format!("{key}: {message}"),
                         )),
@@ -186,8 +167,8 @@ impl PolicyDocument {
         if settings.get("kiosk.lockTask") == Some(&SettingValue::Bool(true))
             && !settings.contains_key("kiosk.allowedPackages")
         {
-            issues.push(PolicyIssue::new(
-                "missing-setting",
+            issues.push(Issue::error(
+                "policy-missing-setting",
                 "/payload/kiosk.lockTask",
                 "kiosk.lockTask needs kiosk.allowedPackages in the same policy",
             ));
@@ -446,7 +427,7 @@ mod tests {
             .settings
             .insert("launchMissiles".to_owned(), Value::Bool(true));
         let issues = doc.validate().unwrap_err();
-        assert_eq!(issues[0].code, "unknown-setting");
+        assert_eq!(issues[0].code, "policy-unknown-setting");
     }
 
     #[test]

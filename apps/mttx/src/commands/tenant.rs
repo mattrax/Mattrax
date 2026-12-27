@@ -63,7 +63,7 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         let warnings = view
             .warnings
             .iter()
-            .map(|issue| (issue.code.as_str(), issue.message.as_str()))
+            .map(|issue| (issue.code.as_ref(), issue.message.as_str()))
             .collect::<Vec<_>>();
         if warnings.is_empty() {
             println!("Warnings: none");

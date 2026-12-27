@@ -518,11 +518,7 @@ async fn test_deployments(depot: &Depot) {
         ]
     );
 
-    let warned = Issue {
-        code: "risky-change".to_owned(),
-        pointer: "/tenant/access".to_owned(),
-        message: "stored warning".to_owned(),
-    };
+    let warned = Issue::warning("unused-role", "/tenant/access", "stored warning");
     let dep5 = expect!(depot
         .deployment_create(
             &tenant_id,
@@ -1120,11 +1116,11 @@ async fn test_management_hosts(depot: &Depot) {
 
     let second = create_deployment(depot, &tenant, &owner, "management-host-2").await;
     let mut changed = plan(false, Some(domain.as_str()));
-    changed.warnings = vec![Issue {
-        code: "management-host-changed".to_owned(),
-        pointer: "/tenant/management_host".to_owned(),
-        message: "devices enrolled with the old host".to_owned(),
-    }];
+    changed.warnings = vec![Issue::warning(
+        "management-host-changed",
+        "/tenant/management_host",
+        "devices enrolled with the old host",
+    )];
     match ok(depot
         .deployment_approve(&tenant, second, &account(&owner), changed.clone())
         .await)

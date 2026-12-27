@@ -19,6 +19,8 @@ mod seams;
 pub use seams::{Entropy, EntropyRng, Identifier, SystemEntropy, new_ulid};
 mod percent;
 pub use percent::{PercentDecodeError, percent_decode, percent_encode};
+mod issue;
+pub use issue::{CODES, Issue, Severity};
 #[cfg(feature = "sql")]
 mod sql;
 
@@ -798,17 +800,6 @@ pub struct Tenant {
     pub deleted_at: Option<Timestamp>,
     /// Last moment a deleted tenant can be restored.
     pub restore_by: Option<Timestamp>,
-}
-
-/// One problem or warning about a request, configuration or deployment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Issue {
-    /// Stable machine-readable code, such as `missing-secret` or `stale-base`.
-    pub code: String,
-    /// JSON pointer to the offending value in the request body, resolved configuration or deployment.
-    pub pointer: String,
-    /// Human-readable explanation of the problem or warning.
-    pub message: String,
 }
 
 /// Where a deployment is, derived from its activations and the tenant's active version.

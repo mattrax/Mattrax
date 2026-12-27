@@ -55,7 +55,9 @@ fn secret(name: &str) -> SecretName {
 }
 
 fn first_code(diagnostics: &mttx_config::Diagnostics, code: &str) -> bool {
-    diagnostics.iter().any(|diagnostic| diagnostic.code == code)
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.issue.code == code)
 }
 
 #[test]
@@ -122,7 +124,7 @@ fn yaml_tags_and_files_resolve() {
 
     let missing = resolved.check_secrets(&[]);
     assert_eq!(missing.len(), 1);
-    assert!(missing.iter().all(|d| d.code == "missing-secret"));
+    assert!(missing.iter().all(|d| d.issue.code == "missing-secret"));
     let rendered = missing.render();
     assert!(rendered.contains("missing-secret"));
     assert!(rendered.contains("mttx secret create support-email"));
@@ -184,7 +186,7 @@ tenant:
     let diagnostics = resolve(&conflict_path, &DiskFiles).expect_err("duplicate leaf must fail");
     let conflict = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == "extends-conflict")
+        .find(|diagnostic| diagnostic.issue.code == "extends-conflict")
         .expect("extends-conflict diagnostic");
     assert_eq!(conflict.secondary.len(), 1);
     assert_eq!(conflict.secondary[0].label, "previously defined here");
@@ -381,12 +383,12 @@ fn schema_errors_point_at_the_offending_field() {
     let diagnostics = resolve(&config_path, &DiskFiles).expect_err("typo must fail");
     let schema = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == "schema")
+        .find(|diagnostic| diagnostic.issue.code == "schema")
         .expect("schema diagnostic");
     assert!(
-        schema.message.contains("unknown field") && schema.message.contains("emial"),
+        schema.issue.message.contains("unknown field") && schema.issue.message.contains("emial"),
         "unexpected message: {}",
-        schema.message
+        schema.issue.message
     );
     assert_eq!(schema.primary.start.line, 5);
     assert!(diagnostics.render().contains("error[schema]"));
@@ -395,7 +397,7 @@ fn schema_errors_point_at_the_offending_field() {
     let diagnostics = resolve(&type_error, &DiskFiles).expect_err("wrong type must fail");
     let schema = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == "schema")
+        .find(|diagnostic| diagnostic.issue.code == "schema")
         .expect("schema diagnostic");
     assert_eq!(schema.primary.start.line, 2);
 }
@@ -413,7 +415,7 @@ fn missing_file_diagnostic_renders_code_file_and_line() {
     let diagnostics = resolve(&config_path, &DiskFiles).expect_err("missing file must fail");
     let missing = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == "missing-file")
+        .find(|diagnostic| diagnostic.issue.code == "missing-file")
         .expect("missing-file diagnostic");
     assert_eq!(missing.primary.start.line, 3);
 
@@ -562,7 +564,7 @@ policies:
     assert_eq!(apple[3].kind, apple_dm_policy::ApplePolicyKind::Certificate);
 
     assert_eq!(resolved.warnings.len(), 1);
-    assert_eq!(resolved.warnings[0].code, "unverified-profile");
+    assert_eq!(resolved.warnings[0].issue.code, "unverified-profile");
 
     let bad_condition = dir.write(
         "bad-condition.yaml",
@@ -712,10 +714,10 @@ fn android_enrollment_config_defaults_and_overrides() {
     );
 }
 
-fn codes(diagnostics: &mttx_config::Diagnostics) -> Vec<&'static str> {
+fn codes(diagnostics: &mttx_config::Diagnostics) -> Vec<String> {
     diagnostics
         .iter()
-        .map(|diagnostic| diagnostic.code)
+        .map(|diagnostic| diagnostic.issue.code.to_string())
         .collect()
 }
 
@@ -889,7 +891,7 @@ fn secret_references_must_name_a_valid_positive_version() {
         );
         let diagnostics = resolve(&path, &DiskFiles).expect_err(value);
         assert!(
-            codes(&diagnostics).contains(&code),
+            codes(&diagnostics).contains(&code.to_owned()),
             "{value}: expected {code}, got {:?}",
             codes(&diagnostics)
         );
@@ -958,7 +960,10 @@ fn binary_files_are_only_allowed_as_assets() {
     let dir = TempDir::new();
     dir.write("logo.png", [0xffu8, 0xfe, 0x00]);
     let path = dir.write("mattrax.yaml", "tenant:\n  name: !File ./logo.png\n");
-    assert!(codes(&resolve(&path, &DiskFiles).expect_err("binary text")).contains(&"non-utf8"));
+    assert!(
+        codes(&resolve(&path, &DiskFiles).expect_err("binary text"))
+            .contains(&"non-utf8".to_owned())
+    );
 
     let secret_icon = dir.write(
         "secret-icon.yaml",
@@ -1016,7 +1021,7 @@ fn malformed_policy_entries_are_reported() {
         );
         let diagnostics = resolve(&path, &DiskFiles).expect_err(entry);
         assert!(
-            codes(&diagnostics).contains(&code),
+            codes(&diagnostics).contains(&code.to_owned()),
             "{entry}: expected {code}, got {:?}",
             codes(&diagnostics)
         );

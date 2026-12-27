@@ -428,12 +428,10 @@ async fn a_poll_past_its_deadline_times_out_after_one_poll() {
 
 #[test]
 fn an_approval_refused_for_unacknowledged_warnings_says_which_warnings() {
-    let problem = Problem::new(StatusCode::CONFLICT, "unacknowledged-warnings", "warnings")
-        .with_issues(vec![Issue {
-            code: "stale-base".to_owned(),
-            pointer: String::new(),
-            message: "built on an old version".to_owned(),
-        }]);
+    let problem =
+        Problem::new(StatusCode::CONFLICT, "unacknowledged-warnings", "warnings").with_issues(
+            vec![Issue::warning("stale-base", "", "built on an old version")],
+        );
     let error = mttx_client::Error::Api(Box::new(ApiError {
         status: StatusCode::CONFLICT,
         problem,

@@ -125,12 +125,12 @@ fn validate(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), 
         apple_dm_policy::ApplePolicyKind::Declaration => {
             apple_dm_policy::validate_declaration(&bytes)
                 .map(|_| "Apple declaration".to_owned())
-                .map_err(|error| format!("invalid-declaration: {error}\n"))
+                .map_err(|error| format!("{}: {}\n", error.code, error.message))
         }
         apple_dm_policy::ApplePolicyKind::Certificate => {
             apple_dm_policy::validate_certificate(&bytes)
                 .map(|()| "Apple certificate".to_owned())
-                .map_err(|error| format!("invalid-certificate: {error}\n"))
+                .map_err(|error| format!("{}: {}\n", error.code, error.message))
         }
     };
     match result {

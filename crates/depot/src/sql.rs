@@ -206,10 +206,10 @@ pub fn stale_base_warning(
     base: Option<DeploymentVersion>,
     active: Option<DeploymentVersion>,
 ) -> Issue {
-    Issue {
-        code: "stale-base".to_owned(),
-        pointer: "/base".to_owned(),
-        message: format!(
+    Issue::warning(
+        "stale-base",
+        "/base",
+        format!(
             "the active deployment changed since this one was created (base {}, active {})",
             base.map(|v| v.to_string())
                 .unwrap_or_else(|| "none".to_owned()),
@@ -217,7 +217,7 @@ pub fn stale_base_warning(
                 .map(|v| v.to_string())
                 .unwrap_or_else(|| "none".to_owned())
         ),
-    }
+    )
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

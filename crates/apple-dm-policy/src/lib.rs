@@ -5,7 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 
 #[cfg(feature = "validation")]
-use mttx_domain::Sha256;
+use mttx_domain::{Issue, Sha256};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
@@ -291,13 +291,6 @@ pub enum ApplePolicyKind {
 
 #[cfg(feature = "validation")]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProfileIssue {
-    pub code: &'static str,
-    pub message: String,
-}
-
-#[cfg(feature = "validation")]
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileInfo {
     pub display_name: Option<String>,
     pub identifier: Option<String>,
@@ -307,21 +300,19 @@ pub struct ProfileInfo {
 #[cfg(feature = "validation")]
 /// Validate a configuration profile. Parses unsigned plists and CMS-signed
 /// profiles, enforces the size limit and rejects `com.apple.mdm` payloads.
-pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<ProfileIssue>> {
+pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<Issue>> {
     if bytes.len() > MAX_PROFILE_BYTES {
-        return Err(vec![ProfileIssue {
-            code: "profile-too-large",
-            message: format!(
+        return Err(vec![Issue::error(
+            "profile-too-large",
+            "",
+            format!(
                 "profile is {} bytes; the limit is {MAX_PROFILE_BYTES} bytes",
                 bytes.len()
             ),
-        }]);
+        )]);
     }
     if bytes.is_empty() {
-        return Err(vec![ProfileIssue {
-            code: "invalid-profile",
-            message: "profile is empty".to_owned(),
-        }]);
+        return Err(vec![invalid_profile("profile is empty")]);
     }
 
     let (plist_bytes, is_signed) = match parse_plist(bytes) {
@@ -330,70 +321,39 @@ pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<ProfileIssue>> 
             Ok(Some(content)) => match parse_plist(&content) {
                 Some(value) => (value, true),
                 None => {
-                    return Err(vec![ProfileIssue {
-                        code: "invalid-profile",
-                        message: "signed profile does not contain a valid plist".to_owned(),
-                    }]);
+                    return Err(vec![invalid_profile(
+                        "signed profile does not contain a valid plist",
+                    )]);
                 }
             },
             _ => {
-                return Err(vec![ProfileIssue {
-                    code: "invalid-profile",
-                    message: "profile is not a valid plist or CMS-signed plist".to_owned(),
-                }]);
+                return Err(vec![invalid_profile(
+                    "profile is not a valid plist or CMS-signed plist",
+                )]);
             }
         },
     };
 
     let Some(root) = plist_bytes.as_dictionary() else {
-        return Err(vec![ProfileIssue {
-            code: "invalid-profile",
-            message: "profile root must be a dictionary".to_owned(),
-        }]);
+        return Err(vec![invalid_profile("profile root must be a dictionary")]);
     };
 
-    let mut issues = Vec::new();
-    let payload_type = root.get("PayloadType").and_then(|v| v.as_string());
-    if let Some(ty) = payload_type
-        && ty == "com.apple.mdm"
-    {
-        issues.push(ProfileIssue {
-            code: "mdm-payload",
-            message: "profiles must not contain a com.apple.mdm payload".to_owned(),
-        });
-    }
-    if let Some(content) = root.get("PayloadContent") {
-        match content {
-            plist::Value::Array(items) => {
-                for item in items {
-                    if item
-                        .as_dictionary()
-                        .and_then(|dict| dict.get("PayloadType"))
-                        .and_then(|value| value.as_string())
-                        == Some("com.apple.mdm")
-                    {
-                        issues.push(ProfileIssue {
-                            code: "mdm-payload",
-                            message: "profiles must not contain a com.apple.mdm payload".to_owned(),
-                        });
-                        break;
-                    }
-                }
-            }
-            plist::Value::Dictionary(dict)
-                if dict.get("PayloadType").and_then(|value| value.as_string())
-                    == Some("com.apple.mdm") =>
-            {
-                issues.push(ProfileIssue {
-                    code: "mdm-payload",
-                    message: "profiles must not contain a com.apple.mdm payload".to_owned(),
-                });
-            }
-            _ => {}
-        }
-    }
-    if !issues.is_empty() {
-        return Err(issues);
+    let is_mdm = |dict: &plist::Dictionary| {
+        dict.get("PayloadType").and_then(|value| value.as_string()) == Some("com.apple.mdm")
+    };
+    let content_has_mdm = match root.get("PayloadContent") {
+        Some(plist::Value::Array(items)) => items
+            .iter()
+            .any(|item| item.as_dictionary().is_some_and(is_mdm)),
+        Some(plist::Value::Dictionary(dict)) => is_mdm(dict),
+        _ => false,
+    };
+    if is_mdm(root) || content_has_mdm {
+        return Err(vec![Issue::error(
+            "profile-mdm-payload",
+            "",
+            "profiles must not contain a com.apple.mdm payload",
+        )]);
     }
 
     Ok(ProfileInfo {
@@ -410,22 +370,28 @@ pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<ProfileIssue>> 
 }
 
 #[cfg(feature = "validation")]
+fn invalid_profile(message: &str) -> Issue {
+    Issue::error("profile-invalid", "", message)
+}
+
+#[cfg(feature = "validation")]
 fn parse_plist(bytes: &[u8]) -> Option<plist::Value> {
     plist::from_bytes::<plist::Value>(bytes).ok()
 }
 
 #[cfg(feature = "validation")]
 /// Validate a PEM certificate asset.
-pub fn validate_certificate(bytes: &[u8]) -> Result<(), String> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| "certificate must be UTF-8 PEM text".to_owned())?;
+pub fn validate_certificate(bytes: &[u8]) -> Result<(), Issue> {
+    let invalid = |message: String| Issue::error("policy-invalid-certificate", "", message);
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| invalid("certificate must be UTF-8 PEM text".to_owned()))?;
     let certs = apple_certs::Certificate::parse_pem_chain(text)
-        .map_err(|error| format!("invalid certificate: {error}"))?;
+        .map_err(|error| invalid(format!("invalid certificate: {error}")))?;
     if certs.len() != 1 {
-        return Err(format!(
+        return Err(invalid(format!(
             "certificate must contain exactly one PEM certificate, found {}",
             certs.len()
-        ));
+        )));
     }
     Ok(())
 }
@@ -441,30 +407,27 @@ pub struct DeclarationSource {
 #[cfg(feature = "validation")]
 /// Validate a custom declaration document. Accepts JSON or YAML with `Type`
 /// (or `type`) and `Payload` (or `payload`).
-pub fn validate_declaration(bytes: &[u8]) -> Result<DeclarationSource, String> {
+pub fn validate_declaration(bytes: &[u8]) -> Result<DeclarationSource, Issue> {
+    let invalid = |message: String| Issue::error("policy-invalid-declaration", "", message);
     let value: serde_json::Value = match serde_json::from_slice(bytes) {
         Ok(value) => value,
-        Err(json_error) => match serde_norway::from_slice::<serde_json::Value>(bytes) {
-            Ok(value) => value,
-            Err(_) => {
-                return Err(format!("declaration must be JSON or YAML: {json_error}"));
-            }
-        },
+        Err(json_error) => serde_norway::from_slice::<serde_json::Value>(bytes)
+            .map_err(|_| invalid(format!("declaration must be JSON or YAML: {json_error}")))?,
     };
     let object = value
         .as_object()
-        .ok_or_else(|| "declaration must be an object".to_owned())?;
+        .ok_or_else(|| invalid("declaration must be an object".to_owned()))?;
     let ty = object
         .get("Type")
         .or_else(|| object.get("type"))
         .and_then(serde_json::Value::as_str)
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "declaration requires a non-empty Type string".to_owned())?;
+        .ok_or_else(|| invalid("declaration requires a non-empty Type string".to_owned()))?;
     let payload = object
         .get("Payload")
         .or_else(|| object.get("payload"))
         .cloned()
-        .ok_or_else(|| "declaration requires a Payload".to_owned())?;
+        .ok_or_else(|| invalid("declaration requires a Payload".to_owned()))?;
     Ok(DeclarationSource {
         ty: ty.to_owned(),
         payload,
@@ -713,7 +676,7 @@ pub fn compile_policy(
     bytes: &[u8],
     origin: &str,
     validate: bool,
-) -> Result<CompiledPolicy, String> {
+) -> Result<CompiledPolicy, Vec<Issue>> {
     let identifier = declaration_identifier(source);
     let asset_id = asset_identifier(source);
     let origin = origin.trim_end_matches('/');
@@ -726,13 +689,7 @@ pub fn compile_policy(
     let (declaration, asset) = match kind {
         ApplePolicyKind::Profile => {
             if validate {
-                validate_profile(bytes).map_err(|issues| {
-                    issues
-                        .into_iter()
-                        .map(|issue| issue.message)
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                })?;
+                validate_profile(bytes)?;
             }
             let payload = serde_json::json!({
                 "ProfileURL": format!("{origin}/mdm/apple/assets/{asset_id}"),
@@ -745,7 +702,7 @@ pub fn compile_policy(
         }
         ApplePolicyKind::Certificate => {
             if validate {
-                validate_certificate(bytes)?;
+                validate_certificate(bytes).map_err(|issue| vec![issue])?;
             }
             let payload = serde_json::json!({
                 "CredentialAssetReference": asset_id,
@@ -774,7 +731,7 @@ pub fn compile_policy(
             (declaration, Some(asset))
         }
         ApplePolicyKind::Declaration => {
-            let source_doc = validate_declaration(bytes)?;
+            let source_doc = validate_declaration(bytes).map_err(|issue| vec![issue])?;
             let declaration = make_declaration(identifier, &source_doc.ty, source_doc.payload, &[]);
             (declaration, None)
         }

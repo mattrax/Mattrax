@@ -99,11 +99,11 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                         "invalid-tenant",
                         "tenant name must be between 1 and 200 characters",
                     )
-                    .with_issues(vec![Issue {
-                        code: "invalid-name".to_owned(),
-                        pointer: "/name".to_owned(),
-                        message: "name must be between 1 and 200 characters".to_owned(),
-                    }]),
+                    .with_issues(vec![Issue::error(
+                        "invalid-name",
+                        "/name".to_owned(),
+                        "name must be between 1 and 200 characters".to_owned(),
+                    )]),
                     &[],
                 ));
             }
@@ -234,7 +234,7 @@ pub(crate) async fn create_genesis(
     let prepared = prepare(state, id, config, Stage::Genesis).await?;
     state
         .compile_access(&prepared.config, &BTreeMap::new())
-        .map_err(|issues| invalid_config(issues.into_iter().map(Issue::from).collect()))?;
+        .map_err(invalid_config)?;
     let (android_manifest, apple_bundle) = persist(state, id, &prepared).await?;
     let created = state
         .depot

@@ -310,7 +310,7 @@ async fn a_warning_is_recorded_and_approval_needs_force_to_acknowledge_it() {
         created
             .warnings
             .iter()
-            .map(|issue| issue.code.as_str())
+            .map(|issue| issue.code.as_ref())
             .collect::<Vec<_>>(),
         ["unused-role"]
     );

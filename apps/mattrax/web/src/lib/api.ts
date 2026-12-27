@@ -61,7 +61,12 @@ export type TenantSummary = {
 
 type TenantList = { items: (Tenant & { permissions: string[] })[] };
 
-export type Issue = { code: string; pointer: string; message: string };
+export type Issue = {
+  code: string;
+  pointer: string;
+  message: string;
+  severity: "error" | "warning";
+};
 
 export type DeviceAllowance = {
   allowed_devices: number | null;

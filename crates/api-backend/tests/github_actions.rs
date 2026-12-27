@@ -12,12 +12,12 @@ use mttx_domain::TenantId;
 use mttx_testkit::{OidcIssuer, PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email};
 use serde_json::{Value, json};
 
-fn compile_codes(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec<&'static str>> {
+fn compile_codes(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec<String>> {
     server
         .state
         .compile_access(config, &Default::default())
         .map(|_| ())
-        .map_err(|issues| issues.iter().map(|issue| issue.code).collect())
+        .map_err(|issues| issues.iter().map(|issue| issue.code.to_string()).collect())
 }
 
 fn ci_config(tenant: &TenantId, owner: &str, providers: Value, access: Value) -> ResolvedConfig {
@@ -65,7 +65,7 @@ async fn token_provider_entries_pin_a_subject_and_may_match_nested_claims() {
     );
     let issues = compile_codes(&server, &without_subject).expect_err("no subject");
     assert!(
-        issues.contains(&"token-provider-needs-subject"),
+        issues.contains(&"token-provider-needs-subject".to_owned()),
         "{issues:?}"
     );
 
@@ -176,7 +176,7 @@ async fn a_token_provider_on_the_sign_in_issuer_with_its_audience_is_refused() {
     );
     let issues = compile_codes(&server, &config).expect_err("overlapping issuer and audience");
     assert!(
-        issues.contains(&"token-provider-overlaps-sign-in"),
+        issues.contains(&"token-provider-overlaps-sign-in".to_owned()),
         "{issues:?}"
     );
     let origin = ci_config(
@@ -210,7 +210,7 @@ async fn a_token_provider_on_the_services_issuer_with_a_trailing_slash_is_refuse
         );
         let issues = compile_codes(&server, &config).expect_err("overlapping issuer and audience");
         assert!(
-            issues.contains(&"token-provider-overlaps-sign-in"),
+            issues.contains(&"token-provider-overlaps-sign-in".to_owned()),
             "{issues:?}"
         );
     }

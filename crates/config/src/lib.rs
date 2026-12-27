@@ -10,9 +10,7 @@ mod files;
 mod node;
 mod resolve;
 
-pub use diagnostic::{
-    Diagnostic, Diagnostics, Position, SecondarySpan, Severity, SourceFile, Span,
-};
+pub use diagnostic::{Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span};
 pub use files::{CONFIG_NAMES, ConfigFiles, DiskFiles, discover};
 pub use mttx_config_schema::{
     AccessEntry, AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AndroidPolicy,

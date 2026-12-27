@@ -13,6 +13,7 @@ use mttx_config_schema::{
     ASSET_POINTERS, AndroidPolicy, ApplePolicy, ApplePolicyContent, AssetFile, PolicyEntry,
     PolicySource, PolicySpec, ResolvedConfig, ServerContext, SourceConfig,
 };
+use mttx_domain::Issue;
 
 use crate::node::{MapEntry, Node, NodeKind, parse_document};
 
@@ -145,9 +146,12 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
                     for issue in issues {
                         let span = pointer_span(&resolved_node, &issue.pointer)
                             .unwrap_or_else(|| resolved_node.span.clone());
-                        resolver
-                            .diagnostics
-                            .push(Diagnostic::new(issue.code, issue.message, span));
+                        let diagnostic = Diagnostic::from_issue(issue, span);
+                        if diagnostic.issue.is_error() {
+                            resolver.diagnostics.push(diagnostic);
+                        } else {
+                            resolver.warnings.push(diagnostic);
+                        }
                     }
                     config = Some(parsed);
                 }
@@ -472,9 +476,9 @@ impl Resolver<'_> {
                 Ok(document) => {
                     if let Err(issues) = document.validate() {
                         for issue in issues {
-                            self.diagnostics.push(Diagnostic::new(
-                                policy_code(&issue.code),
-                                format!("{}: {}", raw_path, issue.message),
+                            self.diagnostics.push(prefixed_diagnostic(
+                                &raw_path,
+                                issue,
                                 entry_span.clone(),
                             ));
                         }
@@ -483,9 +487,9 @@ impl Resolver<'_> {
                     document
                 }
                 Err(issue) => {
-                    self.diagnostics.push(Diagnostic::new(
-                        policy_code(&issue.code),
-                        format!("{}: {}", raw_path, issue.message),
+                    self.diagnostics.push(prefixed_diagnostic(
+                        &raw_path,
+                        issue,
                         entry_span.clone(),
                     ));
                     return None;
@@ -520,14 +524,9 @@ impl Resolver<'_> {
                         }
                         Err(issues) => {
                             for issue in issues {
-                                let code = match issue.code {
-                                    "profile-too-large" => "profile-too-large",
-                                    "mdm-payload" => "profile-mdm-payload",
-                                    _ => "profile-invalid",
-                                };
-                                self.diagnostics.push(Diagnostic::new(
-                                    code,
-                                    format!("{}: {}", raw_path, issue.message),
+                                self.diagnostics.push(prefixed_diagnostic(
+                                    &raw_path,
+                                    issue,
                                     entry_span.clone(),
                                 ));
                             }
@@ -537,20 +536,20 @@ impl Resolver<'_> {
                 }
             }
             apple_dm_policy::ApplePolicyKind::Declaration => {
-                if let Err(error) = apple_dm_policy::validate_declaration(&bytes) {
-                    self.diagnostics.push(Diagnostic::new(
-                        "policy-invalid-declaration",
-                        format!("{}: {}", raw_path, error),
+                if let Err(issue) = apple_dm_policy::validate_declaration(&bytes) {
+                    self.diagnostics.push(prefixed_diagnostic(
+                        &raw_path,
+                        issue,
                         entry_span.clone(),
                     ));
                     return None;
                 }
             }
             apple_dm_policy::ApplePolicyKind::Certificate => {
-                if validate && let Err(error) = apple_dm_policy::validate_certificate(&bytes) {
-                    self.diagnostics.push(Diagnostic::new(
-                        "policy-invalid-certificate",
-                        format!("{}: {}", raw_path, error),
+                if validate && let Err(issue) = apple_dm_policy::validate_certificate(&bytes) {
+                    self.diagnostics.push(prefixed_diagnostic(
+                        &raw_path,
+                        issue,
                         entry_span.clone(),
                     ));
                     return None;
@@ -1276,16 +1275,8 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     out
 }
 
-fn policy_code(code: &str) -> &'static str {
-    match code {
-        "parse" => "policy-parse",
-        "schema" => "policy-schema",
-        "unsupported-platform" => "policy-unsupported-platform",
-        "invalid-id" => "policy-invalid-id",
-        "invalid-condition" => "policy-invalid-condition",
-        "unknown-setting" => "policy-unknown-setting",
-        "invalid-setting" => "policy-invalid-setting",
-        "conflicting-setting" => "policy-conflicting-setting",
-        _ => "policy",
-    }
+/// A policy file's issue, named after the policy file it is about.
+fn prefixed_diagnostic(raw_path: &str, mut issue: Issue, span: Span) -> Diagnostic {
+    issue.message = format!("{raw_path}: {}", issue.message);
+    Diagnostic::from_issue(issue, span)
 }

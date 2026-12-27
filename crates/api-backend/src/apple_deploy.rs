@@ -53,14 +53,6 @@ pub fn asset_key(tenant: &TenantId, sha256: &str) -> String {
     format!("tenants/{tenant}/apple/assets/{sha256}")
 }
 
-fn issue(pointer: String, message: String) -> Issue {
-    Issue {
-        code: "apple-policy".to_owned(),
-        pointer,
-        message,
-    }
-}
-
 /// Validate, sign (when needed) and compile every Apple policy in a config.
 pub async fn prepare_apple_compilation(
     state: &ApiState,
@@ -81,11 +73,10 @@ pub async fn prepare_apple_compilation(
             let signed = match apple_dm_policy::validate_profile(&bytes) {
                 Ok(info) => info.is_signed,
                 Err(profile_issues) => {
-                    for profile_issue in profile_issues {
-                        issues.push(issue(
-                            format!("/policies/{index}/content"),
-                            profile_issue.message,
-                        ));
+                    for mut profile_issue in profile_issues {
+                        profile_issue.pointer =
+                            format!("/policies/{index}/content{}", profile_issue.pointer);
+                        issues.push(profile_issue);
                     }
                     continue;
                 }
@@ -101,8 +92,9 @@ pub async fn prepare_apple_compilation(
                         match apple_certs::cms_sign_inline(&bytes, &ca_cert, &ca_key) {
                             Ok(signed_bytes) => bytes = signed_bytes,
                             Err(error) => {
-                                issues.push(issue(
-                                    format!("/policies/{index}"),
+                                issues.push(Issue::error(
+                                    "internal-error",
+                                    format!("/policies/{index}/content"),
                                     format!("could not sign profile: {error}"),
                                 ));
                                 continue;
@@ -110,8 +102,9 @@ pub async fn prepare_apple_compilation(
                         }
                     }
                     Err(error) => {
-                        issues.push(issue(
-                            format!("/policies/{index}"),
+                        issues.push(Issue::error(
+                            "internal-error",
+                            format!("/policies/{index}/content"),
                             format!("could not load tenant Apple CA: {error}"),
                         ));
                         continue;
@@ -140,7 +133,10 @@ pub async fn prepare_apple_compilation(
         ) {
             Ok(compiled) => compiled,
             Err(error) => {
-                issues.push(issue(format!("/policies/{index}"), error));
+                issues.extend(error.into_iter().map(|mut issue| {
+                    issue.pointer = format!("/policies/{index}/content{}", issue.pointer);
+                    issue
+                }));
                 continue;
             }
         };

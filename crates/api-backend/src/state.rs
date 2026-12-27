@@ -4,11 +4,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use mttx_config_schema::{ConfigIssue, ResolvedConfig};
+use mttx_config_schema::ResolvedConfig;
 use mttx_depot::Depot;
 use mttx_domain::{
-    Clock, DeploymentVersion, Entropy, Identifier, SecretRef, Sha256, SystemClock, SystemEntropy,
-    Tenant, TenantId, Timestamp,
+    Clock, DeploymentVersion, Entropy, Identifier, Issue, SecretRef, Sha256, SystemClock,
+    SystemEntropy, Tenant, TenantId, Timestamp,
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
@@ -231,11 +231,11 @@ impl ApiState {
         &self,
         config: &ResolvedConfig,
         secrets: &BTreeMap<SecretRef, String>,
-    ) -> Result<CompiledAccess, Vec<ConfigIssue>> {
+    ) -> Result<CompiledAccess, Vec<Issue>> {
         let validated = config.validate(&self.server_context()).map_err(|issues| {
             issues
                 .into_iter()
-                .filter(|issue| !issue.warning)
+                .filter(Issue::is_error)
                 .collect::<Vec<_>>()
         })?;
         CompiledAccess::compile(
@@ -251,7 +251,7 @@ impl ApiState {
     pub async fn cached_access(
         &self,
         cached: &CachedConfig,
-    ) -> Result<Arc<CompiledAccess>, Vec<ConfigIssue>> {
+    ) -> Result<Arc<CompiledAccess>, Vec<Issue>> {
         let now = self.now();
         cached
             .access(&self.mattrax_identity().unwrap_or_default(), now, || {

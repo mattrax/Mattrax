@@ -112,29 +112,6 @@ pub struct ResolvedConfig {
     pub policies: Vec<PolicyEntry>,
 }
 
-/// A problem with a configuration that deserialised but cannot work as written.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConfigIssue {
-    /// Stable machine-readable code.
-    pub code: &'static str,
-    /// JSON pointer to the offending value.
-    pub pointer: String,
-    /// Human-readable explanation.
-    pub message: String,
-    /// A warning reports something risky that doesn't stop a deployment.
-    pub warning: bool,
-}
-
-impl From<ConfigIssue> for Issue {
-    fn from(issue: ConfigIssue) -> Self {
-        Issue {
-            code: issue.code.to_owned(),
-            pointer: issue.pointer,
-            message: issue.message,
-        }
-    }
-}
-
 /// The server a configuration is validated for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerContext {
@@ -336,15 +313,10 @@ impl ResolvedConfig {
     /// back as `Validated`, which keeps what validation resolved so nothing
     /// downstream checks the same rules again. Otherwise the `Err` lists every
     /// issue, warnings included, for diagnostics.
-    pub fn validate(&self, server: &ServerContext) -> Result<Validated<'_>, Vec<ConfigIssue>> {
+    pub fn validate(&self, server: &ServerContext) -> Result<Validated<'_>, Vec<Issue>> {
         let mut issues = Vec::new();
-        let mut issue = |code, pointer: String, message: String| {
-            issues.push(ConfigIssue {
-                code,
-                pointer,
-                message,
-                warning: false,
-            })
+        let mut issue = |code: &'static str, pointer: String, message: String| {
+            issues.push(Issue::error(code, pointer, message))
         };
 
         if self.tenant.name.trim().is_empty() {
@@ -711,16 +683,15 @@ impl ResolvedConfig {
         }
         for (name, used) in used_roles {
             if !used {
-                issues.push(ConfigIssue {
-                    code: "unused-role",
-                    pointer: format!("/tenant/roles/{name}"),
-                    message: format!("no access entry grants `{name}`"),
-                    warning: true,
-                });
+                issues.push(Issue::warning(
+                    "unused-role",
+                    format!("/tenant/roles/{name}"),
+                    format!("no access entry grants `{name}`"),
+                ));
             }
         }
 
-        if issues.iter().any(|issue| !issue.warning) {
+        if issues.iter().any(Issue::is_error) {
             return Err(issues);
         }
         let mut providers: Vec<ValidatedProvider<'_>> = self
@@ -753,12 +724,12 @@ pub struct Validated<'a> {
     pub providers: Vec<ValidatedProvider<'a>>,
     /// Every access entry, in document order.
     pub access: Vec<ValidatedEntry<'a>>,
-    warnings: Vec<ConfigIssue>,
+    warnings: Vec<Issue>,
 }
 
 impl Validated<'_> {
     /// The warnings: risky settings that don't block a deployment.
-    pub fn into_warnings(self) -> Vec<ConfigIssue> {
+    pub fn into_warnings(self) -> Vec<Issue> {
         self.warnings
     }
 }

@@ -263,11 +263,11 @@ fn invalid_domain<L: ruse::ResponseSet>(pointer: &str, message: impl Into<String
             "invalid-domain",
             "the domain request is invalid",
         )
-        .with_issues(vec![Issue {
-            code: "invalid-domain".to_owned(),
-            pointer: pointer.to_owned(),
-            message: message.into(),
-        }]),
+        .with_issues(vec![Issue::error(
+            "invalid-domain",
+            pointer.to_owned(),
+            message.into(),
+        )]),
         &[],
     )
 }

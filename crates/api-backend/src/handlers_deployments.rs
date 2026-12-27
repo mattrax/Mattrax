@@ -38,18 +38,14 @@ pub(crate) fn split_validation(
     config: &ResolvedConfig,
     server: &mttx_config_schema::ServerContext,
 ) -> (Vec<Issue>, Vec<Issue>) {
-    let (warnings, errors): (Vec<_>, Vec<_>) = config
+    config
         .validate(server)
         .map_or_else(
             |issues| issues,
             mttx_config_schema::Validated::into_warnings,
         )
         .into_iter()
-        .partition(|issue| issue.warning);
-    (
-        errors.into_iter().map(Issue::from).collect(),
-        warnings.into_iter().map(Issue::from).collect(),
-    )
+        .partition(Issue::is_error)
 }
 
 /// The configuration's plain `tenant.management_host`, normalised.
@@ -79,13 +75,15 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             if !unresolved.is_empty() {
                 let issues = unresolved
                     .iter()
-                    .map(|file| Issue {
-                        code: "missing-file".to_owned(),
-                        pointer: String::new(),
-                        message: format!(
-                            "file {} ({} bytes) has not been uploaded",
-                            file.sha256, file.size
-                        ),
+                    .map(|file| {
+                        Issue::error(
+                            "missing-file",
+                            String::new(),
+                            format!(
+                                "file {} ({} bytes) has not been uploaded",
+                                file.sha256, file.size
+                            ),
+                        )
                     })
                     .collect();
                 let list = unresolved
@@ -274,13 +272,13 @@ async fn verify_domain(
 /// The warning for changing a tenant's management host while devices are enrolled: Apple
 /// devices keep the URL they enrolled with, so they stay on the old host.
 fn management_host_changed(enrolled: u32) -> Issue {
-    Issue {
-        code: "management-host-changed".to_owned(),
-        pointer: "/tenant/management_host".to_owned(),
-        message: format!(
+    Issue::warning(
+        "management-host-changed",
+        "/tenant/management_host",
+        format!(
             "{enrolled} enrolled devices would be left on the old management host: Apple devices keep the management URL they enrolled with and can't move without re-enrolling. Approve with force to continue."
         ),
-    }
+    )
 }
 
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {

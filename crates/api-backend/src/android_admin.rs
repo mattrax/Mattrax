@@ -111,36 +111,35 @@ fn compliance(device: &Device, desired_manifest: Option<&mttx_domain::Sha256>) -
                 (Some(_), None) => false,
             };
             if !manifest_ok {
-                issues.push(Issue {
-                    code: "manifest-outdated".to_owned(),
-                    pointer: "/platform_details/manifest_token".to_owned(),
-                    message: "the device has not reported the active deployment's manifest"
-                        .to_owned(),
-                });
+                issues.push(Issue::error(
+                    "manifest-outdated",
+                    "/platform_details/manifest_token".to_owned(),
+                    "the device has not reported the active deployment's manifest".to_owned(),
+                ));
             }
             for (index, status) in android.statuses.iter().enumerate() {
                 match &status.state {
-                    EngineDeclarationState::Failed { code } => issues.push(Issue {
-                        code: "declaration-failed".to_owned(),
-                        pointer: format!("/declarations/{index}"),
-                        message: code.clone(),
-                    }),
-                    EngineDeclarationState::Unsupported { reason } => issues.push(Issue {
-                        code: "declaration-unsupported".to_owned(),
-                        pointer: format!("/declarations/{index}"),
-                        message: reason.clone(),
-                    }),
+                    EngineDeclarationState::Failed { code } => issues.push(Issue::error(
+                        "declaration-failed",
+                        format!("/declarations/{index}"),
+                        code.clone(),
+                    )),
+                    EngineDeclarationState::Unsupported { reason } => issues.push(Issue::error(
+                        "declaration-unsupported",
+                        format!("/declarations/{index}"),
+                        reason.clone(),
+                    )),
                     _ => {}
                 }
             }
         }
         Platform::Apple(_) => {
             if device.manifest_token.is_none() {
-                issues.push(Issue {
-                    code: "manifest-missing".to_owned(),
-                    pointer: String::new(),
-                    message: "the device has not reported a manifest yet".to_owned(),
-                });
+                issues.push(Issue::error(
+                    "manifest-missing",
+                    String::new(),
+                    "the device has not reported a manifest yet".to_owned(),
+                ));
             }
         }
     }

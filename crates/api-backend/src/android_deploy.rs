@@ -33,19 +33,12 @@ pub async fn prepare_android_compilation(
         let PolicyEntry::Android(policy) = entry else {
             continue;
         };
-        let document = policy.document.validate().map_err(|mut validation| {
-            for issue in &mut validation {
-                issue.pointer = format!("/policies/{index}/document{}", issue.pointer);
-            }
-            validation
-        });
-        let document = match document {
+        let document = match policy.document.validate() {
             Ok(document) => document,
-            Err(mut validation) => {
-                issues.extend(validation.drain(..).map(|issue| Issue {
-                    code: issue.code,
-                    pointer: issue.pointer,
-                    message: issue.message,
+            Err(validation) => {
+                issues.extend(validation.into_iter().map(|mut issue| {
+                    issue.pointer = format!("/policies/{index}/document{}", issue.pointer);
+                    issue
                 }));
                 continue;
             }
@@ -56,11 +49,11 @@ pub async fn prepare_android_compilation(
             .policy_mapping_get(tenant, &source_key)
             .await
             .map_err(|error| {
-                vec![Issue {
-                    code: "internal-error".to_owned(),
-                    pointer: String::new(),
-                    message: error.to_string(),
-                }]
+                vec![Issue::error(
+                    "internal-error",
+                    String::new(),
+                    error.to_string(),
+                )]
             })?;
         let policy_id = existing.unwrap_or_else(|| state.new_id::<PolicyId>());
         validated.push((policy_id, source_key, document));
@@ -74,10 +67,12 @@ pub async fn prepare_android_compilation(
         error
             .conflicts
             .into_iter()
-            .map(|conflict| Issue {
-                code: "policy-conflict".to_owned(),
-                pointer: "/policies".to_owned(),
-                message: conflict.to_string(),
+            .map(|conflict| {
+                Issue::error(
+                    "policy-conflict",
+                    "/policies".to_owned(),
+                    conflict.to_string(),
+                )
             })
             .collect::<Vec<_>>()
     })?;

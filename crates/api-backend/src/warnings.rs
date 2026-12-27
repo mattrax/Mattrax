@@ -10,19 +10,12 @@ use crate::state::ApiState;
 /// Warn this many days before the APNs certificate expires.
 const APNS_EXPIRY_WARNING_DAYS: i64 = 30;
 
-fn issue(code: &str, message: impl Into<String>) -> Issue {
-    Issue {
-        code: code.to_owned(),
-        pointer: String::new(),
-        message: message.into(),
-    }
-}
-
 /// The warning for an APNs certificate that expires at `not_after`, if any.
 pub(crate) fn apns_expiry_warning(not_after: Timestamp, now: Timestamp) -> Option<Issue> {
     if not_after <= now {
-        return Some(issue(
+        return Some(Issue::warning(
             "apns-certificate-expired",
+            "",
             format!(
                 "The APNs certificate expired on {not_after}. Apple devices no longer receive pushes. Renew it with the same Apple ID using `mttx apple apns setup`."
             ),
@@ -37,8 +30,9 @@ pub(crate) fn apns_expiry_warning(not_after: Timestamp, now: Timestamp) -> Optio
         1 => "in 1 day".to_owned(),
         days => format!("in {days} days"),
     };
-    Some(issue(
+    Some(Issue::warning(
         "apns-certificate-expiring",
+        "",
         format!(
             "The APNs certificate expires {when}, on {not_after}. Renew it with the same Apple ID using `mttx apple apns setup`."
         ),

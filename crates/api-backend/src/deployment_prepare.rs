@@ -54,38 +54,26 @@ pub(crate) async fn prepare(
     }
     let mut issues = Vec::new();
     if let Some(configured) = config.tenant.id.as_ref().filter(|id| *id != tenant) {
-        issues.push(Issue {
-            code: "tenant-mismatch".to_owned(),
-            pointer: "/tenant/id".to_owned(),
-            message: format!("configuration is for tenant {configured}, not {tenant}"),
-        });
+        issues.push(Issue::error(
+            "tenant-mismatch",
+            "/tenant/id".to_owned(),
+            format!("configuration is for tenant {configured}, not {tenant}"),
+        ));
     }
     let (errors, warnings) = split_validation(&config, &state.server_context());
     issues.extend(errors);
     let references = config.references();
     if stage == Stage::Genesis {
-        issues.extend(references.secrets.iter().map(|(reference, pointer)| Issue {
-            code: "genesis-secret".to_owned(),
-            pointer: pointer.clone(),
-            message: format!(
+        issues.extend(references.secrets.iter().map(|(reference, pointer)| Issue::error("genesis-secret", pointer.clone(), format!(
                 "the genesis configuration can't reference secret '{}'; deploy it after creating the tenant",
                 reference.name
-            ),
-        }));
-        issues.extend(references.files.iter().map(|(file, _)| Issue {
-            code: "genesis-file".to_owned(),
-            pointer: String::new(),
-            message: format!(
+            ))));
+        issues.extend(references.files.iter().map(|(file, _)| Issue::error("genesis-file", String::new(), format!(
                 "the genesis configuration can't reference file {}; deploy it after creating the tenant",
                 file.sha256
-            ),
-        }));
+            ))));
         if needs_apns(&config) {
-            issues.push(Issue {
-                code: "missing-apns".to_owned(),
-                pointer: "/tenant/apple".to_owned(),
-                message: "Apple policies and enrollment need an APNs certificate, which a new tenant doesn't have; deploy them after `mttx apple apns setup`".to_owned(),
-            });
+            issues.push(Issue::error("missing-apns", "/tenant/apple".to_owned(), "Apple policies and enrollment need an APNs certificate, which a new tenant doesn't have; deploy them after `mttx apple apns setup`".to_owned()));
         }
     }
     if !issues.is_empty() {
@@ -105,11 +93,11 @@ pub(crate) async fn prepare(
                     "missing-apns",
                     message.clone(),
                 )
-                .with_issues(vec![Issue {
-                    code: "missing-apns".to_owned(),
-                    pointer: "/tenant/apple".to_owned(),
+                .with_issues(vec![Issue::error(
+                    "missing-apns",
+                    "/tenant/apple".to_owned(),
                     message,
-                }]),
+                )]),
                 &[],
             ));
         }
@@ -227,11 +215,7 @@ pub(crate) fn invalid_secrets<L: ruse::ResponseSet>(
                     (reference, "stale-secret", message)
                 }
             };
-            Issue {
-                code: code.to_owned(),
-                pointer: secrets.get(&reference).cloned().unwrap_or_default(),
-                message,
-            }
+            Issue::error(code, secrets.get(&reference).cloned().unwrap_or_default(), message)
         })
         .collect();
     problem_with(
