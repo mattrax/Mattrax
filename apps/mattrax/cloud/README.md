@@ -170,3 +170,79 @@ The server also sends the security headers and `Vary: Accept-Encoding` itself.
 
 The CloudFront account must be on the pay-as-you-go plan for VPC origins,
 Origin Shield, custom cache policies and more than five cache behaviors.
+
+## Tenant hostnames
+
+This setup isn't applied yet. The steps below are the plan. Nothing in this
+section has been run.
+
+Each tenant gets a default management host, `{tenant}.manage.mattrax.app`. Custom
+tenant hostnames, such as `enterpriseenrollment.<customer domain>` or a
+customer's own management host, use a second, multi-tenant CloudFront
+distribution.
+
+### Default tenant hosts
+
+1. Request an ACM certificate in `us-east-1` for `manage.mattrax.app` and
+   `*.manage.mattrax.app`. Validate it by DNS in Cloudflare. CloudFront only
+   uses certificates from `us-east-1`.
+2. Add `*.manage.mattrax.app` as an alternate domain name on distribution
+   `ESAMVKL7TRRW2`, with that certificate.
+3. Add the `Host` header to the `MattraxOriginCacheControl` cache key. Then a
+   cached web UI response can never be served on a tenant host.
+4. In Cloudflare, add a wildcard CNAME `*.manage` pointing at the distribution's
+   domain name. Set it to DNS only (grey cloud), so CloudFront terminates TLS.
+5. Set `MATTRAX_MANAGEMENT_URL=https://{tenant}.manage.mattrax.app` in
+   `/etc/mattrax/mattrax.env`.
+
+### Custom tenant hostnames
+
+1. Create a connection group for the tenants, for example `mattrax-tenants`:
+
+   ```sh
+   aws cloudfront create-connection-group --name mattrax-tenants --enabled --no-ipv6-enabled --profile mattrax
+   ```
+
+   Its routing endpoint is the CNAME target for customers.
+2. Create a CloudFront SaaS Manager multi-tenant distribution. Use the same VPC
+   origin, `vo_AKeW0KZfJAMCEGzMyWGvRb`, and the same cache and origin request
+   policies as `ESAMVKL7TRRW2`, with `Host` in the cache key. Check that the
+   cache policy accepts `Host` before you rely on it.
+3. Add a Cloudflare CNAME, DNS only, from `domains.manage.mattrax.app` to the
+   connection group's routing endpoint.
+4. Set `MATTRAX_DOMAIN_TARGET=domains.manage.mattrax.app` in
+   `/etc/mattrax/mattrax.env`. Customers' CNAME records point at this name.
+5. For each domain, first check that Mattrax serves it:
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' "https://manage.mattrax.app/.well-known/mattrax-tls?domain=enterpriseenrollment.acme.example"
+   ```
+
+   It must print `200`. Then create the distribution tenant:
+
+   ```sh
+   aws cloudfront create-distribution-tenant --cli-input-json file://tenant.json --profile mattrax
+   ```
+
+   With `ValidationTokenHost` set to `cloudfront`, CloudFront serves the
+   validation token itself. So the customer's CNAME must already point at the
+   routing endpoint, and it must have propagated, before the request completes.
+
+   ```json
+   {
+     "DistributionId": "<multi-tenant distribution ID>",
+     "ConnectionGroupId": "<connection group ID>",
+     "Name": "acme-mdm",
+     "Domains": [
+       { "Domain": "enterpriseenrollment.acme.example" }
+     ],
+     "Enabled": true,
+     "ManagedCertificateRequest": { "ValidationTokenHost": "cloudfront" }
+   }
+   ```
+
+   If the customer's management host differs from `enterpriseenrollment.<domain>`,
+   add it as a second entry in `Domains`.
+
+Creating distribution tenants from Cloud Services is a follow-up. For now, an
+operator runs these steps by hand.

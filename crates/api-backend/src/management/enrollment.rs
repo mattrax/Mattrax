@@ -109,7 +109,7 @@ pub(super) async fn discovery(state: &ApiState, query: &str) -> ApiResult {
     };
     let mode = android_enrollment_mode(state, &tenant.id).await?;
     let key = state.management_key.info().await.map_err(internal_error)?;
-    let server_url = state.base_url().trim_end_matches('/').to_owned();
+    let server_url = state.management_url(&tenant);
     Ok(ok(&DiscoveryDocument {
         tenant_id: tenant.id,
         tenant_name: tenant.name,
@@ -221,11 +221,12 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         .map_err(internal_error)?
         .ok_or_else(|| problem(StatusCode::NOT_FOUND, "tenant-not-found", "no such tenant"))?;
     let key = state.management_key.info().await.map_err(internal_error)?;
+    let server_url = state.management_url(&tenant);
     let response = |device: &DeviceRecord| EnrollmentCompleteResponse {
         device_id: device.id.clone(),
         tenant_id: device.tenant_id.clone(),
         mode: device.mode,
-        server_url: state.base_url().to_owned(),
+        server_url: server_url.clone(),
         server_key_id: key.key_id.clone(),
         server_public_key_spki_b64: key.public_key_spki_b64.clone(),
         enrolled_at: device.enrolled_at,

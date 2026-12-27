@@ -91,6 +91,146 @@ The container is the same with or without Mattrax Cloud Services. Only
 Images are built for `linux/amd64` and `linux/arm64`. The release workflow is
 the only publisher.
 
+## Domains and TLS
+
+Mattrax doesn't terminate TLS. A reverse proxy or CDN in front of it does. The
+proxy must hold a certificate for every hostname that devices and browsers use,
+and forward requests to port `9005` with the original `Host` header. Mattrax
+uses the `Host` header to tell which tenant a request is for.
+
+### Device management URLs
+
+By default, every device uses `MATTRAX_PUBLIC_URL`. To give each tenant its own
+management hostname, set `MATTRAX_MANAGEMENT_URL` to a template with `{tenant}`
+as the whole leftmost label:
+
+```bash
+-e MATTRAX_MANAGEMENT_URL="https://{tenant}.mdm.example.com"
+```
+
+`{tenant}` becomes the tenant ID as a lowercase ULID, without the `tnt_` prefix.
+The proxy needs a wildcard certificate for `*.mdm.example.com`.
+
+Apple devices keep the management URL they enrolled with, and can't change it
+without enrolling again. Choose the URL before you enroll Apple devices.
+
+### Tenant domains
+
+Each tenant proves its email domain with DNS. Set `tenant.domain` in
+`mattrax.yaml`, then create these records. `mttx domains` prints them with your
+tenant ID:
+
+| Record | Type | Value |
+| --- | --- | --- |
+| `_mattrax.acme.example` | TXT | `mattrax-tenant=<tenant ID>` |
+| `enterpriseenrollment.acme.example` | CNAME | `<MATTRAX_DOMAIN_TARGET>` |
+| `androidenrollment.acme.example` | CNAME | The tenant's management host |
+| `mdm.acme.example` | CNAME | `<MATTRAX_DOMAIN_TARGET>`, only for a management host other than `enterpriseenrollment.acme.example` |
+
+Approval checks the TXT record before it activates `tenant.domain`, so a tenant
+can't claim a domain it doesn't control.
+
+To use a dedicated management hostname, set `tenant.management_host`:
+
+```yaml
+tenant:
+  domain: acme.example
+  management_host: enterpriseenrollment.acme.example
+```
+
+The management host must be `tenant.domain` or a subdomain of it, so the one
+check covers both. `enterpriseenrollment.<domain>` is the recommended value. It
+serves Windows discovery and device traffic from one hostname and one
+certificate.
+
+Changing `management_host` is risky. Apple devices keep their old URL. When
+enrolled devices would be affected, approval warns you, and you need `--force`
+to go ahead.
+
+On a server for one organisation, you can skip the TXT check for its domain:
+
+```bash
+MATTRAX_TRUSTED_DOMAINS=acme.example
+```
+
+Only trust a domain you own. On a server with other tenants, any tenant could
+claim a trusted domain without proof.
+
+### Checking and connecting domains
+
+- `mttx domains` shows the records for `tenant.domain` and whether DNS matches
+  them. Pass a domain, and `--management-host <host>`, to check records before
+  you deploy.
+- `mttx domains connect` opens a Domain Connect link for a DNS provider that
+  supports it, so the provider adds the records once you confirm. Otherwise it
+  explains which records to add by hand. See the
+  [Domain Connect templates](https://github.com/mattrax/Mattrax/tree/main/apps/mattrax/domain-connect).
+- The **Domains** card on the tenant overview in the web UI shows the same
+  records, with copy buttons and their status. It offers **Set up with** when the
+  DNS provider supports Domain Connect.
+
+### Caddy
+
+Caddy gets and renews certificates itself. With one organisation and fixed
+hostnames, list them in the site:
+
+```text
+mdm.example.com, enterpriseenrollment.example.com {
+	reverse_proxy mattrax:9005
+}
+```
+
+For many tenants, each with its own hostnames, use on-demand TLS. Caddy then
+asks Mattrax before it issues each certificate:
+
+```text
+{
+	on_demand_tls {
+		ask http://mattrax:9005/.well-known/mattrax-tls
+	}
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	reverse_proxy mattrax:9005
+}
+```
+
+Caddy calls `GET /.well-known/mattrax-tls?domain=<host>`. Mattrax answers `200`
+for a host it serves: the public URL, the default management host of a tenant
+when `MATTRAX_MANAGEMENT_URL` is set, a tenant's `management_host`, or
+`enterpriseenrollment.<domain>` for a tenant's `tenant.domain`. For any other
+host it answers `404`, and Caddy doesn't issue a certificate. The answer has no
+body.
+
+### nginx, Traefik and CDNs
+
+- **nginx** doesn't issue certificates on demand, so list every hostname in the
+  certificate. Set `proxy_set_header Host $host;`. Otherwise nginx sends the
+  upstream's name instead.
+- **Traefik** forwards the `Host` header by default. Give each hostname a router
+  rule, so that it gets a certificate.
+- **CDNs** must forward the `Host` header to Mattrax, and include `Host` in the
+  cache key, so that a response for one hostname is never served on another.
+  Don't cache anything under `/mdm/` or `/EnrollmentServer/`.
+
+### Windows
+
+Windows looks for the server at
+`https://enterpriseenrollment.<domain>/EnrollmentServer/Discovery.svc`, using the
+domain of the user's email address. Mattrax answers discovery for every tenant
+domain set up as above, on a certificate from a public certificate authority.
+
+Windows enrollment itself isn't available yet (see [Windows](./management/windows.md)).
+Discovery answers, but devices are told that Windows enrollment isn't available
+yet.
+
+Entra ID's MDM discovery URL can point directly at
+`https://<management host>/EnrollmentServer/Discovery.svc`. Microsoft has announced
+changes to CNAME-based discovery for Intune, so check its current guidance before
+you rely on the `enterpriseenrollment` CNAME alone.
 ## Configuration
 
 Server settings come only from environment variables. There is no server config
@@ -102,6 +242,9 @@ and never holds server settings.
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `MATTRAX_PUBLIC_URL` | Debug: `http://localhost:9005`. Release: required. | The public origin. See [Run the container](#run-the-container). |
+| `MATTRAX_MANAGEMENT_URL` | Unset: tenants use `MATTRAX_PUBLIC_URL`. | A template for each tenant's own management origin, such as `https://{tenant}.mdm.example.com`. See [Domains and TLS](#domains-and-tls). |
+| `MATTRAX_DOMAIN_TARGET` | The host of `MATTRAX_PUBLIC_URL`. | The hostname tenants point their custom hostnames at with a CNAME. |
+| `MATTRAX_TRUSTED_DOMAINS` | Unset. | Comma-separated domains you vouch for. A tenant whose `tenant.domain` is one of them skips the `_mattrax` TXT check. For single-organisation servers. |
 | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` | |
 | `MATTRAX_DATA_DIR` | Debug: `<crate>/data`. Release: `/opt/mattrax`. | Holds the development secret key and the local defaults below. |
 | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` | `sqlite://` or `mysql://` |
@@ -122,7 +265,9 @@ Docker. Mattrax Cloud uses a systemd `EnvironmentFile`.
 The Cloud Services URL is always `https://mattrax.app`. Debug builds read
 `MATTRAX_SERVICES_URL` for local development. A release build with it set
 refuses to start, and `MATTRAX_SERVICES_URL=off` is refused with a message to
-use `MATTRAX_SERVICES=off`. `mttx` follows the same rule.
+use `MATTRAX_SERVICES=off`. `mttx` follows the same rule. Debug builds also read `MATTRAX_UNSAFE_EGRESS=on`,
+which lets tenant identity providers be reached over http and on private addresses,
+for a local Keycloak. A release build refuses it.
 
 `MATTRAX_SECRET_KEY` must stay stable. It encrypts secrets, certificate keys and
 the [server key](#server-key) at rest. Losing it means re-entering every secret,

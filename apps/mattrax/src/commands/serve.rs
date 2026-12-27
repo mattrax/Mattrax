@@ -7,10 +7,12 @@ use std::time::Duration;
 
 use lexopt::prelude::*;
 use mttx_api_backend::crypto::SecretCrypto;
+use mttx_api_backend::hosts::{Hosts, allows_path};
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::Seams;
 use mttx_api_backend::{
-    ApiState, apple_device, management, purge, router, sweep, validate_access_control, worker,
+    ApiState, apple_device, management, purge, router, sweep, tls, validate_access_control,
+    windows_discovery, worker,
 };
 use mttx_depot::Depot;
 use mttx_egress::ReqwestEgress;
@@ -43,6 +45,42 @@ pub const COMMAND: Command = Command {
 const SHARED_REVALIDATE_CACHE: &str =
     "public, max-age=0, s-maxage=60, stale-while-revalidate=86400, stale-if-error=86400";
 
+/// Answers a tenant's own hostname with its device routes only: anything else is a
+/// `404`, so the admin UI and API exist on the public host alone.
+struct TenantHosts(Hosts);
+
+impl ServerLayer for TenantHosts {
+    fn wrap(
+        &self,
+        _endpoint: Option<&ErasedEndpoint>,
+        request: &ServerRequest,
+        next: ServerFuture,
+    ) -> ServerFuture {
+        let host = request
+            .headers()
+            .get(http::header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+            .or_else(|| {
+                request
+                    .uri()
+                    .authority()
+                    .map(|authority| authority.as_str().to_owned())
+            })
+            .unwrap_or_default();
+        if allows_path(&self.0.classify(&host), request.uri().path()) {
+            return next;
+        }
+        Box::pin(async {
+            http::Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(http::header::CACHE_CONTROL, "no-store")
+                .body(Body::empty())
+                .unwrap_or_else(|_| http::Response::new(Body::empty()))
+        })
+    }
+}
+
 struct SecurityHeaders;
 
 impl ServerLayer for SecurityHeaders {
@@ -61,7 +99,7 @@ impl ServerLayer for SecurityHeaders {
                 .or_insert_with(|| http::HeaderValue::from_static("nosniff"));
             headers
                 .entry(http::header::REFERRER_POLICY)
-                .or_insert_with(|| http::HeaderValue::from_static("no-referrer"));
+                .or_insert_with(|| http::HeaderValue::from_static("same-origin"));
             headers
                 .entry(http::HeaderName::from_static("x-frame-options"))
                 .or_insert_with(|| http::HeaderValue::from_static("DENY"));
@@ -72,7 +110,7 @@ impl ServerLayer for SecurityHeaders {
                 .entry(http::header::CONTENT_SECURITY_POLICY)
                 .or_insert_with(|| {
                     http::HeaderValue::from_static(
-                        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+                        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'",
                     )
                 });
             if path == "/api/docs" || path == "/api/openapi.json" {
@@ -295,8 +333,13 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 }
             };
 
-            let egress = ReqwestEgress::new(concat!("mattrax/", env!("CARGO_PKG_VERSION")))
-                .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
+            let user_agent = concat!("mattrax/", env!("CARGO_PKG_VERSION"));
+            let egress = if settings.unsafe_egress {
+                ReqwestEgress::unrestricted(user_agent)
+            } else {
+                ReqwestEgress::new(user_agent)
+            }
+            .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
             let seams = Seams::production(Arc::new(egress));
             let depot: Arc<dyn Depot> = match depot_backend(&settings.database_url)? {
                 DepotBackend::Sqlite => Arc::new(
@@ -408,6 +451,7 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     let mut router = router
         .layer(SecurityHeaders)
         .layer(Compression::new())
+        .layer(TenantHosts(state.hosts().clone()))
         .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
         .merge(
             ruse_openapi::scalar::Docs::new("/api/docs", "/api/openapi.json")
@@ -415,8 +459,12 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
                 .router(),
         )
         .with(well_known(Arc::clone(&state)))
+        .with(tls::ask_endpoint(Arc::clone(&state)))
         .with(root());
     for endpoint in apple_device::routes(Arc::clone(&state)) {
+        router = router.with(endpoint);
+    }
+    for endpoint in windows_discovery::routes(Arc::clone(&state)) {
         router = router.with(endpoint);
     }
     let android_state = Arc::clone(&state);

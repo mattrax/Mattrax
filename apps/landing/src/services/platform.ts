@@ -120,6 +120,15 @@ export class Mailer extends Context.Service<
           catch: (cause) => new MailError({ cause }),
         }),
     });
+
+  /** Development: print each message, so a sign-in code can be read from the log. */
+  static readonly layerConsole = Layer.succeed(Mailer, {
+    send: (mail) =>
+      Effect.sync(() => {
+        console.log(`[mail] to=${mail.to} subject=${mail.subject}\n${mail.text}`);
+        return null;
+      }),
+  });
 }
 
 /** Per-IP burst limiting for open endpoints. */

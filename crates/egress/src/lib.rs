@@ -266,19 +266,35 @@ pub struct ReqwestEgress {
     safe: reqwest::Client,
     trusted: reqwest::Client,
     user_agent: String,
+    unrestricted: bool,
 }
 
 impl ReqwestEgress {
+    pub fn new(user_agent: &str) -> Result<Self, Error> {
+        Self::build(user_agent, false)
+    }
+
+    /// Sends Safe requests without the https and public-address checks, so a
+    /// local identity provider can be reached. Only debug builds use it.
+    pub fn unrestricted(user_agent: &str) -> Result<Self, Error> {
+        Self::build(user_agent, true)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the production implementation of Egress"
     )]
-    pub fn new(user_agent: &str) -> Result<Self, Error> {
+    fn build(user_agent: &str, unrestricted: bool) -> Result<Self, Error> {
         let safe = reqwest::Client::builder()
             .user_agent(user_agent)
             .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(SafeResolver))
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(10));
+        let safe = if unrestricted {
+            safe
+        } else {
+            safe.dns_resolver(Arc::new(SafeResolver))
+        };
+        let safe = safe
             .build()
             .map_err(|error| Error::new(error.to_string()))?;
         let trusted = reqwest::Client::builder()
@@ -290,6 +306,7 @@ impl ReqwestEgress {
             safe,
             trusted,
             user_agent: user_agent.to_owned(),
+            unrestricted,
         })
     }
 
@@ -326,8 +343,9 @@ impl Egress for ReqwestEgress {
             Some(identity) => identity_client(identity, &self.user_agent),
             None => Ok(self.client(policy).clone()),
         };
+        let check = policy == Policy::Safe && !self.unrestricted;
         Box::pin(async move {
-            if policy == Policy::Safe {
+            if check {
                 check_safe_url(&request.url)?;
             }
             let client = client?;

@@ -5,7 +5,8 @@ use mttx_api_backend::access::Origin;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::{apple_device, install_tls_provider, sessions};
+use mttx_api_backend::tls;
+use mttx_api_backend::{apple_device, install_tls_provider, sessions, windows_discovery};
 use mttx_depot::Depot;
 use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Clock, Email, SystemClock, TenantId};
@@ -18,6 +19,7 @@ use sha2::Digest as _;
 use crate::auth::Credential;
 use crate::oidc::OidcIssuer;
 use crate::util::{TestDir, minimal_config};
+use crate::web::{DNS_URL, FakeWeb, WebEgress};
 
 pub const PUBLIC_URL: &str = "http://mattrax.test";
 
@@ -40,6 +42,9 @@ pub struct TestServerBuilder {
     tenant_creators: Option<String>,
     fake_oidc: bool,
     listen: bool,
+    management_url: Option<String>,
+    trusted_domains: Vec<String>,
+    web: Arc<FakeWeb>,
 }
 
 impl TestServerBuilder {
@@ -78,6 +83,19 @@ impl TestServerBuilder {
     /// Unset, tests run with `none`.
     pub fn tenant_creators(mut self, creators: impl Into<String>) -> Self {
         self.tenant_creators = Some(creators.into());
+        self
+    }
+
+    /// Set `MATTRAX_MANAGEMENT_URL`, such as `https://{tenant}.manage.mattrax.test`.
+    pub fn management_url(mut self, template: impl Into<String>) -> Self {
+        self.management_url = Some(template.into());
+        self
+    }
+
+    /// Set `MATTRAX_TRUSTED_DOMAINS`, so approving a deployment with these domains
+    /// skips their DNS check.
+    pub fn trusted_domains(mut self, domains: &[&str]) -> Self {
+        self.trusted_domains = domains.iter().map(|domain| (*domain).to_owned()).collect();
         self
     }
 
@@ -136,10 +154,20 @@ impl TestServerBuilder {
         if let Some(issuer) = &oidc {
             settings.services_url = Some(issuer.issuer().to_owned());
         }
-        let egress: Arc<dyn Egress> = match &self.cloud {
+        settings.management_url = self.management_url.as_deref().map(|template| {
+            mttx_api_backend::settings::parse_management_template(template)
+                .expect("a valid management URL template")
+        });
+        settings.trusted_domains = self.trusted_domains;
+        settings.dns_url = DNS_URL.to_owned();
+        let inner: Arc<dyn Egress> = match &self.cloud {
             Some(cloud) => Arc::new(cloud.clone()),
             None => Arc::new(ReqwestEgress::new("mattrax-test").expect("egress")),
         };
+        let egress: Arc<dyn Egress> = Arc::new(WebEgress {
+            web: Arc::clone(&self.web),
+            inner,
+        });
         let seams = Seams {
             clock: Arc::clone(&clock),
             ..Seams::production(Arc::clone(&egress))
@@ -187,6 +215,7 @@ impl TestServerBuilder {
             public_url,
             listening,
             oidc,
+            web: self.web,
             _connection: connection,
             _dir: dir,
         }
@@ -210,7 +239,10 @@ fn app_router(state: &Arc<ApiState>) -> ruse::Router {
     for endpoint in apple_device::routes(Arc::clone(state)) {
         router = router.with(endpoint);
     }
-    router
+    for endpoint in windows_discovery::routes(Arc::clone(state)) {
+        router = router.with(endpoint);
+    }
+    router.with(tls::ask_endpoint(Arc::clone(state)))
 }
 
 /// An in-process Mattrax server backed by in-memory SQLite and a temporary
@@ -222,6 +254,8 @@ pub struct TestServer {
     listening: Option<Listening>,
     /// The fake OIDC issuer, if the server was built with [`TestServerBuilder::fake_oidc`].
     pub(crate) oidc: Option<OidcIssuer>,
+    /// The DNS answers and web pages the server reaches, which a test can change at any time.
+    pub web: Arc<FakeWeb>,
     _connection: Option<Background>,
     _dir: TestDir,
 }
@@ -261,6 +295,9 @@ impl TestServer {
             tenant_creators: None,
             fake_oidc: false,
             listen: false,
+            management_url: None,
+            trusted_domains: Vec::new(),
+            web: Arc::new(FakeWeb::default()),
         }
     }
 
@@ -437,6 +474,8 @@ impl TestServer {
                     force: true,
                     grants: access.index_rows(),
                     domain: None,
+                    management_host: None,
+                    warnings: Vec::new(),
                 },
             )
             .await

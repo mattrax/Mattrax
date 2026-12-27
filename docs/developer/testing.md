@@ -19,7 +19,7 @@ exactly.
 | Unit and example tests | One function or one scenario, and pinned regressions, including replayed choice traces. | `cargo test` | Every PR |
 | Property tests | A rule over every generated input to one function or type, with no history. | `tear-pbt` (`#[tear_pbt::test]`) under `cargo test`. The landing site uses `fast-check` under `vp test`. | Every PR |
 | System model tests | System rules after every step of generated action sequences across replicas, CLIs, browsers, devices, identity providers and Cloud Services, including concurrent steps, network faults and crashes. | `crates/sim`, served by `tear`. Recorded traces replay under `cargo test` without `tear`. | Every PR (bounded), nightly (deep) |
-| Journeys | Real-process flows: the `mattrax` binary, the landing Worker under `wrangler dev`, `mttx`, and the two web UIs in Playwright. They catch wiring, not logic. | `cargo test --test journeys`, Playwright | Nightly, and before release |
+| Journeys | Real-process flows: the `mattrax` binary against Keycloak (OIDC and SAML) and against Mattrax Cloud Services run from the landing dev server, with the web UI and `mttx`, driven by Playwright. They catch wiring, not logic. | `pnpm --filter @mattrax/journeys test` (`tests/journeys`; Keycloak from `tests/journeys/compose.yaml`) | Nightly, and before release |
 | Mutation testing | Whether the suites above notice when logic changes. A surviving mutant is a missing property. | `cargo-mutants` | Nightly |
 
 Each layer has its own job. A rule about one function is a property test beside
@@ -176,7 +176,7 @@ honest:
 | `tear test crates/sim --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3` | Nightly (`.github/workflows/sim.yaml`). |
 | `vp test` (in `apps/landing`) | Every PR. |
 | `cargo mutants` (on the modules listed above) | Nightly. |
-| Journeys and Playwright | Nightly and before release. |
+| Journeys (`pnpm --filter @mattrax/journeys test`) | Nightly and before release. |
 
 MySQL isn't run inside the simulator. Its behaviour is covered by the depot
 property tests, which run the same conformance properties against SQLite and

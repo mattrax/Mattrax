@@ -301,6 +301,13 @@ pub trait Depot: Send + Sync {
         Err(unsupported("tenant find by domain"))
     }
 
+    /// The active tenant that serves a host: the one whose `management_host` is
+    /// `host`, or whose `domain` `d` makes `host` `enterpriseenrollment.<d>`.
+    async fn tenant_find_by_host(&self, host: &str) -> Result<Option<Tenant>, Error> {
+        let _ = host;
+        Err(unsupported("tenant find by host"))
+    }
+
     /// The tenant whose enrollment URL uses this token.
     async fn tenant_get_by_enrollment_token(&self, token: &str) -> Result<Option<Tenant>, Error> {
         let _ = token;
@@ -1163,6 +1170,11 @@ pub struct ActivationPlan {
     pub grants: Vec<[u8; 32]>,
     /// The configuration's `tenant.domain`, or `None` to clear it.
     pub domain: Option<String>,
+    /// The configuration's `tenant.management_host`, or `None` to clear it.
+    pub management_host: Option<String>,
+    /// Warnings the caller found about this change. They block the activation
+    /// like a deployment's own warnings, until `force` acknowledges them.
+    pub warnings: Vec<Issue>,
 }
 
 /// The outcome of approving a deployment.

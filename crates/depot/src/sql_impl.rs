@@ -5,9 +5,17 @@
 #[macro_export]
 macro_rules! depot_sql_impl {
     ($depot:ty, $pool:ty, $tx:ty, $kind:literal, $check_op:literal $(,)?) => {
-const TENANT_COLUMNS: &str = "id, name, created_at, active_version, deleted_at, domain";
+const TENANT_COLUMNS: &str = "id, name, created_at, active_version, deleted_at, domain, management_host";
 
-type TenantRow = (String, String, String, Option<i64>, Option<String>, Option<String>);
+type TenantRow = (
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 const DEPLOYMENT_COLUMNS: &str = "version, base_version, message, created_at, created_by, warnings";
 
@@ -1157,7 +1165,7 @@ where
 }
 
 fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Error> {
-    let (id, name, created_at, active_version, deleted_at, domain) = row;
+    let (id, name, created_at, active_version, deleted_at, domain, management_host) = row;
     let id = TenantId::parse(&id).db(operation)?;
     let created_at = decode_ts(&created_at, operation)?;
     let active_deployment = opt_version(active_version, operation)?;
@@ -1167,6 +1175,7 @@ fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Er
         id,
         name,
         domain,
+        management_host,
         created_at,
         active_deployment,
         deleted_at,
@@ -1717,6 +1726,7 @@ impl Depot for $depot {
             id,
             name,
             domain: None,
+            management_host: None,
             created_at,
             active_deployment: Some(parse_version(1, OP)?),
             deleted_at: None,
@@ -1817,13 +1827,13 @@ impl Depot for $depot {
             let now = self.clock.now();
             let mut tx = begin_tx(&self.pool, OP).await?;
             let sql = format!("SELECT {TENANT_COLUMNS}, purge_started_at FROM tenants WHERE id = ?{}", row_lock_clause());
-            let row: Option<(String, String, String, Option<i64>, Option<String>, Option<String>, Option<String>)> =
+            let row: Option<(String, String, String, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>)> =
                 mttx_sql::query_as(sql.as_str())
                     .bind(id.as_str())
                     .fetch_optional(&mut *tx)
                     .await
                     .db(OP)?;
-            let Some((id_text, name, created_at, active_version, deleted_at, domain, purge_started_at)) = row else {
+            let Some((id_text, name, created_at, active_version, deleted_at, domain, management_host, purge_started_at)) = row else {
                 tx.rollback().await.db(OP)?;
                 return Ok(TenantDelete::NotFound);
             };
@@ -1873,7 +1883,7 @@ impl Depot for $depot {
                 return Ok(TenantDelete::NotFound);
             }
             let tenant = tenant_from_row(
-                (id_text, name, created_at, active_version, Some(encode_ts(next_deleted_at)), domain),
+                (id_text, name, created_at, active_version, Some(encode_ts(next_deleted_at)), domain, management_host),
                 OP,
             )?;
             tx.commit().await.db(OP)?;
@@ -1885,18 +1895,18 @@ impl Depot for $depot {
             let now = self.clock.now();
             let mut tx = begin_tx(&self.pool, OP).await?;
             let sql = format!("SELECT {TENANT_COLUMNS}, purge_started_at FROM tenants WHERE id = ?{}", row_lock_clause());
-            let row: Option<(String, String, String, Option<i64>, Option<String>, Option<String>, Option<String>)> =
+            let row: Option<(String, String, String, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>)> =
                 mttx_sql::query_as(sql.as_str())
                     .bind(id.as_str())
                     .fetch_optional(&mut *tx)
                     .await
                     .db(OP)?;
-            let Some((id_text, name, created_at, active_version, deleted_at, domain, purge_started_at)) = row else {
+            let Some((id_text, name, created_at, active_version, deleted_at, domain, management_host, purge_started_at)) = row else {
                 tx.rollback().await.db(OP)?;
                 return Ok(TenantRestore::NotFound);
             };
             let tenant = tenant_from_row(
-                (id_text, name, created_at, active_version, deleted_at.clone(), domain),
+                (id_text, name, created_at, active_version, deleted_at.clone(), domain, management_host),
                 OP,
             )?;
             let Some(deleted_at_value) = deleted_at else {
@@ -2738,6 +2748,8 @@ impl Depot for $depot {
             force,
             grants,
             domain,
+            management_host,
+            warnings: planned_warnings,
         } = plan;
         let mut tx = begin_tx(&self.pool, OP).await?;
 
@@ -2787,6 +2799,7 @@ impl Depot for $depot {
                 opt_version(active_row, OP)?,
             ));
         }
+        warnings.extend(planned_warnings);
         if !warnings.is_empty() && !force {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentApprove::Warnings(warnings));
@@ -2806,14 +2819,29 @@ impl Depot for $depot {
                 return Ok(DeploymentApprove::DomainTaken);
             }
         }
+        if let Some(host) = management_host.as_deref() {
+            let taken: Option<(String,)> = mttx_sql::query_as(
+                "SELECT id FROM tenants WHERE management_host = ? AND id <> ?",
+            )
+            .bind(host)
+            .bind(tenant.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+            if taken.is_some() {
+                tx.rollback().await.db(OP)?;
+                return Ok(DeploymentApprove::DomainTaken);
+            }
+        }
 
         let moved = mttx_sql::query(
-            "UPDATE tenants SET active_version = ?, domain = ?
+            "UPDATE tenants SET active_version = ?, domain = ?, management_host = ?
              WHERE id = ? AND deleted_at IS NULL
                AND ((active_version IS NULL AND ? IS NULL) OR active_version = ?)",
         )
         .bind(version_value)
         .bind(domain.as_deref())
+        .bind(management_host.as_deref())
         .bind(tenant.as_str())
         .bind(active_row)
         .bind(active_row)
@@ -2975,6 +3003,29 @@ impl Depot for $depot {
         row.map(|row| tenant_from_row(row, OP)).transpose()
     }
 
+
+        async fn tenant_find_by_host(&self, host: &str) -> Result<Option<Tenant>, Error> {
+        const OP: &str = "find tenant by host";
+        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants WHERE management_host = ? AND deleted_at IS NULL");
+        let row: Option<TenantRow> = mttx_sql::query_as(sql.as_str())
+            .bind(host)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        if let Some(row) = row {
+            return tenant_from_row(row, OP).map(Some);
+        }
+        let Some(domain) = host.strip_prefix(mttx_domain::WINDOWS_DISCOVERY_HOST_PREFIX) else {
+            return Ok(None);
+        };
+        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants WHERE domain = ? AND deleted_at IS NULL");
+        let row: Option<TenantRow> = mttx_sql::query_as(sql.as_str())
+            .bind(domain)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        row.map(|row| tenant_from_row(row, OP)).transpose()
+    }
 
         async fn tenant_get_by_enrollment_token(&self, token: &str) -> Result<Option<Tenant>, Error> {
         const OP: &str = "get tenant by enrollment token";

@@ -1,0 +1,66 @@
+{
+  "realm": "mattrax",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "bruteForceProtected": false,
+  "defaultRoles": ["offline_access", "uma_authorization"],
+  "clients": [
+    {
+      "clientId": "mattrax",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:9105/auth/sso/callback"],
+      "webOrigins": ["http://localhost:9105"],
+      "defaultClientScopes": ["basic", "email", "profile", "roles", "web-origins", "acr"],
+      "optionalClientScopes": ["offline_access"],
+      "attributes": { "pkce.code.challenge.method": "S256" }
+    },
+    {
+      "clientId": "http://localhost:9105/auth/sso/metadata",
+      "name": "Mattrax SAML",
+      "enabled": true,
+      "protocol": "saml",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "redirectUris": ["http://localhost:9105/auth/sso/acs"],
+      "attributes": {
+        "saml_assertion_consumer_url_post": "http://localhost:9105/auth/sso/acs",
+        "saml_assertion_consumer_url_redirect": "http://localhost:9105/auth/sso/acs",
+        "saml_name_id_format": "email",
+        "saml.force.name.id.format": "true",
+        "saml.force.post.binding": "true",
+        "saml.assertion.signature": "true",
+        "saml.server.signature": "true",
+        "saml.client.signature": "false",
+        "saml.encrypt": "false",
+        "saml.authnstatement": "true"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "email": "alice@example.test",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Example",
+      "enabled": true,
+      "realmRoles": ["default-roles-mattrax"],
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }]
+    },
+    {
+      "username": "bob",
+      "email": "bob@example.test",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Example",
+      "enabled": true,
+      "realmRoles": ["default-roles-mattrax"],
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }]
+    }
+  ]
+}

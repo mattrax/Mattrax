@@ -624,12 +624,12 @@ pub async fn active_manifest_for_device(
         return Ok(None);
     }
     let facts = facts_from_record(record);
-    let origin = state.base_url();
+    let origin = state.management_url(&tenant_record);
     Ok(Some(build_manifest(
         &bundle,
         &facts,
         &tenant_record.name,
-        origin,
+        &origin,
     )))
 }
 

@@ -178,6 +178,49 @@ impl ResolvedConfig {
             );
         }
 
+        if let Some(management_host) = &self.tenant.management_host {
+            let pointer = "/tenant/management_host".to_owned();
+            let domain = self
+                .tenant
+                .domain
+                .as_ref()
+                .and_then(Text::as_plain)
+                .and_then(normalise_hostname);
+            match (
+                management_host.as_plain().and_then(normalise_hostname),
+                domain,
+            ) {
+                (None, _) if management_host.as_plain().is_none() => issue(
+                    "management-host-invalid",
+                    pointer,
+                    "management_host must be plain text, not a secret reference".to_owned(),
+                ),
+                (None, _) => issue(
+                    "management-host-invalid",
+                    pointer,
+                    "management_host must be a hostname such as enterpriseenrollment.example.com"
+                        .to_owned(),
+                ),
+                (Some(_), None) => issue(
+                    "management-host-needs-domain",
+                    pointer,
+                    "management_host needs a valid tenant.domain to be a subdomain of".to_owned(),
+                ),
+                (Some(host), Some(domain))
+                    if host != domain && !host.ends_with(&format!(".{domain}")) =>
+                {
+                    issue(
+                        "management-host-outside-domain",
+                        pointer,
+                        format!(
+                            "management_host must be {domain} or a subdomain of it, so the domain's verification covers it"
+                        ),
+                    )
+                }
+                (Some(_), Some(_)) => {}
+            }
+        }
+
         let public_url = match server {
             ServerContext::Known { public_url, .. } => Some(public_url.as_str()),
             ServerContext::Unknown => None,
@@ -627,6 +670,9 @@ pub struct TenantConfig {
     pub icon: Option<Asset>,
     #[serde(default)]
     pub domain: Option<Text>,
+    /// Custom hostname for device management traffic, a subdomain of `domain` (or `domain` itself). Changing it strands Apple devices enrolled with the old one.
+    #[serde(default)]
+    pub management_host: Option<Text>,
     /// Maximum number of enrolled devices across platforms. Unlimited when absent.
     #[serde(default)]
     pub max_devices: Option<u32>,
@@ -750,6 +796,31 @@ pub struct Support {
     pub name: Text,
     /// Address users can write to.
     pub email: Text,
+}
+
+/// Normalises a hostname: lowercase, without one trailing dot. `None` unless it is
+/// dot-separated labels of ASCII letters, digits and hyphens, none starting or ending
+/// with a hyphen, within the length limits of DNS.
+pub fn normalise_hostname(value: &str) -> Option<String> {
+    let value = value.trim();
+    let host = value
+        .strip_suffix('.')
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    host.split('.')
+        .all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        .then_some(host)
 }
 
 /// A string field, which may be written inline or reference a secret version.
