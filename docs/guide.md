@@ -129,8 +129,8 @@ policies:
 | `tenant.domain` | Your email domain. Android uses it to find your server when someone enrolls with their work email. See [Android](./management/android.md#enroll-with-a-work-email). |
 | `tenant.management_host` | A hostname that devices use to reach your server, such as `enterpriseenrollment.acme.example`. Must be `tenant.domain` or a subdomain of it. Leave unset to use the tenant's default management URL. See [Domains and TLS](./self-hosting.md#domains-and-tls). |
 | `tenant.max_devices` | The most devices the tenant can enroll, across Apple and Android. |
-| `tenant.icon` | Image for branding: PNG, JPEG, GIF or WebP. |
-| `tenant.support` | Who users should contact for help. `name` must not be empty and `email` must be an email address, unless it is a secret. |
+| `tenant.icon` | Logo shown on the sign-in and enrollment pages: PNG, JPEG, GIF or WebP. |
+| `tenant.support` | Who users should contact for help, shown on the sign-in and enrollment pages. `name` must not be empty and `email` must be an email address, unless it is a secret. |
 | `tenant.apple`, `tenant.android` | Turn on enrollment for each platform. See [Apple](./management/apple.md) and [Android](./management/android.md). |
 | `tenant.providers` | The identity providers people sign in through, and the token providers CI presents tokens from. See [Single sign-on](#single-sign-on) and [Continuous integration](#continuous-integration). |
 | `tenant.roles` | Your own named sets of permissions. See [Roles and access](#roles-and-access). |

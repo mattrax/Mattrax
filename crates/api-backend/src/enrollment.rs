@@ -4,12 +4,13 @@
 
 use std::sync::Arc;
 
-use mttx_api::{ApprovalTenant, EnrollmentInfo, Enrollments, GET_ENROLLMENT, TenantPath};
+use mttx_api::{EnrollmentInfo, Enrollments, GET_ENROLLMENT, TenantPath};
 use mttx_domain::{Tenant, TenantId};
 use ruse::{Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
 use crate::auth::{PublicLayer, not_found};
+use crate::branding::tenant_branding;
 use crate::http_util::OrInternal as _;
 use crate::sso;
 use crate::state::ApiState;
@@ -77,7 +78,8 @@ pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Enrollments> {
                     not_found("enrollment-not-found", "no tenant enrolls with this URL")
                 })?;
             let context = state.tenant_context(&record.id, false).await?;
-            let providers = sso::sign_in_providers(&state, Some(&context)).providers;
+            let providers = sso::sign_in_providers(&state, Some(&context));
+            let branding = tenant_branding(&state, &record).await?;
             let (android, apple) = enabled_platforms(&state, &record.id).await?;
             let android_key_pin = if android {
                 let key = state.management_key.info().await.or_internal()?;
@@ -89,10 +91,7 @@ pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Enrollments> {
                 None
             };
             Ok(Responses::new(EnrollmentInfo {
-                tenant: ApprovalTenant {
-                    id: record.id.clone(),
-                    name: record.name.clone(),
-                },
+                tenant: branding,
                 providers,
                 android,
                 android_key_pin,

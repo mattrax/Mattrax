@@ -197,7 +197,7 @@ pub(crate) async fn missing_in_storage(
 }
 
 /// The hashes storage holds no object for.
-async fn missing_hashes(
+pub(crate) async fn missing_hashes(
     state: &ApiState,
     tenant: &TenantId,
     hashes: &[Sha256],
@@ -475,7 +475,6 @@ fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let base_url = state.base_url();
             let request: CreateFileDownloadsRequest = req.payload;
             let missing = missing_hashes(&state, &tenant, &request.sha256)
                 .await
@@ -487,41 +486,54 @@ fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
                     format!("file {first} is not stored"),
                 ));
             }
-            let expires_at = state.now().add_minutes(15);
             let mut downloads = Vec::new();
-            for sha256 in request.sha256 {
-                let key = file_key(&tenant, &sha256);
-                let presigned = state
-                    .storage
-                    .presign(Presign::Get {
-                        key,
-                        expires_in: MAX_UPLOAD_URL_TTL,
-                    })
-                    .await
-                    .map_err(|error| internal(format!("presign download: {error}")))?;
-                let url = match presigned {
-                    Some(request) => request.url,
-                    None => {
-                        let token = blob_token::sign(
-                            &state.crypto,
-                            &Token::Get {
-                                tenant: tenant.clone(),
-                                sha256: sha256.clone(),
-                                exp: expires_at.unix_timestamp(),
-                            },
-                        )
-                        .map_err(|error| internal(format!("sign download token: {error}")))?;
-                        format!("{base_url}/api/v1/blobs/{token}")
-                    }
-                };
-                downloads.push(DownloadTarget {
-                    sha256,
-                    url,
-                    expires_at,
-                });
+            for sha256 in &request.sha256 {
+                downloads.push(
+                    download_url(&state, &tenant, sha256)
+                        .await
+                        .map_err(internal)?,
+                );
             }
             Ok(Responses::new(CreateFileDownloadsResponse { downloads }))
         }
+    })
+}
+
+/// A URL that downloads a stored file for 15 minutes: a presigned storage URL,
+/// or a signed blob route URL when storage can't presign.
+pub(crate) async fn download_url(
+    state: &ApiState,
+    tenant: &TenantId,
+    sha256: &Sha256,
+) -> Result<DownloadTarget, String> {
+    let expires_at = state.now().add_minutes(15);
+    let presigned = state
+        .storage
+        .presign(Presign::Get {
+            key: file_key(tenant, sha256),
+            expires_in: MAX_UPLOAD_URL_TTL,
+        })
+        .await
+        .map_err(|error| format!("presign download: {error}"))?;
+    let url = match presigned {
+        Some(request) => request.url,
+        None => {
+            let token = blob_token::sign(
+                &state.crypto,
+                &Token::Get {
+                    tenant: tenant.clone(),
+                    sha256: sha256.clone(),
+                    exp: expires_at.unix_timestamp(),
+                },
+            )
+            .map_err(|error| format!("sign download token: {error}"))?;
+            format!("{}/api/v1/blobs/{token}", state.base_url())
+        }
+    };
+    Ok(DownloadTarget {
+        sha256: sha256.clone(),
+        url,
+        expires_at,
     })
 }
 

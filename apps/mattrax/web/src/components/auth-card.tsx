@@ -1,11 +1,16 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
+import type { TenantBranding } from "~/lib/api";
 import BrandLogo from "./brand-logo";
 
-/** The centred card for sign-in, approval, enrollment and error pages. */
+/**
+ * The centred card for sign-in, approval, enrollment and error pages. With
+ * `branding`, it shows the tenant's icon and name, and its support contact.
+ */
 export default function AuthCard(props: {
   title?: string;
   subtitle?: string;
+  branding?: TenantBranding | null;
   children: JSX.Element;
 }) {
   return (
@@ -15,6 +20,16 @@ export default function AuthCard(props: {
           <a href="/login" class="mb-6 inline-flex items-center gap-2">
             <BrandLogo class="h-4" />
           </a>
+          <Show when={props.branding}>
+            {(branding) => (
+              <div class="mb-6 flex flex-col items-center gap-2">
+                <Show when={branding().icon_url}>
+                  {(url) => <img src={url()} alt="" class="size-12 rounded-md object-contain" />}
+                </Show>
+                <p class="text-sm font-medium text-foreground">{branding().name}</p>
+              </div>
+            )}
+          </Show>
           <Show when={props.title}>
             {(title) => (
               <h1 id="auth-heading" class="text-2xl font-semibold text-foreground">
@@ -27,6 +42,17 @@ export default function AuthCard(props: {
           </Show>
         </div>
         {props.children}
+        <Show when={props.branding?.support}>
+          {(support) => (
+            <p class="mt-8 text-center text-xs text-muted-foreground">
+              Need help? Contact {support().name} at{" "}
+              <a href={`mailto:${support().email}`} class="underline underline-offset-2">
+                {support().email}
+              </a>
+              .
+            </p>
+          )}
+        </Show>
       </div>
     </main>
   );

@@ -47,7 +47,7 @@ async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(info["tenant"]["id"], json!(tenant.id.as_str()));
+    assert_eq!(info["tenant"]["name"], json!("Acme"));
     assert_eq!(info["android"], json!(true));
     assert_eq!(info["apple"], json!(false));
     let key = server.state.management_key.info().await.unwrap();

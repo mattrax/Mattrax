@@ -23,6 +23,7 @@ pub mod approval_machine;
 pub mod approvals;
 pub mod auth;
 pub mod blob_token;
+pub mod branding;
 pub mod config_cache;
 pub mod creation;
 pub mod crypto;

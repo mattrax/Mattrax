@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use mttx_api::{SignInProtocol, SignInProvider, SignInProvidersResponse};
+use mttx_api::{SignInProtocol, SignInProvider};
 use mttx_config_schema::{
     MATTRAX_PROVIDER, OidcConfig, Provider, Text, mattrax_identity, oidc_identity,
 };
@@ -275,11 +275,8 @@ pub fn tenant_provider(context: &TenantContext, id: &str) -> Option<ProviderRunt
 
 /// The sign-in options without a tenant (`mattrax`, when Cloud Services is
 /// on) or for one tenant.
-pub fn sign_in_providers(
-    state: &ApiState,
-    tenant: Option<&TenantContext>,
-) -> SignInProvidersResponse {
-    let providers = match tenant {
+pub fn sign_in_providers(state: &ApiState, tenant: Option<&TenantContext>) -> Vec<SignInProvider> {
+    match tenant {
         None => state.mattrax.iter().map(sign_in_option).collect(),
         Some(context) => context
             .access
@@ -288,8 +285,7 @@ pub fn sign_in_providers(
             .filter_map(CompiledProvider::sign_in)
             .map(sign_in_option)
             .collect(),
-    };
-    SignInProvidersResponse { providers }
+    }
 }
 fn sign_in_option(runtime: &ProviderRuntime) -> SignInProvider {
     SignInProvider {

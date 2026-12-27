@@ -1192,7 +1192,7 @@ pub const DELETE_DEVICE: NoContentRoute<
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct EnrollmentInfo {
     /// The tenant the enrollment is for.
-    pub tenant: ApprovalTenant,
+    pub tenant: TenantBranding,
     /// Sign-in options for the tenant.
     pub providers: Vec<SignInProvider>,
     /// Whether Android enrollment is enabled in the tenant's active deployment.
@@ -1233,10 +1233,32 @@ pub struct SignInProvider {
     pub identity: String,
 }
 
+/// A tenant as its sign-in and enrollment pages show it.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct TenantBranding {
+    /// The tenant's name.
+    pub name: String,
+    /// Where to load the tenant's icon from. Absent without an icon. The URL expires after 15 minutes.
+    pub icon_url: Option<String>,
+    /// Who users contact for help. Absent when the tenant doesn't set it, or its secrets can't be read.
+    pub support: Option<TenantSupport>,
+}
+
+/// Who users contact for help.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct TenantSupport {
+    /// Name shown to users who need help.
+    pub name: String,
+    /// Address users can write to.
+    pub email: String,
+}
+
 /// The sign-in options for a tenant, or without one.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SignInProvidersResponse {
     pub providers: Vec<SignInProvider>,
+    /// The tenant's branding. Absent without a tenant.
+    pub tenant: Option<TenantBranding>,
 }
 
 /// Starts a sign-in through one provider.
