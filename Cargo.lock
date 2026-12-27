@@ -3470,6 +3470,7 @@ dependencies = [
  "der 0.8.3",
  "mttx-domain",
  "rand 0.10.5",
+ "tear-pbt",
  "x509-cert",
 ]
 

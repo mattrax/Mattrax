@@ -4,8 +4,8 @@
 use std::fmt;
 
 use apple_certs::{Certificate, PrivateKey};
-use der::asn1::{ObjectIdentifier, PrintableStringRef};
-use der::{Any, Decode as _, SliceReader, Tag, Tagged as _};
+use der::asn1::{ObjectIdentifier, OctetStringRef, PrintableStringRef, Utf8StringRef};
+use der::{Any, Decode as _, Encode as _, SliceReader, Tag, Tagged as _};
 use rand::CryptoRng;
 use x509_cert::ext::Extensions;
 use x509_cert::request::CertReq;
@@ -36,6 +36,12 @@ impl fmt::Display for ScepError {
 }
 
 impl std::error::Error for ScepError {}
+
+impl From<der::Error> for ScepError {
+    fn from(error: der::Error) -> Self {
+        Self::new(format!("invalid DER: {error}"))
+    }
+}
 
 pub type Result<T> = std::result::Result<T, ScepError>;
 
@@ -96,7 +102,8 @@ pub fn parse_operation(query: &str, body: &[u8]) -> Result<Operation> {
             let body = if !body.is_empty() {
                 body.to_vec()
             } else if let Some(message) = message {
-                let decoded = percent_decode(&message)?;
+                let decoded = mttx_domain::percent_decode(&message, true)
+                    .map_err(|error| ScepError::new(format!("invalid SCEP message: {error}")))?;
                 base64::Engine::decode(
                     &base64::engine::general_purpose::STANDARD,
                     decoded.as_bytes(),
@@ -109,37 +116,6 @@ pub fn parse_operation(query: &str, body: &[u8]) -> Result<Operation> {
         }
         other => Err(ScepError::new(format!("unknown SCEP operation '{other}'"))),
     }
-}
-
-fn percent_decode(input: &str) -> Result<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' => {
-                if index + 2 >= bytes.len() {
-                    return Err(ScepError::new("bad percent encoding"));
-                }
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3])
-                    .map_err(|_| ScepError::new("bad percent encoding"))?;
-                out.push(
-                    u8::from_str_radix(hex, 16)
-                        .map_err(|_| ScepError::new("bad percent encoding"))?,
-                );
-                index += 3;
-            }
-            b'+' => {
-                out.push(b' ');
-                index += 1;
-            }
-            byte => {
-                out.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8(out).map_err(|_| ScepError::new("bad percent encoding"))
 }
 
 pub fn cacaps() -> &'static [u8] {
@@ -166,47 +142,24 @@ pub struct ScepRequest {
     pub encrypted_content: Vec<u8>,
 }
 
-fn der_tlv(input: &[u8]) -> Result<(u8, &[u8])> {
-    if input.len() < 2 {
-        return Err(ScepError::new("truncated DER value"));
-    }
-    let tag = input[0];
-    let mut length = input[1] as usize;
-    let mut offset = 2;
-    if length & 0x80 != 0 {
-        let count = length & 0x7f;
-        if count == 0 || count > 4 || input.len() < 2 + count {
-            return Err(ScepError::new("invalid DER length"));
-        }
-        length = 0;
-        for byte in &input[2..2 + count] {
-            length = (length << 8) | (*byte as usize);
-        }
-        offset = 2 + count;
-    }
-    if input.len() < offset + length {
-        return Err(ScepError::new("truncated DER value"));
-    }
-    Ok((tag, &input[offset..offset + length]))
+fn attribute_value(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<Any> {
+    let (_, value) = attributes
+        .iter()
+        .find(|(found, _)| found.as_slice() == oid)?;
+    Any::from_der(value).ok()
 }
 
 fn attribute_string(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<String> {
-    let (_, value) = attributes
-        .iter()
-        .find(|(found, _)| found.as_slice() == oid)?;
-    let (tag, content) = der_tlv(value).ok()?;
-    if tag == 0x04 {
-        return Some(String::from_utf8_lossy(content).into_owned());
+    let value = attribute_value(attributes, oid)?;
+    match value.tag() {
+        Tag::Utf8String | Tag::PrintableString => String::from_utf8(value.value().to_vec()).ok(),
+        _ => None,
     }
-    Some(String::from_utf8_lossy(content).into_owned())
 }
 
 fn attribute_bytes(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<Vec<u8>> {
-    let (_, value) = attributes
-        .iter()
-        .find(|(found, _)| found.as_slice() == oid)?;
-    let (_, content) = der_tlv(value).ok()?;
-    Some(content.to_vec())
+    let value = attribute_value(attributes, oid)?;
+    (value.tag() == Tag::OctetString).then(|| value.value().to_vec())
 }
 
 /// Parse the outer CMS SignedData of a PKIOperation request.
@@ -301,38 +254,16 @@ fn challenge_password(value: &Any) -> Option<String> {
     String::from_utf8(bytes.to_vec()).ok()
 }
 
-fn der_utf8(value: &str) -> Vec<u8> {
-    der_tlv_encode(0x0c, value.as_bytes())
+fn der_utf8(value: &str) -> Result<Vec<u8>> {
+    Ok(Utf8StringRef::new(value)?.to_der()?)
 }
 
-fn der_printable(value: &str) -> Vec<u8> {
-    der_tlv_encode(0x13, value.as_bytes())
+fn der_printable(value: &str) -> Result<Vec<u8>> {
+    Ok(PrintableStringRef::new(value)?.to_der()?)
 }
 
-fn der_octet(value: &[u8]) -> Vec<u8> {
-    der_tlv_encode(0x04, value)
-}
-
-fn der_tlv_encode(tag: u8, content: &[u8]) -> Vec<u8> {
-    let mut out = vec![tag];
-    let len = content.len();
-    if len < 0x80 {
-        out.push(len as u8);
-    } else if len < 0x100 {
-        out.push(0x81);
-        out.push(len as u8);
-    } else if len < 0x10000 {
-        out.push(0x82);
-        out.push((len >> 8) as u8);
-        out.push(len as u8);
-    } else {
-        out.push(0x83);
-        out.push((len >> 16) as u8);
-        out.push((len >> 8) as u8);
-        out.push(len as u8);
-    }
-    out.extend_from_slice(content);
-    out
+fn der_octet(value: &[u8]) -> Result<Vec<u8>> {
+    Ok(OctetStringRef::new(value)?.to_der()?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -352,14 +283,14 @@ fn cert_rep(
     let encrypted = apple_certs::cms_enveloped_encrypt(rng, inner_content, recipient_cert)
         .map_err(|error| ScepError::new(format!("could not encrypt SCEP response: {error}")))?;
     let mut attributes = vec![
-        (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8(transaction_id)),
-        (OID_SCEP_PKI_STATUS.to_vec(), der_printable(pki_status)),
-        (OID_SCEP_MESSAGE_TYPE.to_vec(), der_printable("3")),
-        (OID_SCEP_SENDER_NONCE.to_vec(), der_octet(&server_nonce)),
-        (OID_SCEP_RECIPIENT_NONCE.to_vec(), der_octet(sender_nonce)),
+        (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8(transaction_id)?),
+        (OID_SCEP_PKI_STATUS.to_vec(), der_printable(pki_status)?),
+        (OID_SCEP_MESSAGE_TYPE.to_vec(), der_printable("3")?),
+        (OID_SCEP_SENDER_NONCE.to_vec(), der_octet(&server_nonce)?),
+        (OID_SCEP_RECIPIENT_NONCE.to_vec(), der_octet(sender_nonce)?),
     ];
     if let Some(fail_info) = fail_info {
-        attributes.push((OID_SCEP_FAIL_INFO.to_vec(), der_printable(fail_info)));
+        attributes.push((OID_SCEP_FAIL_INFO.to_vec(), der_printable(fail_info)?));
     }
     apple_certs::cms_sign_with_attributes(&encrypted, ca_cert, ca_key, &attributes, true)
         .map_err(|error| ScepError::new(format!("could not sign SCEP response: {error}")))
@@ -421,6 +352,18 @@ mod tests {
 
     fn test_rng() -> EntropyRng<'static> {
         EntropyRng::new(&SystemEntropy)
+    }
+
+    #[tear_pbt::test]
+    fn sender_nonce_survives_encoding_and_parsing(nonce: Vec<u8>) {
+        let attributes = vec![(
+            OID_SCEP_SENDER_NONCE.to_vec(),
+            der_octet(&nonce).expect("octet"),
+        )];
+        assert_eq!(
+            attribute_bytes(&attributes, &OID_SCEP_SENDER_NONCE),
+            Some(nonce)
+        );
     }
 
     #[test]
@@ -507,9 +450,18 @@ mod tests {
             .expect("encrypt request");
         let nonce = vec![1u8; 16];
         let attributes = vec![
-            (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8("tx-1")),
-            (OID_SCEP_MESSAGE_TYPE.to_vec(), der_printable("19")),
-            (OID_SCEP_SENDER_NONCE.to_vec(), der_octet(&nonce)),
+            (
+                OID_SCEP_TRANSACTION_ID.to_vec(),
+                der_utf8("tx-1").expect("utf8"),
+            ),
+            (
+                OID_SCEP_MESSAGE_TYPE.to_vec(),
+                der_printable("19").expect("printable"),
+            ),
+            (
+                OID_SCEP_SENDER_NONCE.to_vec(),
+                der_octet(&nonce).expect("octet"),
+            ),
         ];
         let body = apple_certs::cms_sign_with_attributes(
             &encrypted,
