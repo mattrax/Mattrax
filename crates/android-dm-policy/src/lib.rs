@@ -32,10 +32,10 @@ pub struct PolicyDocument {
     pub platform: PolicyPlatform,
     /// Explicit stable identity for this policy. When absent the policy's path
     /// relative to the configuration root is used.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// The facts under which this policy's settings are active.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conditions: Option<Conditions>,
     /// The settings this policy declares.
     pub payload: PolicyPayload,

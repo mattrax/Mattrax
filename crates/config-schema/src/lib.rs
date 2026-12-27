@@ -108,7 +108,7 @@ impl<'de> Deserialize<'de> for PolicySpec {
 pub struct ResolvedConfig {
     pub tenant: TenantConfig,
     /// Device management policies referenced by the configuration.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<PolicyEntry>,
 }
 
@@ -787,7 +787,7 @@ pub struct ValidatedEntry<'a> {
 #[serde(deny_unknown_fields)]
 pub struct AndroidConfig {
     /// Android enrollment settings. Enrollment is off when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<AndroidEnrollment>,
 }
 
@@ -816,7 +816,7 @@ pub enum AndroidEnrollmentMode {
 #[serde(deny_unknown_fields)]
 pub struct AppleConfig {
     /// Apple enrollment settings. Enrollment is off when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<AppleEnrollment>,
 }
 
@@ -914,7 +914,7 @@ pub struct ApplePolicy {
     #[serde(default)]
     pub raw: bool,
     /// Conditions that decide whether the policy applies to a device.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conditions: Option<apple_dm_policy::PolicyConditions>,
     /// Validated content bytes.
     pub content: ApplePolicyContent,
@@ -964,38 +964,38 @@ impl Type for ApplePolicy {
 #[serde(deny_unknown_fields)]
 pub struct TenantConfig {
     /// The Mattrax tenant identifier. Optional while a repository is being set up.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<TenantId>,
     /// The Mattrax server URL. Omitted for Mattrax Cloud.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     pub name: String,
     /// Image used for branding.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Asset>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<Domain>,
     /// Custom hostname for device management traffic, a subdomain of `domain` (or `domain` itself). Changing it strands Apple devices enrolled with the old one.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management_host: Option<Text>,
     /// Maximum number of enrolled devices across platforms. Unlimited when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_devices: Option<u32>,
     /// Who users are told to contact.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support: Option<Support>,
     /// Identity providers, for people (SAML or OIDC with `client_id`) and for CI (OIDC without one).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<Provider>,
     /// Custom roles, by name, as lists of permissions. `administrator` and `self-enrollment` are built in.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<String, Vec<String>>,
     /// Who holds which roles. The first entry that matches a caller grants its roles.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub access: Vec<AccessEntry>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub android: Option<AndroidConfig>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple: Option<AppleConfig>,
 }
 
@@ -1006,16 +1006,16 @@ pub struct Provider {
     /// Identifier for the provider, unique within the tenant. Access entries name it.
     pub id: String,
     /// Name shown on the sign-in screen. Defaults to `id`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Text>,
     /// SAML settings. Exactly one of `saml` and `oidc` is set.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saml: Option<SamlConfig>,
     /// OpenID Connect settings.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oidc: Option<OidcConfig>,
     /// How long a session through this provider lasts without a fresh check, such as `12h`. Defaults to `12h`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_session_age: Option<String>,
 }
 
@@ -1024,10 +1024,10 @@ pub struct Provider {
 #[serde(deny_unknown_fields)]
 pub struct SamlConfig {
     /// The provider's SAML metadata XML, with exactly one `EntityDescriptor`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Text>,
     /// URL to fetch the provider's SAML metadata from.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_url: Option<Text>,
 }
 
@@ -1038,16 +1038,16 @@ pub struct OidcConfig {
     /// The provider's issuer URL, used for discovery.
     pub issuer: String,
     /// Client ID registered with the provider. Sign-in providers only.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
     /// Client secret registered with the provider. Usually a secret reference.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<Text>,
     /// Token providers only: the `aud` bearer tokens must carry. Defaults to the server's public URL.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audience: Option<String>,
     /// Extra query parameters for the authorization request, such as `access_type`. They can't change `scope`, `state`, `nonce` or PKCE.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub authorization_params: BTreeMap<String, String>,
 }
 
@@ -1056,24 +1056,24 @@ pub struct OidcConfig {
 #[serde(deny_unknown_fields)]
 pub struct AccessEntry {
     /// A role to grant, by name.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     /// Roles to grant, by name. Combine with `role`, or use instead of it.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
     /// The tenant provider's `id`, or `mattrax` for Mattrax SSO.
     pub provider: String,
     /// The provider's subject: `sub` for OIDC, the NameID for SAML.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// Only people whose verified email address equals this (ignoring case).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     /// Only people whose verified email address is in this domain (ignoring case).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email_domain: Option<String>,
     /// Claims that must all match. Strings must be equal, arrays must contain the value, and nested objects match key by key.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claims: BTreeMap<String, ClaimValue>,
 }
 

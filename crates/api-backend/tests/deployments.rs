@@ -724,11 +724,12 @@ async fn deployment_config_is_json_unless_yaml_is_accepted() {
 #[tokio::test]
 async fn deployment_config_exports_as_yaml_without_tenant_identity_or_empty_values() {
     let server = TestServer::new().await;
-    let tenant = server.tenant().await;
+    let tenant = server.apple_tenant().await.tenant;
+    let version = active_deployment(&server, &tenant).await.unwrap();
 
     let response = server
         .get_as(
-            format!("{}/1/config", deployments_path(&tenant)),
+            format!("{}/{version}/config", deployments_path(&tenant)),
             &tenant.token,
         )
         .header("accept", "application/yaml")
@@ -739,6 +740,7 @@ async fn deployment_config_exports_as_yaml_without_tenant_identity_or_empty_valu
     let yaml = response.text();
 
     assert!(yaml.contains("name: Acme"), "{yaml}");
+    assert!(yaml.contains("  apple:\n    enrollment: {}"), "{yaml}");
     assert!(!yaml.contains(tenant.id.as_str()), "{yaml}");
     assert!(!yaml.contains("null"), "{yaml}");
 }

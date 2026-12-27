@@ -230,43 +230,16 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
-/// The deployment's configuration as the YAML a tenant repository holds: defaults and empty values
-/// left out, and `tenant.id` and `tenant.server` removed, since the client writes those.
+/// The deployment's configuration as the YAML a tenant repository holds: `tenant.id` and
+/// `tenant.server` are removed, since the client writes those. Optional and empty values are left
+/// out by the serialisation itself.
 pub fn render_yaml(config: &ResolvedConfig) -> Result<Value, String> {
     let mut value = serde_json::to_value(config).map_err(|error| error.to_string())?;
     if let Some(tenant) = value.get_mut("tenant").and_then(Value::as_object_mut) {
         tenant.remove("id");
         tenant.remove("server");
     }
-    prune(&mut value);
     Ok(value)
-}
-
-fn prune(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for child in map.values_mut() {
-                prune(child);
-            }
-            map.retain(|_, child| !is_empty(child));
-        }
-        Value::Array(items) => {
-            for item in items.iter_mut() {
-                prune(item);
-            }
-            items.retain(|item| !is_empty(item));
-        }
-        _ => {}
-    }
-}
-
-fn is_empty(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::Array(items) => items.is_empty(),
-        Value::Object(map) => map.is_empty(),
-        _ => false,
-    }
 }
 
 /// Whether the tenant's domain has a `_mattrax.<domain>` TXT record naming the tenant.
@@ -421,4 +394,97 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::BTreeMap;
+
+    use mttx_config_schema::{
+        AccessEntry, AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AppleConfig,
+        AppleEnrollment, Provider, ResolvedConfig, SamlConfig, Support, Text,
+    };
+    use mttx_domain::{Email, TenantId};
+    use mttx_testkit::minimal_config;
+
+    use super::render_yaml;
+
+    fn configuration(on: &mut impl FnMut() -> bool) -> ResolvedConfig {
+        let tenant = TenantId::parse("tnt_01JH6Z3Q8YV7M2K4D9R5T0W000").unwrap();
+        let owner = Email::parse("owner@example.test").unwrap();
+        let mut config = minimal_config(&tenant, &owner);
+        config.tenant.id = Some(tenant);
+        config.tenant.server = Some("https://mdm.example.test".to_owned());
+        if on() {
+            config.tenant.support = Some(Support {
+                name: Text::Plain("IT".to_owned()),
+                email: Text::Plain("it@example.test".to_owned()),
+            });
+        }
+        if on() {
+            config.tenant.max_devices = Some(25);
+        }
+        if on() {
+            config.tenant.management_host = Some(Text::Plain("mdm.example.test".to_owned()));
+        }
+        if on() {
+            config.tenant.apple = Some(AppleConfig {
+                enrollment: on().then_some(AppleEnrollment {}),
+            });
+        }
+        if on() {
+            let mode = if on() {
+                AndroidEnrollmentMode::WorkProfile
+            } else {
+                AndroidEnrollmentMode::DeviceOwner
+            };
+            config.tenant.android = Some(AndroidConfig {
+                enrollment: on().then_some(AndroidEnrollment { mode }),
+            });
+        }
+        if on() {
+            config
+                .tenant
+                .roles
+                .insert("auditor".to_owned(), vec!["devices:manage".to_owned()]);
+        }
+        if on() {
+            config.tenant.providers.push(Provider {
+                id: "idp".to_owned(),
+                name: on().then(|| Text::Plain("Corp".to_owned())),
+                saml: Some(SamlConfig {
+                    metadata: None,
+                    metadata_url: Some(Text::Plain("https://idp.example.test/metadata".to_owned())),
+                }),
+                oidc: None,
+                max_session_age: on().then(|| "12h".to_owned()),
+            });
+        }
+        if on() {
+            config.tenant.access.push(AccessEntry {
+                role: None,
+                roles: vec!["auditor".to_owned()],
+                provider: "idp".to_owned(),
+                subject: on().then(|| "alice".to_owned()),
+                email: None,
+                email_domain: Some("example.test".to_owned()),
+                claims: BTreeMap::new(),
+            });
+        }
+        config
+    }
+
+    #[tear_pbt::test]
+    fn the_yaml_export_parses_back_to_the_same_configuration(bytes: Vec<u8>) {
+        let mut bits = bytes.into_iter();
+        let mut on = || bits.next().is_some_and(|byte| byte % 2 == 1);
+        let config = configuration(&mut on);
+        let yaml = serde_norway::to_string(&render_yaml(&config).unwrap()).unwrap();
+        let mut parsed: ResolvedConfig = serde_norway::from_str(&yaml).unwrap();
+        parsed.tenant.id = config.tenant.id.clone();
+        parsed.tenant.server = config.tenant.server.clone();
+        assert_eq!(parsed, config);
+    }
 }
