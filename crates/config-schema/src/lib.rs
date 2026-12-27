@@ -802,7 +802,7 @@ impl ConfigSecretRef {
 }
 
 /// One entry in `policies:`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
 pub enum PolicyEntry {
     Android(AndroidPolicy),
@@ -821,7 +821,7 @@ impl PolicyEntry {
 
 /// A policy's source key: its path relative to the configuration root, or the
 /// explicit `id` of an Android policy. Never empty.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type)]
 #[serde(try_from = "String", into = "String")]
 pub struct PolicySource(String);
 
@@ -854,15 +854,9 @@ impl fmt::Display for PolicySource {
     }
 }
 
-impl Type for PolicyEntry {
-    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
-    }
-}
-
 /// One Apple policy loaded from a file and embedded in the resolved
 /// configuration.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct ApplePolicy {
     /// Path relative to the config root; stable identity.
     pub source: PolicySource,
@@ -883,10 +877,11 @@ pub struct ApplePolicy {
 }
 
 /// Validated Apple policy bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ApplePolicyContent {
     /// The policy bytes, encoded as base64 in JSON.
     #[serde(with = "base64_bytes")]
+    #[specta(type = String)]
     pub bytes: Vec<u8>,
 }
 
@@ -908,12 +903,6 @@ mod base64_bytes {
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
         let text = String::deserialize(deserializer)?;
         STANDARD.decode(text).map_err(serde::de::Error::custom)
-    }
-}
-
-impl Type for ApplePolicy {
-    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
     }
 }
 
@@ -1121,20 +1110,17 @@ pub struct AssetFile {
 /// One Android policy loaded from a file and embedded in the resolved
 /// configuration. The server compiles it into declarations when a deployment
 /// is created.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct AndroidPolicy {
     /// Source key: the policy's explicit `id` or its path relative to the
     /// configuration root.
     pub source: PolicySource,
+    /// Described as an object of arbitrary JSON values; its fields are checked
+    /// by `android-dm-policy` when the configuration is loaded.
+    #[specta(type = serde_json::Map<String, serde_json::Value>)]
     pub document: android_dm_policy::PolicyDocument,
     #[serde(default = "default_true")]
     pub validate: bool,
-}
-
-impl Type for AndroidPolicy {
-    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
-    }
 }
 
 #[cfg(test)]

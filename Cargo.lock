@@ -209,6 +209,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "specta",
  "tear-pbt",
 ]
 

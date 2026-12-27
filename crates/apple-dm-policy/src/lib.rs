@@ -12,6 +12,7 @@ pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
 
 /// An Apple operating system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase", try_from = "String")]
 pub enum Os {
     Macos,
@@ -105,6 +106,8 @@ impl Operator {
 /// A version constraint such as `>= 14, < 18`. Parsed where it enters the system,
 /// so a value of this type always has at least one well-formed clause.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[cfg_attr(feature = "specta", specta(type = String))]
 #[serde(try_from = "String", into = "String")]
 pub struct VersionConstraint {
     clauses: Vec<(Operator, Vec<u64>)>,
@@ -229,6 +232,7 @@ fn compare_versions(left: &[u64], right: &[u64]) -> std::cmp::Ordering {
 
 /// Conditions that decide whether a policy applies to a device.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct PolicyConditions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -282,6 +286,7 @@ impl DeviceFacts {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum ApplePolicyKind {
     Profile,
