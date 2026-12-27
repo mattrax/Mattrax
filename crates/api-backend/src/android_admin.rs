@@ -209,6 +209,7 @@ fn device_view(
         certificate,
         user: device_user_view(device.enrolled_user.as_ref()),
         available_actions: available_actions(&capabilities(device)),
+        removable: !mttx_domain::still_managed(platform, device.state),
     }
 }
 

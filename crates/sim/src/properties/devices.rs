@@ -154,6 +154,36 @@ impl World {
                         ),
                     ));
                 }
+                let removable = detail.body.get("removable").and_then(Value::as_bool);
+                if removable != Some(device.unenrolled) {
+                    return Err(Failure::new(
+                        "device-removable",
+                        format!(
+                            "device {} is reported removable {removable:?}, the model says unenrolled: {}",
+                            device.id, device.unenrolled
+                        ),
+                    ));
+                }
+                if removable == Some(false) {
+                    let refused = self
+                        .call(
+                            replica,
+                            Method::DELETE,
+                            &format!("/api/v1/tenants/{}/devices/{}", model.id, device.id),
+                            Auth::Bearer(credential),
+                            None,
+                        )
+                        .await?;
+                    expect(&refused, "device-still-managed", |status| status == 409)?;
+                    if refused.body.get("code").and_then(Value::as_str)
+                        != Some("device-still-managed")
+                    {
+                        return Err(Failure::new(
+                            "device-still-managed",
+                            format!("device {} was refused with {}", device.id, refused.body),
+                        ));
+                    }
+                }
             }
         }
         Ok(())

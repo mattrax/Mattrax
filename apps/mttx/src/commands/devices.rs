@@ -2,8 +2,8 @@
 
 use lexopt::prelude::*;
 use mttx_api::{
-    DeclarationState, DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceMode,
-    DevicePlatform, DevicePlatformDetails, DeviceState,
+    DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceMode, DevicePlatform,
+    DevicePlatformDetails, DeviceState,
 };
 use mttx_client::Client;
 use mttx_domain::TenantId;
@@ -160,7 +160,7 @@ enum BulkOperation {
 impl BulkOperation {
     fn prompt_name(&self) -> &'static str {
         match self {
-            Self::Action(action_type) => action_type_text(action_type),
+            Self::Action(action_type) => action_type.kind().as_str(),
             Self::Remove => "remove",
         }
     }
@@ -193,32 +193,19 @@ impl BulkOperation {
                 } else {
                     Some(format!(
                         "{} is not available on this device (state: {})",
-                        action_type_text(action_type),
-                        state_text(device.summary.state)
+                        action_type.kind().as_str(),
+                        device.summary.state.as_str()
                     ))
                 }
             }
             Self::Remove => {
-                if is_removable(device) {
+                if device.removable {
                     None
                 } else {
                     Some("device is still managed; unenroll it before removing it".to_owned())
                 }
             }
         }
-    }
-}
-
-fn is_removable(device: &DeviceDetail) -> bool {
-    match device.summary.platform {
-        DevicePlatform::Android => matches!(
-            device.summary.state,
-            DeviceState::Unenrolled | DeviceState::UnenrollUnconfirmed | DeviceState::Revoked
-        ),
-        DevicePlatform::Apple => matches!(
-            device.summary.state,
-            DeviceState::Enrolling | DeviceState::Unenrolled | DeviceState::Revoked
-        ),
     }
 }
 
@@ -250,41 +237,57 @@ fn device_display(device: &DeviceDetail) -> String {
     }
 }
 
-fn parse_mode(value: &str) -> Result<DeviceMode, Error> {
-    match value {
-        "device_owner" | "device-owner" | "owner" => Ok(DeviceMode::DeviceOwner),
-        "work_profile" | "work-profile" | "profile" => Ok(DeviceMode::WorkProfile),
-        other => Err(Usage::new(format!(
-            "unknown mode '{other}'; expected device_owner or work_profile"
+/// Spellings the CLI accepts besides a stored name.
+const PLATFORM_ALIASES: &[(&str, &str)] = &[("ios", "apple"), ("macos", "apple")];
+const MODE_ALIASES: &[(&str, &str)] = &[
+    ("device-owner", "device_owner"),
+    ("owner", "device_owner"),
+    ("work-profile", "work_profile"),
+    ("profile", "work_profile"),
+];
+
+fn parse_stored<T>(
+    what: &str,
+    value: &str,
+    aliases: &[(&str, &str)],
+    parse: fn(&str) -> Option<T>,
+    stored: &[&str],
+) -> Result<T, Error> {
+    let name = aliases
+        .iter()
+        .find(|(alias, _)| *alias == value)
+        .map_or(value, |&(_, name)| name);
+    parse(name).ok_or_else(|| {
+        Usage::new(format!(
+            "unknown {what} '{value}'; expected {}",
+            stored.join(", ")
         ))
-        .into()),
-    }
+        .into()
+    })
+}
+
+fn parse_mode(value: &str) -> Result<DeviceMode, Error> {
+    parse_stored(
+        "mode",
+        value,
+        MODE_ALIASES,
+        DeviceMode::parse,
+        DeviceMode::STORED,
+    )
 }
 
 fn parse_platform(value: &str) -> Result<DevicePlatform, Error> {
-    match value {
-        "android" => Ok(DevicePlatform::Android),
-        "apple" | "ios" | "macos" => Ok(DevicePlatform::Apple),
-        other => Err(Usage::new(format!(
-            "unknown platform '{other}'; expected android or apple"
-        ))
-        .into()),
-    }
+    parse_stored(
+        "platform",
+        value,
+        PLATFORM_ALIASES,
+        DevicePlatform::parse,
+        DevicePlatform::STORED,
+    )
 }
 
-fn action_type_text(action_type: &DeviceActionType) -> &'static str {
-    match action_type {
-        DeviceActionType::Sync => "sync",
-        DeviceActionType::Restart => "restart",
-        DeviceActionType::Shutdown => "shutdown",
-        DeviceActionType::Lock { .. } => "lock",
-        DeviceActionType::Wipe => "wipe",
-        DeviceActionType::Unenroll => "unenroll",
-        DeviceActionType::ClearPasscode => "clear_passcode",
-        DeviceActionType::EnableLostMode { .. } => "enable_lost_mode",
-        DeviceActionType::DisableLostMode => "disable_lost_mode",
-        DeviceActionType::PlayLostModeSound => "play_lost_mode_sound",
-    }
+fn parse_state(value: &str) -> Result<DeviceState, Error> {
+    parse_stored("state", value, &[], DeviceState::parse, DeviceState::STORED)
 }
 
 fn describe_action(action_type: &DeviceActionType) -> String {
@@ -334,54 +337,6 @@ fn describe_action(action_type: &DeviceActionType) -> String {
         label.to_owned()
     } else {
         format!("{label} ({})", parameters.join(", "))
-    }
-}
-
-fn parse_state(value: &str) -> Result<DeviceState, Error> {
-    match value {
-        "enrolling" => Ok(DeviceState::Enrolling),
-        "enrolled" => Ok(DeviceState::Enrolled),
-        "unenrolling" => Ok(DeviceState::Unenrolling),
-        "unenrolled" => Ok(DeviceState::Unenrolled),
-        "unenroll_unconfirmed" => Ok(DeviceState::UnenrollUnconfirmed),
-        "revoked" => Ok(DeviceState::Revoked),
-        other => Err(Usage::new(format!("unknown state '{other}'")).into()),
-    }
-}
-
-fn mode_text(mode: DeviceMode) -> &'static str {
-    match mode {
-        DeviceMode::DeviceOwner => "device_owner",
-        DeviceMode::WorkProfile => "work_profile",
-    }
-}
-
-fn platform_text(platform: DevicePlatform) -> &'static str {
-    match platform {
-        DevicePlatform::Android => "android",
-        DevicePlatform::Apple => "apple",
-    }
-}
-
-fn declaration_state_text(state: DeclarationState) -> &'static str {
-    match state {
-        DeclarationState::Inactive => "inactive",
-        DeclarationState::Active => "active",
-        DeclarationState::Applied => "applied",
-        DeclarationState::Failed => "failed",
-        DeclarationState::Unsupported => "unsupported",
-        DeclarationState::Released => "released",
-    }
-}
-
-fn state_text(state: DeviceState) -> &'static str {
-    match state {
-        DeviceState::Enrolling => "enrolling",
-        DeviceState::Enrolled => "enrolled",
-        DeviceState::Unenrolling => "unenrolling",
-        DeviceState::Unenrolled => "unenrolled",
-        DeviceState::UnenrollUnconfirmed => "unenroll_unconfirmed",
-        DeviceState::Revoked => "revoked",
     }
 }
 
@@ -435,12 +390,12 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             let state_label = if device.pending_actions > 0 {
                 "action pending"
             } else {
-                state_text(device.state)
+                device.state.as_str()
             };
             println!(
                 "{:<32} {:<8} {:<14} {:<20} {:<14} {:<12} {}",
                 device.id,
-                platform_text(device.platform),
+                device.platform.as_str(),
                 state_label,
                 check_in,
                 if device.compliance.converged {
@@ -461,8 +416,8 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
 
 fn print_detail(device: &DeviceDetail, actions: &[DeviceAction]) {
     println!("Device: {}", device.summary.id);
-    println!("Platform: {}", platform_text(device.summary.platform));
-    println!("State: {}", state_text(device.summary.state));
+    println!("Platform: {}", device.summary.platform.as_str());
+    println!("State: {}", device.summary.state.as_str());
     println!("Enrolled: {}", device.summary.enrolled_at);
     println!(
         "Last check-in: {}",
@@ -494,7 +449,7 @@ fn print_detail(device: &DeviceDetail, actions: &[DeviceAction]) {
             println!(
                 "  {} {} requested {}, delivered {}, acknowledged {}, completed {}, cancelled {}",
                 action.id,
-                action_type_text(&action.action_type),
+                action.action_type.kind().as_str(),
                 action.requested_at,
                 action
                     .delivered_at
@@ -548,7 +503,7 @@ fn print_detail(device: &DeviceDetail, actions: &[DeviceAction]) {
             manifest_token,
             desired_manifest_token,
         } => {
-            println!("Mode: {}", mode_text(*mode));
+            println!("Mode: {}", mode.as_str());
             println!(
                 "SDK: {}",
                 sdk_int
@@ -612,7 +567,7 @@ fn print_detail(device: &DeviceDetail, actions: &[DeviceAction]) {
             println!(
                 "  {} {} {}{}",
                 declaration.id,
-                declaration_state_text(declaration.state),
+                declaration.state.as_str(),
                 short_token,
                 error
             );
@@ -871,7 +826,7 @@ async fn execute_bulk(
         println!(
             "  {} [{}] - {}",
             device_display(device),
-            platform_text(device.summary.platform),
+            device.summary.platform.as_str(),
             operation.description()
         );
     }
@@ -898,7 +853,7 @@ async fn execute_bulk(
                                 .unwrap_or_default();
                             println!(
                                 "✗ {display}: {} failed{error}",
-                                action_type_text(&device_action.action_type)
+                                device_action.action_type.kind().as_str()
                             );
                             failed += 1;
                             continue;
@@ -906,7 +861,7 @@ async fn execute_bulk(
                         succeeded += 1;
                         println!(
                             "✓ {display}: {} queued as {}",
-                            action_type_text(&device_action.action_type),
+                            device_action.action_type.kind().as_str(),
                             device_action.id
                         );
                         if let Some(pin) = &device_action.pin {
@@ -1039,7 +994,7 @@ fn cancel_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result
         let device_action = client.cancel_device_action(tenant, &id, &action_id).await?;
         println!(
             "Cancelled {} action {} for {id}.",
-            action_type_text(&device_action.action_type),
+            device_action.action_type.kind().as_str(),
             device_action.id
         );
         Ok::<(), Error>(())

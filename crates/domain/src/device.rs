@@ -38,6 +38,18 @@ impl DeviceState {
     }
 }
 
+/// Whether a device on this platform in this state is still under management.
+/// A device that is not can be removed with `DELETE /devices/:id`.
+pub fn still_managed(platform: DevicePlatform, state: DeviceState) -> bool {
+    match platform {
+        DevicePlatform::Android => !matches!(
+            state,
+            DeviceState::Unenrolled | DeviceState::UnenrollUnconfirmed | DeviceState::Revoked
+        ),
+        DevicePlatform::Apple => matches!(state, DeviceState::Enrolled | DeviceState::Unenrolling),
+    }
+}
+
 /// The kind of action requested on a device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -219,6 +231,26 @@ pub enum DeviceActionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    macro_rules! stored_values_match_serde {
+        ($($name:ident: $ty:ty),* $(,)?) => {$(
+            #[tear_pbt::test]
+            fn $name(index: u8) {
+                let stored = <$ty>::STORED;
+                let value = stored[usize::from(index) % stored.len()];
+                let variant = <$ty>::parse(value).expect("every stored value parses");
+                assert_eq!(variant.as_str(), value);
+                assert_eq!(serde_json::to_value(variant).unwrap(), serde_json::json!(value));
+            }
+        )*};
+    }
+
+    stored_values_match_serde! {
+        platform_stored_values_match_serde: DevicePlatform,
+        device_state_stored_values_match_serde: DeviceState,
+        action_kind_stored_values_match_serde: DeviceActionKind,
+        action_state_stored_values_match_serde: DeviceActionState,
+    }
 
     #[tear_pbt::test]
     fn every_command_kind_round_trips_through_its_stored_name(index: u8) {
