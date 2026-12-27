@@ -2,7 +2,7 @@
 //! platforms, in the states the model expects and recorded against the
 //! approver or nobody; every device's actions finished as it carried them out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::Role;
 use crate::world::{Auth, Failure, World, expect};
@@ -15,7 +15,8 @@ impl World {
     /// The devices each tenant lists match the model on both platforms: the same
     /// IDs in the same states, recorded against the approver or nobody, checked
     /// in when the model says so, with an unenroll in progress for every
-    /// unenrolling device, and every completed action carried out exactly once.
+    /// unenrolling device, at most one pending action of each kind per device,
+    /// and every completed action carried out exactly once.
     pub(super) async fn check_devices(&mut self, replica: usize) -> Result<(), Failure> {
         if self.apple.apns.total() > 0 {
             self.coverage.insert("apple-pushed");
@@ -177,6 +178,26 @@ impl World {
                             "unenroll-in-progress",
                             format!(
                                 "device {} is unenrolling in {} with no unenroll or wipe action in progress",
+                                server.id, model.id
+                            ),
+                        ));
+                    }
+                }
+                let mut pending = BTreeSet::new();
+                for action in &items {
+                    let Some(kind) = action.get("type").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let terminal = action
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .and_then(CommandState::parse)
+                        .is_some_and(CommandState::is_terminal);
+                    if !terminal && !pending.insert(kind) {
+                        return Err(Failure::new(
+                            "one-pending-action",
+                            format!(
+                                "device {} holds two pending {kind} actions in {}",
                                 server.id, model.id
                             ),
                         ));

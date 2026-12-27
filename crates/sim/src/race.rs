@@ -416,7 +416,6 @@ impl World {
         if approvals.values().any(|count| *count > 1) {
             self.coverage.insert("concurrent-approve");
         }
-        self.one_pending_per_kind()?;
         self.shared.background.settle().await;
         self.steps += 1;
         Ok(prepared.iter().map(Option::is_some).collect())
@@ -551,30 +550,6 @@ impl World {
                 self.coverage.insert("domain-taken");
             }
             _ => {}
-        }
-        Ok(())
-    }
-
-    /// At most one pending action of each kind per device, whatever raced.
-    fn one_pending_per_kind(&self) -> Result<(), Failure> {
-        for tenant in &self.tenants {
-            for device in &tenant.devices {
-                let mut pending = BTreeMap::new();
-                for action in device.actions.iter().filter(|action| action.pending()) {
-                    let count = pending.entry(format!("{:?}", action.kind)).or_insert(0);
-                    *count += 1;
-                    if *count > 1 {
-                        return Err(Failure::new(
-                            "one-pending-action",
-                            format!(
-                                "device {:?} holds two pending {:?} actions after a race",
-                                device.server().map(|server| &server.id),
-                                action.kind
-                            ),
-                        ));
-                    }
-                }
-            }
         }
         Ok(())
     }

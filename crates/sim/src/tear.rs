@@ -275,8 +275,24 @@ impl Host for MattraxHost {
     }
 }
 
-/// The labels every bounded tear run must reach in at least one trial.
-pub const COVER: &[&str] = crate::REQUIRED;
+/// The labels every bounded tear run must reach in at least one trial. Tear's
+/// steps drive the world, not the CLI or replay paths, so those labels are
+/// required of the random trials only.
+pub const COVER: &[&str] = &[
+    "concurrent-completion",
+    "refresh-race",
+    "concurrent-approve",
+    "lockout-refused",
+    "wrong-code",
+    "session-too-old",
+    "domain-taken",
+    "max-devices-reached",
+    "response-dropped-after-commit",
+    "crash-after-commit",
+    "agent-crash-after-persist",
+    "duplicate-delivery",
+    "healed",
+];
 
 /// The Mattrax world under tear.
 pub struct MattraxTest;
