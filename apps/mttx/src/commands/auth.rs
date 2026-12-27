@@ -10,7 +10,9 @@ use mttx_api::TenantPath;
 use mttx_client::{Credentials, ProviderIdentity, StoredCredential, auth, normalise_server};
 use mttx_domain::TenantId;
 
-use super::{Kind, Node, block_on, print_help, selected_config, target_server, tenant_client};
+use super::{
+    Configured, Kind, Node, block_on, print_help, selected_config, target_server, tenant_client,
+};
 use crate::error::{Error, Usage};
 use crate::signin;
 
@@ -194,11 +196,11 @@ fn status(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
     if options.server.is_some() || crate::host::config_path()?.is_none() {
         return Ok(());
     }
-    let (_, resolved) = selected_config()?;
-    let Some(tenant) = resolved.config.tenant.id.clone() else {
+    let (path, resolved) = selected_config()?;
+    if resolved.config.tenant.id.is_none() {
         return Ok(());
-    };
-    let server = super::server_url(&resolved);
+    }
+    let Configured { tenant, server } = Configured::new(&path, &resolved)?;
     block_on(async {
         println!();
         let client = match tenant_client(&server, &tenant).await {

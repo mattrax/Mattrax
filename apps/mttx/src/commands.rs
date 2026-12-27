@@ -158,20 +158,36 @@ pub fn selected_config() -> Result<(std::path::PathBuf, Resolved), Error> {
     Ok((path, resolved))
 }
 
-/// Runs `run` with a client for the tenant the configuration names. The
-/// configuration is the only source of the target: `tenant.id` and
-/// `tenant.server`.
+/// The tenant a tenant-scoped command acts on and the server it lives on. The
+/// configuration is the only source of both: `tenant.id` and `tenant.server`.
+pub struct Configured {
+    pub tenant: TenantId,
+    pub server: String,
+}
+
+impl Configured {
+    /// Fails with the one message every tenant-scoped command shows when the
+    /// configuration at `path` does not name a tenant.
+    pub fn new(path: &Path, resolved: &Resolved) -> Result<Self, Error> {
+        let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
+            crate::error::msg(format!(
+                "{} does not set `tenant.id`; run `mttx init` or add it",
+                path.display()
+            ))
+        })?;
+        Ok(Self {
+            tenant,
+            server: configured_server(resolved),
+        })
+    }
+}
+
+/// Runs `run` with a client for the tenant the selected configuration names.
 pub fn with_tenant<T>(
     run: impl AsyncFn(&mut Client, &TenantId) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let (path, resolved) = selected_config()?;
-    let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
-        crate::error::msg(format!(
-            "{} does not set `tenant.id`; run `mttx init` or add it",
-            path.display()
-        ))
-    })?;
-    let server = server_url(&resolved);
+    let Configured { tenant, server } = Configured::new(&path, &resolved)?;
     block_on(signed_in(&server, &tenant, true, async |client| {
         run(client, &tenant).await
     }))
@@ -184,7 +200,7 @@ pub fn target_server(server: Option<String>) -> Result<String, Error> {
         return Ok(normalise_server(&server));
     }
     match crate::host::config_path()? {
-        Some(path) => Ok(server_url(&resolve_config(&path)?)),
+        Some(path) => Ok(configured_server(&resolve_config(&path)?)),
         None => Ok(CLOUD_URL.to_owned()),
     }
 }
@@ -245,7 +261,7 @@ fn is_session_expired(error: &Error) -> bool {
 }
 
 /// The server a resolved configuration targets, defaulting to Mattrax Cloud.
-pub fn server_url(resolved: &Resolved) -> String {
+fn configured_server(resolved: &Resolved) -> String {
     resolved
         .config
         .tenant

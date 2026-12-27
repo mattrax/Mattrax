@@ -8,7 +8,7 @@ use lexopt::prelude::*;
 use mttx_domain::{DeploymentDetail, DeploymentState, DeploymentVersion};
 
 use super::{
-    Kind, Node, block_on, print_config_warnings, print_help, selected_config, server_url,
+    Configured, Kind, Node, block_on, print_config_warnings, print_help, selected_config,
     with_tenant,
 };
 use crate::error::{Error, Usage};
@@ -101,14 +101,9 @@ fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
     }
     let jobs = default_jobs(jobs)?;
 
-    let (_, resolved) = selected_config()?;
+    let (path, resolved) = selected_config()?;
     print_config_warnings(&resolved);
-    let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
-        crate::error::msg(
-            "the configuration does not set `tenant.id`; run `mttx init` or add it".to_owned(),
-        )
-    })?;
-    let server = server_url(&resolved);
+    let Configured { tenant, server } = Configured::new(&path, &resolved)?;
 
     block_on(super::signed_in(&server, &tenant, true, async |client| {
         if super::apple::uses_apple(&resolved.config)

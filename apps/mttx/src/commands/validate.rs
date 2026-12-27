@@ -4,12 +4,14 @@
 //! against the same permission catalogue the server uses. Secret checks and
 //! APNs status need the server, and are skipped when there is no sign-in.
 
+use std::path::Path;
+
 use lexopt::prelude::*;
 use mttx_api::TenantPath;
 use mttx_client::deployment;
 use mttx_config::{Resolved, ResolvedConfig};
 
-use super::{Kind, Node, block_on, print_config_warnings, selected_config, server_url};
+use super::{Configured, Kind, Node, block_on, print_config_warnings, selected_config};
 use crate::error::{Error, Reported, Usage};
 
 pub const COMMAND: Node = Node {
@@ -39,7 +41,7 @@ fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> 
     if offline {
         println!("warning: --offline: skipping secret checks");
     } else {
-        check_with_server(&resolved)?;
+        check_with_server(&path, &resolved)?;
     }
 
     println!(
@@ -53,12 +55,15 @@ fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> 
 
 /// Checks that need the server: secret references and APNs state. Skipped with
 /// a warning when there is no sign-in for the server.
-fn check_with_server(resolved: &Resolved) -> Result<(), Error> {
-    let Some(tenant_id) = resolved.config.tenant.id.clone() else {
+fn check_with_server(path: &Path, resolved: &Resolved) -> Result<(), Error> {
+    if resolved.config.tenant.id.is_none() {
         println!("warning: tenant.id is not set: skipping secret checks");
         return Ok(());
-    };
-    let server = server_url(resolved);
+    }
+    let Configured {
+        tenant: tenant_id,
+        server,
+    } = Configured::new(path, resolved)?;
     let outcome = block_on(super::signed_in(
         &server,
         &tenant_id,
