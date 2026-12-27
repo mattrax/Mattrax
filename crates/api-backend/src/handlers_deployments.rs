@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
 use crate::deployment_prepare::{Stage, invalid_secrets, persist, prepare};
-use crate::handlers_files::missing_in_storage;
+use crate::handlers_files::{finalize_uploads, missing_in_storage};
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
@@ -69,6 +69,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let CreateDeploymentRequest { config, message } = req.payload;
 
             let prepared = prepare(&state, &tenant, config, Stage::Existing).await?;
+            finalize_uploads(&state, &tenant, &prepared.files).await?;
             let unresolved = missing_in_storage(&state, &tenant, &prepared.files)
                 .await
                 .map_err(internal)?;

@@ -207,18 +207,6 @@ endpoint_error!(CreateFileUploadsError [tenant] {
     "file-too-large" => FileTooLarge {} @ 413,
     "invalid-request" => InvalidRequest {} @ 422,
 });
-endpoint_error!(CreateFileUploadPartsError [tenant] {
-    "invalid-upload-token" => InvalidUploadToken {} @ 403,
-    "invalid-request" => InvalidRequest {} @ 422,
-    "invalid-part" => InvalidPart {} @ 422,
-});
-endpoint_error!(CompleteFileUploadError [tenant] {
-    "invalid-upload-token" => InvalidUploadToken {} @ 403,
-    "hash-mismatch" => HashMismatch {} @ 422,
-});
-endpoint_error!(AbortFileUploadError [tenant] {
-    "invalid-upload-token" => InvalidUploadToken {} @ 403,
-});
 endpoint_error!(CreateFileDownloadsError [tenant] {
     "file-not-found" => FileNotFound {} @ 404,
 });
@@ -227,6 +215,7 @@ endpoint_error!(UploadBlobError [] {
     "invalid-blob-token" => InvalidBlobToken {} @ 403,
     "hash-mismatch" => HashMismatch {} @ 422,
     "tenant-not-found" => TenantNotFound {} @ 404,
+    "upload-not-found" => UploadNotFound {} @ 404,
 });
 endpoint_error!(DownloadBlobError [] {
     "blob-route-disabled" => BlobRouteDisabled {} @ 404,
@@ -240,6 +229,7 @@ endpoint_error!(CreateDeploymentError [tenant] {
     "invalid-secrets" => InvalidSecrets { issues: Vec<Issue> } @ 422,
     "missing-apns" => MissingApns { issues: Vec<Issue> } @ 422,
     "missing-files" => MissingFiles { issues: Vec<Issue> } @ 422,
+    "hash-mismatch" => HashMismatch {} @ 422,
 });
 endpoint_error!(GetDomainsError [tenant] {});
 endpoint_error!(GetDomainStatusError [tenant] {
@@ -452,9 +442,6 @@ error_operations! {
     "deleteTenant" => DeleteTenantError,
     "restoreTenant" => RestoreTenantError,
     "createFileUploads" => CreateFileUploadsError,
-    "createFileUploadParts" => CreateFileUploadPartsError,
-    "completeFileUpload" => CompleteFileUploadError,
-    "abortFileUpload" => AbortFileUploadError,
     "createFileDownloads" => CreateFileDownloadsError,
     "uploadBlob" => UploadBlobError,
     "downloadBlob" => DownloadBlobError,

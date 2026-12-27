@@ -10,9 +10,8 @@ use std::collections::BTreeMap;
 
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{
-    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, FileInfo, PartUpload,
-    SecretDetail, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
-    UploadTarget,
+    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, FileInfo, SecretDetail,
+    SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, UploadTarget,
 };
 use mttx_machine::StoredState;
 use ruse::{
@@ -439,48 +438,13 @@ pub struct CreateFileUploadsRequest {
     pub files: Vec<FileUploadSpec>,
 }
 
-/// Where to upload the files the server does not have yet.
+/// The result of a file upload manifest: what the server already has, and where to upload the rest.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateFileUploadsResponse {
-    /// One target per missing file. Files the server already has are left out.
+    /// Requested files the server already stores with the requested size. Nothing to upload.
+    pub existing: Vec<FileInfo>,
+    /// One target per requested file the server does not store. Multipart targets carry every part URL.
     pub uploads: Vec<UploadTarget>,
-}
-
-/// Path addressing one multipart upload.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct UploadPath {
-    pub tenant: TenantId,
-    pub upload_id: String,
-}
-
-/// Parts of a multipart upload that need upload URLs.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateFileUploadPartsRequest {
-    /// Part numbers, starting at 1.
-    pub parts: Vec<u32>,
-}
-
-/// Upload URLs for parts of a multipart upload.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateFileUploadPartsResponse {
-    /// One presigned request per part.
-    pub parts: Vec<PartUpload>,
-}
-
-/// A part that finished uploading.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct UploadedPartInput {
-    /// The part number, starting at 1.
-    pub part_number: u32,
-    /// The `ETag` header returned when the part was uploaded.
-    pub etag: String,
-}
-
-/// The uploaded parts of a multipart upload.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CompleteFileUploadRequest {
-    /// Every part, in any order.
-    pub parts: Vec<UploadedPartInput>,
 }
 
 /// Files the client wants to download.
@@ -510,49 +474,8 @@ pub const CREATE_FILE_UPLOADS: OkRoute<
 > = described(
     Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads"),
     "Start file uploads",
-    "Checks which of the given files the server already has and returns an upload target for each missing one. Small files get a single presigned URL. Large files get a multipart upload with presigned URLs for its first 100 parts.",
-    "Upload targets for the missing files.",
-);
-
-pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
-    Input<UploadPath, (), (), Json<CreateFileUploadPartsRequest>>,
-    CreateFileUploadPartsResponse,
-    With<Files, (InTenant<DeploymentsWrite>,)>,
-> = described(
-    Endpoint::post(
-        "createFileUploadParts",
-        "/tenants/:tenant/files/uploads/:upload_id/parts",
-    ),
-    "Get multipart upload URLs",
-    "Returns presigned URLs for parts of a multipart upload, such as those past the first 100 that `createFileUploads` presigns. Call again to replace URLs that have expired.",
-    "Upload URLs for the parts.",
-);
-
-pub const COMPLETE_FILE_UPLOAD: OkRoute<
-    Input<UploadPath, (), (), Json<CompleteFileUploadRequest>>,
-    FileInfo,
-    With<Files, (InTenant<DeploymentsWrite>,)>,
-> = described(
-    Endpoint::post(
-        "completeFileUpload",
-        "/tenants/:tenant/files/uploads/:upload_id/complete",
-    ),
-    "Complete a multipart upload",
-    "Assembles the uploaded parts into the file and checks its hash and size.",
-    "The stored file.",
-);
-
-pub const ABORT_FILE_UPLOAD: NoContentRoute<
-    Input<UploadPath>,
-    With<Files, (InTenant<DeploymentsWrite>,)>,
-> = described(
-    Endpoint::delete(
-        "abortFileUpload",
-        "/tenants/:tenant/files/uploads/:upload_id",
-    ),
-    "Abort a multipart upload",
-    "Cancels a multipart upload and discards any parts already uploaded.",
-    "The upload was aborted.",
+    "The single bulk manifest request for a set of files. Returns the files the server already stores with the requested size, and an upload target for each file it does not. Small files get one presigned URL. Large files get a multipart upload whose URLs cover every part, so the client uploads all parts without further requests. Re-requesting the manifest for a file starts its upload over and discards any earlier incomplete upload. Files are stored once their upload is complete and a deployment references them.",
+    "The files the server already has and the upload targets for the rest.",
 );
 
 pub const CREATE_FILE_DOWNLOADS: OkRoute<

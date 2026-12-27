@@ -8,18 +8,15 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use http::header::ETAG;
-use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use http::{HeaderMap, Method, StatusCode};
 use mttx_api::CreateFileUploadsResponse;
 use mttx_client::transfer::{FileDownload, download_file, download_files, upload_assets};
 use mttx_client::{Client, Context, Error, Files, Mode};
 use mttx_config::{AssetFile, AssetPath};
-use mttx_domain::{
-    FileInfo, MultipartUpload, PartUpload, Sha256, TenantId, Timestamp, UploadTarget,
-};
+use mttx_domain::{MultipartUpload, PartUpload, Sha256, TenantId, Timestamp, UploadTarget};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use support::{FixedEntropy, MemoryFiles, clock_at};
 
@@ -180,7 +177,6 @@ impl<F: Fn(&Request) -> Response + Send + Sync + 'static> Egress for Scripted<F>
 }
 
 const TENANT: &str = "tnt_01J0000000000000000000000Z";
-const UPLOAD_ID: &str = "up";
 const CONTENT: &[u8] = b"abcdef";
 
 fn reply(status: StatusCode, headers: HeaderMap, body: Vec<u8>) -> Response {
@@ -201,12 +197,13 @@ fn presigned(part_number: u32) -> PartUpload {
 }
 
 /// The API answers a two-part upload of `CONTENT`; part 1 is answered from
-/// `part_one` (500 once it runs out) and part 2 always succeeds.
+/// `part_one` (500 once it runs out) and part 2 always succeeds. Any request
+/// other than the manifest and the part uploads is counted as unexpected.
 fn answer(
     request: &Request,
     part_one: &[u16],
     part_one_puts: &AtomicUsize,
-    aborted: &AtomicBool,
+    unexpected: &AtomicUsize,
 ) -> Response {
     let path = request.url.path();
     let sha256 = Sha256::from_bytes(CONTENT);
@@ -215,28 +212,17 @@ fn answer(
             let attempt = part_one_puts.fetch_add(1, Ordering::SeqCst);
             let status =
                 StatusCode::from_u16(part_one.get(attempt).copied().unwrap_or(500)).unwrap();
-            let mut headers = HeaderMap::new();
-            headers.insert(ETAG, HeaderValue::from_static("\"e1\""));
-            reply(status, headers, b"part one failed".to_vec())
+            reply(status, HeaderMap::new(), b"part one failed".to_vec())
         }
-        Method::PUT if path == "/part/2" => {
-            let mut headers = HeaderMap::new();
-            headers.insert(ETAG, HeaderValue::from_static("\"e2\""));
-            reply(StatusCode::OK, headers, Vec::new())
-        }
-        Method::POST if path.ends_with("/complete") => reply(
-            StatusCode::OK,
-            HeaderMap::new(),
-            serde_json::to_vec(&FileInfo { sha256, size: 6 }).unwrap(),
-        ),
-        Method::POST => reply(
+        Method::PUT if path == "/part/2" => reply(StatusCode::OK, HeaderMap::new(), Vec::new()),
+        Method::POST if path.ends_with("/files/uploads") => reply(
             StatusCode::OK,
             HeaderMap::new(),
             serde_json::to_vec(&CreateFileUploadsResponse {
+                existing: Vec::new(),
                 uploads: vec![UploadTarget::Multipart(MultipartUpload {
                     sha256,
                     size: 6,
-                    upload_id: UPLOAD_ID.to_owned(),
                     part_size: 3,
                     part_count: 2,
                     parts: vec![presigned(1), presigned(2)],
@@ -245,27 +231,26 @@ fn answer(
             })
             .unwrap(),
         ),
-        Method::DELETE => {
-            aborted.store(true, Ordering::SeqCst);
-            reply(StatusCode::NO_CONTENT, HeaderMap::new(), Vec::new())
+        _ => {
+            unexpected.fetch_add(1, Ordering::SeqCst);
+            reply(StatusCode::NOT_FOUND, HeaderMap::new(), Vec::new())
         }
-        _ => reply(StatusCode::NOT_FOUND, HeaderMap::new(), Vec::new()),
     }
 }
 
 struct Upload {
     result: Result<(), Error>,
     part_one_puts: usize,
-    aborted: bool,
+    unexpected: usize,
 }
 
 async fn upload_with_part_one(part_one: Vec<u16>) -> Upload {
     let part_one_puts = Arc::new(AtomicUsize::new(0));
-    let aborted = Arc::new(AtomicBool::new(false));
+    let unexpected = Arc::new(AtomicUsize::new(0));
     let egress = Arc::new(Scripted({
         let part_one_puts = part_one_puts.clone();
-        let aborted = aborted.clone();
-        move |request: &Request| answer(request, &part_one, &part_one_puts, &aborted)
+        let unexpected = unexpected.clone();
+        move |request: &Request| answer(request, &part_one, &part_one_puts, &unexpected)
     }));
     let files = Arc::new(MemoryFiles::new(clock_at(0)));
     let path = Path::new("/virtual/files/big.bin");
@@ -284,7 +269,7 @@ async fn upload_with_part_one(part_one: Vec<u16>) -> Upload {
     Upload {
         result,
         part_one_puts: part_one_puts.load(Ordering::SeqCst),
-        aborted: aborted.load(Ordering::SeqCst),
+        unexpected: unexpected.load(Ordering::SeqCst),
     }
 }
 
@@ -294,7 +279,7 @@ async fn a_part_that_fails_with_a_server_error_is_retried_and_the_upload_complet
 
     assert!(upload.result.is_ok());
     assert_eq!(upload.part_one_puts, 2);
-    assert!(!upload.aborted);
+    assert_eq!(upload.unexpected, 0);
 }
 
 #[tear_pbt::test]
@@ -324,7 +309,7 @@ fn a_part_is_put_at_most_three_times_and_the_upload_completes_only_when_an_attem
 
     assert_eq!(upload.part_one_puts, expected_puts);
     assert_eq!(upload.result.is_ok(), expected_ok);
-    assert_eq!(upload.aborted, !expected_ok);
+    assert_eq!(upload.unexpected, 0);
 }
 
 #[tokio::test]

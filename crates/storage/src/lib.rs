@@ -118,23 +118,14 @@ pub trait Storage: Send + Sync {
     /// every tenant. Uploads started at or after before are kept.
     async fn cleanup_pending(&self, before: Timestamp) -> Result<(), Error>;
 
-    /// Presign one part of a multipart upload.
+    /// Presign one part of a multipart upload, or None when the backend does
+    /// not sign part URLs (filesystem and memory storage take parts through
+    /// the server's own blob route).
     async fn presign_part(
         &self,
         upload: &MultipartUpload,
         part: PartSpec,
-    ) -> Result<PresignedRequest, Error>;
-
-    /// Complete a multipart upload, verify the full object's size and sha256,
-    /// and delete it on mismatch.
-    async fn multipart_complete(
-        &self,
-        upload: &MultipartUpload,
-        parts: &[UploadedPart],
-    ) -> Result<(), Error>;
-
-    /// Abort a multipart upload. Idempotent.
-    async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), Error>;
+    ) -> Result<Option<PresignedRequest>, Error>;
 
     /// Delete every object under prefix, including aborting pending multipart
     /// uploads for keys under prefix. Idempotent.
@@ -270,15 +261,6 @@ pub struct PartSpec {
     pub size: u64,
     /// Lowercase hex SHA-256 of the part.
     pub sha256: String,
-}
-
-/// A part that was uploaded, with the ETag the backend returned.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UploadedPart {
-    /// Part number, 1-based.
-    pub part_number: u32,
-    /// ETag returned by the storage backend for this part.
-    pub etag: String,
 }
 
 /// Check that a file key is a safe, relative slash-separated path within bounds.

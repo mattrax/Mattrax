@@ -16,7 +16,7 @@ use mttx_api::*;
 use mttx_config::ResolvedConfig;
 use mttx_config_schema::ProviderIdentity;
 use mttx_domain::{
-    Deployment, DeploymentDetail, FileInfo, SecretDetail, SecretVersionInfo, Tenant, TenantId,
+    Deployment, DeploymentDetail, SecretDetail, SecretVersionInfo, Tenant, TenantId,
 };
 use mttx_egress::{Policy, Request, Response};
 use ruse::client::{Args, ClientError};
@@ -617,46 +617,6 @@ impl Client {
         )
         .and_then(take)
         .map_err(Error::from)
-    }
-
-    pub async fn create_file_upload_parts(
-        &self,
-        path: UploadPath,
-        payload: CreateFileUploadPartsRequest,
-    ) -> Result<CreateFileUploadPartsResponse, Error> {
-        api!(
-            self,
-            CREATE_FILE_UPLOAD_PARTS,
-            CreateFileUploadPartsError,
-            path,
-            (),
-            payload
-        )
-        .and_then(take)
-        .map_err(Error::from)
-    }
-
-    pub async fn complete_file_upload(
-        &self,
-        path: UploadPath,
-        payload: CompleteFileUploadRequest,
-    ) -> Result<FileInfo, Error> {
-        api!(
-            self,
-            COMPLETE_FILE_UPLOAD,
-            CompleteFileUploadError,
-            path,
-            (),
-            payload
-        )
-        .and_then(take)
-        .map_err(Error::from)
-    }
-
-    pub async fn abort_file_upload(&self, path: UploadPath) -> Result<(), Error> {
-        api!(self, ABORT_FILE_UPLOAD, AbortFileUploadError, path)
-            .map(drop)
-            .map_err(Error::from)
     }
 
     pub async fn create_file_downloads(

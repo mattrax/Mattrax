@@ -24,12 +24,14 @@ pub enum Token {
         sha256: Sha256,
         exp: i64,
     },
-    /// Continue the multipart upload `upload_id` of the file `sha256`.
-    Upload {
+    /// Store part `part_number` of `part_size` bytes of the multipart upload
+    /// `upload_id` of the file `sha256` of `size` bytes.
+    Part {
         tenant: TenantId,
         sha256: Sha256,
         size: u64,
         upload_id: String,
+        part_number: u32,
         part_size: u64,
         exp: i64,
     },
@@ -38,7 +40,7 @@ pub enum Token {
 impl Token {
     pub fn tenant(&self) -> &TenantId {
         match self {
-            Self::Put { tenant, .. } | Self::Get { tenant, .. } | Self::Upload { tenant, .. } => {
+            Self::Put { tenant, .. } | Self::Get { tenant, .. } | Self::Part { tenant, .. } => {
                 tenant
             }
         }
@@ -46,7 +48,7 @@ impl Token {
 
     fn exp(&self) -> i64 {
         match self {
-            Self::Put { exp, .. } | Self::Get { exp, .. } | Self::Upload { exp, .. } => *exp,
+            Self::Put { exp, .. } | Self::Get { exp, .. } | Self::Part { exp, .. } => *exp,
         }
     }
 }
@@ -114,12 +116,13 @@ mod tests {
         }
     }
 
-    fn upload(exp: i64) -> Token {
-        Token::Upload {
+    fn part(exp: i64) -> Token {
+        Token::Part {
             tenant: tenant(),
             sha256: Sha256::from_bytes(b"file"),
-            size: 4,
+            size: 8,
             upload_id: "upload-1".to_owned(),
+            part_number: 2,
             part_size: 4,
             exp,
         }
@@ -131,17 +134,18 @@ mod tests {
 
     #[test]
     fn signed_tokens_verify_with_the_same_key() {
-        let token = get(in_a_minute());
-        let signed = sign(&crypto(), &token).unwrap();
-        assert_eq!(verify(&crypto(), &signed, now()), Ok(token));
-        assert_eq!(
-            verify(
-                &SecretCrypto::new([2; 32], Arc::new(mttx_domain::SystemEntropy)),
-                &signed,
-                now()
-            ),
-            Err(TokenError::Invalid)
-        );
+        for token in [get(in_a_minute()), part(in_a_minute())] {
+            let signed = sign(&crypto(), &token).unwrap();
+            assert_eq!(verify(&crypto(), &signed, now()), Ok(token));
+            assert_eq!(
+                verify(
+                    &SecretCrypto::new([2; 32], Arc::new(mttx_domain::SystemEntropy)),
+                    &signed,
+                    now()
+                ),
+                Err(TokenError::Invalid)
+            );
+        }
     }
 
     #[test]
@@ -180,7 +184,7 @@ mod tests {
     #[test]
     fn expired_tokens_are_rejected_as_expired() {
         let past = now().unix_timestamp() - 1;
-        for token in [get(past), upload(past)] {
+        for token in [get(past), part(past)] {
             assert_eq!(
                 verify(&crypto(), &sign(&crypto(), &token).unwrap(), now()),
                 Err(TokenError::Expired)

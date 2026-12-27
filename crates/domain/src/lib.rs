@@ -1018,19 +1018,20 @@ pub struct SingleUpload {
     pub expires_at: Timestamp,
 }
 
-/// A multipart upload for a large file.
+/// A multipart upload for a large file. The client uploads every part to its
+/// URL in `parts`, in any order and in parallel. Once every part is uploaded,
+/// creating a deployment that references the file assembles and checks it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MultipartUpload {
     pub sha256: Sha256,
     /// Size of the file in bytes.
     pub size: u64,
-    pub upload_id: String,
     /// Size of each part in bytes. The last part may be smaller.
     pub part_size: u64,
     pub part_count: u32,
-    /// Presigned URLs for the first parts: all of them when there are at most 100, otherwise the first 100.
+    /// A URL for every part, in part number order. Each part URL is valid until `expires_at`.
     pub parts: Vec<PartUpload>,
-    /// When the upload expires.
+    /// When every part URL stops working. Parts uploaded after this are not assembled.
     pub expires_at: Timestamp,
 }
 

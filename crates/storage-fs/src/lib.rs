@@ -17,7 +17,7 @@ use futures_util::stream::BoxStream;
 use mttx_domain::Timestamp;
 use mttx_storage::{
     Error, Expected, FileInfo, MultipartUpload, PartSpec, Presign, PresignedRequest,
-    RESERVED_SEGMENT, Storage, UploadedPart, validate_expected, validate_key, validate_part_number,
+    RESERVED_SEGMENT, Storage, validate_expected, validate_key, validate_part_number,
     validate_prefix, validate_sha256,
 };
 use sha2::{Digest, Sha256};
@@ -420,34 +420,13 @@ impl Storage for FsStorage {
         &self,
         upload: &MultipartUpload,
         part: PartSpec,
-    ) -> Result<PresignedRequest, Error> {
+    ) -> Result<Option<PresignedRequest>, Error> {
         validate_key(&upload.key)?;
         validate_part_number(part.part_number)?;
         validate_sha256(&part.sha256)?;
-        Err(Error::Unsupported {
-            operation: "presigned multipart upload",
-        })
+        Ok(None)
     }
 
-    async fn multipart_complete(
-        &self,
-        upload: &MultipartUpload,
-        _parts: &[UploadedPart],
-    ) -> Result<(), Error> {
-        validate_key(&upload.key)?;
-        Err(Error::Unsupported {
-            operation: "multipart upload completion",
-        })
-    }
-
-    async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), Error> {
-        validate_key(&upload.key)?;
-        validate_upload_id(&upload.upload_id)?;
-        let staging = self.staging_dir(&upload.key)?;
-        remove_dir_if_exists(&staging.join(&upload.upload_id)).await?;
-        prune_staging_dirs(&staging).await;
-        Ok(())
-    }
     async fn delete_prefix(&self, prefix: &str) -> Result<(), Error> {
         validate_prefix(prefix)?;
         self.delete_files_under(prefix).await?;
@@ -971,7 +950,6 @@ mod tests {
     use mttx_domain::Timestamp;
     use mttx_storage::{
         Error, Expected, MultipartUpload, PartSpec, Presign, RESERVED_SEGMENT, Storage,
-        UploadedPart,
     };
     use sha2::{Digest, Sha256};
 
@@ -1237,7 +1215,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn presign_is_none_and_presigned_parts_are_unsupported() {
+    async fn presign_is_none_for_objects_and_parts() {
         let root = TempRoot::new();
         let storage = root.storage();
         let sha = hash(b"data");
@@ -1274,7 +1252,7 @@ mod tests {
             upload_id: "upload".to_owned(),
             expected: expect,
         };
-        assert!(matches!(
+        assert_eq!(
             storage
                 .presign_part(
                     &upload,
@@ -1284,25 +1262,14 @@ mod tests {
                         sha256: sha,
                     }
                 )
-                .await,
-            Err(Error::Unsupported { .. })
-        ));
-        assert!(matches!(
-            storage
-                .multipart_complete(
-                    &upload,
-                    &[UploadedPart {
-                        part_number: 1,
-                        etag: "etag".to_owned(),
-                    }]
-                )
-                .await,
-            Err(Error::Unsupported { .. })
-        ));
+                .await
+                .expect("fs part presign should succeed"),
+            None
+        );
         storage
-            .multipart_abort(&upload)
+            .multipart_abort_pending(&upload.key)
             .await
-            .expect("aborting an unknown upload should succeed");
+            .expect("aborting with no pending uploads should succeed");
     }
     #[tokio::test]
     async fn multipart_upload_commits_parts_in_part_number_order() {

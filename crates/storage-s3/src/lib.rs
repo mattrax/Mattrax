@@ -27,8 +27,7 @@ use jiff::Timestamp;
 use mttx_aws::CredentialsProvider;
 use mttx_storage::{
     Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
-    PresignedRequest, Storage, UploadedPart, validate_expected, validate_key, validate_prefix,
-    validate_sha256,
+    PresignedRequest, Storage, validate_expected, validate_key, validate_prefix, validate_sha256,
 };
 use percent_encoding::percent_decode_str;
 use quick_xml::Reader;
@@ -43,8 +42,17 @@ use url::Url;
 /// How long a signed server-to-server request stays valid.
 const SIGNED_FOR: Duration = Duration::from_secs(60);
 
-/// How long multipart part URLs stay valid when presigned via presign_part.
-const PART_PRESIGN_EXPIRES_IN: Duration = Duration::from_secs(15 * 60);
+/// How long multipart part URLs stay valid. Clients receive every part URL up
+/// front, so they last as long as the upload may take (S3 allows at most 7 days).
+const PART_PRESIGN_EXPIRES_IN: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A part S3 holds for an in-progress multipart upload.
+struct UploadedPart {
+    /// Part number, 1-based.
+    part_number: u32,
+    /// ETag S3 returned when the part was uploaded.
+    etag: String,
+}
 
 /// How long to wait for S3 before giving up on regular requests.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -1174,7 +1182,7 @@ impl Storage for S3Storage {
         &self,
         upload: &MultipartUpload,
         part: PartSpec,
-    ) -> Result<PresignedRequest, StorageError> {
+    ) -> Result<Option<PresignedRequest>, StorageError> {
         self.presign(Presign::UploadPart {
             upload: upload.clone(),
             part_number: part.part_number,
@@ -1182,35 +1190,7 @@ impl Storage for S3Storage {
             sha256: part.sha256,
             expires_in: PART_PRESIGN_EXPIRES_IN,
         })
-        .await?
-        .ok_or(StorageError::Unsupported {
-            operation: "presigned multipart upload",
-        })
-    }
-
-    async fn multipart_complete(
-        &self,
-        upload: &MultipartUpload,
-        parts: &[UploadedPart],
-    ) -> Result<(), StorageError> {
-        validate_key(&upload.key)?;
-        validate_expected(&upload.expected)?;
-        self.complete_upload(&upload.key, &upload.upload_id, parts)
-            .await?;
-        self.verify_completed(&upload.key, &upload.expected).await
-    }
-
-    async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), StorageError> {
-        validate_key(&upload.key)?;
-        if upload.upload_id.is_empty() {
-            return Err(StorageError::InvalidArgument {
-                field: "upload_id",
-                reason: "must not be empty",
-            });
-        }
-
-        self.abort_multipart_raw(&upload.key, &upload.upload_id)
-            .await
+        .await
     }
 
     async fn multipart_finalize(&self, key: &str, expect: &Expected) -> Result<bool, StorageError> {

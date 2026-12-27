@@ -6,6 +6,7 @@ use std::time::Duration;
 use mttx_depot::machines::tenant::Event;
 use mttx_domain::Timestamp;
 
+use crate::handlers_files::UPLOAD_LIFETIME_DAYS;
 use crate::lease;
 use crate::state::ApiState;
 
@@ -28,6 +29,13 @@ pub async fn run_once(state: &ApiState) {
     let now = state.now();
     if let Err(error) = state.depot.ephemeral_purge(now).await {
         tracing::error!(%error, "purge: could not delete expired ephemeral values");
+    }
+    if let Err(error) = state
+        .storage
+        .cleanup_pending(now.add_days(-UPLOAD_LIFETIME_DAYS))
+        .await
+    {
+        tracing::error!(%error, "purge: could not abort expired multipart uploads");
     }
     purge_due(state, now).await;
 }

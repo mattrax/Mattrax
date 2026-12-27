@@ -15,8 +15,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     Error, Expected, FileInfo, MultipartUpload, PartSpec, Presign, PresignedRequest, Storage,
-    UploadedPart, validate_expected, validate_key, validate_part_number, validate_prefix,
-    validate_sha256,
+    validate_expected, validate_key, validate_part_number, validate_prefix, validate_sha256,
 };
 
 /// An in-memory [`Storage`]. Built with [`MemoryStorage::refusing`], it can be
@@ -52,12 +51,6 @@ impl MemoryStorage {
 
     fn refuses(&self, key: &str) -> bool {
         self.armed.load(Ordering::SeqCst) && self.refused_fragment.is_some_and(|f| key.contains(f))
-    }
-}
-
-fn unsupported() -> Error {
-    Error::Unsupported {
-        operation: "multipart upload",
     }
 }
 
@@ -303,30 +296,12 @@ impl Storage for MemoryStorage {
 
     async fn presign_part(
         &self,
-        _upload: &MultipartUpload,
-        _part: PartSpec,
-    ) -> Result<PresignedRequest, Error> {
-        Err(unsupported())
-    }
-
-    async fn multipart_complete(
-        &self,
-        _upload: &MultipartUpload,
-        _parts: &[UploadedPart],
-    ) -> Result<(), Error> {
-        Err(unsupported())
-    }
-
-    async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), Error> {
+        upload: &MultipartUpload,
+        part: PartSpec,
+    ) -> Result<Option<PresignedRequest>, Error> {
         validate_key(&upload.key)?;
-        let mut uploads = self.uploads.lock().await;
-        if uploads
-            .get(&upload.upload_id)
-            .is_some_and(|pending| pending.key == upload.key)
-        {
-            uploads.remove(&upload.upload_id);
-        }
-        Ok(())
+        validate_part_number(part.part_number)?;
+        Ok(None)
     }
 
     async fn delete_prefix(&self, prefix: &str) -> Result<(), Error> {

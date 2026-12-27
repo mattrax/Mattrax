@@ -8,10 +8,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use http::Method;
 use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue};
-use mttx_api::{
-    CompleteFileUploadRequest, CreateFileUploadPartsRequest, CreateFileUploadsRequest,
-    FileUploadSpec, TenantPath, UploadPath,
-};
+use mttx_api::{CreateFileUploadsRequest, FileUploadSpec, TenantPath};
 use mttx_config::AssetPath;
 use mttx_domain::{MultipartUpload, PartUpload, Sha256, SingleUpload, TenantId, UploadTarget};
 use mttx_egress::{Policy, Request, Response};
@@ -79,7 +76,7 @@ pub async fn upload_assets(
     }
 
     for upload in multipart {
-        upload_multipart(client, &context, &paths, tenant, upload, jobs).await?;
+        upload_multipart(&context, &paths, upload, jobs).await?;
     }
     Ok(())
 }
@@ -201,13 +198,13 @@ async fn upload_single(
         .map(drop)
 }
 
-/// Upload one part of a multipart upload, returning its number and ETag.
+/// Upload one part of a multipart upload to its URL.
 async fn upload_part(
     context: &Context,
     file: &Bytes,
     upload: &MultipartUpload,
     part: PartUpload,
-) -> Result<(u32, String), Error> {
+) -> Result<(), Error> {
     let offset = u64::from(part.part_number - 1) * upload.part_size;
     let size = upload.part_size.min(upload.size.saturating_sub(offset));
     let start = usize::try_from(offset).unwrap_or(usize::MAX);
@@ -219,90 +216,41 @@ async fn upload_part(
         )));
     }
     let label = format!("part {} upload", part.part_number);
-    let response = put_with_retry(context, &part.url, &part.headers, file.slice(start..end))
+    put_with_retry(context, &part.url, &part.headers, file.slice(start..end))
         .await
-        .and_then(|response| expect_success(response, &label))?;
-    let etag = response
-        .headers
-        .get("etag")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-        .ok_or_else(|| Error::Other(format!("part {} response has no ETag", part.part_number)))?;
-    Ok((part.part_number, etag))
+        .and_then(|response| expect_success(response, &label))
+        .map(drop)
 }
 
 async fn upload_multipart(
-    client: &mut Client,
     context: &Context,
     paths: &BTreeMap<Sha256, PathBuf>,
-    tenant: &TenantId,
     upload: MultipartUpload,
-    jobs: usize,
-) -> Result<(), Error> {
-    let target = UploadPath {
-        tenant: tenant.clone(),
-        upload_id: upload.upload_id.clone(),
-    };
-    let result = send_parts(client, context, paths, &target, &upload, jobs).await;
-    if result.is_err() {
-        let _ = client.abort_file_upload(target).await;
-    }
-    result
-}
-
-/// Uploads every part of `upload` and completes it. Any failure is returned
-/// and leaves the upload open: `upload_multipart` aborts it, whichever step
-/// failed, so no path can leak the upload.
-async fn send_parts(
-    client: &mut Client,
-    context: &Context,
-    paths: &BTreeMap<Sha256, PathBuf>,
-    target: &UploadPath,
-    upload: &MultipartUpload,
     jobs: usize,
 ) -> Result<(), Error> {
     let path = local_path(paths, &upload.sha256)?;
     let file = read_local(context, &path)?;
-    let mut parts = Vec::new();
-    let batch_size = 500u32;
-    let mut targets = upload.parts.clone();
-    let mut next_part = targets.last().map_or(1, |part| part.part_number + 1);
-    while !targets.is_empty() || next_part <= upload.part_count {
-        if targets.is_empty() {
-            let end = (next_part + batch_size - 1).min(upload.part_count);
-            let numbers: Vec<u32> = (next_part..=end).collect();
-            targets = client
-                .create_file_upload_parts(
-                    target.clone(),
-                    CreateFileUploadPartsRequest { parts: numbers },
-                )
-                .await?
-                .parts;
-            next_part = end + 1;
-        }
-        let batch = std::mem::take(&mut targets);
-        let results: Vec<Result<(u32, String), Error>> = futures_util::stream::iter(batch)
-            .map(|part| {
-                let context = context.clone();
-                let file = file.clone();
-                async move { upload_part(&context, &file, upload, part).await }
-            })
-            .buffer_unordered(jobs.max(1))
-            .collect()
-            .await;
-        for result in results {
-            parts.push(result?);
-        }
+    if upload.parts.len() != usize::try_from(upload.part_count).unwrap_or(usize::MAX) {
+        return Err(Error::Other(format!(
+            "server returned {} part URLs for {} parts",
+            upload.parts.len(),
+            upload.part_count
+        )));
     }
 
-    parts.sort_by_key(|(number, _)| *number);
-    let inputs: Vec<mttx_api::UploadedPartInput> = parts
-        .into_iter()
-        .map(|(part_number, etag)| mttx_api::UploadedPartInput { part_number, etag })
-        .collect();
-    client
-        .complete_file_upload(target.clone(), CompleteFileUploadRequest { parts: inputs })
-        .await?;
+    let results: Vec<Result<(), Error>> = futures_util::stream::iter(upload.parts.clone())
+        .map(|part| {
+            let context = context.clone();
+            let file = file.clone();
+            let upload = &upload;
+            async move { upload_part(&context, &file, upload, part).await }
+        })
+        .buffer_unordered(jobs.max(1))
+        .collect()
+        .await;
+    for result in results {
+        result?;
+    }
     Ok(())
 }
 
