@@ -8,10 +8,10 @@ use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 use mttx_api::{
     CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, Compliance, DELETE_DEVICE, DeclarationReport,
-    DeclarationState, DeviceAction, DeviceActionKind, DeviceActionList, DeviceActionType,
-    DeviceCertificateInfo, DeviceDetail, DeviceFacts, DeviceList, DeviceMode, DevicePlatform,
-    DevicePlatformDetails, DeviceState, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE,
-    GET_DEVICE_ACTION, Issue, LIST_DEVICE_ACTIONS, LIST_DEVICES,
+    DeclarationState, DeviceAction, DeviceActionKind, DeviceActionList, DeviceCertificateInfo,
+    DeviceDetail, DeviceFacts, DeviceList, DeviceMode, DevicePlatform, DevicePlatformDetails,
+    DeviceState, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE, GET_DEVICE_ACTION, Issue,
+    LIST_DEVICE_ACTIONS, LIST_DEVICES,
 };
 use mttx_depot::{
     Android, CommandState, Device, DeviceActionCancelOutcome, DeviceActionCreateOutcome,
@@ -25,8 +25,7 @@ use ruse_openapi::OpenAPI;
 use crate::apple_device::ensure_device_information_queued;
 use crate::auth::{TenantLayer, problem};
 use crate::device_actions::{
-    action_parameters, available_actions, capabilities, pin_purpose, record_to_api,
-    unsupported_message,
+    action_parameters, available_actions, capabilities, check_action, pin_purpose, record_to_api,
 };
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
@@ -477,29 +476,9 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                 Platform::Android(_) => {
                     let device = entry;
                     let caps = capabilities(&device);
-                    if !available_actions(&caps).contains(&kind) {
-                        return Err(problem(
-                            StatusCode::CONFLICT,
-                            "action-unsupported",
-                            unsupported_message(&caps, kind),
-                        ));
-                    }
-                    if matches!(
-                        &action_type,
-                        DeviceActionType::Lock {
-                            message: Some(_),
-                            ..
-                        } | DeviceActionType::Lock {
-                            phone_number: Some(_),
-                            ..
-                        }
-                    ) {
-                        return Err(problem(
-                            StatusCode::CONFLICT,
-                            "action-unsupported",
-                            "Android devices do not support lock message or phone number",
-                        ));
-                    }
+                    check_action(&caps, &action_type).map_err(|why| {
+                        problem(StatusCode::CONFLICT, "action-unsupported", why.to_string())
+                    })?;
                     let action_id = format!(
                         "act_{}",
                         mttx_domain::new_ulid(&*state.clock, &*state.entropy)
@@ -546,7 +525,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         .or_internal()?;
                     }
                     let caps = capabilities(&apple);
-                    if !available_actions(&caps).contains(&kind) {
+                    if let Err(why) = check_action(&caps, &action_type) {
                         if refresh_queued {
                             let push_state = Arc::clone(&state);
                             let push_tenant = tenant.clone();
@@ -563,7 +542,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         return Err(problem(
                             StatusCode::CONFLICT,
                             "action-unsupported",
-                            unsupported_message(&caps, kind),
+                            why.to_string(),
                         ));
                     }
                     let needs_pin = matches!(kind, DeviceActionKind::Lock | DeviceActionKind::Wipe)

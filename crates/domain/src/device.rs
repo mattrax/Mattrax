@@ -115,6 +115,22 @@ impl DeviceActionType {
     }
 }
 
+impl DeviceActionKind {
+    /// Every action kind, in declaration order.
+    pub const ALL: [Self; 10] = [
+        Self::Sync,
+        Self::Restart,
+        Self::Shutdown,
+        Self::Lock,
+        Self::Wipe,
+        Self::Unenroll,
+        Self::ClearPasscode,
+        Self::EnableLostMode,
+        Self::DisableLostMode,
+        Self::PlayLostModeSound,
+    ];
+}
+
 /// Where a device action is in its lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type, StoredState)]
 #[serde(rename_all = "snake_case")]
