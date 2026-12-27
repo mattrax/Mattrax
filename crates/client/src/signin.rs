@@ -3,6 +3,7 @@
 //! the terminal polls until it is granted. A server session is bound to a new
 //! DPoP key, which never leaves this machine.
 
+use std::convert::Infallible;
 use std::time::Duration;
 
 use mttx_api::PostOAuthTokenError;
@@ -13,11 +14,11 @@ use crate::auth::{Stored, store_account, store_sign_in};
 use crate::client::Client;
 use crate::context::Context;
 use crate::credentials::{StoredAccount, StoredCredential};
-use crate::dpop::{KeyStore, create_key};
+use crate::dpop::{DpopKey, KeyStore, create_key};
 use crate::error::{CallError, Error};
 use crate::machines::{
-    Approval, Authorization, GoneReason, Grant, Poll, Save, SignIn, SignInEffect, SignInEvent,
-    SignInState, Target,
+    AccountFlow, AccountSave, Approval, Authorization, Flow, GoneReason, Poll, ServerFlow,
+    ServerGrant, SignIn, SignInEffect, SignInEvent,
 };
 use crate::services::Services;
 
@@ -29,125 +30,158 @@ pub enum Notice<'a> {
     SoftwareKey { reason: &'a str },
 }
 
-pub(crate) enum Signed {
-    Session(StoredCredential, Stored),
-    Account(StoredAccount),
+/// The calls one sign-in makes to its remote, and where it saves.
+pub(crate) trait Remote<F: Flow> {
+    fn create_key(
+        &self,
+        context: &Context,
+        notify: &mut dyn FnMut(Notice<'_>),
+    ) -> Result<F::Key, String>;
+    async fn authorize(&self, start: &F::Start) -> Result<Authorization, String>;
+    async fn poll(&self, device_code: &str, key: &F::Key) -> Result<F::Grant, Poll>;
+    async fn identify(&self, pending: &F::Pending) -> Result<Option<String>, String>;
+    async fn save(&self, context: &Context, save: F::Save) -> Result<F::Saved, Error>;
 }
 
-pub(crate) enum Remote {
-    Server {
-        client: Box<Client>,
-        keys: KeyStore,
-        tenant: Option<TenantId>,
-    },
-    Account(Services),
+pub(crate) struct ServerRemote {
+    pub(crate) client: Box<Client>,
+    pub(crate) keys: KeyStore,
 }
 
-impl Remote {
-    async fn authorize(&self, tenant: Option<&TenantId>) -> Result<Authorization, String> {
-        match self {
-            Self::Server { client, .. } => client
-                .device_authorization(tenant)
-                .await
-                .map(|authorization| Authorization {
-                    device_code: authorization.device_code,
-                    approval: Approval {
-                        user_code: authorization.user_code,
-                        verification_uri_complete: authorization.verification_uri_complete,
-                    },
-                    expires_in: authorization.expires_in,
-                    interval: authorization.interval,
-                })
-                .map_err(|error| error.to_string()),
-            Self::Account(services) => services.device_code().await.map_err(|e| e.to_string()),
+impl Remote<ServerFlow> for ServerRemote {
+    fn create_key(
+        &self,
+        context: &Context,
+        notify: &mut dyn FnMut(Notice<'_>),
+    ) -> Result<DpopKey, String> {
+        let made = create_key(self.keys, &*context.entropy)?;
+        if let Some(reason) = &made.hardware_unavailable {
+            notify(Notice::SoftwareKey { reason });
         }
+        Ok(made.key)
     }
 
-    async fn poll(&self, device_code: &str, key: Option<&crate::DpopKey>) -> Result<Grant, Poll> {
-        match (self, key) {
-            (Self::Server { client, .. }, Some(key)) => client
-                .device_token(key, device_code)
-                .await
-                .map(|grant| Grant::Session {
-                    token: grant.access_token,
-                    actor: grant.actor,
-                })
-                .map_err(|error| match error {
-                    CallError::Api(failure) => {
-                        let text = failure.to_string();
-                        match failure.error {
-                            PostOAuthTokenError::AuthorizationPending => Poll::Pending,
-                            PostOAuthTokenError::AccessDenied
-                            | PostOAuthTokenError::InvalidGrant => Poll::Denied,
-                            PostOAuthTokenError::ExpiredToken => Poll::Expired,
-                            PostOAuthTokenError::ServerError
-                            | PostOAuthTokenError::Unrecognised => Poll::Failed(text),
+    async fn authorize(&self, tenant: &Option<TenantId>) -> Result<Authorization, String> {
+        self.client
+            .device_authorization(tenant.as_ref())
+            .await
+            .map(|authorization| Authorization {
+                device_code: authorization.device_code,
+                approval: Approval {
+                    user_code: authorization.user_code,
+                    verification_uri_complete: authorization.verification_uri_complete,
+                },
+                expires_in: authorization.expires_in,
+                interval: authorization.interval,
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    async fn poll(&self, device_code: &str, key: &DpopKey) -> Result<ServerGrant, Poll> {
+        self.client
+            .device_token(key, device_code)
+            .await
+            .map(|grant| ServerGrant {
+                token: grant.access_token,
+                actor: grant.actor,
+            })
+            .map_err(|error| match error {
+                CallError::Api(failure) => {
+                    let text = failure.to_string();
+                    match failure.error {
+                        PostOAuthTokenError::AuthorizationPending => Poll::Pending,
+                        PostOAuthTokenError::AccessDenied | PostOAuthTokenError::InvalidGrant => {
+                            Poll::Denied
+                        }
+                        PostOAuthTokenError::ExpiredToken => Poll::Expired,
+                        PostOAuthTokenError::ServerError | PostOAuthTokenError::Unrecognised => {
+                            Poll::Failed(text)
                         }
                     }
-                    CallError::Other(error) => Poll::Failed(error.to_string()),
-                }),
-            (Self::Account(services), None) => services
-                .device_token(device_code)
-                .await
-                .map(|token| Grant::Account { token }),
-            _ => Err(Poll::Failed("the sign-in has no key".to_owned())),
-        }
+                }
+                CallError::Other(error) => Poll::Failed(error.to_string()),
+            })
     }
 
-    async fn identify(&self, token: &str) -> Result<Option<String>, String> {
-        match self {
-            Self::Account(services) => services
-                .account_email(token)
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Server { .. } => Err("the server sign-in is identified by its token".to_owned()),
-        }
+    async fn identify(&self, pending: &Infallible) -> Result<Option<String>, String> {
+        match *pending {}
+    }
+
+    async fn save(
+        &self,
+        context: &Context,
+        credential: StoredCredential,
+    ) -> Result<(StoredCredential, Stored), Error> {
+        let stored = store_sign_in(context, self.client.server(), credential.clone()).await?;
+        Ok((credential, stored))
     }
 }
 
-pub(crate) async fn sign_in_to(
+pub(crate) struct AccountRemote {
+    pub(crate) services: Services,
+}
+
+impl Remote<AccountFlow> for AccountRemote {
+    fn create_key(&self, _: &Context, _: &mut dyn FnMut(Notice<'_>)) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn authorize(&self, _: &()) -> Result<Authorization, String> {
+        self.services
+            .device_code()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn poll(&self, device_code: &str, _: &()) -> Result<String, Poll> {
+        self.services.device_token(device_code).await
+    }
+
+    async fn identify(&self, token: &String) -> Result<Option<String>, String> {
+        self.services
+            .account_email(token)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn save(&self, context: &Context, save: AccountSave) -> Result<StoredAccount, Error> {
+        let account = StoredAccount {
+            services_url: self.services.url().to_owned(),
+            token: save.token,
+            email: save.email,
+        };
+        store_account(context, account.clone())?;
+        Ok(account)
+    }
+}
+
+pub(crate) async fn sign_in_to<F: Flow, R: Remote<F>>(
     context: &Context,
-    remote: Remote,
+    remote: R,
+    start: F::Start,
     mut notify: impl FnMut(Notice<'_>),
-) -> Result<Signed, Error> {
-    let target = match &remote {
-        Remote::Server { tenant, .. } => Target::Server {
-            tenant: tenant.clone(),
-        },
-        Remote::Account(_) => Target::Account,
-    };
+) -> Result<F::Saved, Error> {
     let mut announced = false;
-    let mut state: Option<SignInState> = None;
-    let mut event = SignInEvent::Begin(target);
-    let mut signed = None;
+    let mut state = None;
+    let mut event = SignInEvent::Begin(start);
     loop {
         let cx = Cx {
             now: context.clock.now().to_offset_date_time(),
             entropy: context,
         };
-        let (_, next) = run_machine::<SignIn>(state.as_ref(), event, &cx)
+        let (_, next) = run_machine::<SignIn<F>>(state.as_ref(), event, &cx)
             .map_err(|error| Error::Other(error.to_string()))?
             .into_parts();
         state = next.state;
         let mut next_event = None;
         for effect in next.effects {
             next_event = match effect {
-                SignInEffect::CreateKey => {
-                    let Remote::Server { keys, .. } = &remote else {
-                        return Err(Error::Other("the account needs no key".to_owned()));
-                    };
-                    Some(SignInEvent::KeyCreated(
-                        create_key(*keys, &*context.entropy).map(|made| {
-                            if let Some(reason) = &made.hardware_unavailable {
-                                notify(Notice::SoftwareKey { reason });
-                            }
-                            made.key
-                        }),
-                    ))
-                }
-                SignInEffect::RequestAuthorization { tenant } => Some(SignInEvent::Authorized(
-                    remote.authorize(tenant.as_ref()).await,
+                SignInEffect::CreateKey => Some(SignInEvent::KeyCreated(
+                    remote.create_key(context, &mut notify),
                 )),
+                SignInEffect::RequestAuthorization { start } => {
+                    Some(SignInEvent::Authorized(remote.authorize(&start).await))
+                }
                 SignInEffect::Announce(approval) => {
                     if !announced {
                         announced = true;
@@ -155,58 +189,38 @@ pub(crate) async fn sign_in_to(
                     }
                     next_event
                 }
-                SignInEffect::PollToken { device_code, key } => Some(SignInEvent::Polled(
-                    remote.poll(&device_code, key.as_ref()).await,
-                )),
+                SignInEffect::PollToken { device_code, key } => {
+                    Some(SignInEvent::Polled(remote.poll(&device_code, &key).await))
+                }
                 SignInEffect::Sleep(duration) => {
                     let duration = Duration::try_from(duration)
                         .map_err(|error| Error::Other(format!("invalid sleep: {error}")))?;
                     tokio::time::sleep(duration).await;
                     Some(SignInEvent::Due)
                 }
-                SignInEffect::Identify { token } => {
-                    Some(SignInEvent::Identified(remote.identify(&token).await))
+                SignInEffect::Identify { pending } => {
+                    Some(SignInEvent::Identified(remote.identify(&pending).await))
                 }
-                SignInEffect::Save(save) => {
-                    let stored = match (save, &remote) {
-                        (Save::Session(credential), Remote::Server { client, .. }) => {
-                            store_sign_in(context, client.server(), credential.clone())
-                                .await
-                                .map(|stored| Signed::Session(credential, stored))
-                        }
-                        (Save::Account { token, email }, Remote::Account(services)) => {
-                            let account = StoredAccount {
-                                services_url: services.url().to_owned(),
-                                token,
-                                email,
-                            };
-                            store_account(context, account.clone())
-                                .map(|_| Signed::Account(account))
-                        }
-                        _ => Err(Error::Other(
-                            "the sign-in saved for another target".to_owned(),
-                        )),
-                    };
-                    let result = stored.map(|stored| signed = Some(stored));
-                    Some(SignInEvent::Saved(
-                        result.map_err(|error| error.to_string()),
-                    ))
-                }
+                SignInEffect::Save(save) => Some(SignInEvent::Saved(
+                    remote
+                        .save(context, save)
+                        .await
+                        .map_err(|error| error.to_string()),
+                )),
+                SignInEffect::Finish(saved) => return Ok(saved),
                 SignInEffect::Abort(reason) => {
                     return Err(Error::Other(match reason {
-                        GoneReason::Denied => "the sign-in was denied on the approval page".to_owned(),
+                        GoneReason::Denied => {
+                            "the sign-in was denied on the approval page".to_owned()
+                        }
                         GoneReason::Expired | GoneReason::TimedOut => "the sign-in request expired before it was approved; run `mttx auth login` again".to_owned(),
                     }));
                 }
             };
         }
-        match next_event {
-            Some(next) => event = next,
-            None if matches!(state, Some(SignInState::Saved)) => break,
-            None => return Err(Error::Other("the sign-in ended unexpectedly".to_owned())),
-        }
+        event =
+            next_event.ok_or_else(|| Error::Other("the sign-in ended unexpectedly".to_owned()))?;
     }
-    signed.ok_or_else(|| Error::Other("the sign-in saved nothing".to_owned()))
 }
 
 /// Signs in to `server` with a key in `keys`, through the tenant's sign-in
@@ -218,15 +232,11 @@ pub async fn sign_in_stored(
     keys: KeyStore,
     notify: impl FnMut(Notice<'_>),
 ) -> Result<(StoredCredential, Stored), Error> {
-    let remote = Remote::Server {
+    let remote = ServerRemote {
         client: Box::new(Client::new(server, context.clone())),
         keys,
-        tenant: tenant.cloned(),
     };
-    match sign_in_to(context, remote, notify).await? {
-        Signed::Session(credential, stored) => Ok((credential, stored)),
-        Signed::Account(_) => Err(Error::Other("the sign-in stored an account".to_owned())),
-    }
+    sign_in_to::<ServerFlow, _>(context, remote, tenant.cloned(), notify).await
 }
 
 /// Signs in to `server` with a software key. `announce` receives the code and

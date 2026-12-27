@@ -3,8 +3,9 @@
 use crate::context::Context;
 use crate::credentials::StoredAccount;
 use crate::error::Error;
+use crate::machines::AccountFlow;
 use crate::services::Services;
-use crate::signin::{Notice, Remote, Signed, sign_in_to};
+use crate::signin::{AccountRemote, Notice, sign_in_to};
 
 /// Signs in to the Mattrax account at the context's Cloud Services and stores
 /// it in place of any earlier one. `announce` receives the code and the link
@@ -18,14 +19,8 @@ pub async fn sign_in_account(
             announce(&approval.user_code, &approval.verification_uri_complete);
         }
     };
-    match sign_in_to(
-        context,
-        Remote::Account(Services::from_context(context)?),
-        notify,
-    )
-    .await?
-    {
-        Signed::Account(account) => Ok(account),
-        Signed::Session(..) => Err(Error::Other("the sign-in stored a session".to_owned())),
-    }
+    let remote = AccountRemote {
+        services: Services::from_context(context)?,
+    };
+    sign_in_to::<AccountFlow, _>(context, remote, (), notify).await
 }
