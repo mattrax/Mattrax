@@ -5,7 +5,7 @@ use mttx_domain::EntropyRng;
 
 /// An authenticated, decrypted device request.
 pub(super) struct AuthenticatedRequest {
-    device: DeviceRecord,
+    device: Device,
     payload: Vec<u8>,
     opened: envelope::OpenedRequest,
 }
@@ -49,7 +49,12 @@ pub(super) async fn authenticate_envelope(
             "the device is no longer enrolled",
         ));
     }
-    let public_key = device.device_public_key_spki.clone();
+    let Some(public_key) = device
+        .android()
+        .map(|android| android.public_key_spki.clone())
+    else {
+        return Err(forbidden("device-not-found", "the device does not exist"));
+    };
     let opened = envelope::open_device_request(&secret, &public_key, method, path, request)
         .map_err(|error| unauthorized("invalid-envelope", error.to_string()))?;
     let fresh = state
@@ -101,14 +106,6 @@ pub(super) async fn load_manifest(
     tenant: &mttx_domain::TenantId,
     token: &mttx_domain::Sha256,
 ) -> Result<Option<Manifest>, String> {
-    if let Some(manifest) = state
-        .depot
-        .manifest_get(tenant, token)
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        return Ok(Some(manifest));
-    }
     let key = format!("tenants/{tenant}/android/manifests/{}.json", token.as_hex());
     match state
         .storage
@@ -128,14 +125,6 @@ pub(super) async fn load_declaration(
     tenant: &mttx_domain::TenantId,
     reference: &android_dm_declarations::DeclarationRef,
 ) -> Result<Option<Declaration>, String> {
-    let loaded = state
-        .depot
-        .declarations_get(tenant, std::slice::from_ref(reference))
-        .await
-        .map_err(|error| error.to_string())?;
-    if let Some(declaration) = loaded.into_iter().next() {
-        return Ok(Some(declaration));
-    }
     let key = format!(
         "tenants/{tenant}/android/declarations/{}.json",
         reference.token.as_hex()
@@ -176,11 +165,8 @@ pub(super) async fn desired_manifest(
     let Some(version) = tenant_record.active_deployment else {
         return Ok(Some(Manifest::new(Vec::new())));
     };
-    let Some(token) = state
-        .depot
-        .deployment_manifest_get(tenant, version)
-        .await
-        .map_err(|error| error.to_string())?
+    let Some(token) =
+        crate::android_deploy::deployment_manifest_token(state, tenant, version).await?
     else {
         return Ok(Some(Manifest::new(Vec::new())));
     };
@@ -208,7 +194,7 @@ pub(super) async fn sync_device(
     seal_http_response(state, &authenticated.opened, result).await
 }
 
-async fn sync_inner(state: &ApiState, device: &DeviceRecord, body: &[u8]) -> ApiResult {
+async fn sync_inner(state: &ApiState, device: &Device, body: &[u8]) -> ApiResult {
     let request: SyncRequest = decode_json(body)?;
     let tenant = device.tenant_id.clone();
     let desired = desired_manifest(state, &tenant)
@@ -408,87 +394,85 @@ pub(super) async fn events(
         Err(response) => return response,
     };
     let depot = Arc::clone(&state.depot);
+    let tenant = authenticated.device.tenant_id.clone();
     let device = authenticated.device.id.clone();
     let response_key = authenticated.opened.response_key;
     let context_hash = authenticated.opened.context_hash;
-    let initial = match depot.wake_latest_id().await {
-        Ok(id) => id,
+    let initial = match depot.device_wake_get(&tenant, &device).await {
+        Ok(Some(wake)) => wake.seq,
+        Ok(None) => return not_found(),
         Err(error) => return internal_error(error),
     };
     let entropy = Arc::clone(&state.entropy);
-    let stream_state = (depot, device, initial, tokio::time::Instant::now());
-    let stream =
-        futures_util::stream::unfold(stream_state, move |(depot, device, last_id, heartbeat)| {
+    let stream_state = (depot, tenant, device, initial, tokio::time::Instant::now());
+    let stream = futures_util::stream::unfold(
+        stream_state,
+        move |(depot, tenant, device, last_seq, heartbeat)| {
             let response_key = response_key;
             let context_hash = context_hash;
             let entropy = Arc::clone(&entropy);
             async move {
                 loop {
-                    let rows = match depot.wake_list_after(&device, last_id, 50).await {
-                        Ok(rows) => rows,
+                    let wake = match depot.device_wake_get(&tenant, &device).await {
+                        Ok(Some(wake)) => wake,
+                        Ok(None) => return None,
                         Err(error) => {
                             return Some((
                                 Err(std::io::Error::other(error.to_string())),
-                                (depot, device, last_id, heartbeat),
+                                (depot, tenant, device, last_seq, heartbeat),
                             ));
                         }
                     };
-                    if !rows.is_empty() {
-                        let mut frames = String::new();
-                        let mut next_id = last_id;
-                        let mut failed = None;
-                        for row in rows {
-                            next_id = row.id;
-                            let event = WakeEvent {
-                                id: row.id.to_string(),
-                                reason: row.reason,
-                                occurred_at: row.created_at,
-                            };
-                            let plaintext = match serde_json::to_vec(&event) {
-                                Ok(bytes) => bytes,
-                                Err(error) => {
-                                    failed = Some(error.to_string());
-                                    break;
-                                }
-                            };
-                            match envelope::seal_response(
-                                &mut EntropyRng::new(&*entropy),
-                                &response_key,
-                                &context_hash,
-                                &plaintext,
-                            ) {
-                                Ok(sealed) => {
-                                    if let Ok(json) = serde_json::to_string(&sealed) {
-                                        frames.push_str(&format!("event: wake\ndata: {json}\n\n"));
-                                    }
-                                }
-                                Err(error) => {
-                                    failed = Some(error.to_string());
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some(error) = failed {
+                    if wake.seq > last_seq {
+                        let Some((reason, occurred_at)) = wake.latest else {
                             return Some((
-                                Err(std::io::Error::other(error)),
-                                (depot, device, last_id, heartbeat),
+                                Err(std::io::Error::other("device wake has no reason")),
+                                (depot, tenant, device, last_seq, heartbeat),
                             ));
-                        }
-                        return Some((
-                            Ok::<_, std::io::Error>(Bytes::from(frames)),
-                            (depot, device, next_id, tokio::time::Instant::now()),
-                        ));
+                        };
+                        let event = WakeEvent {
+                            id: wake.seq.to_string(),
+                            reason,
+                            occurred_at,
+                        };
+                        let sealed = serde_json::to_vec(&event)
+                            .map_err(|error| error.to_string())
+                            .and_then(|plaintext| {
+                                envelope::seal_response(
+                                    &mut EntropyRng::new(&*entropy),
+                                    &response_key,
+                                    &context_hash,
+                                    &plaintext,
+                                )
+                                .map_err(|error| error.to_string())
+                            })
+                            .and_then(|sealed| {
+                                serde_json::to_string(&sealed).map_err(|error| error.to_string())
+                            });
+                        return Some(match sealed {
+                            Ok(json) => (
+                                Ok::<_, std::io::Error>(Bytes::from(format!(
+                                    "event: wake\ndata: {json}\n\n"
+                                ))),
+                                (depot, tenant, device, wake.seq, tokio::time::Instant::now()),
+                            ),
+                            Err(error) => (
+                                Err(std::io::Error::other(error)),
+                                (depot, tenant, device, last_seq, heartbeat),
+                            ),
+                        });
                     }
                     if heartbeat.elapsed() >= Duration::from_secs(15) {
                         return Some((
                             Ok(Bytes::from_static(SSE_HEARTBEAT.as_bytes())),
-                            (depot, device, last_id, tokio::time::Instant::now()),
+                            (depot, tenant, device, last_seq, tokio::time::Instant::now()),
                         ));
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
             }
-        });
+        },
+    );
     let body = Body::from_stream(stream);
     Response::builder()
         .status(StatusCode::OK)

@@ -8,8 +8,8 @@ use apple_dm_protocol::{
 };
 use mttx_api::Issue;
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
-use mttx_depot::AppleDeviceRecord;
-use mttx_domain::{DeploymentVersion, Sha256, TenantId};
+use mttx_depot::{Apple, AppleFacts};
+use mttx_domain::{Sha256, TenantId};
 use serde::{Deserialize, Serialize};
 
 use crate::state::ApiState;
@@ -69,8 +69,8 @@ pub struct PreparedApple {
     assets: Vec<(String, Vec<u8>)>,
 }
 
-pub fn bundle_key(tenant: &TenantId, version: DeploymentVersion) -> String {
-    format!("tenants/{tenant}/apple/deployments/{version}.json")
+pub fn bundle_key(tenant: &TenantId, sha: &Sha256) -> String {
+    format!("tenants/{tenant}/apple/bundles/{}.json", sha.as_hex())
 }
 
 pub fn asset_key(tenant: &TenantId, sha256: &str) -> String {
@@ -197,12 +197,17 @@ pub async fn prepare_apple_compilation(
     Ok(PreparedApple { bundle, assets })
 }
 
+/// Write the Apple assets and bundle before the deployment that references them
+/// is created. Returns the bundle's content hash, or none when the configuration
+/// has no Apple policies.
 pub async fn store_apple_compilation(
     state: &ApiState,
     tenant: &TenantId,
-    version: DeploymentVersion,
     prepared: &PreparedApple,
-) -> Result<(), String> {
+) -> Result<Option<Sha256>, String> {
+    if prepared.bundle.policies.is_empty() {
+        return Ok(None);
+    }
     for (sha256, bytes) in &prepared.assets {
         state
             .storage
@@ -212,14 +217,16 @@ pub async fn store_apple_compilation(
     }
     let bytes = serde_json::to_vec(&prepared.bundle)
         .map_err(|error| format!("encode Apple bundle: {error}"))?;
+    let sha = Sha256::from_bytes(&bytes);
     state
         .storage
-        .put(&bundle_key(tenant, version), &bytes)
+        .put(&bundle_key(tenant, &sha), &bytes)
         .await
-        .map_err(|error| format!("store Apple bundle: {error}"))
+        .map_err(|error| format!("store Apple bundle: {error}"))?;
+    Ok(Some(sha))
 }
 
-/// Whether a configuration has Apple policies, which a deployment stores a bundle for.
+/// Whether a configuration has Apple policies.
 pub fn has_apple_policies(config: &ResolvedConfig) -> bool {
     config
         .policies
@@ -227,77 +234,42 @@ pub fn has_apple_policies(config: &ResolvedConfig) -> bool {
         .any(|entry| matches!(entry, PolicyEntry::Apple(_)))
 }
 
-/// The bundle stored for a deployment. A deployment with Apple policies always has one.
+/// The bundle of a deployment. A deployment without Apple policies has no bundle
+/// and gets an empty one; a bundle the deployment names must exist in storage.
 pub async fn load_bundle(
     state: &ApiState,
     tenant: &TenantId,
-    version: DeploymentVersion,
-    has_apple: bool,
+    sha: Option<&Sha256>,
 ) -> Result<AppleDeploymentBundle, String> {
-    let Some(bytes) = state
-        .storage
-        .get(&bundle_key(tenant, version))
-        .await
-        .map_err(|error| error.to_string())?
-    else {
-        if has_apple {
-            return Err(format!(
-                "the Apple bundle of deployment {version} is missing"
-            ));
-        }
+    let Some(sha) = sha else {
         return Ok(AppleDeploymentBundle::default());
     };
+    let bytes = state
+        .storage
+        .get(&bundle_key(tenant, sha))
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("Apple bundle {} is missing from storage", sha.as_hex()))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("invalid Apple bundle: {error}"))
 }
 
-/// Facts reported by an Apple device, parsed from its stored JSON facts.
-pub fn facts_from_record(record: &AppleDeviceRecord) -> DeviceFacts {
-    let mut facts: DeviceFacts = serde_json::from_str(&record.facts).unwrap_or_default();
-    if facts.os.is_none() {
-        facts.os = record
+/// The facts an Apple device's policies are evaluated against.
+pub fn policy_facts(apple: &Apple) -> DeviceFacts {
+    let facts = &apple.facts;
+    DeviceFacts {
+        os: facts
             .product_name
             .as_deref()
             .and_then(apple_dm_policy::Os::from_product_name)
-            .map(|os| os.as_str().to_owned());
-    }
-    if facts.os_version.is_none() {
-        facts.os_version = record.os_version.clone();
-    }
-    if facts.model.is_none() {
-        facts.model = record.model.clone();
-    }
-    if facts.serial_number.is_none() {
-        facts.serial_number = record.serial_number.clone();
-    }
-    if facts.udid.is_none() {
-        facts.udid = Some(record.udid.clone());
-    }
-    if facts.product_name.is_none() {
-        facts.product_name = record.product_name.clone();
-    }
-    facts
-}
-
-pub fn device_facts_from_auth(
-    product_name: Option<&str>,
-    os_version: Option<&str>,
-    model: Option<&str>,
-    serial_number: Option<&str>,
-    udid: &str,
-) -> DeviceFacts {
-    DeviceFacts {
-        os: product_name
-            .and_then(apple_dm_policy::Os::from_product_name)
             .map(|os| os.as_str().to_owned()),
-        os_version: os_version.map(str::to_owned),
-        product_name: product_name.map(str::to_owned),
-        model: model.map(str::to_owned),
-        serial_number: serial_number.map(str::to_owned),
-        udid: Some(udid.to_owned()),
+        os_version: facts.os_version.clone(),
+        product_name: facts.product_name.clone(),
+        model: facts.model.clone(),
+        serial_number: facts.serial_number.clone(),
+        udid: Some(apple.udid.clone()),
     }
 }
 
-/// Extract Apple device facts from a DDM status report's status items.
 /// The value at `path` in a status report's nested dictionaries.
 fn nested_value<'a>(
     items: &'a std::collections::BTreeMap<String, plist::Value>,
@@ -312,9 +284,9 @@ fn nested_value<'a>(
 }
 
 pub fn facts_from_status_items(
-    existing: &DeviceFacts,
+    existing: &AppleFacts,
     items: &std::collections::BTreeMap<String, plist::Value>,
-) -> DeviceFacts {
+) -> AppleFacts {
     let mut facts = existing.clone();
     let text = |path: &[&str]| {
         nested_value(items, path)
@@ -333,24 +305,16 @@ pub fn facts_from_status_items(
         facts.os_version = Some(version);
     }
     if let Some(name) = text(&["device", "operating-system", "marketing-name"]) {
-        if facts.os.is_none() {
-            facts.os =
-                apple_dm_policy::Os::from_product_name(&name).map(|os| os.as_str().to_owned());
-        }
         facts.product_name = Some(name);
     }
-    if facts.os.is_none()
+    if facts.product_name.is_none()
         && let Some(family) = text(&["device", "operating-system", "family"])
     {
-        facts.os = apple_dm_policy::Os::from_product_name(&family).map(|os| os.as_str().to_owned());
+        facts.product_name = Some(family);
     }
     if let Some(serial) = text(&["device", "identifier", "serial-number"]) {
         facts.serial_number = Some(serial);
     }
-    if let Some(udid) = text(&["device", "identifier", "udid"]) {
-        facts.udid = Some(udid);
-    }
-    // Also accept flat status item keys.
     for (key, value) in items {
         let Some(text) = value.as_string() else {
             continue;
@@ -359,22 +323,18 @@ pub fn facts_from_status_items(
             "device.operating-system.version" => facts.os_version = Some(text.to_owned()),
             "device.model.marketing-name" => facts.model = Some(text.to_owned()),
             "device.identifier.serial-number" => facts.serial_number = Some(text.to_owned()),
-            "device.identifier.udid" => facts.udid = Some(text.to_owned()),
-            "device.operating-system.marketing-name" => {
-                facts.product_name = Some(text.to_owned());
-                if facts.os.is_none() {
-                    facts.os = apple_dm_policy::Os::from_product_name(text)
-                        .map(|os| os.as_str().to_owned());
-                }
-            }
+            "device.operating-system.marketing-name" => facts.product_name = Some(text.to_owned()),
             _ => {}
         }
+    }
+    if let Some(supervised) = supervised_from_status_items(items) {
+        facts.supervised = Some(supervised);
     }
     facts
 }
 
 /// Extract Apple supervision from a DDM status report, if present.
-pub fn supervised_from_status_items(
+fn supervised_from_status_items(
     items: &std::collections::BTreeMap<String, plist::Value>,
 ) -> Option<bool> {
     let nested = nested_value(items, &["device", "operating-system", "supervised"])
@@ -621,7 +581,7 @@ impl BuiltManifest {
 pub async fn active_manifest_for_device(
     state: &ApiState,
     tenant: &TenantId,
-    record: &AppleDeviceRecord,
+    device: &Apple,
 ) -> Result<Option<BuiltManifest>, String> {
     let Some(tenant_record) = state
         .depot
@@ -634,16 +594,17 @@ pub async fn active_manifest_for_device(
     let Some(version) = tenant_record.active_deployment else {
         return Ok(None);
     };
-    let config = state
-        .active_config(tenant, version)
+    let (_, apple) = state
+        .depot
+        .deployment_artefacts(tenant, version)
         .await
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("the configuration of deployment {version} is missing"))?;
-    let bundle = load_bundle(state, tenant, version, has_apple_policies(&config.config)).await?;
+        .ok_or_else(|| format!("deployment {version} is missing"))?;
+    let bundle = load_bundle(state, tenant, apple.as_ref()).await?;
     if bundle.policies.is_empty() {
         return Ok(None);
     }
-    let facts = facts_from_record(record);
+    let facts = policy_facts(device);
     let origin = state.base_url();
     Ok(Some(build_manifest(
         &bundle,
@@ -653,21 +614,21 @@ pub async fn active_manifest_for_device(
     )))
 }
 
-/// Device facts for an Apple device record.
-pub fn device_facts(record: &AppleDeviceRecord) -> mttx_api::DeviceFacts {
-    let facts = facts_from_record(record);
+/// Device facts for an Apple device, as the API reports them.
+pub fn device_facts(apple: &Apple) -> mttx_api::DeviceFacts {
+    let facts = policy_facts(apple);
     mttx_api::DeviceFacts {
-        os: facts.os.clone(),
-        os_version: facts.os_version.clone(),
-        model: facts.model.clone(),
-        serial_number: facts.serial_number.clone(),
+        os: facts.os,
+        os_version: facts.os_version,
+        model: facts.model,
+        serial_number: facts.serial_number,
     }
 }
 
-/// Platform details for an Apple device record.
-pub fn device_platform_details(record: &AppleDeviceRecord) -> mttx_api::DevicePlatformDetails {
+/// Platform details for an Apple device.
+pub fn device_platform_details(apple: &Apple) -> mttx_api::DevicePlatformDetails {
     mttx_api::DevicePlatformDetails::Apple {
-        udid: record.udid.clone(),
-        supervised: record.supervised,
+        udid: apple.udid.clone(),
+        supervised: apple.facts.supervised,
     }
 }

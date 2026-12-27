@@ -60,6 +60,54 @@ impl World {
                     ),
                 ));
             }
+            let unenrolling: Vec<String> = reply
+                .body
+                .get("items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|item| item.get("state").and_then(Value::as_str) == Some("unenrolling"))
+                .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect();
+            for device in &unenrolling {
+                let actions = self
+                    .call(
+                        replica,
+                        Method::GET,
+                        &format!(
+                            "/api/v1/tenants/{}/devices/{device}/actions?limit=100",
+                            model.id
+                        ),
+                        Auth::Bearer(credential),
+                        None,
+                    )
+                    .await?;
+                expect(&actions, "unenroll-in-progress", |status| status == 200)?;
+                let in_progress = actions
+                    .body
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|action| {
+                        matches!(
+                            action.get("type").and_then(Value::as_str),
+                            Some("unenroll" | "wipe")
+                        ) && !matches!(
+                            action.get("state").and_then(Value::as_str),
+                            Some("completed" | "failed" | "cancelled")
+                        )
+                    });
+                if !in_progress {
+                    return Err(Failure::new(
+                        "unenroll-in-progress",
+                        format!(
+                            "device {device} is unenrolling in {} with no unenroll or wipe action in progress",
+                            model.id
+                        ),
+                    ));
+                }
+            }
             for device in &model.devices {
                 let detail = self
                     .call(

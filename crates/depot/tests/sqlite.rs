@@ -23,6 +23,8 @@ fn genesis_for_test() -> NewDeployment {
         secrets: Vec::new(),
         android_manifest: None,
         warnings: Vec::new(),
+        apple_bundle: None,
+        policies: Vec::new(),
     }
 }
 

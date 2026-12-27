@@ -208,7 +208,7 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
     let mttx_depot::AppleAuthenticateOutcome::Authenticated(device) = outcome else {
         panic!("Apple device was not authenticated: {outcome:?}");
     };
-    device.id
+    device.id.to_string()
 }
 
 async fn list_ids(

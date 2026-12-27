@@ -8,7 +8,7 @@ use android_dm_protocol::{
     EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, envelope,
 };
 use mttx_config_schema::AndroidEnrollmentMode;
-use mttx_depot::{DeviceEnrollOutcome, DeviceRecord, DeviceState, NewDeviceEnrollment};
+use mttx_depot::{Android, Device, DeviceEnrollOutcome, DeviceState, NewDeviceEnrollment};
 use mttx_domain::Identifier as _;
 
 use super::*;
@@ -203,6 +203,12 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
     }))
 }
 
+fn enrolled_android(device: &Device) -> Result<&Android, String> {
+    device
+        .android()
+        .ok_or_else(|| "the device is not an Android device".to_owned())
+}
+
 pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResult {
     let request: EnrollmentCompleteRequest = serde_json::from_slice(body)
         .map_err(|error| bad_request("invalid-request", error.to_string()))?;
@@ -219,10 +225,10 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         .map_err(internal_error)?
         .ok_or_else(|| problem(StatusCode::NOT_FOUND, "tenant-not-found", "no such tenant"))?;
     let key = state.management_key.info().await.map_err(internal_error)?;
-    let response = |device: &DeviceRecord| EnrollmentCompleteResponse {
+    let response = |device: &Device, android: &Android| EnrollmentCompleteResponse {
         device_id: device.id.clone(),
         tenant_id: device.tenant_id.clone(),
-        mode: device.mode,
+        mode: android.mode,
         server_url: state.base_url().to_owned(),
         server_key_id: key.key_id.clone(),
         server_public_key_spki_b64: key.public_key_spki_b64.clone(),
@@ -235,8 +241,11 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         .await
         .map_err(internal_error)?
     {
-        if existing.state == DeviceState::Enrolled && existing.approval_id == raw_id {
-            return Ok(ok(&response(&existing)));
+        if let Some(android) = existing.android()
+            && existing.state == DeviceState::Enrolled
+            && android.approval_id == raw_id
+        {
+            return Ok(ok(&response(&existing, android)));
         }
         return Err(conflict(
             "device-retired",
@@ -299,9 +308,13 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
     match outcome {
         DeviceEnrollOutcome::Enrolled(device) => {
             crate::services::enrolled(state, &tenant.id).await;
-            Ok(ok(&response(&device)))
+            let android = enrolled_android(&device).map_err(internal_error)?;
+            Ok(ok(&response(&device, android)))
         }
-        DeviceEnrollOutcome::Existing(device) => Ok(ok(&response(&device))),
+        DeviceEnrollOutcome::Existing(device) => {
+            let android = enrolled_android(&device).map_err(internal_error)?;
+            Ok(ok(&response(&device, android)))
+        }
         DeviceEnrollOutcome::Retired(_) => Err(conflict(
             "device-retired",
             "this device key was enrolled before and can't enroll again",

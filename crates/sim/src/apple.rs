@@ -15,7 +15,7 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
 use mttx_api_backend::state::ApiState;
-use mttx_depot::{DeviceListFilter, DevicePlatform, StoredDevice};
+use mttx_depot::{DeviceListFilter, DevicePlatform};
 use mttx_domain::{Clock, EntropyRng, TenantId, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::{Credential, TestRequest};
@@ -1600,13 +1600,14 @@ impl World {
             .map_err(|error| failure("setup", error.to_string()))?
             .items
             .into_iter()
-            .find_map(|stored| match stored {
-                StoredDevice::Apple(record) if record.udid == device.udid => Some(*record),
-                _ => None,
+            .find(|stored| {
+                stored
+                    .apple()
+                    .is_some_and(|apple| apple.udid == device.udid)
             })
             .ok_or_else(|| failure("apple-enrollment", "an authenticated device has no row"))?;
         if let Some(previous) = &device.id {
-            if *previous != record.id {
+            if *previous != record.id.to_string() {
                 return Err(failure(
                     "one-device-per-udid",
                     format!(
@@ -1618,7 +1619,7 @@ impl World {
             self.coverage.insert("apple-reenrolled");
         }
         let stored = self.apple_device_mut(tenant, index);
-        stored.id = Some(record.id);
+        stored.id = Some(record.id.to_string());
         stored.state = DeviceState::Enrolling;
         stored.registered_push = false;
         stored.supervised = None;
@@ -2176,47 +2177,6 @@ fn expect_raw(reply: &Raw, property: &'static str) -> Result<(), Failure> {
         Ok(())
     } else {
         Err(failure(property, format!("status {}", reply.describe())))
-    }
-}
-
-/// A stored command row must be one of its machine's states: queued (maybe
-/// after a `NotNow`), delivered with a time, or done with an outcome.
-pub(crate) fn stored_command_state(
-    command: &mttx_depot::AppleCommandRecord,
-) -> Result<(), Failure> {
-    let data = serde_json::from_str::<Value>(&command.state_data).map_err(|error| {
-        failure(
-            "stored-state",
-            format!(
-                "command {} has state data {:?}: {error}",
-                command.id, command.state_data
-            ),
-        )
-    })?;
-    let outcome = data.get("outcome").and_then(Value::as_str);
-    let valid = match command.state {
-        mttx_depot::AppleCommandStatus::Queued => {
-            matches!(outcome, None | Some("not_now"))
-        }
-        mttx_depot::AppleCommandStatus::Delivered => command.delivered_at.is_some(),
-        mttx_depot::AppleCommandStatus::Done => {
-            matches!(outcome, Some("acknowledged" | "failed")) && command.acknowledged_at.is_some()
-        }
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err(failure(
-            "stored-state",
-            format!(
-                "command {} is {:?} with data {} (delivered {:?}, acknowledged {:?})",
-                command.id,
-                command.state,
-                command.state_data,
-                command.delivered_at,
-                command.acknowledged_at
-            ),
-        ))
     }
 }
 

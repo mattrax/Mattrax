@@ -6,50 +6,7 @@ use android_dm_protocol::{Command, CommandAck, CommandId, DeviceId, WakeReason};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
-/// Lifecycle state of an enrolled device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, mttx_machine::StoredState)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceState {
-    Enrolling,
-    Enrolled,
-    Unenrolling,
-    Unenrolled,
-    UnenrollUnconfirmed,
-    Revoked,
-}
-
-/// The person a device is recorded against: the identity that approved its
-/// enrollment. Absent for shared devices.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrolledUser {
-    pub provider: String,
-    pub subject: String,
-    pub email: Option<String>,
-}
-
-/// An enrolled Android device and its latest reported state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DeviceRecord {
-    pub id: DeviceId,
-    pub tenant_id: TenantId,
-    pub mode: ManagementMode,
-    pub state: DeviceState,
-    pub facts: DeviceFacts,
-    pub manifest_token: Option<Sha256>,
-    pub last_status_token: Option<Sha256>,
-    pub statuses: Vec<DeclarationStatus>,
-    pub last_error: Option<String>,
-    /// The device's P-256 public key, base64 SPKI. Unique per tenant.
-    pub device_public_key_spki: String,
-    /// The approval that enrolled the device.
-    pub approval_id: String,
-    pub request_sequence: u64,
-    pub enrolled_user: Option<EnrolledUser>,
-    pub enrolled_at: Timestamp,
-    pub last_check_in_at: Option<Timestamp>,
-    pub created_at: Timestamp,
-    pub version: u64,
-}
+use crate::device::{Device, EnrolledUser};
 
 /// Everything needed to create a device for an approved enrollment.
 #[derive(Clone, Debug)]
@@ -69,22 +26,14 @@ pub struct NewDeviceEnrollment {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DeviceEnrollOutcome {
     /// The device was created.
-    Enrolled(DeviceRecord),
+    Enrolled(Device),
     /// The key already belongs to a device this approval enrolled: a retry.
-    Existing(DeviceRecord),
+    Existing(Device),
     /// The key belongs to a device another approval created, or one that has
     /// left management.
-    Retired(DeviceRecord),
+    Retired(Device),
     /// The tenant has reached `max_devices`.
     LimitReached,
-}
-
-/// A stored device on either platform.
-#[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::large_enum_variant)]
-pub enum StoredDevice {
-    Android(DeviceRecord),
-    Apple(Box<crate::apple::AppleDeviceRecord>),
 }
 
 /// Filter and pagination for the merged device table.
@@ -92,7 +41,7 @@ pub enum StoredDevice {
 pub struct DeviceListFilter {
     pub platform: Option<crate::actions::DevicePlatform>,
     pub mode: Option<ManagementMode>,
-    pub state: Option<DeviceState>,
+    pub state: Option<crate::device::DeviceState>,
     pub search: Option<String>,
     pub limit: u32,
     pub cursor: Option<DeviceId>,
@@ -101,7 +50,7 @@ pub struct DeviceListFilter {
 /// One page from the merged device table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceListPage {
-    pub items: Vec<StoredDevice>,
+    pub items: Vec<Device>,
     pub next_cursor: Option<DeviceId>,
 }
 
@@ -122,21 +71,19 @@ pub struct DeviceSyncUpdate {
 /// The result of applying a sync.
 #[derive(Clone, Debug)]
 pub struct DeviceSyncOutcome {
-    pub device: DeviceRecord,
+    pub device: Device,
     /// Commands that are queued or delivered but not yet acknowledged.
     pub commands: Vec<Command>,
     /// The status token the server holds after the sync.
     pub stored_status_token: Option<Sha256>,
 }
 
-/// A wake row for SSE fan-out.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeRow {
-    pub id: i64,
-    pub tenant_id: TenantId,
-    pub device_id: DeviceId,
-    pub reason: WakeReason,
-    pub created_at: Timestamp,
+/// A device's wake state. `seq` advances on every wake; `latest` is the reason and
+/// time of the most recent one, and is `None` until the device is first woken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceWake {
+    pub seq: u64,
+    pub latest: Option<(WakeReason, Timestamp)>,
 }
 
 /// A queued command row as stored in the depot.
@@ -154,8 +101,10 @@ pub struct CommandRow {
     pub detail: Option<String>,
 }
 
-/// Cleanup counters returned by the background cleanup routine.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CleanupCounts {
-    pub manifests: u64,
+/// A PKI metadata entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PkiStateRecord {
+    pub key: String,
+    pub value: String,
+    pub updated_at: Timestamp,
 }

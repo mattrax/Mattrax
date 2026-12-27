@@ -17,7 +17,6 @@ use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
 use crate::android_deploy::normalize_domain;
-use crate::apple_deploy::store_apple_compilation;
 use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
 use crate::deployment_prepare::{Stage, invalid_secrets, persist, prepare};
 use crate::handlers_files::missing_in_storage;
@@ -213,7 +212,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 ));
             }
 
-            let android_manifest = persist(&state, &tenant, &prepared).await?;
+            let (android_manifest, apple_bundle) = persist(&state, &tenant, &prepared).await?;
             let result = state
                 .depot
                 .deployment_create(
@@ -223,7 +222,13 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         message,
                         secrets: prepared.secrets.keys().cloned().collect(),
                         android_manifest,
+                        apple_bundle,
                         warnings: prepared.warnings.clone(),
+                        policies: prepared
+                            .android
+                            .as_ref()
+                            .map(|android| android.policies.clone())
+                            .unwrap_or_default(),
                     },
                     &actor,
                 )
@@ -231,14 +236,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .or_internal()?;
 
             match result {
-                DeploymentCreate::Created(deployment) => {
-                    if let Some(apple) = &prepared.apple {
-                        store_apple_compilation(&state, &tenant, deployment.version, apple)
-                            .await
-                            .or_internal()?;
-                    }
-                    Ok(Responses::new(deployment))
-                }
+                DeploymentCreate::Created(deployment) => Ok(Responses::new(deployment)),
                 DeploymentCreate::TenantNotFound => Err(tenant_not_found()),
                 DeploymentCreate::Rejected(rejections) => {
                     Err(invalid_secrets(&prepared.secrets, rejections))

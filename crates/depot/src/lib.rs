@@ -6,6 +6,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 
+use android_dm_declarations::PolicyId;
 use mttx_domain::{
     Actor, Deployment, DeploymentVersion, Issue, SecretRef, Sha256, Tenant, TenantId, Timestamp,
 };
@@ -14,6 +15,7 @@ pub mod actions;
 mod admission;
 pub mod android;
 pub mod apple;
+pub mod device;
 pub mod lifecycle;
 pub mod machines;
 pub use lifecycle::CommandState;
@@ -23,24 +25,24 @@ pub use engine::Depot;
 mod engine;
 
 pub use actions::{
-    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
+    AppleStatus, DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceActionPage, DeviceActionRecord, DeviceDeleteOutcome,
     DevicePlatform, NewDeviceAction,
 };
 pub use admission::admit;
 pub use android::{
-    CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord,
-    DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
-    StoredDevice, WakeRow,
+    CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceSyncOutcome,
+    DeviceSyncUpdate, DeviceWake, NewDeviceEnrollment, PkiStateRecord,
 };
 pub use apple::{
     ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,
-    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleCommandRecord,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleIssuedCertificateRecord,
     AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
-    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
+    NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-pub use machines::apple_command::AppleCommandStatus;
+pub use device::{
+    Android, Apple, AppleFacts, Device, DeviceChange, DeviceState, EnrolledUser, Platform, Resume,
+};
 
 /// What an ephemeral write requires of the live value it replaces.
 #[derive(Clone, Copy, Debug)]
@@ -97,6 +99,11 @@ pub struct NewDeployment {
     pub android_manifest: Option<Sha256>,
     /// Warnings recorded when the deployment was created.
     pub warnings: Vec<Issue>,
+    /// Content hash of the compiled Apple bundle, already written to storage;
+    /// none when the configuration has no Apple policies.
+    pub apple_bundle: Option<Sha256>,
+    /// Stable Android policy identity of each policy source key.
+    pub policies: Vec<(String, PolicyId)>,
 }
 
 /// A page request for deployments, newest first.

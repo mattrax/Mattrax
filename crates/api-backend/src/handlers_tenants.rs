@@ -235,7 +235,7 @@ pub(crate) async fn create_genesis(
     state
         .compile_access(&prepared.config, &BTreeMap::new())
         .map_err(|issues| invalid_config(issues.into_iter().map(Issue::from).collect()))?;
-    let android_manifest = persist(state, id, &prepared).await?;
+    let (android_manifest, apple_bundle) = persist(state, id, &prepared).await?;
     let created = state
         .depot
         .tenant_create(
@@ -245,11 +245,17 @@ pub(crate) async fn create_genesis(
                 created_at: state.now(),
             },
             NewDeployment {
-                config: prepared.sha,
+                config: prepared.sha.clone(),
                 message: Some("genesis".to_owned()),
                 secrets: Vec::new(),
                 android_manifest,
+                apple_bundle,
                 warnings: prepared.warnings,
+                policies: prepared
+                    .android
+                    .as_ref()
+                    .map(|android| android.policies.clone())
+                    .unwrap_or_default(),
             },
             &grant.actor(&state.mattrax_identity().unwrap_or_default()),
         )

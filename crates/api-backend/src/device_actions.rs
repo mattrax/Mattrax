@@ -5,7 +5,7 @@ use mttx_api::{
     DeviceAction, DeviceActionKind, DeviceActionState, DeviceActionType, DeviceMode,
     DevicePlatform, DeviceState,
 };
-use mttx_depot::{AppleDeviceRecord, CommandState, DeviceActionRecord, DeviceRecord};
+use mttx_depot::{Apple, CommandState, Device, DeviceActionRecord, Platform};
 
 /// Everything that decides which actions a device accepts.
 #[derive(Clone, Debug)]
@@ -18,59 +18,40 @@ pub struct ActionCapabilities {
     pub supervised: Option<bool>,
 }
 
-pub fn android_capabilities(device: &DeviceRecord) -> ActionCapabilities {
-    ActionCapabilities {
-        platform: DevicePlatform::Android,
-        state: match device.state {
-            mttx_depot::DeviceState::Enrolling => DeviceState::Enrolling,
-            mttx_depot::DeviceState::Enrolled => DeviceState::Enrolled,
-            mttx_depot::DeviceState::Unenrolling => DeviceState::Unenrolling,
-            mttx_depot::DeviceState::Unenrolled => DeviceState::Unenrolled,
-            mttx_depot::DeviceState::UnenrollUnconfirmed => DeviceState::UnenrollUnconfirmed,
-            mttx_depot::DeviceState::Revoked => DeviceState::Revoked,
+pub fn capabilities(device: &Device) -> ActionCapabilities {
+    let state = device.state;
+    match &device.platform {
+        Platform::Android(android) => ActionCapabilities {
+            platform: DevicePlatform::Android,
+            state,
+            mode: Some(match android.mode {
+                android_dm_policy::ManagementMode::DeviceOwner => DeviceMode::DeviceOwner,
+                android_dm_policy::ManagementMode::WorkProfile => DeviceMode::WorkProfile,
+            }),
+            os: None,
+            has_unlock_token: false,
+            supervised: None,
         },
-        mode: Some(match device.mode {
-            android_dm_policy::ManagementMode::DeviceOwner => DeviceMode::DeviceOwner,
-            android_dm_policy::ManagementMode::WorkProfile => DeviceMode::WorkProfile,
-        }),
-        os: None,
-        has_unlock_token: false,
-        supervised: None,
+        Platform::Apple(apple) => ActionCapabilities {
+            platform: DevicePlatform::Apple,
+            state,
+            mode: None,
+            os: apple_os(apple),
+            has_unlock_token: apple.unlock_token.is_some(),
+            supervised: apple.facts.supervised,
+        },
     }
 }
 
-pub fn apple_capabilities(device: &AppleDeviceRecord) -> ActionCapabilities {
-    ActionCapabilities {
-        platform: DevicePlatform::Apple,
-        state: match device.state {
-            mttx_depot::AppleDeviceState::Enrolling => DeviceState::Enrolling,
-            mttx_depot::AppleDeviceState::Enrolled => DeviceState::Enrolled,
-            mttx_depot::AppleDeviceState::Unenrolling => DeviceState::Unenrolling,
-            mttx_depot::AppleDeviceState::Unenrolled => DeviceState::Unenrolled,
-            mttx_depot::AppleDeviceState::Revoked => DeviceState::Revoked,
-        },
-        mode: None,
-        os: apple_os(device),
-        has_unlock_token: device.unlock_token.is_some(),
-        supervised: device.supervised,
+pub fn apple_os(apple: &Apple) -> Option<Os> {
+    if let Some(os) = crate::apple_deploy::policy_facts(apple).os_value() {
+        return Some(os);
     }
-}
-
-pub fn apple_os(device: &AppleDeviceRecord) -> Option<Os> {
-    let facts = crate::apple_deploy::facts_from_record(device);
-    if let Some(value) = facts.os.as_deref() {
-        if let Ok(os) = Os::parse(value) {
-            return Some(os);
-        }
-        if let Some(os) = Os::from_product_name(value) {
-            return Some(os);
-        }
-    }
-    let name = facts
+    let name = apple
+        .facts
         .product_name
         .as_deref()
-        .or(device.product_name.as_deref())
-        .or(device.model.as_deref())?;
+        .or(apple.facts.model.as_deref())?;
     let lower = name.to_ascii_lowercase();
     if lower.contains("ipad") {
         Some(Os::Ipados)
@@ -157,7 +138,7 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
     if !state_ok {
         return format!(
             "device is in state '{}' and cannot accept actions",
-            status_str(caps.state)
+            caps.state.as_str()
         );
     }
     match caps.platform {
@@ -245,55 +226,19 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
     }
 }
 
-fn status_str(state: DeviceState) -> &'static str {
-    match state {
-        DeviceState::Enrolling => "enrolling",
-        DeviceState::Enrolled => "enrolled",
-        DeviceState::Unenrolling => "unenrolling",
-        DeviceState::Unenrolled => "unenrolled",
-        DeviceState::UnenrollUnconfirmed => "unenroll_unconfirmed",
-        DeviceState::Revoked => "revoked",
-    }
+/// The JSON an action's parameters are stored as: the whole action, tag included.
+pub fn action_parameters(action_type: &DeviceActionType) -> Result<String, serde_json::Error> {
+    serde_json::to_string(action_type)
 }
 
-pub fn parse_action_kind(value: &str) -> Option<DeviceActionKind> {
-    use DeviceActionKind as K;
-    match value {
-        "sync" => Some(K::Sync),
-        "restart" => Some(K::Restart),
-        "shutdown" => Some(K::Shutdown),
-        "lock" => Some(K::Lock),
-        "wipe" => Some(K::Wipe),
-        "unenroll" => Some(K::Unenroll),
-        "clear_passcode" => Some(K::ClearPasscode),
-        "enable_lost_mode" => Some(K::EnableLostMode),
-        "disable_lost_mode" => Some(K::DisableLostMode),
-        "play_lost_mode_sound" => Some(K::PlayLostModeSound),
-        _ => None,
-    }
-}
-
-/// Canonical JSON object of an action's per-action parameters.
-pub fn action_parameters(action_type: &DeviceActionType) -> String {
-    let mut value = serde_json::to_value(action_type).unwrap_or_default();
-    if let Some(object) = value.as_object_mut() {
-        object.remove("type");
-    }
-    value.to_string()
-}
-
-/// Rebuild the API action type from a stored depot record.
+/// Rebuild the API action type from a stored depot record's parameters.
 pub fn action_from_record(record: &DeviceActionRecord) -> Result<DeviceActionType, String> {
-    let mut value: serde_json::Value =
-        serde_json::from_str(&record.parameters).unwrap_or_else(|_| serde_json::json!({}));
-    let Some(object) = value.as_object_mut() else {
-        return Err("device action parameters must be a JSON object".to_owned());
-    };
-    object.insert(
-        "type".to_owned(),
-        serde_json::Value::String(record.action_type.clone()),
-    );
-    serde_json::from_value(value).map_err(|error| error.to_string())
+    serde_json::from_str(&record.parameters).map_err(|error| {
+        format!(
+            "device action {} has unreadable parameters: {error}",
+            record.id
+        )
+    })
 }
 
 pub fn record_to_api(
@@ -303,9 +248,12 @@ pub fn record_to_api(
     Ok(DeviceAction {
         id: record.id.clone(),
         action_type: action_from_record(record)?,
-        state: action_state_to_wire(record.state),
+        state: action_state(record.state),
         requested_at: record.requested_at,
-        requested_by: record.requested_by.clone(),
+        requested_by: record
+            .requested_by
+            .clone()
+            .ok_or_else(|| format!("device action {} has no requester", record.id))?,
         delivered_at: record.delivered_at,
         acknowledged_at: record.acknowledged_at,
         completed_at: record.completed_at,
@@ -316,10 +264,11 @@ pub fn record_to_api(
     })
 }
 
-pub fn action_state_to_wire(state: CommandState) -> DeviceActionState {
+/// The state an action is shown in. A deferred Apple command is still delivered.
+pub fn action_state(state: CommandState) -> DeviceActionState {
     match state {
         CommandState::Queued => DeviceActionState::Queued,
-        CommandState::Delivered => DeviceActionState::Delivered,
+        CommandState::Delivered | CommandState::Deferred => DeviceActionState::Delivered,
         CommandState::Acknowledged => DeviceActionState::Acknowledged,
         CommandState::Completed => DeviceActionState::Completed,
         CommandState::Failed => DeviceActionState::Failed,
@@ -327,80 +276,32 @@ pub fn action_state_to_wire(state: CommandState) -> DeviceActionState {
     }
 }
 
-pub fn action_state_from_wire(state: DeviceActionState) -> CommandState {
-    match state {
-        DeviceActionState::Queued => CommandState::Queued,
-        DeviceActionState::Delivered => CommandState::Delivered,
-        DeviceActionState::Acknowledged => CommandState::Acknowledged,
-        DeviceActionState::Completed => CommandState::Completed,
-        DeviceActionState::Failed => CommandState::Failed,
-        DeviceActionState::Cancelled => CommandState::Cancelled,
-    }
-}
-
 pub fn pin_purpose(action_id: &str) -> String {
     format!("device action pin v1:{action_id}")
 }
 
-/// Typed Apple MDM command types stored in `apple_commands`.
+/// What a device is sent as a command: an action someone requested, or the
+/// internal DeviceInformation query Apple devices are asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AppleCommandKind {
-    Unenroll,
-    Wipe,
-    Restart,
-    Shutdown,
-    Lock,
-    ClearPasscode,
-    EnableLostMode,
-    DisableLostMode,
-    PlayLostModeSound,
+pub enum CommandKind {
+    Action(DeviceActionKind),
     DeviceInformation,
 }
 
-impl AppleCommandKind {
+impl CommandKind {
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "unenroll" => Some(Self::Unenroll),
-            "wipe" => Some(Self::Wipe),
-            "restart" => Some(Self::Restart),
-            "shutdown" => Some(Self::Shutdown),
-            "lock" => Some(Self::Lock),
-            "clear_passcode" => Some(Self::ClearPasscode),
-            "enable_lost_mode" => Some(Self::EnableLostMode),
-            "disable_lost_mode" => Some(Self::DisableLostMode),
-            "play_lost_mode_sound" => Some(Self::PlayLostModeSound),
-            "device_information" | "DeviceInformation" => Some(Self::DeviceInformation),
-            _ => None,
+        if value == "device_information" {
+            return Some(Self::DeviceInformation);
         }
+        serde_json::from_value(serde_json::Value::String(value.to_owned()))
+            .ok()
+            .map(Self::Action)
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Unenroll => "unenroll",
-            Self::Wipe => "wipe",
-            Self::Restart => "restart",
-            Self::Shutdown => "shutdown",
-            Self::Lock => "lock",
-            Self::ClearPasscode => "clear_passcode",
-            Self::EnableLostMode => "enable_lost_mode",
-            Self::DisableLostMode => "disable_lost_mode",
-            Self::PlayLostModeSound => "play_lost_mode_sound",
+            Self::Action(kind) => kind.as_str(),
             Self::DeviceInformation => "device_information",
-        }
-    }
-
-    pub fn from_action_kind(kind: DeviceActionKind) -> Option<Self> {
-        match kind {
-            DeviceActionKind::Sync => None,
-            DeviceActionKind::Restart => Some(Self::Restart),
-            DeviceActionKind::Shutdown => Some(Self::Shutdown),
-            DeviceActionKind::Lock => Some(Self::Lock),
-            DeviceActionKind::Wipe => Some(Self::Wipe),
-            DeviceActionKind::Unenroll => Some(Self::Unenroll),
-            DeviceActionKind::ClearPasscode => Some(Self::ClearPasscode),
-            DeviceActionKind::EnableLostMode => Some(Self::EnableLostMode),
-            DeviceActionKind::DisableLostMode => Some(Self::DisableLostMode),
-            DeviceActionKind::PlayLostModeSound => Some(Self::PlayLostModeSound),
         }
     }
 }

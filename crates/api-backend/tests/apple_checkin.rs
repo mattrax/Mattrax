@@ -11,7 +11,7 @@
 
 use apple_dm_policy::{ApplePolicyKind, PolicyConditions};
 use mttx_config_schema::{ApplePolicy, ApplePolicyContent, PolicyEntry};
-use mttx_depot::{AppleDeviceState, DeviceListFilter, DevicePlatform};
+use mttx_depot::{DeviceListFilter, DevicePlatform, DeviceState};
 use mttx_testkit::{
     APPLE_TOPIC, AppleDevice, CHECKIN_CONTENT_TYPE, FakeHttp, FakeResponse, MDM_PATH, StatusCode,
     TestResponseExt, TestServer, eventually, mdm_signature, plist_xml, pstr,
@@ -174,14 +174,21 @@ async fn authenticate_then_token_update_enrolls_the_device_and_pushes_it() {
         .await
         .assert_status(StatusCode::OK);
     let record = device.record().await;
-    assert_eq!(record.state, AppleDeviceState::Enrolling);
-    assert_eq!(record.serial_number.as_deref(), Some("SER-UDID-1"));
+    assert_eq!(record.state, DeviceState::Enrolling);
+    assert_eq!(
+        record
+            .apple()
+            .and_then(|apple| apple.facts.serial_number.as_deref()),
+        Some("SER-UDID-1")
+    );
 
     device.token_update(&[]).await.assert_status(StatusCode::OK);
     let record = device.record().await;
-    assert_eq!(record.state, AppleDeviceState::Enrolled);
-    assert!(record.enrolled_at.is_some());
-    assert_eq!(record.push_magic.as_deref(), Some("magic-UDID-1"));
+    assert_eq!(record.state, DeviceState::Enrolled);
+    assert_eq!(
+        record.apple().and_then(|apple| apple.push_magic.as_deref()),
+        Some("magic-UDID-1")
+    );
 
     let push = eventually("push to APNs", || async {
         apns.requests().into_iter().next()
@@ -278,8 +285,12 @@ async fn checkout_unenrolls_the_device_and_revokes_its_certificate() {
         .assert_status(StatusCode::OK);
 
     let record = device.record().await;
-    assert_eq!(record.state, AppleDeviceState::Unenrolled);
-    assert!(record.push_token.is_none());
+    assert_eq!(record.state, DeviceState::Unenrolled);
+    assert!(
+        record
+            .apple()
+            .is_some_and(|apple| apple.push_token.is_none())
+    );
     device
         .idle()
         .await
@@ -305,13 +316,18 @@ async fn re_enrolling_with_a_new_certificate_reuses_the_device_and_retires_the_o
         .assert_status(StatusCode::OK);
 
     let record = new.record().await;
-    assert_eq!(record.id, old_id);
-    assert_eq!(record.state, AppleDeviceState::Enrolling);
+    assert_eq!(record.id.to_string(), old_id);
+    assert_eq!(record.state, DeviceState::Enrolling);
     assert_eq!(
-        record.supervised, None,
+        record.apple().and_then(|apple| apple.facts.supervised),
+        None,
         "facts from the old enrollment are reset"
     );
-    assert!(record.push_token.is_none());
+    assert!(
+        record
+            .apple()
+            .is_some_and(|apple| apple.push_token.is_none())
+    );
     old.idle()
         .await
         .assert_error(StatusCode::BAD_REQUEST, "unknown-device");
@@ -330,7 +346,7 @@ async fn the_same_udid_in_two_tenants_is_two_devices() {
     b.authenticate("iPhone").await.assert_status(StatusCode::OK);
 
     assert_ne!(a.id().await, b.id().await);
-    assert_eq!(a.record().await.state, AppleDeviceState::Enrolled);
+    assert_eq!(a.record().await.state, DeviceState::Enrolled);
     assert_eq!(b.record().await.tenant_id, *second.id());
 }
 
@@ -553,7 +569,12 @@ async fn a_push_token_apple_rejects_is_cleared() {
     device.token_update(&[]).await.assert_status(StatusCode::OK);
 
     eventually("push token cleared", || async {
-        device.record().await.push_token.is_none().then_some(())
+        device
+            .record()
+            .await
+            .apple()
+            .is_some_and(|apple| apple.push_token.is_none())
+            .then_some(())
     })
     .await;
     assert_eq!(apns.requests().len(), 1, "a rejected token is not retried");
@@ -577,7 +598,13 @@ async fn transient_apns_failures_are_retried() {
         (apns.requests().len() >= 2).then_some(())
     })
     .await;
-    assert!(device.record().await.push_token.is_some());
+    assert!(
+        device
+            .record()
+            .await
+            .apple()
+            .is_some_and(|apple| apple.push_token.is_some())
+    );
 }
 
 #[tokio::test]

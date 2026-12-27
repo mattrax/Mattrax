@@ -52,7 +52,9 @@ type OkRoute<In, T, G> = Endpoint<In, response::Ok<T>, (), G>;
 type CreatedRoute<In, T, G> = Endpoint<In, response::Created<T>, (), G>;
 type NoContentRoute<In, G> = Endpoint<In, response::NoContent<()>, (), G>;
 
-pub use mttx_domain::Issue;
+pub use mttx_domain::{
+    DeviceActionKind, DeviceActionState, DeviceActionType, DevicePlatform, DeviceState, Issue,
+};
 
 /// An error response in the RFC 9457 problem details format.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -762,14 +764,6 @@ public_group!(Devices, "Devices", V1);
 
 public_group!(Enrollments, "Enrollment", V1);
 
-/// The platform a device runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DevicePlatform {
-    Android,
-    Apple,
-}
-
 /// How an Android device is managed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -778,136 +772,6 @@ pub enum DeviceMode {
     DeviceOwner,
     /// Mattrax manages a work profile on a personal device.
     WorkProfile,
-}
-
-/// Where a device is in its management lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceState {
-    /// The device is still enrolling.
-    Enrolling,
-    /// The device is managed.
-    Enrolled,
-    /// An unenroll has been requested and the device has not finished it.
-    Unenrolling,
-    /// The device confirmed it is no longer managed.
-    Unenrolled,
-    /// The device stopped being managed, but never confirmed the unenroll.
-    UnenrollUnconfirmed,
-    /// The device's access was revoked.
-    Revoked,
-}
-
-/// The kind of action requested on a device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum DeviceActionType {
-    /// Ask the device to check in now.
-    Sync,
-    /// Restart the device.
-    Restart,
-    /// Shut the device down.
-    Shutdown,
-    /// Lock the device.
-    Lock {
-        /// Message shown on the lock screen.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-        /// Phone number shown on the lock screen.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        phone_number: Option<String>,
-    },
-    /// Factory reset the device.
-    Wipe,
-    /// Unenroll the device from management.
-    Unenroll,
-    /// Clear the device passcode.
-    ClearPasscode,
-    /// Enable lost mode on a supervised iOS or iPadOS device.
-    EnableLostMode {
-        /// Message shown on the device.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-        /// Phone number shown on the device.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        phone_number: Option<String>,
-        /// Footnote shown on the device.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        footnote: Option<String>,
-    },
-    /// Disable lost mode.
-    DisableLostMode,
-    /// Play a sound on a device in lost mode.
-    PlayLostModeSound,
-}
-
-/// The name of a device action, without parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceActionKind {
-    Sync,
-    Restart,
-    Shutdown,
-    Lock,
-    Wipe,
-    Unenroll,
-    ClearPasscode,
-    EnableLostMode,
-    DisableLostMode,
-    PlayLostModeSound,
-}
-
-impl DeviceActionType {
-    /// The action's name without its parameters.
-    pub fn kind(&self) -> DeviceActionKind {
-        match self {
-            Self::Sync => DeviceActionKind::Sync,
-            Self::Restart => DeviceActionKind::Restart,
-            Self::Shutdown => DeviceActionKind::Shutdown,
-            Self::Lock { .. } => DeviceActionKind::Lock,
-            Self::Wipe => DeviceActionKind::Wipe,
-            Self::Unenroll => DeviceActionKind::Unenroll,
-            Self::ClearPasscode => DeviceActionKind::ClearPasscode,
-            Self::EnableLostMode { .. } => DeviceActionKind::EnableLostMode,
-            Self::DisableLostMode => DeviceActionKind::DisableLostMode,
-            Self::PlayLostModeSound => DeviceActionKind::PlayLostModeSound,
-        }
-    }
-}
-
-impl DeviceActionKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sync => "sync",
-            Self::Restart => "restart",
-            Self::Shutdown => "shutdown",
-            Self::Lock => "lock",
-            Self::Wipe => "wipe",
-            Self::Unenroll => "unenroll",
-            Self::ClearPasscode => "clear_passcode",
-            Self::EnableLostMode => "enable_lost_mode",
-            Self::DisableLostMode => "disable_lost_mode",
-            Self::PlayLostModeSound => "play_lost_mode_sound",
-        }
-    }
-}
-
-/// Where a device action is in its lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceActionState {
-    /// Waiting for the device to check in.
-    Queued,
-    /// The device was woken for the action.
-    Delivered,
-    /// The device received the action and has not finished it.
-    Acknowledged,
-    /// The device finished the action.
-    Completed,
-    /// The action failed on the device or could not be delivered.
-    Failed,
-    /// The action was cancelled before it reached the device.
-    Cancelled,
 }
 
 /// A server-initiated action on a device.

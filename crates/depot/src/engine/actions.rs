@@ -1,5 +1,11 @@
+use android_dm_protocol::CommandOutcome;
+use mttx_domain::DeviceActionState;
+
 use super::*;
-use crate::machines::device_action::DeviceAction;
+use crate::AppleStatus;
+use crate::device::Device;
+use crate::machines::device as machine;
+use crate::machines::device_action::{DeviceAction, Event};
 use crate::machines::{Stored, step};
 
 sql_row! {
@@ -7,21 +13,19 @@ sql_row! {
         id: String,
         tenant_id: TenantId,
         device_id: String,
-        #[sql = "(SELECT d.platform FROM devices d WHERE d.tenant_id = device_actions.tenant_id AND d.id = device_actions.device_id)"]
-        platform: DevicePlatform,
         action_type: String,
         parameters: String,
         encrypted_secret: Option<String>,
         requested_at: Timestamp,
-        requested_by: Json<Actor>,
+        requested_by: Option<Json<Actor>>,
         delivered_at: Option<Timestamp>,
         acknowledged_at: Option<Timestamp>,
         completed_at: Option<Timestamp>,
         cancelled_at: Option<Timestamp>,
         failed_at: Option<Timestamp>,
         error: Option<String>,
+        result: Option<String>,
         state: CommandState,
-        state_data: String,
         version: u64,
     }
 }
@@ -32,20 +36,19 @@ impl From<DeviceActionRow> for DeviceActionRecord {
             id: row.id,
             tenant_id: row.tenant_id,
             device_id: row.device_id,
-            platform: row.platform,
             action_type: row.action_type,
             parameters: row.parameters,
             encrypted_secret: row.encrypted_secret,
             requested_at: row.requested_at,
-            requested_by: row.requested_by.0,
+            requested_by: row.requested_by.map(|actor| actor.0),
             delivered_at: row.delivered_at,
             acknowledged_at: row.acknowledged_at,
             completed_at: row.completed_at,
             cancelled_at: row.cancelled_at,
             failed_at: row.failed_at,
             error: row.error,
+            result: row.result,
             state: row.state,
-            state_data: row.state_data,
             version: row.version,
         }
     }
@@ -80,6 +83,9 @@ impl Stored<DeviceActionRecord> for DeviceAction {
             CommandState::Delivered => Ok(State::Delivered {
                 at: record.delivered_at.unwrap_or(record.requested_at),
             }),
+            CommandState::Deferred => Ok(State::Deferred {
+                delivered_at: record.delivered_at.unwrap_or(record.requested_at),
+            }),
             CommandState::Acknowledged => Ok(State::Acknowledged {
                 delivered_at: record.delivered_at,
                 at: record.acknowledged_at.unwrap_or(record.requested_at),
@@ -92,20 +98,10 @@ impl Stored<DeviceActionRecord> for DeviceAction {
                     .or(record.acknowledged_at)
                     .unwrap_or(record.requested_at),
             }),
-            CommandState::Failed => {
-                let fallback = serde_json::from_str::<serde_json::Value>(&record.state_data)
-                    .ok()
-                    .and_then(|value| {
-                        value
-                            .get("error")
-                            .and_then(|error| error.as_str())
-                            .map(str::to_owned)
-                    });
-                Ok(State::Failed {
-                    code: record.error.clone().or(fallback).unwrap_or_default(),
-                    at: record.failed_at.unwrap_or(record.requested_at),
-                })
-            }
+            CommandState::Failed => Ok(State::Failed {
+                code: record.error.clone().unwrap_or_default(),
+                at: record.failed_at.unwrap_or(record.requested_at),
+            }),
             CommandState::Cancelled => Ok(State::Cancelled {
                 at: record.cancelled_at.unwrap_or(record.requested_at),
             }),
@@ -120,6 +116,7 @@ impl Stored<DeviceActionRecord> for DeviceAction {
         let (delivered, acknowledged, completed, cancelled, failed, error) = match state {
             State::Queued => (None, None, None, None, None, None),
             State::Delivered { at } => (Some(*at), None, None, None, None, None),
+            State::Deferred { delivered_at } => (Some(*delivered_at), None, None, None, None, None),
             State::Acknowledged { delivered_at, at } => {
                 (*delivered_at, Some(*at), None, None, None, None)
             }
@@ -132,7 +129,6 @@ impl Stored<DeviceActionRecord> for DeviceAction {
             State::Cancelled { at } => (None, None, None, Some(*at), None, None),
         };
         record.state = state.status();
-        record.state_data = state.encode_data();
         if let Some(at) = delivered {
             record.delivered_at = Some(at);
         }
@@ -164,19 +160,19 @@ where
 {
     let result = mttx_sql::query(
         "UPDATE device_actions SET
-            state = ?, state_data = ?, version = version + 1,
+            state = ?, version = version + 1,
             delivered_at = ?, acknowledged_at = ?, completed_at = ?,
-            cancelled_at = ?, failed_at = ?, error = ?
+            cancelled_at = ?, failed_at = ?, error = ?, result = ?
          WHERE tenant_id = ? AND device_id = ? AND id = ? AND version = ?",
     )
     .bind(record.state.as_str())
-    .bind(record.state_data.as_str())
     .bind(record.delivered_at)
     .bind(record.acknowledged_at)
     .bind(record.completed_at)
     .bind(record.cancelled_at)
     .bind(record.failed_at)
     .bind(record.error.as_deref())
+    .bind(record.result.as_deref())
     .bind(&record.tenant_id)
     .bind(record.device_id.as_str())
     .bind(record.id.as_str())
@@ -212,14 +208,18 @@ impl Depot {
             } = action;
             let mut tx = begin_tx(&self.pool).await?;
             let lock = self.pool.dialect().lock();
-            let exists_sql =
-                format!("SELECT platform FROM devices WHERE tenant_id = ? AND id = ?{lock}");
-            let device_platform: Option<(DevicePlatform,)> = mttx_sql::query(exists_sql.as_str())
+            let device_sql = format!(
+                "SELECT {} FROM devices WHERE tenant_id = ? AND id = ?{lock}",
+                DeviceRow::COLUMNS
+            );
+            let Some(mut device) = mttx_sql::query(device_sql.as_str())
                 .bind(&tenant_id)
                 .bind(device_id.as_str())
-                .fetch_optional(&mut tx)
-                .await?;
-            let Some((device_platform,)) = device_platform else {
+                .fetch_optional::<DeviceRow>(&mut tx)
+                .await?
+                .map(Device::try_from)
+                .transpose()?
+            else {
                 return Ok(DeviceActionCreateOutcome::DeviceNotFound);
             };
             let pending = mttx_sql::query(format!(
@@ -238,23 +238,16 @@ impl Depot {
                 return Ok(DeviceActionCreateOutcome::AlreadyPending(row.into()));
             }
             let cx = crate::machines::machine_cx(requested_at);
-            let created = crate::machines::machine_run::<DeviceAction>(
-                None,
-                crate::machines::device_action::Event::Create,
-                &cx,
-            )
-            .map_err(|_| Error::data("device action creation was refused"))?;
+            let created = crate::machines::machine_run::<DeviceAction>(None, Event::Create, &cx)
+                .map_err(|_| Error::data("device action creation was refused"))?;
             let created_state = created
                 .to()
                 .ok_or_else(|| Error::data("device action creation produced no state"))?;
-            let created_status = created_state.status().as_str();
-            let created_data = created_state.encode_data();
             mttx_sql::query(
                 "INSERT INTO device_actions
             (id, tenant_id, device_id, action_type, parameters, encrypted_secret,
-             requested_at, requested_by, delivered_at, acknowledged_at, completed_at,
-             cancelled_at, failed_at, error, state, state_data, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, 0)",
+             requested_at, requested_by, state, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             )
             .bind(id.as_str())
             .bind(&tenant_id)
@@ -263,20 +256,30 @@ impl Depot {
             .bind(parameters.as_str())
             .bind(encrypted_secret.as_deref())
             .bind(requested_at)
-            .bind(Json(&requested_by))
-            .bind(created_status)
-            .bind(created_data.as_str())
+            .bind(requested_by.as_ref().map(Json))
+            .bind(created_state.status().as_str())
             .execute(&mut tx)
             .await?;
-            if device_platform == DevicePlatform::Android {
-                insert_wake_row(
+            if device.android().is_some() {
+                wake_device(
                     &mut tx,
                     &tenant_id,
-                    &DeviceId::new(device_id.as_str()),
+                    device_id.as_str(),
                     WakeReason::CommandQueued,
                     requested_at,
                 )
                 .await?;
+            }
+            if apply_action_point(
+                &mut tx,
+                &mut device,
+                &action_type,
+                machine::ActionPoint::Created,
+                requested_at,
+            )
+            .await?
+            {
+                write_device(&mut tx, &mut device).await?;
             }
             let record = load_device_action(&mut tx, &tenant_id, &device_id, &id)
                 .await?
@@ -307,7 +310,7 @@ impl Depot {
         op("list device actions", async {
             let rows = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
-         WHERE tenant_id = ? AND device_id = ?
+         WHERE tenant_id = ? AND device_id = ? AND requested_by IS NOT NULL
          ORDER BY requested_at ASC, id ASC",
                 DeviceActionRow::COLUMNS
             ))
@@ -329,12 +332,17 @@ impl Depot {
         op("list device action page", async {
             let limit = page_limit(filter.limit);
             let mut query = mttx_sql::query(format!(
-                "SELECT {} FROM device_actions WHERE tenant_id = ? AND device_id = ?",
+                "SELECT {} FROM device_actions WHERE tenant_id = ? AND device_id = ? AND requested_by IS NOT NULL",
                 DeviceActionRow::COLUMNS
             ))
             .bind(tenant)
-            .bind(device_id)
-            .filter(" AND state = ?", filter.state);
+            .bind(device_id);
+            if let Some(state) = filter.state {
+                query = match state {
+                    DeviceActionState::Delivered => query.push(" AND state IN ('delivered', 'deferred')"),
+                    _ => query.push(" AND state = ?").bind(state.as_str()),
+                };
+            }
             if let Some(cursor) = &filter.cursor {
                 query = query
                     .push(" AND (requested_at < ? OR (requested_at = ? AND id < ?))")
@@ -368,7 +376,8 @@ impl Depot {
             let sql = format!(
                 "SELECT device_id, COUNT(*) FROM device_actions
          WHERE tenant_id = ? AND device_id IN ({})
-           AND state IN ('queued', 'delivered', 'acknowledged')
+           AND requested_by IS NOT NULL
+           AND state IN ('queued', 'delivered', 'deferred', 'acknowledged')
          GROUP BY device_id",
                 placeholders(device_ids.len())
             );
@@ -399,48 +408,20 @@ impl Depot {
             let Some(record) = load_device_action(&mut tx, tenant, device_id, id).await? else {
                 return Ok(DeviceActionCancelOutcome::NotFound);
             };
-            let event = crate::machines::device_action::Event::Cancel { at: now };
+            let event = Event::Cancel { at: now };
             let Some(mut updated) = step::<DeviceAction, _>(&record, event, now)? else {
                 return Ok(DeviceActionCancelOutcome::InvalidState(record));
             };
             write_device_action_state(&mut tx, &mut updated).await?;
-            if record.platform == DevicePlatform::Apple {
-                let commands = mttx_sql::query(format!(
-                    "SELECT {} FROM apple_commands
-             WHERE tenant_id = ? AND state = 'queued'
-               AND (device_action_id = ? OR id = ?)",
-                    AppleCommandRecord::COLUMNS
-                ))
-                .bind(tenant)
-                .bind(id)
-                .bind(id)
-                .fetch_all::<AppleCommandRecord>(&mut tx)
-                .await?;
-                for command in commands {
-                    let state = apple_command_machine_state(&command)?;
-                    let cx = crate::machines::machine_cx(now);
-                    match crate::machines::machine_run::<crate::machines::apple_command::AppleCommand>(
-                        Some(&state),
-                        crate::machines::apple_command::Event::Cancel,
-                        &cx,
-                    ) {
-                        Ok(transition) if transition.to().is_none() => {
-                            let deleted = mttx_sql::query(
-                                "DELETE FROM apple_commands WHERE tenant_id = ? AND id = ? AND version = ?",
-                            )
-                            .bind(tenant)
-                            .bind(command.id.as_str())
-                            .bind(command.version)
-                            .execute(&mut tx)
-                            .await?;
-                            if deleted.rows_affected() == 0 {
-                                return Err(Error::data("Apple command changed concurrently"));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            move_for_action(
+                &mut tx,
+                tenant,
+                device_id,
+                &updated.action_type,
+                machine::ActionPoint::Cancelled,
+                now,
+            )
+            .await?;
             tx.commit().await?;
             Ok(DeviceActionCancelOutcome::Cancelled(updated))
         })
@@ -475,7 +456,7 @@ impl Depot {
             .collect();
             let mut updated = Vec::with_capacity(records.len());
             for record in records {
-                let event = crate::machines::device_action::Event::CheckedIn { at: now };
+                let event = Event::CheckedIn { at: now };
                 match step::<DeviceAction, _>(&record, event, now)? {
                     Some(mut next) => {
                         write_device_action_state(&mut tx, &mut next).await?;
@@ -486,6 +467,97 @@ impl Depot {
             }
             tx.commit().await?;
             Ok(updated)
+        })
+        .await
+    }
+
+    /// Take the next Apple command for a device and mark it delivered. Oldest first.
+    /// Sync actions are not sent as commands.
+    pub async fn command_next(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        op("take next device command", async {
+            let mut tx = begin_tx(&self.pool).await?;
+            let next: Option<DeviceActionRecord> = mttx_sql::query(format!(
+                "SELECT {} FROM device_actions
+         WHERE tenant_id = ? AND device_id = ?
+           AND state IN ('queued', 'deferred') AND action_type <> 'sync'
+         ORDER BY requested_at, id LIMIT 1{}",
+                DeviceActionRow::COLUMNS,
+                self.pool.dialect().lock()
+            ))
+            .bind(tenant)
+            .bind(device_id)
+            .fetch_optional::<DeviceActionRow>(&mut tx)
+            .await?
+            .map(DeviceActionRecord::from);
+            let Some(record) = next else {
+                return Ok(None);
+            };
+            let event = Event::Delivered { at: now };
+            let Some(mut delivered) = step::<DeviceAction, _>(&record, event, now)? else {
+                return Ok(None);
+            };
+            write_device_action_state(&mut tx, &mut delivered).await?;
+            tx.commit().await?;
+            Ok(Some(delivered))
+        })
+        .await
+    }
+
+    /// Record an Apple device's answer to a command it was sent. Returns the
+    /// updated command, or None unless this device was sent it and it is still awaiting an answer.
+    pub async fn command_result(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        status: AppleStatus,
+        result: Option<String>,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        op("record device command result", async {
+            let mut tx = begin_tx(&self.pool).await?;
+            let Some(record) = load_device_action(&mut tx, tenant, device_id, id).await? else {
+                return Ok(None);
+            };
+            if record.delivered_at.is_none() {
+                return Ok(None);
+            }
+            let (event, point) = match status {
+                AppleStatus::NotNow => (Event::NotNow { at: now }, None),
+                AppleStatus::Acknowledged => (
+                    Event::Acknowledged {
+                        outcome: CommandOutcome::Completed,
+                        detail: None,
+                        at: now,
+                    },
+                    Some(machine::ActionPoint::Completed),
+                ),
+                AppleStatus::Error | AppleStatus::CommandFormatError | AppleStatus::Idle => (
+                    Event::Acknowledged {
+                        outcome: CommandOutcome::Failed,
+                        detail: Some(result.clone().unwrap_or_else(|| status.as_str().to_owned())),
+                        at: now,
+                    },
+                    Some(machine::ActionPoint::Failed),
+                ),
+            };
+            let Some(mut next) = step::<DeviceAction, _>(&record, event, now)? else {
+                return Ok(None);
+            };
+            if status != AppleStatus::NotNow {
+                next.result = result;
+            }
+            write_device_action_state(&mut tx, &mut next).await?;
+            if let Some(point) = point {
+                move_for_action(&mut tx, tenant, device_id, &next.action_type, point, now).await?;
+            }
+            tx.commit().await?;
+            Ok(Some(next))
         })
         .await
     }
@@ -503,7 +575,7 @@ impl Depot {
             let Some(record) = load_device_action(&mut tx, tenant, device_id, id).await? else {
                 return Ok(None);
             };
-            let event = crate::machines::device_action::Event::Delivered { at: now };
+            let event = Event::Delivered { at: now };
             let updated = match step::<DeviceAction, _>(&record, event, now)? {
                 Some(mut next) => {
                     write_device_action_state(&mut tx, &mut next).await?;
@@ -531,13 +603,22 @@ impl Depot {
             let Some(record) = load_device_action(&mut tx, tenant, device_id, id).await? else {
                 return Ok(None);
             };
-            let event = crate::machines::device_action::Event::Failed {
+            let event = Event::Failed {
                 code: error.to_owned(),
                 at: now,
             };
             let updated = match step::<DeviceAction, _>(&record, event, now)? {
                 Some(mut next) => {
                     write_device_action_state(&mut tx, &mut next).await?;
+                    move_for_action(
+                        &mut tx,
+                        tenant,
+                        device_id,
+                        &next.action_type,
+                        machine::ActionPoint::Failed,
+                        now,
+                    )
+                    .await?;
                     Some(next)
                 }
                 None => Some(record),

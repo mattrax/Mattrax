@@ -1,15 +1,13 @@
 use crate::Expect;
 use crate::android::{
-    CleanupCounts, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord,
-    DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
-    StoredDevice, WakeRow,
+    DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceSyncOutcome, DeviceSyncUpdate,
+    DeviceWake, NewDeviceEnrollment,
 };
 use crate::apple::{
     ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,
-    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleCommandRecord,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleIssuedCertificateRecord,
     AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
-    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
+    NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 use crate::lifecycle::{CommandState, apply_sync_metadata};
 use crate::{
@@ -18,7 +16,7 @@ use crate::{
     DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
     NewTenant, Page, SecretRejection, TenantCreate,
 };
-use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
+use android_dm_declarations::PolicyId;
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::Clock;
@@ -48,7 +46,6 @@ mod tenants;
 
 use actions::*;
 use android::*;
-use apple::*;
 use common::*;
 use deployments::*;
 use devices::*;

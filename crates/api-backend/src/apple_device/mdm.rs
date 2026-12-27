@@ -1,10 +1,19 @@
 //! Apple MDM check-in, declarative management and command results.
 
+use mttx_depot::{Apple, AppleStatus, Device, DeviceActionRecord, DeviceChange, DeviceState};
+
 use super::*;
+use crate::device_actions::{CommandKind, action_from_record, pin_purpose};
 
 enum MdmMessage {
     Checkin(CheckinRequest),
     Results(CommandResults),
+}
+
+fn apple_device(device: &Device) -> Result<&Apple, String> {
+    device
+        .apple()
+        .ok_or_else(|| "device is not an Apple device".to_owned())
 }
 
 pub(super) async fn mdm_response(
@@ -44,11 +53,15 @@ pub(super) async fn mdm_response(
         }
     };
     if let Some(device) = &verified.device {
+        let apple = match apple_device(device) {
+            Ok(apple) => apple,
+            Err(error) => return internal_error(error),
+        };
         let claimed = match &message {
             MdmMessage::Checkin(request) => request.udid(),
             MdmMessage::Results(report) => report.udid.as_deref(),
         };
-        if claimed != Some(device.udid.as_str()) {
+        if claimed != Some(apple.udid.as_str()) {
             return problem(
                 StatusCode::FORBIDDEN,
                 "certificate-mismatch",
@@ -58,11 +71,12 @@ pub(super) async fn mdm_response(
         let now = state.now();
         let _ = state
             .depot
-            .device_action_complete_pending(&verified.tenant, &device.id, "sync", now)
+            .device_action_complete_pending(&verified.tenant, device.id.as_str(), "sync", now)
             .await;
-        if device.state == AppleDeviceState::Enrolled && device.supervised.is_none() {
+        if device.state == DeviceState::Enrolled && apple.facts.supervised.is_none() {
             let _ =
-                ensure_device_information_queued(&state, &verified.tenant, &device.id, now).await;
+                ensure_device_information_queued(&state, &verified.tenant, device.id.as_str(), now)
+                    .await;
         }
     }
     match message {
@@ -115,7 +129,7 @@ pub(super) async fn handle_checkin(
                 "apd_{}",
                 mttx_domain::new_ulid(&*state.clock, &*state.entropy)
             );
-            let device = match state
+            match state
                 .depot
                 .apple_device_authenticate(AppleAuthenticateInput {
                     tenant_id: tenant.clone(),
@@ -134,9 +148,8 @@ pub(super) async fn handle_checkin(
                 })
                 .await
             {
-                Ok(AppleAuthenticateOutcome::Authenticated(device)) => {
+                Ok(AppleAuthenticateOutcome::Authenticated(_)) => {
                     crate::services::enrolled(&state, &tenant).await;
-                    *device
                 }
                 Ok(AppleAuthenticateOutcome::CertificateBoundToAnotherDevice) => {
                     return problem(
@@ -162,30 +175,6 @@ pub(super) async fn handle_checkin(
                 Err(error) => return internal_error(error),
             };
 
-            let facts = device_facts_from_auth(
-                message.product_name.as_deref(),
-                message.os_version.as_deref(),
-                message.model.as_deref().or(message.model_name.as_deref()),
-                message.serial_number.as_deref(),
-                &udid,
-            );
-            let facts_json = match serde_json::to_string(&facts) {
-                Ok(facts) => facts,
-                Err(error) => return internal_error(error),
-            };
-            if let Err(error) = state
-                .depot
-                .apple_device_set_facts(
-                    &tenant,
-                    &device.id,
-                    &facts_json,
-                    device.manifest_token.as_ref(),
-                    now,
-                )
-                .await
-            {
-                return internal_error(error);
-            }
             ok()
         }
         CheckinRequest::UserAuthenticate(message) => {
@@ -213,16 +202,7 @@ pub(super) async fn handle_checkin(
                     .apple_device_checkout(&tenant, &device.id, now)
                     .await
                 {
-                    Ok(_) => {
-                        if let Err(error) = state
-                            .depot
-                            .apple_certificate_revoke_for_device(&tenant, &device.id, now)
-                            .await
-                        {
-                            return internal_error(error);
-                        }
-                        ok()
-                    }
+                    Ok(_) => ok(),
                     Err(error) => problem(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "internal-error",
@@ -256,7 +236,7 @@ pub(super) async fn handle_checkin(
                     .depot
                     .apple_user_channel_upsert(NewAppleUserChannel {
                         tenant_id: tenant.clone(),
-                        device_id: device.id.clone(),
+                        device_id: device.id.to_string(),
                         user_id: user_id.clone(),
                         user_short_name: message.user_short_name.clone(),
                         user_long_name: message.user_long_name.clone(),
@@ -314,9 +294,13 @@ pub(super) async fn handle_checkin(
                     .await
                 {
                     Ok(Some(updated)) => {
-                        if let Err(error) =
-                            ensure_device_information_queued(&state, &tenant, &updated.id, now)
-                                .await
+                        if let Err(error) = ensure_device_information_queued(
+                            &state,
+                            &tenant,
+                            updated.id.as_str(),
+                            now,
+                        )
+                        .await
                         {
                             tracing::error!(%error, "apple device information queue failed");
                         }
@@ -358,7 +342,10 @@ pub(super) async fn handle_checkin(
                     "device is not enrolled",
                 );
             };
-            match device.bootstrap_token {
+            match device
+                .apple()
+                .and_then(|apple| apple.bootstrap_token.clone())
+            {
                 Some(bytes) => {
                     let token = BootstrapToken {
                         bootstrap_token: plist::Data::new(bytes),
@@ -390,7 +377,12 @@ pub(super) async fn handle_checkin(
                 .map(|data| data.as_ref().to_vec());
             match state
                 .depot
-                .apple_device_set_bootstrap_token(&tenant, &device.id, token, now)
+                .device_change(
+                    &tenant,
+                    &device.id,
+                    DeviceChange::BootstrapToken(token),
+                    now,
+                )
                 .await
             {
                 Ok(_) => ok(),
@@ -412,7 +404,7 @@ pub(super) async fn handle_checkin(
 pub(super) async fn declarative_management(
     state: &ApiState,
     tenant: &TenantId,
-    device: &AppleDeviceRecord,
+    device: &Device,
     message: apple_dm_protocol::CheckinRequestDeclarativeManagement,
     now: Timestamp,
 ) -> Response<Body> {
@@ -448,7 +440,11 @@ pub(super) async fn declarative_management(
             ),
         };
     }
-    let manifest = match active_manifest_for_device(state, tenant, device).await {
+    let apple = match apple_device(device) {
+        Ok(apple) => apple,
+        Err(error) => return problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error),
+    };
+    let manifest = match active_manifest_for_device(state, tenant, apple).await {
         Ok(Some(manifest)) => manifest,
         Ok(None) => {
             let tenant_name = state
@@ -459,7 +455,7 @@ pub(super) async fn declarative_management(
                 .flatten()
                 .map(|tenant| tenant.name)
                 .unwrap_or_default();
-            let facts = facts_from_record(device);
+            let facts = crate::apple_deploy::policy_facts(apple);
             let origin = state.base_url();
             build_manifest(&Default::default(), &facts, &tenant_name, origin)
         }
@@ -475,7 +471,7 @@ pub(super) async fn declarative_management(
             };
             if let Err(error) = state
                 .depot
-                .apple_device_set_manifest(tenant, &device.id, &token, now)
+                .device_change(tenant, &device.id, DeviceChange::Manifest(token), now)
                 .await
             {
                 return internal_error(error);
@@ -497,7 +493,7 @@ pub(super) async fn declarative_management(
             };
             if let Err(error) = state
                 .depot
-                .apple_device_set_manifest(tenant, &device.id, &token, now)
+                .device_change(tenant, &device.id, DeviceChange::Manifest(token), now)
                 .await
             {
                 return internal_error(error);
@@ -522,35 +518,13 @@ pub(super) async fn declarative_management(
                     );
                 }
             };
-            let existing = facts_from_record(device);
-            let facts = facts_from_status_items(&existing, &report.status_items);
-            let supervised = supervised_from_status_items(&report.status_items);
-            let facts_json = match serde_json::to_string(&facts) {
-                Ok(facts) => facts,
-                Err(error) => return internal_error(error),
-            };
+            let facts = facts_from_status_items(&apple.facts, &report.status_items);
             match state
                 .depot
-                .apple_device_set_facts(
-                    tenant,
-                    &device.id,
-                    &facts_json,
-                    device.manifest_token.as_ref(),
-                    now,
-                )
+                .device_change(tenant, &device.id, DeviceChange::AppleFacts(facts), now)
                 .await
             {
-                Ok(_) => {
-                    if let Some(supervised) = supervised
-                        && let Err(error) = state
-                            .depot
-                            .apple_device_set_supervised(tenant, &device.id, supervised, now)
-                            .await
-                    {
-                        return internal_error(error);
-                    }
-                    ok()
-                }
+                Ok(_) => ok(),
                 Err(error) => internal_error(error),
             }
         }
@@ -589,111 +563,87 @@ pub(super) async fn handle_command_results(
             "device is not enrolled",
         );
     };
+    let apple = match apple_device(&device) {
+        Ok(apple) => apple,
+        Err(error) => return internal_error(error),
+    };
     let now = state.now();
     if let Some(supervised) = report
         .query_responses
         .as_ref()
         .and_then(|responses| responses.get("IsSupervised"))
         .and_then(|value| value.as_boolean())
-        && let Err(error) = state
-            .depot
-            .apple_device_set_supervised(&tenant, &device.id, supervised, now)
-            .await
     {
-        return internal_error(error);
+        let mut facts = apple.facts.clone();
+        facts.supervised = Some(supervised);
+        if let Err(error) = state
+            .depot
+            .device_change(&tenant, &device.id, DeviceChange::AppleFacts(facts), now)
+            .await
+        {
+            return internal_error(error);
+        }
     }
-    let status = report.status.as_str();
-    let not_now = status.eq_ignore_ascii_case("NotNow");
+    let status = AppleStatus::parse(&report.status);
     if let Some(command_uuid) = report.command_uuid.as_deref() {
-        // Only accept a result for a command this device was actually sent.
-        // Command UUIDs are not secret, so without this check one device could
-        // complete or fail another device's command, such as a pending wipe.
-        let command = match state.depot.apple_command_list(&tenant, &device.id).await {
-            Ok(commands) => commands
-                .into_iter()
-                .find(|command| command.id == command_uuid && command.delivered_at.is_some()),
-            Err(error) => return internal_error(error),
+        let result = if report.error_chain.is_empty() {
+            None
+        } else {
+            match serde_json::to_string(&report.error_chain) {
+                Ok(result) => Some(result),
+                Err(error) => return internal_error(error),
+            }
         };
-        if let Some(command) = command {
-            let result = if report.error_chain.is_empty() {
-                None
-            } else {
-                match serde_json::to_string(&report.error_chain) {
-                    Ok(result) => Some(result),
-                    Err(error) => return internal_error(error),
-                }
-            };
-            if let Err(error) = state
-                .depot
-                .apple_command_complete(&tenant, &command.id, status, result.as_deref(), now)
-                .await
-            {
-                return internal_error(error);
-            }
-            let terminating = matches!(
-                AppleCommandKind::parse(&command.command_type),
-                Some(AppleCommandKind::Unenroll | AppleCommandKind::Wipe)
-            );
-            if status.eq_ignore_ascii_case("Acknowledged") {
-                if terminating
-                    && let Err(error) = state
-                        .depot
-                        .apple_device_set_state(
-                            &tenant,
-                            &device.id,
-                            AppleDeviceState::Unenrolled,
-                            now,
-                        )
-                        .await
-                {
-                    return internal_error(error);
-                }
-            } else if !not_now && terminating && device.state == AppleDeviceState::Unenrolling {
-                let next_state = if device.enrolled_at.is_some() {
-                    AppleDeviceState::Enrolled
-                } else {
-                    AppleDeviceState::Enrolling
-                };
-                if let Err(error) = state
-                    .depot
-                    .apple_device_set_state(&tenant, &device.id, next_state, now)
-                    .await
-                {
-                    return internal_error(error);
-                }
-            }
+        if let Err(error) = state
+            .depot
+            .command_result(
+                &tenant,
+                device.id.as_str(),
+                command_uuid,
+                status,
+                result,
+                now,
+            )
+            .await
+        {
+            return internal_error(error);
         }
     }
     // The device is busy, so answer NotNow with an empty response; the
     // command is requeued for a later check-in.
-    if not_now {
+    if status == AppleStatus::NotNow {
         return ok();
     }
-    let idle = status.eq_ignore_ascii_case("Idle");
-    if let Ok(Some(command)) = state
+    match state
         .depot
-        .apple_command_next(&tenant, &device.id, now)
+        .command_next(&tenant, device.id.as_str(), now)
         .await
     {
-        let (request_type, data, extra) =
-            build_apple_command(&state, &tenant, &device, &command).await;
-        let output = Command {
-            command_uuid: command.id,
-            command: CommandCommand {
-                request_type,
-                data,
-                extra,
-            },
-        };
-        return plist_response(&output);
+        Ok(Some(command)) => {
+            let (request_type, data, extra) = match build_apple_command(&state, &device, &command) {
+                Ok(parts) => parts,
+                Err(error) => return internal_error(error),
+            };
+            let output = Command {
+                command_uuid: command.id,
+                command: CommandCommand {
+                    request_type,
+                    data,
+                    extra,
+                },
+            };
+            return plist_response(&output);
+        }
+        Ok(None) => {}
+        Err(error) => return internal_error(error),
     }
     // A result with nothing left to send ends the session. Answering it with
     // another declaration sync would loop forever.
-    if !idle {
+    if status != AppleStatus::Idle {
         return ok();
     }
     // No queued command: prompt the device to sync declarations.
-    let manifest = match active_manifest_for_device(&state, &tenant, &device).await {
+    let manifest = match active_manifest_for_device(&state, &tenant, apple).await {
         Ok(Some(manifest)) => manifest,
         _ => {
             let tenant_name = state
@@ -704,7 +654,7 @@ pub(super) async fn handle_command_results(
                 .flatten()
                 .map(|tenant| tenant.name)
                 .unwrap_or_default();
-            let facts = facts_from_record(&device);
+            let facts = crate::apple_deploy::policy_facts(apple);
             let origin = state.base_url();
             build_manifest(&Default::default(), &facts, &tenant_name, origin)
         }
@@ -731,142 +681,34 @@ pub(super) async fn handle_command_results(
     plist_response(&output)
 }
 
-fn default_action_type(kind: AppleCommandKind) -> Option<DeviceActionType> {
-    Some(match kind {
-        AppleCommandKind::Unenroll => DeviceActionType::Unenroll,
-        AppleCommandKind::Wipe => DeviceActionType::Wipe,
-        AppleCommandKind::Restart => DeviceActionType::Restart,
-        AppleCommandKind::Shutdown => DeviceActionType::Shutdown,
-        AppleCommandKind::Lock => DeviceActionType::Lock {
-            message: None,
-            phone_number: None,
-        },
-        AppleCommandKind::ClearPasscode => DeviceActionType::ClearPasscode,
-        AppleCommandKind::EnableLostMode => DeviceActionType::EnableLostMode {
-            message: None,
-            phone_number: None,
-            footnote: None,
-        },
-        AppleCommandKind::DisableLostMode => DeviceActionType::DisableLostMode,
-        AppleCommandKind::PlayLostModeSound => DeviceActionType::PlayLostModeSound,
-        AppleCommandKind::DeviceInformation => return None,
-    })
-}
-
-async fn apple_command_action(
-    state: &ApiState,
-    tenant: &TenantId,
-    device: &AppleDeviceRecord,
-    command: &AppleCommandRecord,
-    kind: AppleCommandKind,
-) -> (DeviceActionType, Option<String>) {
-    if let Ok(Some(action)) = state
-        .depot
-        .device_action_get(tenant, &device.id, &command.id)
-        .await
-    {
-        let action_type = action_from_record(&action)
-            .unwrap_or_else(|_| default_action_type(kind).unwrap_or(DeviceActionType::Unenroll));
-        let pin = action.encrypted_secret.as_ref().and_then(|secret| {
-            state
-                .crypto
-                .decrypt_bytes(&pin_purpose(&action.id), secret)
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-        });
-        return (action_type, pin);
-    }
-    (
-        default_action_type(kind).unwrap_or(DeviceActionType::Unenroll),
-        None,
-    )
-}
-
-async fn build_apple_command(
-    state: &ApiState,
-    tenant: &TenantId,
-    device: &AppleDeviceRecord,
-    command: &AppleCommandRecord,
-) -> (
+type AppleCommandParts = (
     String,
     Option<plist::Data>,
     std::collections::BTreeMap<String, plist::Value>,
-) {
-    let mut extra = std::collections::BTreeMap::new();
-    let Some(kind) = AppleCommandKind::parse(&command.command_type) else {
-        return (
-            command.command_type.clone(),
-            Some(plist::Data::new(command.payload.as_bytes().to_vec())),
-            extra,
-        );
+);
+
+fn command_pin(state: &ApiState, command: &DeviceActionRecord) -> Result<Option<String>, String> {
+    let Some(secret) = command.encrypted_secret.as_deref() else {
+        return Ok(None);
     };
-    match kind {
-        AppleCommandKind::Unenroll => {
-            extra.insert(
-                "Identifier".to_owned(),
-                plist::Value::String("app.mattrax.profile".to_owned()),
-            );
-            ("RemoveProfile".to_owned(), None, extra)
-        }
-        AppleCommandKind::Wipe => {
-            let (_, pin) = apple_command_action(state, tenant, device, command, kind).await;
-            if let Some(pin) = pin {
-                extra.insert("PIN".to_owned(), plist::Value::String(pin));
-            }
-            ("EraseDevice".to_owned(), None, extra)
-        }
-        AppleCommandKind::Restart => ("RestartDevice".to_owned(), None, extra),
-        AppleCommandKind::Shutdown => ("ShutDownDevice".to_owned(), None, extra),
-        AppleCommandKind::Lock => {
-            let (action_type, pin) =
-                apple_command_action(state, tenant, device, command, kind).await;
-            if let DeviceActionType::Lock {
-                message,
-                phone_number,
-            } = action_type
-            {
-                if let Some(message) = message {
-                    extra.insert("Message".to_owned(), plist::Value::String(message));
-                }
-                if let Some(phone_number) = phone_number {
-                    extra.insert("PhoneNumber".to_owned(), plist::Value::String(phone_number));
-                }
-            }
-            if let Some(pin) = pin {
-                extra.insert("PIN".to_owned(), plist::Value::String(pin));
-            }
-            ("DeviceLock".to_owned(), None, extra)
-        }
-        AppleCommandKind::ClearPasscode => {
-            extra.insert(
-                "UnlockToken".to_owned(),
-                plist::Value::Data(device.unlock_token.clone().unwrap_or_default()),
-            );
-            ("ClearPasscode".to_owned(), None, extra)
-        }
-        AppleCommandKind::EnableLostMode => {
-            let (action_type, _) = apple_command_action(state, tenant, device, command, kind).await;
-            if let DeviceActionType::EnableLostMode {
-                message,
-                phone_number,
-                footnote,
-            } = action_type
-            {
-                if let Some(message) = message {
-                    extra.insert("Message".to_owned(), plist::Value::String(message));
-                }
-                if let Some(phone_number) = phone_number {
-                    extra.insert("PhoneNumber".to_owned(), plist::Value::String(phone_number));
-                }
-                if let Some(footnote) = footnote {
-                    extra.insert("Footnote".to_owned(), plist::Value::String(footnote));
-                }
-            }
-            ("EnableLostMode".to_owned(), None, extra)
-        }
-        AppleCommandKind::DisableLostMode => ("DisableLostMode".to_owned(), None, extra),
-        AppleCommandKind::PlayLostModeSound => ("PlayLostModeSound".to_owned(), None, extra),
-        AppleCommandKind::DeviceInformation => {
+    state
+        .crypto
+        .decrypt_string(&pin_purpose(&command.id), secret)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+fn build_apple_command(
+    state: &ApiState,
+    device: &Device,
+    command: &DeviceActionRecord,
+) -> Result<AppleCommandParts, String> {
+    let apple = apple_device(device)?;
+    let mut extra = std::collections::BTreeMap::new();
+    let kind = CommandKind::parse(&command.action_type)
+        .ok_or_else(|| format!("device command {} has unknown type", command.id))?;
+    let action = match kind {
+        CommandKind::DeviceInformation => {
             extra.insert(
                 "Queries".to_owned(),
                 plist::Value::Array(
@@ -876,9 +718,70 @@ async fn build_apple_command(
                         .collect(),
                 ),
             );
-            ("DeviceInformation".to_owned(), None, extra)
+            return Ok(("DeviceInformation".to_owned(), None, extra));
         }
-    }
+        CommandKind::Action(_) => action_from_record(command)?,
+    };
+    Ok(match action {
+        DeviceActionType::Sync => {
+            return Err("sync is not sent to Apple devices as a command".to_owned());
+        }
+        DeviceActionType::Unenroll => {
+            extra.insert(
+                "Identifier".to_owned(),
+                plist::Value::String("app.mattrax.profile".to_owned()),
+            );
+            ("RemoveProfile".to_owned(), None, extra)
+        }
+        DeviceActionType::Wipe => {
+            if let Some(pin) = command_pin(state, command)? {
+                extra.insert("PIN".to_owned(), plist::Value::String(pin));
+            }
+            ("EraseDevice".to_owned(), None, extra)
+        }
+        DeviceActionType::Restart => ("RestartDevice".to_owned(), None, extra),
+        DeviceActionType::Shutdown => ("ShutDownDevice".to_owned(), None, extra),
+        DeviceActionType::Lock {
+            message,
+            phone_number,
+        } => {
+            if let Some(message) = message {
+                extra.insert("Message".to_owned(), plist::Value::String(message));
+            }
+            if let Some(phone_number) = phone_number {
+                extra.insert("PhoneNumber".to_owned(), plist::Value::String(phone_number));
+            }
+            if let Some(pin) = command_pin(state, command)? {
+                extra.insert("PIN".to_owned(), plist::Value::String(pin));
+            }
+            ("DeviceLock".to_owned(), None, extra)
+        }
+        DeviceActionType::ClearPasscode => {
+            extra.insert(
+                "UnlockToken".to_owned(),
+                plist::Value::Data(apple.unlock_token.clone().unwrap_or_default()),
+            );
+            ("ClearPasscode".to_owned(), None, extra)
+        }
+        DeviceActionType::EnableLostMode {
+            message,
+            phone_number,
+            footnote,
+        } => {
+            if let Some(message) = message {
+                extra.insert("Message".to_owned(), plist::Value::String(message));
+            }
+            if let Some(phone_number) = phone_number {
+                extra.insert("PhoneNumber".to_owned(), plist::Value::String(phone_number));
+            }
+            if let Some(footnote) = footnote {
+                extra.insert("Footnote".to_owned(), plist::Value::String(footnote));
+            }
+            ("EnableLostMode".to_owned(), None, extra)
+        }
+        DeviceActionType::DisableLostMode => ("DisableLostMode".to_owned(), None, extra),
+        DeviceActionType::PlayLostModeSound => ("PlayLostModeSound".to_owned(), None, extra),
+    })
 }
 
 pub(super) fn plist_response<T: serde::Serialize>(value: &T) -> Response<Body> {
@@ -909,7 +812,11 @@ pub(super) async fn asset_response(
             "device is not enrolled",
         );
     };
-    let manifest = match active_manifest_for_device(state, &verified.tenant, &device).await {
+    let apple = match apple_device(&device) {
+        Ok(apple) => apple,
+        Err(error) => return internal_error(error),
+    };
+    let manifest = match active_manifest_for_device(state, &verified.tenant, apple).await {
         Ok(Some(manifest)) => manifest,
         Ok(None) => {
             return problem(StatusCode::NOT_FOUND, "not-found", "asset not found");

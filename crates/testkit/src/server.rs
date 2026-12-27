@@ -16,6 +16,7 @@ use sha2::Digest as _;
 
 use crate::auth::Credential;
 use crate::oidc::OidcIssuer;
+use crate::storage::RefusingPuts;
 use crate::util::{TestDir, minimal_config};
 
 pub const PUBLIC_URL: &str = "http://mattrax.test";
@@ -39,9 +40,16 @@ pub struct TestServerBuilder {
     tenant_creators: Option<String>,
     fake_oidc: bool,
     listen: bool,
+    refused_puts: Option<&'static str>,
 }
 
 impl TestServerBuilder {
+    /// Refuse, once armed, every upload whose key contains `fragment`.
+    pub fn refuse_puts_to(mut self, fragment: &'static str) -> Self {
+        self.refused_puts = Some(fragment);
+        self
+    }
+
     /// Point Cloud Services at `url`, such as a fake OIDC issuer's.
     pub fn services_url(mut self, url: impl Into<String>) -> Self {
         self.services_url = Some(url.into());
@@ -118,10 +126,17 @@ impl TestServerBuilder {
             None => PUBLIC_URL.to_owned(),
         };
         let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
-        let storage: Arc<dyn Storage> = Arc::new(
+        let fs: Arc<dyn Storage> = Arc::new(
             FsStorage::from_url(&format!("fs://{}", dir.join("storage").display()))
                 .expect("fs storage"),
         );
+        let refusing_puts = self
+            .refused_puts
+            .map(|fragment| Arc::new(RefusingPuts::new(Arc::clone(&fs), fragment)));
+        let storage: Arc<dyn Storage> = match &refusing_puts {
+            Some(refusing) => refusing.clone(),
+            None => fs,
+        };
         let depot: Arc<Depot> = Arc::new(
             Depot::connect("sqlite::memory:", Arc::clone(&clock))
                 .await
@@ -183,6 +198,7 @@ impl TestServerBuilder {
         TestServer {
             state,
             router,
+            refusing_puts,
             public_url,
             listening,
             oidc,
@@ -217,6 +233,8 @@ fn app_router(state: &Arc<ApiState>) -> ruse::Router {
 pub struct TestServer {
     pub state: Arc<ApiState>,
     pub router: ruse::Router,
+    /// The storage gate, if the server was built with [`TestServerBuilder::refuse_puts_to`].
+    pub refusing_puts: Option<Arc<RefusingPuts>>,
     public_url: String,
     listening: Option<Listening>,
     /// The fake OIDC issuer, if the server was built with [`TestServerBuilder::fake_oidc`].
@@ -260,6 +278,7 @@ impl TestServer {
             tenant_creators: None,
             fake_oidc: false,
             listen: false,
+            refused_puts: None,
         }
     }
 
@@ -371,6 +390,8 @@ impl TestServer {
                     secrets: Vec::new(),
                     android_manifest: None,
                     warnings: Vec::new(),
+                    apple_bundle: None,
+                    policies: Vec::new(),
                 },
                 &genesis_actor(),
             )
@@ -415,6 +436,8 @@ impl TestServer {
                     secrets: Vec::new(),
                     android_manifest: None,
                     warnings: Vec::new(),
+                    apple_bundle: None,
+                    policies: Vec::new(),
                 },
                 &genesis_actor(),
             )

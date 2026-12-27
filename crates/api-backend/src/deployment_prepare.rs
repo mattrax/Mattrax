@@ -12,7 +12,7 @@ use ruse::{Errors, StatusCode};
 use crate::android_deploy::{
     PreparedCompilation, prepare_android_compilation, store_android_compilation,
 };
-use crate::apple_deploy::{PreparedApple, prepare_apple_compilation};
+use crate::apple_deploy::{PreparedApple, prepare_apple_compilation, store_apple_compilation};
 use crate::auth::{internal, invalid_config, problem_with};
 use crate::handlers_deployments::{collect_config, split_validation};
 use crate::http_util::OrInternal as _;
@@ -153,26 +153,35 @@ pub(crate) async fn prepare(
     })
 }
 
-/// Stores the configuration and its Android compilation. Every write is content-addressed,
-/// so a refused or abandoned deployment leaves nothing that a later one can't reuse. Returns
-/// the Android manifest token the deployment records.
+/// Stores the configuration and its compilations. Every write is content-addressed,
+/// so a refused or abandoned deployment leaves nothing that a later one can't reuse.
+/// Returns the Android manifest and Apple bundle hashes the deployment records.
 pub(crate) async fn persist(
     state: &ApiState,
     tenant: &TenantId,
     prepared: &Prepared,
-) -> Result<Option<Sha256>, Errors<()>> {
+) -> Result<(Option<Sha256>, Option<Sha256>), Errors<()>> {
     state
         .storage
         .put(&config_key(tenant, &prepared.sha), &prepared.bytes)
         .await
         .map_err(|error| internal(format!("store configuration: {error}")))?;
-    let Some(android) = &prepared.android else {
-        return Ok(None);
+    let android_manifest = match &prepared.android {
+        Some(android) => {
+            store_android_compilation(state, tenant, android)
+                .await
+                .or_internal()?;
+            Some(android.manifest_token().clone())
+        }
+        None => None,
     };
-    store_android_compilation(state, tenant, android)
-        .await
-        .or_internal()?;
-    Ok(Some(android.manifest_token().clone()))
+    let apple_bundle = match &prepared.apple {
+        Some(apple) => store_apple_compilation(state, tenant, apple)
+            .await
+            .or_internal()?,
+        None => None,
+    };
+    Ok((android_manifest, apple_bundle))
 }
 
 /// Apple policies and enrollment need an APNs certificate.

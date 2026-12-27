@@ -24,6 +24,7 @@ CREATE TABLE deployments (
   created_by    TEXT NOT NULL,
   warnings      TEXT NOT NULL DEFAULT '[]',
   android_manifest TEXT NULL,
+  apple_bundle  TEXT NULL,
   PRIMARY KEY (tenant_id, version)
 );
 
@@ -63,30 +64,12 @@ CREATE TABLE deployment_secret_refs (
   FOREIGN KEY (tenant_id, name, version) REFERENCES secret_versions(tenant_id, name, version)
 );
 
--- Android policies, declarations, enrollment and devices
+-- Android policies, enrollment and devices
 CREATE TABLE android_policies (
   tenant_id  TEXT NOT NULL REFERENCES tenants(id),
   source_key TEXT NOT NULL,
   policy_id  TEXT NOT NULL,
-  revision   TEXT NOT NULL,
   PRIMARY KEY (tenant_id, source_key)
-);
-
-CREATE TABLE android_declarations (
-  tenant_id      TEXT NOT NULL REFERENCES tenants(id),
-  declaration_id TEXT NOT NULL,
-  token          TEXT NOT NULL,
-  content        TEXT NOT NULL,
-  created_at     TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, declaration_id, token)
-);
-
-CREATE TABLE android_manifests (
-  tenant_id  TEXT NOT NULL REFERENCES tenants(id),
-  token      TEXT NOT NULL,
-  manifest   TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, token)
 );
 
 
@@ -95,6 +78,7 @@ CREATE TABLE devices (
   id                TEXT NOT NULL,
   platform          TEXT NOT NULL CHECK (platform IN ('android','apple')),
   state             TEXT NOT NULL CHECK (state IN ('enrolling','enrolled','unenrolling','unenroll_unconfirmed','unenrolled','revoked')),
+  unenroll_resume   TEXT NULL CHECK (unenroll_resume IN ('enrolling','enrolled')),
   version           INTEGER NOT NULL DEFAULT 0,
   request_sequence  INTEGER NULL,
   manifest_token    TEXT NULL,
@@ -102,15 +86,15 @@ CREATE TABLE devices (
   mode              TEXT NULL,
   hardware_id       TEXT NULL,
   public_key_spki   BLOB NULL,
-  serial_number     TEXT NULL,
-  name              TEXT NULL,
-  model             TEXT NULL,
   certificate_id    TEXT NULL,
   enrolled_user     TEXT NULL,
   enrolled_at       TEXT NOT NULL,
   last_check_in_at  TEXT NULL,
   facts             TEXT NOT NULL,
   platform_state    TEXT NOT NULL,
+  wake_seq          INTEGER NOT NULL DEFAULT 0,
+  wake_reason       TEXT NULL,
+  wake_at           TEXT NULL,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, hardware_id),
   UNIQUE (tenant_id, public_key_spki)
@@ -118,15 +102,6 @@ CREATE TABLE devices (
 CREATE INDEX devices_certificate ON devices (certificate_id);
 CREATE INDEX devices_state ON devices (tenant_id, state, last_check_in_at);
 
-
-CREATE TABLE wake_rows (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id  TEXT NOT NULL,
-  device_id  TEXT NOT NULL,
-  reason     TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX idx_wake_rows_device_id ON wake_rows(device_id, id);
 
 CREATE TABLE pki_state (
   "key"      TEXT PRIMARY KEY,
@@ -159,9 +134,8 @@ CREATE TABLE apple_ca (
   key_storage_key TEXT NOT NULL,
   created_at      TEXT NOT NULL,
   not_after       TEXT NOT NULL,
-  retired_at      TEXT NULL,
-  is_current      INTEGER NOT NULL,
-  PRIMARY KEY (tenant_id, issuer_id)
+  PRIMARY KEY (tenant_id, issuer_id),
+  UNIQUE (tenant_id, generation)
 );
 
 CREATE TABLE apple_issued_certificates (
@@ -215,15 +189,15 @@ CREATE TABLE device_actions (
   parameters       TEXT NOT NULL,
   encrypted_secret TEXT NULL,
   requested_at     TEXT NOT NULL,
-  requested_by     TEXT NOT NULL,
+  requested_by     TEXT NULL,
   delivered_at     TEXT NULL,
   acknowledged_at  TEXT NULL,
   completed_at     TEXT NULL,
   cancelled_at     TEXT NULL,
   failed_at        TEXT NULL,
   error            TEXT NULL,
-  state            TEXT NOT NULL CHECK (state IN ('queued','delivered','acknowledged','completed','failed','cancelled')),
-  state_data       TEXT NOT NULL DEFAULT '{}',
+  result           TEXT NULL,
+  state            TEXT NOT NULL CHECK (state IN ('queued','delivered','deferred','acknowledged','completed','failed','cancelled')),
   version          INTEGER NOT NULL DEFAULT 0,
   UNIQUE (tenant_id, id),
   FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id)
@@ -232,27 +206,6 @@ CREATE INDEX idx_device_actions_device
   ON device_actions(tenant_id, device_id, requested_at);
 CREATE INDEX idx_device_actions_type
   ON device_actions(tenant_id, device_id, action_type);
-
-CREATE TABLE apple_commands (
-  id               TEXT PRIMARY KEY,
-  tenant_id        TEXT NOT NULL REFERENCES tenants(id),
-  device_id        TEXT NOT NULL,
-  user_id          TEXT NULL,
-  command_type     TEXT NOT NULL,
-  payload          TEXT NOT NULL,
-  state            TEXT NOT NULL CHECK (state IN ('queued','delivered','done')),
-  state_data       TEXT NOT NULL DEFAULT '{}',
-  version          INTEGER NOT NULL DEFAULT 0,
-  device_action_id TEXT NULL,
-  created_at       TEXT NOT NULL,
-  delivered_at     TEXT NULL,
-  acknowledged_at  TEXT NULL,
-  result           TEXT NULL,
-  FOREIGN KEY (tenant_id, device_action_id)
-    REFERENCES device_actions(tenant_id, id)
-);
-CREATE INDEX idx_apple_commands_device_state
-  ON apple_commands(tenant_id, device_id, state);
 
 CREATE TABLE ephemeral_values (
   kind       TEXT NOT NULL,

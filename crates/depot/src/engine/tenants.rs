@@ -48,17 +48,13 @@ impl From<TenantRow> for Tenant {
 /// Every depot row for a tenant, in the order a purge deletes them.
 const PURGE_STATEMENTS: &[&str] = &[
     "DELETE FROM apple_apns_requests WHERE tenant_id = ?",
-    "DELETE FROM apple_commands WHERE tenant_id = ?",
     "DELETE FROM apple_issued_certificates WHERE tenant_id = ?",
     "DELETE FROM apple_ca WHERE tenant_id = ?",
     "DELETE FROM apple_user_channels WHERE tenant_id = ?",
     "DELETE FROM deployment_activations WHERE tenant_id = ?",
     "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
     "DELETE FROM device_actions WHERE tenant_id = ?",
-    "DELETE FROM wake_rows WHERE tenant_id = ?",
     "DELETE FROM devices WHERE tenant_id = ?",
-    "DELETE FROM android_manifests WHERE tenant_id = ?",
-    "DELETE FROM android_declarations WHERE tenant_id = ?",
     "DELETE FROM android_policies WHERE tenant_id = ?",
     "DELETE FROM deployments WHERE tenant_id = ?",
     "DELETE FROM secret_versions WHERE tenant_id = ?",
@@ -97,6 +93,8 @@ impl Depot {
                 secrets,
                 android_manifest,
                 warnings,
+                apple_bundle,
+                policies,
             } = genesis;
             if !secrets.is_empty() {
                 return Err(Error::data("a genesis deployment has no secrets"));
@@ -132,8 +130,9 @@ impl Depot {
 
             mttx_sql::query(
                 "INSERT INTO deployments
-            (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings, android_manifest)
-         VALUES (?, 1, NULL, ?, ?, ?, ?, ?, ?)",
+            (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings,
+             android_manifest, apple_bundle)
+         VALUES (?, 1, NULL, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(config)
@@ -142,8 +141,10 @@ impl Depot {
             .bind(Json(created_by))
             .bind(Json(warnings))
             .bind(android_manifest)
+            .bind(apple_bundle)
             .execute(&mut tx)
             .await?;
+            write_policy_mappings(&mut tx, &id, &policies).await?;
             append_activation(&mut tx, &id, DeploymentVersion::new(1)?, created_by, created_at)
                 .await?;
             tx.commit().await?;

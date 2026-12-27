@@ -244,6 +244,8 @@ async fn concurrent_deployments_get_distinct_versions(depot: &Depot) {
             secrets: Vec::new(),
             android_manifest: None,
             warnings: Vec::new(),
+            apple_bundle: None,
+            policies: Vec::new(),
         };
         depot.deployment_create(&tenant, deployment, &actor)
     })

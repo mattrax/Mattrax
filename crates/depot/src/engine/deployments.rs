@@ -117,31 +117,6 @@ fn deployment_from_row(
 }
 
 impl Depot {
-    /// Record a policy source's stable identity and current revision.
-    pub async fn policy_mapping_put(
-        &self,
-        tenant: &TenantId,
-        source_key: &str,
-        policy_id: &PolicyId,
-        revision: &str,
-    ) -> Result<(), Error> {
-        backend_policy_mapping_put(&self.pool, tenant, source_key, policy_id, revision).await
-    }
-
-    /// Store an immutable compiled declaration keyed by identifier and token.
-    pub async fn declaration_put(
-        &self,
-        tenant: &TenantId,
-        declaration: &Declaration,
-    ) -> Result<(), Error> {
-        backend_declaration_put(&self.pool, self.clock.as_ref(), tenant, declaration).await
-    }
-
-    /// Store an immutable manifest keyed by its token.
-    pub async fn manifest_put(&self, tenant: &TenantId, manifest: &Manifest) -> Result<(), Error> {
-        backend_manifest_put(&self.pool, self.clock.as_ref(), tenant, manifest).await
-    }
-
     /// Locks a live tenant's row until the transaction ends, so the deployments and
     /// activations of one tenant are ordered. False when the tenant is missing or deleted.
     async fn lock_live_tenant(
@@ -172,6 +147,8 @@ impl Depot {
                 secrets,
                 android_manifest,
                 warnings,
+                apple_bundle,
+                policies,
             } = deployment;
             let created_at = self.clock.now();
             let secret_refs: BTreeSet<SecretRef> = secrets.into_iter().collect();
@@ -187,6 +164,7 @@ impl Depot {
             .fetch_one(&mut tx)
             .await?;
             let base = active_version(&mut tx, tenant).await?;
+
 
             if !secret_refs.is_empty() {
                 let sql = format!(
@@ -223,20 +201,23 @@ impl Depot {
 
             mttx_sql::query(
                 "INSERT INTO deployments
-            (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings, android_manifest)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings,
+             android_manifest, apple_bundle)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(tenant)
             .bind(version)
             .bind(base)
-            .bind(config)
+            .bind(config.clone())
             .bind(message.as_deref())
             .bind(created_at)
             .bind(Json(created_by))
             .bind(Json(warnings.clone()))
-            .bind(android_manifest)
+            .bind(android_manifest.clone())
+            .bind(apple_bundle.clone())
             .execute(&mut tx)
             .await?;
+            write_policy_mappings(&mut tx, tenant, &policies).await?;
 
             if !secret_refs.is_empty() {
                 let sql = format!(
@@ -437,12 +418,13 @@ impl Depot {
                 .execute(&mut tx)
                 .await?;
             append_activation(&mut tx, tenant, version, approved_by, now).await?;
-            wake_devices_for_new_version(&mut tx, tenant, now).await?;
+            wake_android_devices(&mut tx, tenant, now).await?;
             let activations = activations_of(&mut tx, tenant, &[version])
                 .await?
                 .remove(&version)
                 .unwrap_or_default();
             let deployment = deployment_from_row(row, Some(version), activations);
+
             tx.commit().await?;
             Ok(DeploymentApprove::Approved(deployment))
         })
@@ -454,102 +436,38 @@ impl Depot {
         &self,
         tenant: &TenantId,
         source_key: &str,
-    ) -> Result<Option<(PolicyId, String)>, Error> {
+    ) -> Result<Option<PolicyId>, Error> {
         op("get Android policy mapping", async {
-            let row: Option<(String, String)> = mttx_sql::query(
-                "SELECT policy_id, revision FROM android_policies WHERE tenant_id = ? AND source_key = ?",
+            let row: Option<(String,)> = mttx_sql::query(
+                "SELECT policy_id FROM android_policies WHERE tenant_id = ? AND source_key = ?",
             )
             .bind(tenant)
             .bind(source_key)
             .fetch_optional(&self.pool)
             .await?;
-            match row {
-                Some((policy_id, revision)) => {
-                    let policy_id = PolicyId::parse(policy_id).map_err(Error::data)?;
-                    Ok(Some((policy_id, revision)))
-                }
-                None => Ok(None),
-            }
+            row.map(|(policy_id,)| PolicyId::parse(policy_id).map_err(Error::data))
+                .transpose()
         })
         .await
     }
 
-    /// Load declarations by reference.
-    pub async fn declarations_get(
-        &self,
-        tenant: &TenantId,
-        refs: &[DeclarationRef],
-    ) -> Result<Vec<Declaration>, Error> {
-        op("get Android declarations", async {
-            if refs.is_empty() {
-                return Ok(Vec::new());
-            }
-            let sql = format!(
-                "SELECT declaration_id, token, content FROM android_declarations
-         WHERE tenant_id = ? AND (declaration_id, token) IN ({})",
-                row_placeholders(refs.len(), 2)
-            );
-            let mut query = mttx_sql::query(sql.as_str()).bind(tenant);
-            for reference in refs {
-                query = query.bind(reference.id.as_str()).bind(&reference.token);
-            }
-            let rows = query
-                .fetch_all::<(String, String, String)>(&self.pool)
-                .await?;
-            let contents: std::collections::BTreeMap<(&str, &str), &str> = rows
-                .iter()
-                .map(|(id, token, content)| ((id.as_str(), token.as_str()), content.as_str()))
-                .collect();
-            let mut declarations = Vec::with_capacity(refs.len());
-            for reference in refs {
-                if let Some(content) =
-                    contents.get(&(reference.id.as_str(), reference.token.as_hex()))
-                {
-                    declarations.push(serde_json::from_str(content)?);
-                }
-            }
-            Ok(declarations)
-        })
-        .await
-    }
-
-    /// Load a manifest by token.
-    pub async fn manifest_get(
-        &self,
-        tenant: &TenantId,
-        token: &Sha256,
-    ) -> Result<Option<Manifest>, Error> {
-        op("get Android manifest", async {
-            let content: Option<(String,)> = mttx_sql::query(
-                "SELECT manifest FROM android_manifests WHERE tenant_id = ? AND token = ?",
-            )
-            .bind(tenant)
-            .bind(token)
-            .fetch_optional(&self.pool)
-            .await?;
-            match content {
-                Some((content,)) => Ok(Some(serde_json::from_str(content.as_str())?)),
-                None => Ok(None),
-            }
-        })
-        .await
-    }
-
-    /// The Android manifest token of a deployment, if it has Android policies.
-    pub async fn deployment_manifest_get(
+    /// The Android manifest and Apple bundle a deployment was compiled to, or
+    /// none when the deployment does not exist. A missing part means the deployment
+    /// has no policies of that platform.
+    pub async fn deployment_artefacts(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Option<Sha256>, Error> {
-        op("get deployment Android manifest", async {
+    ) -> Result<Option<(Option<Sha256>, Option<Sha256>)>, Error> {
+        op("get deployment artefacts", async {
             mttx_sql::query(
-                "SELECT android_manifest FROM deployments WHERE tenant_id = ? AND version = ?",
+                "SELECT android_manifest, apple_bundle FROM deployments WHERE tenant_id = ? AND version = ?",
             )
             .bind(tenant)
             .bind(version)
-            .fetch_optional::<(Option<Sha256>,)>(&self.pool)
+            .fetch_optional::<(Option<Sha256>, Option<Sha256>)>(&self.pool)
             .await
-            .map(|row| row.and_then(|(sha,)| sha))
+
             .map_err(Error::from)
         })
         .await

@@ -1,175 +1,78 @@
+//! The device lifecycle. States and events carry no data: the depot writes
+//! facts, tokens and push channels in the same transaction as each move.
+
+use std::convert::Infallible;
+
 use mttx_domain::Timestamp;
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 
-use crate::actions::DevicePlatform;
-use crate::sql::{AndroidPlatformState, ApplePlatformState};
+use super::{machine_cx, machine_run};
+use crate::device::{Device, DeviceState, Platform, Resume};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PlatformChannel {
-    Android(AndroidPlatformState),
-    Apple(ApplePlatformState),
-}
-
-impl PlatformChannel {
-    pub fn platform(&self) -> DevicePlatform {
-        match self {
-            Self::Android(_) => DevicePlatform::Android,
-            Self::Apple(_) => DevicePlatform::Apple,
-        }
-    }
-
-    pub fn as_android(&self) -> Option<&AndroidPlatformState> {
-        match self {
-            Self::Android(state) => Some(state),
-            Self::Apple(_) => None,
-        }
-    }
-
-    pub fn as_android_mut(&mut self) -> Option<&mut AndroidPlatformState> {
-        match self {
-            Self::Android(state) => Some(state),
-            Self::Apple(_) => None,
-        }
-    }
-
-    pub fn as_apple(&self) -> Option<&ApplePlatformState> {
-        match self {
-            Self::Apple(state) => Some(state),
-            Self::Android(_) => None,
-        }
-    }
-
-    pub fn as_apple_mut(&mut self) -> Option<&mut ApplePlatformState> {
-        match self {
-            Self::Apple(state) => Some(state),
-            Self::Android(_) => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resume {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Kind)]
+pub enum State {
     Enrolling,
     Enrolled,
+    Unenrolling { resume: Resume },
+    UnenrollUnconfirmed,
+    Unenrolled,
+    Revoked,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Kind)]
-pub enum State {
-    Enrolling(ApplePlatformState),
-    Enrolled(PlatformChannel),
-    Unenrolling {
-        data: PlatformChannel,
-        resume: Resume,
-    },
-    UnenrollUnconfirmed(AndroidPlatformState),
-    Unenrolled(PlatformChannel),
-    Revoked(PlatformChannel),
-}
-
-impl State {
-    pub fn channel(&self) -> Option<PlatformChannel> {
-        match self {
-            Self::Enrolling(apple) => Some(PlatformChannel::Apple(apple.clone())),
-            Self::Enrolled(channel)
-            | Self::Unenrolling { data: channel, .. }
-            | Self::Unenrolled(channel)
-            | Self::Revoked(channel) => Some(channel.clone()),
-            Self::UnenrollUnconfirmed(android) => Some(PlatformChannel::Android(android.clone())),
-        }
-    }
-
-    pub fn android(&self) -> Option<&AndroidPlatformState> {
-        match self {
-            Self::Enrolled(channel)
-            | Self::Unenrolling { data: channel, .. }
-            | Self::Unenrolled(channel)
-            | Self::Revoked(channel) => channel.as_android(),
-            Self::UnenrollUnconfirmed(android) => Some(android),
-            Self::Enrolling(_) => None,
-        }
-    }
-
-    pub fn apple(&self) -> Option<&ApplePlatformState> {
-        match self {
-            Self::Enrolling(apple) => Some(apple),
-            Self::Enrolled(channel)
-            | Self::Unenrolling { data: channel, .. }
-            | Self::Unenrolled(channel)
-            | Self::Revoked(channel) => channel.as_apple(),
-            Self::UnenrollUnconfirmed(_) => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Kind)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Kind)]
 pub enum Event {
-    EnrollAndroid {
-        data: AndroidPlatformState,
-    },
-    AuthenticateApple {
-        apple: ApplePlatformState,
-    },
-    TokenUpdate {
-        at: Timestamp,
-        topic: String,
-        token: Vec<u8>,
-        push_magic: String,
-        unlock_token: Option<Vec<u8>>,
-    },
-    ClearPush,
-    SetBootstrapToken {
-        token: Option<Vec<u8>>,
-    },
-    Woken {
-        at: Timestamp,
-    },
+    EnrollAndroid,
+    AuthenticateApple,
+    TokenUpdate,
     StartUnenroll,
     UnenrollReverted,
     MarkEnrolled,
     UnenrollCompleted,
-    Checkout {
-        at: Timestamp,
-    },
+    Checkout,
     UnenrollUnconfirmed,
     Revoke,
 }
 
+/// Every event, for tests that drive the machine.
+pub const EVENTS: [Event; 10] = [
+    Event::EnrollAndroid,
+    Event::AuthenticateApple,
+    Event::TokenUpdate,
+    Event::StartUnenroll,
+    Event::UnenrollReverted,
+    Event::MarkEnrolled,
+    Event::UnenrollCompleted,
+    Event::Checkout,
+    Event::UnenrollUnconfirmed,
+    Event::Revoke,
+];
+
+/// Why a move was refused. A refused move changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Effect {
-    SendPush,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    AlreadyExists,
+    /// Only enrollment creates a device.
     NotFound,
+    AlreadyExists,
+    /// The state does not allow the event.
     InvalidState,
+    /// The event does not apply to the device's platform.
     WrongPlatform,
-    Retired,
 }
 
-pub struct Device;
+pub struct Lifecycle;
 
 transitions! {
-    Device {
+    Lifecycle {
         _ : EnrollAndroid => Enrolled,
         _ : AuthenticateApple => Enrolling,
         Enrolling : AuthenticateApple => Enrolling,
         Enrolled : AuthenticateApple => Enrolling,
         Unenrolling : AuthenticateApple => Enrolling,
         Unenrolled : AuthenticateApple => Enrolling,
+        Revoked : AuthenticateApple => Enrolling,
         Enrolling : TokenUpdate => Enrolled,
         Enrolled : TokenUpdate => Enrolled,
         Unenrolling : TokenUpdate => Unenrolling,
-        Enrolling : ClearPush => Enrolling,
-        Enrolled : ClearPush => Enrolled,
-        Unenrolling : ClearPush => Unenrolling,
-        Enrolling : SetBootstrapToken => Enrolling,
-        Enrolled : SetBootstrapToken => Enrolled,
-        Unenrolling : SetBootstrapToken => Unenrolling,
-        Enrolling : Woken => Enrolling,
-        Enrolled : Woken => Enrolled,
-        Unenrolling : Woken => Unenrolling,
         Enrolling : StartUnenroll => Unenrolling,
         Enrolled : StartUnenroll => Unenrolling,
         Unenrolling : StartUnenroll => Unenrolling,
@@ -193,286 +96,255 @@ transitions! {
         Unenrolling : Revoke => Revoked,
         UnenrollUnconfirmed : Revoke => Revoked,
         Revoked : Revoke => Revoked,
-        Revoked : AuthenticateApple => Enrolling,
     }
 }
 
-impl Machine for Device {
-    type State = State;
-    type Event = Event;
-    type Effect = Effect;
-    type Error = Error;
-
-    fn step(state: Option<&State>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
-        let _ = cx;
-        let state = state.cloned();
-        let next = match (state, event) {
-            (None, Event::EnrollAndroid { data }) => {
-                State::Enrolled(PlatformChannel::Android(data))
-            }
-            (None, Event::AuthenticateApple { apple }) => State::Enrolling(apple),
-            (
-                Some(
-                    State::Enrolling(_)
-                    | State::Enrolled(_)
-                    | State::Unenrolling { .. }
-                    | State::Unenrolled(_)
-                    | State::Revoked(_),
-                ),
-                Event::AuthenticateApple { apple },
-            ) => State::Enrolling(apple),
-            (Some(State::UnenrollUnconfirmed(_)), Event::AuthenticateApple { .. }) => {
-                return Err(Error::Retired);
-            }
-            (
-                Some(State::Enrolling(apple)),
-                Event::TokenUpdate {
-                    at,
-                    topic,
-                    token,
-                    push_magic,
-                    unlock_token,
-                },
-            ) => {
-                let mut updated = apple.clone();
-                updated.topic = Some(topic);
-                updated.push_token = Some(token);
-                updated.push_magic = Some(push_magic);
-                if let Some(token) = unlock_token {
-                    updated.unlock_token = Some(token);
-                }
-                let _ = at;
-                State::Enrolled(PlatformChannel::Apple(updated))
-            }
-            (
-                Some(State::Enrolled(PlatformChannel::Apple(apple))),
-                Event::TokenUpdate {
-                    topic,
-                    token,
-                    push_magic,
-                    unlock_token,
-                    ..
-                },
-            ) => {
-                let mut updated = apple.clone();
-                updated.topic = Some(topic);
-                updated.push_token = Some(token);
-                updated.push_magic = Some(push_magic);
-                if let Some(token) = unlock_token {
-                    updated.unlock_token = Some(token);
-                }
-                State::Enrolled(PlatformChannel::Apple(updated))
-            }
-            (
-                Some(State::Unenrolling {
-                    data: PlatformChannel::Apple(apple),
-                    resume,
-                }),
-                Event::TokenUpdate {
-                    topic,
-                    token,
-                    push_magic,
-                    unlock_token,
-                    ..
-                },
-            ) => {
-                let mut updated = apple.clone();
-                updated.topic = Some(topic);
-                updated.push_token = Some(token);
-                updated.push_magic = Some(push_magic);
-                if let Some(token) = unlock_token {
-                    updated.unlock_token = Some(token);
-                }
-                State::Unenrolling {
-                    data: PlatformChannel::Apple(updated),
-                    resume,
-                }
-            }
-            (
-                Some(
-                    State::Enrolled(PlatformChannel::Android(_))
-                    | State::Unenrolling {
-                        data: PlatformChannel::Android(_),
-                        ..
-                    },
-                ),
-                Event::TokenUpdate { .. },
-            ) => {
-                return Err(Error::WrongPlatform);
-            }
-            (Some(State::Enrolling(apple)), Event::ClearPush) => {
-                let mut updated = apple.clone();
-                updated.topic = None;
-                updated.push_token = None;
-                updated.push_magic = None;
-                State::Enrolling(updated)
-            }
-            (Some(State::Enrolled(channel)), Event::ClearPush) => {
-                State::Enrolled(clear_push(channel)?)
-            }
-            (Some(State::Unenrolling { data, resume }), Event::ClearPush) => State::Unenrolling {
-                data: clear_push(data)?,
-                resume,
-            },
-            (Some(State::Enrolling(apple)), Event::SetBootstrapToken { token }) => {
-                let mut updated = apple.clone();
-                updated.bootstrap_token = token;
-                State::Enrolling(updated)
-            }
-            (Some(State::Enrolled(channel)), Event::SetBootstrapToken { token }) => {
-                let mut data = channel;
-                data.as_apple_mut()
-                    .ok_or(Error::WrongPlatform)?
-                    .bootstrap_token = token;
-                State::Enrolled(data)
-            }
-            (Some(State::Unenrolling { data, resume }), Event::SetBootstrapToken { token }) => {
-                let mut data = data;
-                data.as_apple_mut()
-                    .ok_or(Error::WrongPlatform)?
-                    .bootstrap_token = token;
-                State::Unenrolling { data, resume }
-            }
-            (Some(State::Enrolling(apple)), Event::Woken { at }) => {
-                let mut updated = apple.clone();
-                updated.last_woken_at = Some(at);
-                State::Enrolling(updated)
-            }
-            (Some(State::Enrolled(channel)), Event::Woken { at }) => {
-                let mut data = channel;
-                data.as_apple_mut()
-                    .ok_or(Error::WrongPlatform)?
-                    .last_woken_at = Some(at);
-                State::Enrolled(data)
-            }
-            (Some(State::Unenrolling { data, resume }), Event::Woken { at }) => {
-                let mut data = data;
-                data.as_apple_mut()
-                    .ok_or(Error::WrongPlatform)?
-                    .last_woken_at = Some(at);
-                State::Unenrolling { data, resume }
-            }
-            (Some(State::Enrolling(apple)), Event::StartUnenroll) => State::Unenrolling {
-                data: PlatformChannel::Apple(apple.clone()),
+fn next(state: State, event: Event) -> Option<State> {
+    Some(match (state, event) {
+        (
+            State::Enrolling
+            | State::Enrolled
+            | State::Unenrolling { .. }
+            | State::Unenrolled
+            | State::Revoked,
+            Event::AuthenticateApple,
+        ) => State::Enrolling,
+        (State::Enrolling | State::Enrolled, Event::TokenUpdate) => State::Enrolled,
+        (State::Unenrolling { resume }, Event::TokenUpdate) => State::Unenrolling { resume },
+        (State::Enrolling, Event::StartUnenroll) => State::Unenrolling {
+            resume: Resume::Enrolling,
+        },
+        (State::Enrolled, Event::StartUnenroll) => State::Unenrolling {
+            resume: Resume::Enrolled,
+        },
+        (unenrolling @ State::Unenrolling { .. }, Event::StartUnenroll) => unenrolling,
+        (
+            State::Unenrolling {
                 resume: Resume::Enrolling,
             },
-            (Some(State::Enrolled(channel)), Event::StartUnenroll) => {
-                let resume = match channel {
-                    PlatformChannel::Apple(_) => Resume::Enrolled,
-                    PlatformChannel::Android(_) => Resume::Enrolled,
-                };
-                let effects = vec![Effect::SendPush];
-                let next = State::Unenrolling {
-                    data: channel,
-                    resume,
-                };
-                return Ok(Next::new(Some(next), effects));
-            }
-            (Some(State::Unenrolling { data, resume }), Event::StartUnenroll) => {
-                State::Unenrolling {
-                    data: data.clone(),
-                    resume,
-                }
-            }
-            (Some(State::Unenrolling { data, resume }), Event::UnenrollReverted) => match resume {
-                Resume::Enrolling => match data {
-                    PlatformChannel::Apple(apple) => State::Enrolling(apple),
-                    PlatformChannel::Android(_) => return Err(Error::WrongPlatform),
-                },
-                Resume::Enrolled => State::Enrolled(data),
+            Event::UnenrollReverted,
+        ) => State::Enrolling,
+        (
+            State::Unenrolling {
+                resume: Resume::Enrolled,
             },
-            (Some(State::Enrolling(apple)), Event::MarkEnrolled) => {
-                State::Enrolled(PlatformChannel::Apple(apple.clone()))
-            }
-            (Some(State::Enrolled(channel)), Event::MarkEnrolled) => {
-                State::Enrolled(channel.clone())
-            }
-            (Some(State::Unenrolling { data, .. }), Event::MarkEnrolled) => {
-                State::Enrolled(data.clone())
-            }
-            (Some(State::Enrolling(apple)), Event::UnenrollCompleted) => {
-                State::Unenrolled(PlatformChannel::Apple(apple.clone()))
-            }
-            (Some(State::Enrolled(channel)), Event::UnenrollCompleted) => {
-                State::Unenrolled(channel.clone())
-            }
-            (Some(State::Unenrolling { data, .. }), Event::UnenrollCompleted) => {
-                State::Unenrolled(data)
-            }
-            (Some(State::UnenrollUnconfirmed(android)), Event::UnenrollCompleted) => {
-                State::Unenrolled(PlatformChannel::Android(android))
-            }
-            (Some(State::Enrolling(apple)), Event::Checkout { at }) => {
-                State::Unenrolled(PlatformChannel::Apple(checkout_channel(&apple, at)))
-            }
-            (Some(State::Enrolled(PlatformChannel::Apple(apple))), Event::Checkout { at }) => {
-                State::Unenrolled(PlatformChannel::Apple(checkout_channel(&apple, at)))
-            }
-            (
-                Some(State::Unenrolling {
-                    data: PlatformChannel::Apple(apple),
-                    ..
-                }),
-                Event::Checkout { at },
-            ) => State::Unenrolled(PlatformChannel::Apple(checkout_channel(&apple, at))),
-            (Some(State::Unenrolled(PlatformChannel::Apple(apple))), Event::Checkout { at }) => {
-                State::Unenrolled(PlatformChannel::Apple(checkout_channel(&apple, at)))
-            }
-            (
-                Some(
-                    State::Enrolled(PlatformChannel::Android(_))
-                    | State::Unenrolling {
-                        data: PlatformChannel::Android(_),
-                        ..
-                    }
-                    | State::UnenrollUnconfirmed(_),
-                ),
-                Event::Checkout { .. },
-            ) => {
-                return Err(Error::WrongPlatform);
-            }
-            (Some(State::Unenrolled(channel)), Event::UnenrollCompleted) => {
-                State::Unenrolled(channel)
-            }
-            (Some(State::Unenrolling { data, .. }), Event::UnenrollUnconfirmed) => match data {
-                PlatformChannel::Android(android) => State::UnenrollUnconfirmed(android),
-                PlatformChannel::Apple(_) => return Err(Error::WrongPlatform),
+            Event::UnenrollReverted,
+        ) => State::Enrolled,
+        (State::Enrolling | State::Enrolled | State::Unenrolling { .. }, Event::MarkEnrolled) => {
+            State::Enrolled
+        }
+        (
+            State::Enrolling
+            | State::Enrolled
+            | State::Unenrolling { .. }
+            | State::UnenrollUnconfirmed
+            | State::Unenrolled,
+            Event::UnenrollCompleted,
+        ) => State::Unenrolled,
+        (
+            State::Enrolling | State::Enrolled | State::Unenrolling { .. } | State::Unenrolled,
+            Event::Checkout,
+        ) => State::Unenrolled,
+        (State::Unenrolling { .. }, Event::UnenrollUnconfirmed) => State::UnenrollUnconfirmed,
+        (
+            State::Enrolling
+            | State::Enrolled
+            | State::Unenrolling { .. }
+            | State::UnenrollUnconfirmed
+            | State::Revoked,
+            Event::Revoke,
+        ) => State::Revoked,
+        _ => return None,
+    })
+}
+
+impl Machine for Lifecycle {
+    type State = State;
+    type Event = Event;
+    type Effect = Infallible;
+    type Error = Error;
+
+    fn step(state: Option<&State>, event: Event, _cx: &Cx<'_>) -> Result<Next<Self>, Error> {
+        let next = match state {
+            None => match event {
+                Event::EnrollAndroid => State::Enrolled,
+                Event::AuthenticateApple => State::Enrolling,
+                _ => return Err(Error::NotFound),
             },
-            (Some(State::Enrolling(apple)), Event::Revoke) => {
-                State::Revoked(PlatformChannel::Apple(apple.clone()))
-            }
-            (Some(State::Enrolled(channel)), Event::Revoke) => State::Revoked(channel.clone()),
-            (Some(State::Unenrolling { data, .. }), Event::Revoke) => State::Revoked(data.clone()),
-            (Some(State::UnenrollUnconfirmed(android)), Event::Revoke) => {
-                State::Revoked(PlatformChannel::Android(android.clone()))
-            }
-            (Some(State::Revoked(channel)), Event::Revoke) => State::Revoked(channel.clone()),
-            (Some(_), Event::EnrollAndroid { .. }) => return Err(Error::AlreadyExists),
-            (None, _) => return Err(Error::NotFound),
-            (Some(_), _) => return Err(Error::InvalidState),
+            Some(_) if event == Event::EnrollAndroid => return Err(Error::AlreadyExists),
+            Some(state) => next(*state, event).ok_or(Error::InvalidState)?,
         };
         Ok(Next::new(Some(next), Vec::new()))
     }
 }
 
-fn checkout_channel(apple: &ApplePlatformState, at: Timestamp) -> ApplePlatformState {
-    let mut cleared = apple.clone();
-    cleared.topic = None;
-    cleared.push_token = None;
-    cleared.push_magic = None;
-    cleared.unlock_token = None;
-    cleared.unenrolled_at = Some(at);
-    cleared
+fn platform_refuses(platform: &Platform, event: Event) -> bool {
+    match event {
+        Event::EnrollAndroid | Event::UnenrollUnconfirmed => {
+            !matches!(platform, Platform::Android(_))
+        }
+        Event::AuthenticateApple | Event::TokenUpdate | Event::Checkout => {
+            !matches!(platform, Platform::Apple(_))
+        }
+        Event::StartUnenroll
+        | Event::UnenrollReverted
+        | Event::MarkEnrolled
+        | Event::UnenrollCompleted
+        | Event::Revoke => false,
+    }
 }
 
-fn clear_push(channel: PlatformChannel) -> Result<PlatformChannel, Error> {
-    match channel {
-        PlatformChannel::Android(_) => Err(Error::WrongPlatform),
-        PlatformChannel::Apple(mut apple) => {
-            apple.topic = None;
-            apple.push_token = None;
-            apple.push_magic = None;
-            Ok(PlatformChannel::Apple(apple))
+fn join(state: DeviceState, resume: Option<Resume>) -> Option<State> {
+    Some(match state {
+        DeviceState::Enrolling => State::Enrolling,
+        DeviceState::Enrolled => State::Enrolled,
+        DeviceState::Unenrolling => State::Unenrolling { resume: resume? },
+        DeviceState::UnenrollUnconfirmed => State::UnenrollUnconfirmed,
+        DeviceState::Unenrolled => State::Unenrolled,
+        DeviceState::Revoked => State::Revoked,
+    })
+}
+
+/// Splits a machine state into the stored state and the resume target it carries.
+pub(crate) fn split(state: State) -> (DeviceState, Option<Resume>) {
+    match state {
+        State::Enrolling => (DeviceState::Enrolling, None),
+        State::Enrolled => (DeviceState::Enrolled, None),
+        State::Unenrolling { resume } => (DeviceState::Unenrolling, Some(resume)),
+        State::UnenrollUnconfirmed => (DeviceState::UnenrollUnconfirmed, None),
+        State::Unenrolled => (DeviceState::Unenrolled, None),
+        State::Revoked => (DeviceState::Revoked, None),
+    }
+}
+
+/// The state a new device starts in after `event` creates it.
+pub fn start(event: Event, now: Timestamp) -> Result<(DeviceState, Option<Resume>), Error> {
+    let transition = machine_run::<Lifecycle>(None, event, &machine_cx(now))?;
+    transition
+        .to()
+        .copied()
+        .map(split)
+        .ok_or(Error::InvalidState)
+}
+
+/// Moves `device` through `event` when its platform and state allow it. A refused
+/// move returns an error and leaves `device` unchanged.
+pub fn step(device: &mut Device, event: Event, now: Timestamp) -> Result<(), Error> {
+    if platform_refuses(&device.platform, event) {
+        return Err(Error::WrongPlatform);
+    }
+    let state = join(device.state, device.unenroll_resume).ok_or(Error::InvalidState)?;
+    let transition = machine_run::<Lifecycle>(Some(&state), event, &machine_cx(now))?;
+    let to = transition.to().copied().ok_or(Error::InvalidState)?;
+    (device.state, device.unenroll_resume) = split(to);
+    Ok(())
+}
+
+/// The point a device action has reached, as far as the device lifecycle cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionPoint {
+    Created,
+    Received,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// The lifecycle move an action at `point` causes for its device, if any.
+/// Only unenroll and wipe actions move the lifecycle.
+pub fn device_event_for(
+    platform: &Platform,
+    action_type: &str,
+    point: ActionPoint,
+) -> Option<Event> {
+    if !matches!(action_type, "unenroll" | "wipe") {
+        return None;
+    }
+    match point {
+        ActionPoint::Created => (matches!(platform, Platform::Apple(_))
+            && action_type == "unenroll")
+            .then_some(Event::StartUnenroll),
+        ActionPoint::Received => {
+            matches!(platform, Platform::Android(_)).then_some(Event::StartUnenroll)
+        }
+        ActionPoint::Completed => Some(Event::UnenrollCompleted),
+        ActionPoint::Failed | ActionPoint::Cancelled => Some(Event::UnenrollReverted),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::{Android, Apple, AppleFacts};
+    use android_dm_policy::{DeviceFacts, ManagementMode};
+    use android_dm_protocol::DeviceId;
+    use mttx_domain::TenantId;
+
+    fn at() -> Timestamp {
+        Timestamp::from_unix_timestamp(1_800_000_000).expect("valid timestamp")
+    }
+
+    fn device(android: bool, event: Event) -> Device {
+        let platform = if android {
+            Platform::Android(Android {
+                mode: ManagementMode::WorkProfile,
+                public_key_spki: "key".to_owned(),
+                approval_id: "approval".to_owned(),
+                request_sequence: 0,
+                facts: DeviceFacts::default(),
+                last_status_token: None,
+                statuses: Vec::new(),
+                last_error: None,
+            })
+        } else {
+            Platform::Apple(Apple {
+                udid: "udid".to_owned(),
+                certificate_id: None,
+                facts: AppleFacts::default(),
+                topic: None,
+                push_token: None,
+                push_magic: None,
+                unlock_token: None,
+                bootstrap_token: None,
+                last_woken_at: None,
+            })
+        };
+        let (state, unenroll_resume) = start(event, at()).expect("creates");
+        Device {
+            tenant_id: TenantId::parse("tnt_01JZ0000000000000000000000").expect("valid tenant id"),
+            id: DeviceId::new("device"),
+            state,
+            unenroll_resume,
+            version: 0,
+            manifest_token: None,
+            enrolled_user: None,
+            enrolled_at: at(),
+            last_check_in_at: None,
+            platform,
+        }
+    }
+
+    #[tear_pbt::test]
+    fn no_sequence_of_moves_puts_a_device_in_the_other_platforms_states(
+        android: bool,
+        moves: Vec<u8>,
+    ) {
+        let creation = if android {
+            Event::EnrollAndroid
+        } else {
+            Event::AuthenticateApple
+        };
+        let mut device = device(android, creation);
+        for index in moves {
+            let event = EVENTS[usize::from(index) % EVENTS.len()];
+            let before = device.clone();
+            let platform = std::mem::discriminant(&device.platform);
+            if step(&mut device, event, at()).is_err() {
+                assert_eq!(device, before);
+            }
+            assert_eq!(std::mem::discriminant(&device.platform), platform);
+            assert!(!(android && device.state == DeviceState::Enrolling));
+            assert!(!(!android && device.state == DeviceState::UnenrollUnconfirmed));
         }
     }
 }

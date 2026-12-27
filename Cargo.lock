@@ -2103,6 +2103,7 @@ dependencies = [
 name = "mttx-domain"
 version = "0.0.0"
 dependencies = [
+ "mttx-machine",
  "mttx-sql",
  "rand 0.10.5",
  "serde",
