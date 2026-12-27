@@ -1,5 +1,7 @@
 //! Android device management depot records and operations.
 
+use std::num::NonZeroU64;
+
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, DeviceId, WakeReason};
@@ -77,10 +79,23 @@ pub struct DeviceSyncOutcome {
     pub stored_status_token: Option<Sha256>,
 }
 
-/// A device's wake state. `seq` advances on every wake; `latest` is the reason and
-/// time of the most recent one, and is `None` until the device is first woken.
+/// A device's wake state. `seq` advances on every wake; a device that was never woken has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceWake {
-    pub seq: u64,
-    pub latest: Option<(WakeReason, Timestamp)>,
+pub enum DeviceWake {
+    Never,
+    Woken {
+        seq: NonZeroU64,
+        reason: WakeReason,
+        at: Timestamp,
+    },
+}
+
+impl DeviceWake {
+    /// The sequence number of the latest wake, or `None` when the device was never woken.
+    pub fn seq(&self) -> Option<NonZeroU64> {
+        match self {
+            Self::Never => None,
+            Self::Woken { seq, .. } => Some(*seq),
+        }
+    }
 }

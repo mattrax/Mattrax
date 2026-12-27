@@ -95,6 +95,7 @@ CREATE TABLE devices (
   wake_seq          INTEGER NOT NULL DEFAULT 0,
   wake_reason       TEXT NULL,
   wake_at           TEXT NULL,
+  CHECK ((wake_seq = 0 AND wake_reason IS NULL AND wake_at IS NULL) OR (wake_seq > 0 AND wake_reason IS NOT NULL AND wake_at IS NOT NULL)),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, hardware_id),
   UNIQUE (tenant_id, public_key_spki)

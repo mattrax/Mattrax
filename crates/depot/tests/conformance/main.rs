@@ -1431,7 +1431,7 @@ async fn test_device_actions(depot: &Depot) {
             .await),
         DeviceActionCreateOutcome::DeviceNotFound
     );
-    let before_wake = device_wake(depot, &tenant, &device.id).await.seq;
+    let before_wake = wake_seq(&device_wake(depot, &tenant, &device.id).await);
     let wipe = expect!(depot
         .device_action_create(action_request(
             &tenant,
@@ -1464,11 +1464,14 @@ async fn test_device_actions(depot: &Depot) {
         vec![wipe.clone()]
     );
     let wake = device_wake(depot, &tenant, &device.id).await;
-    assert_eq!(wake.seq, before_wake + 1);
-    assert_eq!(
-        wake.latest.map(|(reason, _)| reason),
-        Some(WakeReason::CommandQueued)
-    );
+    assert_eq!(wake_seq(&wake), before_wake + 1);
+    assert!(matches!(
+        wake,
+        DeviceWake::Woken {
+            reason: WakeReason::CommandQueued,
+            ..
+        }
+    ));
 
     expect!(depot
     .device_action_create(action_request(
@@ -2385,10 +2388,14 @@ async fn device_wake(depot: &Depot, tenant: &TenantId, device: &DeviceId) -> Dev
     ok(depot.device_wake_get(tenant, device).await).unwrap_or_else(|| panic!("device is missing"))
 }
 
+fn wake_seq(wake: &DeviceWake) -> u64 {
+    wake.seq().map_or(0, |seq| seq.get())
+}
+
 async fn wake_seqs(depot: &Depot, tenant: &TenantId, devices: &[&DeviceId]) -> Vec<u64> {
     let mut seqs = Vec::new();
     for device in devices {
-        seqs.push(device_wake(depot, tenant, device).await.seq);
+        seqs.push(wake_seq(&device_wake(depot, tenant, device).await));
     }
     seqs
 }
@@ -2398,8 +2405,8 @@ async fn test_android_wake_sequence(depot: &Depot) {
     let actor = actor_for(email("wake-actor"));
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let other = create_enrolled_device(depot, &tenant, ManagementMode::DeviceOwner).await;
-    let before = device_wake(depot, &tenant, &device.id).await.seq;
-    let other_before = device_wake(depot, &tenant, &other.id).await.seq;
+    let before = wake_seq(&device_wake(depot, &tenant, &device.id).await);
+    let other_before = wake_seq(&device_wake(depot, &tenant, &other.id).await);
     let now = test_now();
     let mut times = Vec::new();
     for offset in 0..3 {
@@ -2427,10 +2434,13 @@ async fn test_android_wake_sequence(depot: &Depot) {
         times.push(at);
     }
     let wake = device_wake(depot, &tenant, &device.id).await;
-    assert_eq!(wake.seq, before + 3);
-    assert_eq!(wake.latest, Some((WakeReason::CommandQueued, times[2])));
+    assert_eq!(wake_seq(&wake), before + 3);
+    assert!(matches!(
+        wake,
+        DeviceWake::Woken { reason: WakeReason::CommandQueued, at, .. } if at == times[2]
+    ));
     assert_eq!(
-        device_wake(depot, &tenant, &other.id).await.seq,
+        wake_seq(&device_wake(depot, &tenant, &other.id).await),
         other_before
     );
     assert_eq!(
@@ -2471,13 +2481,13 @@ async fn test_android_deployment_wakes(depot: &Depot) {
         .deployment_approve(&tenant, dep1.version, &actor, plan(false, None)), DeploymentApprove::Approved(_) => {});
     let after = wake_seqs(depot, &tenant, &devices).await;
     assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
-    assert_eq!(
-        device_wake(depot, &tenant, &device_a.id)
-            .await
-            .latest
-            .map(|(reason, _)| reason),
-        Some(WakeReason::DesiredStateChanged)
-    );
+    assert!(matches!(
+        device_wake(depot, &tenant, &device_a.id).await,
+        DeviceWake::Woken {
+            reason: WakeReason::DesiredStateChanged,
+            ..
+        }
+    ));
 
     let before = after;
     expect!(depot

@@ -1,6 +1,7 @@
 use super::*;
 use crate::machines::device as machine;
 use crate::sql::Text;
+use std::num::NonZeroU64;
 
 sql_row! {
     struct WakeRecord {
@@ -65,13 +66,19 @@ impl Depot {
             .bind(Text(device.clone()))
             .fetch_optional::<WakeRecord>(&self.pool)
             .await?;
-            Ok(row.map(|row| DeviceWake {
-                seq: row.wake_seq,
-                latest: row
-                    .wake_reason
-                    .zip(row.wake_at)
-                    .map(|(reason, at)| (reason.0, at)),
-            }))
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let wake = match (NonZeroU64::new(row.wake_seq), row.wake_reason, row.wake_at) {
+                (Some(seq), Some(reason), Some(at)) => DeviceWake::Woken {
+                    seq,
+                    reason: reason.0,
+                    at,
+                },
+                (None, None, None) => DeviceWake::Never,
+                _ => return Err(Error::data("device wake state is inconsistent")),
+            };
+            Ok(Some(wake))
         })
         .await
     }

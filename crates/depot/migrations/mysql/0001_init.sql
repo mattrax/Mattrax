@@ -103,6 +103,7 @@ CREATE TABLE devices (
   wake_reason       VARCHAR(32) NULL,
   wake_at           VARCHAR(40) NULL,
   PRIMARY KEY (tenant_id, id),
+  CONSTRAINT chk_devices_wake CHECK ((wake_seq = 0 AND wake_reason IS NULL AND wake_at IS NULL) OR (wake_seq > 0 AND wake_reason IS NOT NULL AND wake_at IS NOT NULL)),
   CONSTRAINT fk_devices_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
   CONSTRAINT uq_devices_tenant_hardware UNIQUE (tenant_id, hardware_id),
   CONSTRAINT uq_devices_tenant_key UNIQUE (tenant_id, public_key_spki),

@@ -129,24 +129,14 @@ impl Stored<DeviceActionRecord> for DeviceAction {
             State::Cancelled { at } => (None, None, None, Some(*at), None, None),
         };
         record.state = state.status();
-        if let Some(at) = delivered {
-            record.delivered_at = Some(at);
+        if !matches!(state, State::Failed { .. }) {
+            record.delivered_at = delivered;
         }
-        if let Some(at) = acknowledged {
-            record.acknowledged_at = Some(at);
-        }
-        if let Some(at) = completed {
-            record.completed_at = Some(at);
-        }
-        if let Some(at) = cancelled {
-            record.cancelled_at = Some(at);
-        }
-        if let Some(at) = failed {
-            record.failed_at = Some(at);
-        }
-        if let Some(code) = error {
-            record.error = Some(code.to_owned());
-        }
+        record.acknowledged_at = acknowledged;
+        record.completed_at = completed;
+        record.cancelled_at = cancelled;
+        record.failed_at = failed;
+        record.error = error.map(str::to_owned);
         Ok(())
     }
 }
@@ -627,5 +617,85 @@ impl Depot {
             Ok(updated)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machines::device_action::State;
+    use mttx_domain::{Identifier, SystemClock, SystemEntropy};
+
+    type Raw = (u8, Option<i32>, Option<i32>, i32, String);
+
+    fn time(seconds: i32) -> Timestamp {
+        Timestamp::from_unix_timestamp(i64::from(seconds)).expect("valid timestamp")
+    }
+
+    fn state_from((variant, delivered, acknowledged, seconds, code): Raw) -> State {
+        let at = time(seconds);
+        match variant % 7 {
+            0 => State::Queued,
+            1 => State::Delivered { at },
+            2 => State::Deferred { delivered_at: at },
+            3 => State::Acknowledged {
+                delivered_at: delivered.map(time),
+                at,
+            },
+            4 => State::Completed {
+                delivered_at: delivered.map(time),
+                acknowledged_at: acknowledged.map(time),
+                at,
+            },
+            5 => State::Failed { code, at },
+            _ => State::Cancelled { at },
+        }
+    }
+
+    fn blank() -> DeviceActionRecord {
+        DeviceActionRecord {
+            id: "action".to_owned(),
+            tenant_id: TenantId::generate(&SystemClock, &SystemEntropy),
+            device_id: "device".to_owned(),
+            action_type: "sync".to_owned(),
+            parameters: "{}".to_owned(),
+            encrypted_secret: None,
+            requested_at: time(0),
+            requested_by: None,
+            delivered_at: None,
+            acknowledged_at: None,
+            completed_at: None,
+            cancelled_at: None,
+            failed_at: None,
+            error: None,
+            result: None,
+            state: CommandState::Queued,
+            version: 0,
+        }
+    }
+
+    fn store(record: &mut DeviceActionRecord, state: &State) {
+        <DeviceAction as Stored<DeviceActionRecord>>::store(record, state).expect("store");
+    }
+
+    fn load(record: &DeviceActionRecord) -> Option<State> {
+        <DeviceAction as Stored<DeviceActionRecord>>::load(record).ok()
+    }
+
+    #[tear_pbt::test]
+    fn stored_state_round_trips_from_a_blank_record(raw: Raw) {
+        let state = state_from(raw);
+        let mut record = blank();
+        store(&mut record, &state);
+        assert_eq!(load(&record), Some(state));
+    }
+
+    #[tear_pbt::test]
+    fn stored_state_round_trips_over_any_previously_stored_state(previous: Raw, raw: Raw) {
+        let mut record = blank();
+        store(&mut record, &state_from(previous));
+        let state = state_from(raw);
+        store(&mut record, &state);
+        assert_eq!(load(&record), Some(state));
     }
 }

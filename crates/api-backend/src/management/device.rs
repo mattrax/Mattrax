@@ -3,6 +3,7 @@
 use std::future::Future;
 
 use super::*;
+use mttx_depot::android::DeviceWake;
 use mttx_domain::EntropyRng;
 
 /// An authenticated, decrypted device request.
@@ -354,7 +355,7 @@ pub(super) async fn events(
     let response_key = authenticated.opened.response_key;
     let context_hash = authenticated.opened.context_hash;
     let initial = match depot.device_wake_get(&tenant, &device).await {
-        Ok(Some(wake)) => wake.seq,
+        Ok(Some(wake)) => wake.seq(),
         Ok(None) => return not_found(),
         Err(error) => return internal_error(error),
     };
@@ -378,17 +379,13 @@ pub(super) async fn events(
                             ));
                         }
                     };
-                    if wake.seq > last_seq {
-                        let Some((reason, occurred_at)) = wake.latest else {
-                            return Some((
-                                Err(std::io::Error::other("device wake has no reason")),
-                                (depot, tenant, device, last_seq, heartbeat),
-                            ));
-                        };
+                    if let DeviceWake::Woken { seq, reason, at } = wake
+                        && last_seq.is_none_or(|last| seq > last)
+                    {
                         let event = WakeEvent {
-                            id: wake.seq.to_string(),
+                            id: seq.to_string(),
                             reason,
-                            occurred_at,
+                            occurred_at: at,
                         };
                         let sealed = serde_json::to_vec(&event)
                             .map_err(|error| error.to_string())
@@ -409,7 +406,13 @@ pub(super) async fn events(
                                 Ok::<_, std::io::Error>(Bytes::from(format!(
                                     "event: wake\ndata: {json}\n\n"
                                 ))),
-                                (depot, tenant, device, wake.seq, tokio::time::Instant::now()),
+                                (
+                                    depot,
+                                    tenant,
+                                    device,
+                                    Some(seq),
+                                    tokio::time::Instant::now(),
+                                ),
                             ),
                             Err(error) => (
                                 Err(std::io::Error::other(error)),
