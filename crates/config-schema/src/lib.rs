@@ -134,7 +134,114 @@ impl Provider {
     }
 }
 
+/// The secrets and files a configuration references, each once, with the JSON pointer of
+/// the `{"$secret": ...}` or `{"$file": ...}` object that names it in the resolved document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigReferences {
+    /// Each secret version, first in document order.
+    pub secrets: Vec<(DomainSecretRef, String)>,
+    /// Each file, first in document order.
+    pub files: Vec<(AssetFile, String)>,
+}
+
+impl ConfigReferences {
+    fn text(&mut self, text: &Text, pointer: String) {
+        if let Some(reference) = text.secret_ref()
+            && !self
+                .secrets
+                .iter()
+                .any(|(existing, _)| existing == &reference)
+        {
+            self.secrets.push((reference, pointer));
+        }
+    }
+
+    fn file(&mut self, file: &AssetFile, pointer: String) {
+        if !self
+            .files
+            .iter()
+            .any(|(existing, _)| existing.sha256 == file.sha256)
+        {
+            self.files.push((file.clone(), pointer));
+        }
+    }
+}
+
 impl ResolvedConfig {
+    /// The secrets and files the configuration references. Every field is named here, so a new
+    /// field is a compile error until it is decided whether it can hold one. Policy payloads
+    /// are not walked: they are compiled by their own validators, which take no references.
+    pub fn references(&self) -> ConfigReferences {
+        let mut references = ConfigReferences::default();
+        let Self {
+            tenant,
+            policies: _,
+        } = self;
+        let TenantConfig {
+            id: _,
+            server: _,
+            name: _,
+            icon,
+            domain: _,
+            management_host,
+            max_devices: _,
+            support,
+            providers,
+            roles: _,
+            access: _,
+            android: _,
+            apple: _,
+        } = tenant;
+        if let Some(asset) = icon {
+            references.file(&asset.file, "/tenant/icon".to_owned());
+        }
+        if let Some(text) = management_host {
+            references.text(text, "/tenant/management_host".to_owned());
+        }
+        if let Some(support) = support {
+            let Support { name, email } = support;
+            references.text(name, "/tenant/support/name".to_owned());
+            references.text(email, "/tenant/support/email".to_owned());
+        }
+        for (index, provider) in providers.iter().enumerate() {
+            let Provider {
+                id: _,
+                name,
+                saml,
+                oidc,
+                max_session_age: _,
+            } = provider;
+            let base = format!("/tenant/providers/{index}");
+            if let Some(name) = name {
+                references.text(name, format!("{base}/name"));
+            }
+            if let Some(SamlConfig {
+                metadata,
+                metadata_url,
+            }) = saml
+            {
+                if let Some(metadata) = metadata {
+                    references.text(metadata, format!("{base}/saml/metadata"));
+                }
+                if let Some(metadata_url) = metadata_url {
+                    references.text(metadata_url, format!("{base}/saml/metadata_url"));
+                }
+            }
+            if let Some(OidcConfig {
+                issuer: _,
+                client_id: _,
+                client_secret,
+                audience: _,
+                authorization_params: _,
+            }) = oidc
+                && let Some(client_secret) = client_secret
+            {
+                references.text(client_secret, format!("{base}/oidc/client_secret"));
+            }
+        }
+        references
+    }
+
     /// Check rules the types alone cannot express. The CLI reports these
     /// against the source files and the server refuses deployments that have
     /// any errors (warnings don't block).
@@ -192,6 +299,16 @@ impl ResolvedConfig {
                     )
                 }
                 (Some(_), Some(_)) => {}
+            }
+        }
+
+        for (secret, pointer) in self.references().secrets {
+            if secret.version == 0 {
+                issue(
+                    "invalid-secret",
+                    format!("{pointer}/version"),
+                    "secret version must be a positive integer".to_owned(),
+                );
             }
         }
 
@@ -837,5 +954,154 @@ pub struct AndroidPolicy {
 impl Type for AndroidPolicy {
     fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
         specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use mttx_domain::{SecretName, Sha256};
+    use serde_json::json;
+
+    use super::*;
+
+    const SECRETS: [&str; 3] = ["alpha", "beta-token", "gamma"];
+
+    struct Choices {
+        bytes: Vec<u8>,
+        next: usize,
+    }
+
+    impl Choices {
+        fn pick(&mut self, options: u8) -> u8 {
+            let byte = self.bytes.get(self.next).copied().unwrap_or(0);
+            self.next += 1;
+            byte % options
+        }
+
+        fn present(&mut self) -> bool {
+            self.pick(2) == 1
+        }
+
+        fn text(&mut self) -> Text {
+            if self.present() {
+                let name = SecretName::parse(SECRETS[usize::from(self.pick(3))]).expect("name");
+                Text::Secret {
+                    name,
+                    version: u32::from(self.pick(2)) + 1,
+                }
+            } else {
+                Text::Plain("plain".to_owned())
+            }
+        }
+
+        fn optional_text(&mut self) -> Option<Text> {
+            self.present().then(|| self.text())
+        }
+
+        fn file(&mut self) -> AssetFile {
+            AssetFile {
+                sha256: Sha256::from_bytes(&[self.pick(3)]),
+                size: 1,
+                name: "logo.png".to_owned(),
+            }
+        }
+    }
+
+    fn generated_config(choices: &mut Choices) -> ResolvedConfig {
+        let icon = choices.present().then(|| Asset {
+            file: choices.file(),
+        });
+        let management_host = choices.optional_text();
+        let support = choices.present().then(|| Support {
+            name: choices.text(),
+            email: choices.text(),
+        });
+        let mut providers = Vec::new();
+        for index in 0..choices.pick(3) {
+            providers.push(Provider {
+                id: format!("provider-{index}"),
+                name: choices.optional_text(),
+                saml: choices.present().then(|| SamlConfig {
+                    metadata: choices.optional_text(),
+                    metadata_url: choices.optional_text(),
+                }),
+                oidc: choices.present().then(|| OidcConfig {
+                    issuer: "https://issuer.example".to_owned(),
+                    client_id: Some("client".to_owned()),
+                    client_secret: choices.optional_text(),
+                    audience: None,
+                    authorization_params: BTreeMap::new(),
+                }),
+                max_session_age: None,
+            });
+        }
+        let mut config = base();
+        config.tenant.icon = icon;
+        config.tenant.management_host = management_host;
+        config.tenant.support = support;
+        config.tenant.providers = providers;
+        config
+    }
+
+    fn base() -> ResolvedConfig {
+        ResolvedConfig {
+            tenant: TenantConfig {
+                id: None,
+                server: None,
+                name: "Tenant".to_owned(),
+                icon: None,
+                domain: None,
+                management_host: None,
+                max_devices: None,
+                support: None,
+                providers: Vec::new(),
+                roles: BTreeMap::new(),
+                access: Vec::new(),
+                android: None,
+                apple: None,
+            },
+            policies: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_secret_version_must_be_positive() {
+        let mut config = base();
+        config.tenant.support = Some(Support {
+            name: Text::Secret {
+                name: SecretName::parse("alpha").expect("name"),
+                version: 0,
+            },
+            email: Text::Plain("support@example.com".to_owned()),
+        });
+        let issues = config.validate(&ServerContext::Unknown);
+        assert!(
+            issues.iter().any(|issue| issue.code == "invalid-secret"
+                && issue.pointer == "/tenant/support/name/version"),
+            "{issues:?}"
+        );
+    }
+
+    #[tear_pbt::test]
+    fn every_reference_is_a_secret_or_file_object_at_its_pointer(bytes: Vec<u8>) {
+        let config = generated_config(&mut Choices { bytes, next: 0 });
+        let document = serde_json::to_value(&config).expect("serialize");
+        let references = config.references();
+        for (secret, pointer) in &references.secrets {
+            assert_eq!(
+                document.pointer(pointer),
+                Some(&json!({ "$secret": secret.name.as_str(), "version": secret.version })),
+                "{pointer}"
+            );
+        }
+        for (file, pointer) in &references.files {
+            assert_eq!(
+                document.pointer(pointer),
+                Some(&json!({ "$file": file })),
+                "{pointer}"
+            );
+        }
     }
 }

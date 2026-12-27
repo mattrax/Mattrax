@@ -14,7 +14,7 @@ use crate::android_deploy::{
 };
 use crate::apple_deploy::{PreparedApple, prepare_apple_compilation, store_apple_compilation};
 use crate::auth::{internal, invalid_config, problem_with};
-use crate::handlers_deployments::{collect_config, management_host_of, split_validation};
+use crate::handlers_deployments::{management_host_of, split_validation};
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, config_key};
 
@@ -62,10 +62,9 @@ pub(crate) async fn prepare(
     }
     let (errors, warnings) = split_validation(&config, &state.server_context());
     issues.extend(errors);
-    let collected = collect_config(&config);
-    issues.extend(collected.issues);
+    let references = config.references();
     if stage == Stage::Genesis {
-        issues.extend(collected.secrets.iter().map(|(reference, pointer)| Issue {
+        issues.extend(references.secrets.iter().map(|(reference, pointer)| Issue {
             code: "genesis-secret".to_owned(),
             pointer: pointer.clone(),
             message: format!(
@@ -73,7 +72,7 @@ pub(crate) async fn prepare(
                 reference.name
             ),
         }));
-        issues.extend(collected.files.iter().map(|file| Issue {
+        issues.extend(references.files.iter().map(|(file, _)| Issue {
             code: "genesis-file".to_owned(),
             pointer: String::new(),
             message: format!(
@@ -151,8 +150,15 @@ pub(crate) async fn prepare(
         bytes,
         sha,
         warnings,
-        secrets: collected.secrets.into_iter().collect(),
-        files: collected.files,
+        secrets: references.secrets.into_iter().collect(),
+        files: references
+            .files
+            .into_iter()
+            .map(|(file, _)| FileInfo {
+                sha256: file.sha256,
+                size: file.size,
+            })
+            .collect(),
         android,
         apple,
     })

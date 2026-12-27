@@ -8,9 +8,7 @@ use mttx_api::{
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
-use mttx_domain::{
-    DeploymentDetail, FileInfo, Permission, SecretName, SecretRef, Sha256, TenantId,
-};
+use mttx_domain::{DeploymentDetail, FileInfo, Permission, TenantId};
 use ruse::one_of::Two;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -32,125 +30,6 @@ pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
         .with(get_deployment(Arc::clone(&state)))
         .with(get_deployment_config(Arc::clone(&state)))
         .with(approve_deployment(state))
-}
-
-pub(crate) struct Collected {
-    pub(crate) secrets: Vec<(SecretRef, String)>,
-    pub(crate) files: Vec<FileInfo>,
-    pub(crate) issues: Vec<Issue>,
-}
-
-pub(crate) fn collect_config(config: &ResolvedConfig) -> Collected {
-    let mut collected = Collected {
-        secrets: Vec::new(),
-        files: Vec::new(),
-        issues: Vec::new(),
-    };
-    let Ok(value) = serde_json::to_value(config) else {
-        collected.issues.push(Issue {
-            code: "invalid-config".to_owned(),
-            pointer: String::new(),
-            message: "configuration could not be serialized".to_owned(),
-        });
-        return collected;
-    };
-
-    walk_value(&value, String::new(), &mut collected);
-    collected
-}
-
-fn escape_pointer(segment: &str) -> String {
-    segment.replace('~', "~0").replace('/', "~1")
-}
-
-fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
-    match value {
-        Value::Object(map) => {
-            if let Some(secret_name) = map.get("$secret") {
-                let Some(name) = secret_name.as_str() else {
-                    collected.issues.push(Issue {
-                        code: "invalid-secret".to_owned(),
-                        pointer: format!("{pointer}/$secret"),
-                        message: "$secret must be a string".to_owned(),
-                    });
-                    return;
-                };
-                let name = match SecretName::parse(name) {
-                    Ok(name) => name,
-                    Err(error) => {
-                        collected.issues.push(Issue {
-                            code: "invalid-secret".to_owned(),
-                            pointer: format!("{pointer}/$secret"),
-                            message: error.to_string(),
-                        });
-                        return;
-                    }
-                };
-                let version = match map.get("version").and_then(Value::as_u64) {
-                    Some(version) if version >= 1 && version <= u64::from(u32::MAX) => {
-                        version as u32
-                    }
-                    Some(_) => {
-                        collected.issues.push(Issue {
-                            code: "invalid-secret".to_owned(),
-                            pointer: format!("{pointer}/version"),
-                            message: "secret version must be a positive integer".to_owned(),
-                        });
-                        return;
-                    }
-                    None => {
-                        collected.issues.push(Issue {
-                            code: "secret-version-required".to_owned(),
-                            pointer: pointer.clone(),
-                            message: format!("secret '{name}' must name a version"),
-                        });
-                        return;
-                    }
-                };
-                let reference = SecretRef { name, version };
-                if !collected
-                    .secrets
-                    .iter()
-                    .any(|(existing, _)| existing == &reference)
-                {
-                    collected.secrets.push((reference, pointer));
-                }
-                return;
-            }
-            if map.len() == 1
-                && let Some(Value::Object(file)) = map.get("$file")
-            {
-                let sha = file
-                    .get("sha256")
-                    .and_then(Value::as_str)
-                    .and_then(|value| Sha256::from_hex(value).ok());
-                let size = file.get("size").and_then(Value::as_u64);
-                match (sha, size) {
-                    (Some(sha256), Some(size)) => {
-                        if !collected.files.iter().any(|f| f.sha256 == sha256) {
-                            collected.files.push(FileInfo { sha256, size });
-                        }
-                    }
-                    _ => collected.issues.push(Issue {
-                        code: "invalid-file".to_owned(),
-                        pointer: format!("{pointer}/$file"),
-                        message: "file reference is missing a valid sha256 or size".to_owned(),
-                    }),
-                }
-                return;
-            }
-            for (key, child) in map {
-                let child_pointer = format!("{pointer}/{}", escape_pointer(key));
-                walk_value(child, child_pointer, collected);
-            }
-        }
-        Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                walk_value(item, format!("{pointer}/{index}"), collected);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Splits the configuration's validation results into errors, which refuse
@@ -304,7 +183,16 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             Ok(Responses::new(DeploymentDetail {
                 deployment: record.deployment,
                 secrets: record.secrets,
-                files: collect_config(&config.config).files,
+                files: config
+                    .config
+                    .references()
+                    .files
+                    .into_iter()
+                    .map(|(file, _)| FileInfo {
+                        sha256: file.sha256,
+                        size: file.size,
+                    })
+                    .collect(),
             }))
         }
     })
