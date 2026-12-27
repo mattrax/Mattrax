@@ -152,17 +152,17 @@ impl DeviceKey {
 pub struct EnrollmentStart {
     pub key: DeviceKey,
     pub mode: ManagementMode,
-    pub token: Option<String>,
+    pub tenant: Option<TenantId>,
     pub email: Option<Email>,
     pub device: DeviceDescriptor,
 }
 
 impl EnrollmentStart {
-    fn new(mode: ManagementMode, token: Option<String>, email: Option<Email>) -> Self {
+    fn new(mode: ManagementMode, tenant: Option<TenantId>, email: Option<Email>) -> Self {
         Self {
             key: DeviceKey::generate(),
             mode,
-            token,
+            tenant,
             email,
             device: DeviceDescriptor {
                 model: "Google Pixel 8".to_owned(),
@@ -172,8 +172,12 @@ impl EnrollmentStart {
     }
 
     /// Start with an enrollment URL's tenant ID.
-    pub fn token(token: &str, mode: ManagementMode) -> Self {
-        Self::new(mode, Some(token.to_owned()), None)
+    pub fn token(tenant: &str, mode: ManagementMode) -> Self {
+        Self::new(
+            mode,
+            Some(TenantId::parse(tenant).expect("tenant ID")),
+            None,
+        )
     }
 
     /// Start with email discovery and browser approval.
@@ -188,7 +192,7 @@ impl EnrollmentStart {
             self.mode,
             &spki,
             &self.device,
-            self.token.as_deref(),
+            self.tenant.as_ref(),
             self.email.as_ref().map(|email| email.as_str()),
         );
         EnrollmentStartRequest {
@@ -196,7 +200,7 @@ impl EnrollmentStart {
             device_public_key_spki_b64: spki,
             device: self.device.clone(),
             proof: self.key.sign(&transcript),
-            token: self.token.clone(),
+            tenant: self.tenant.clone(),
             email: self.email.clone(),
         }
     }

@@ -203,7 +203,7 @@ pub enum Intent {
 pub struct ProvisioningExtras {
     #[serde(default)]
     pub uri: Option<String>,
-    /// The tenant's enrollment URL, `https://<server>/enroll/<token>`.
+    /// The tenant's enrollment URL, `https://<server>/enroll/<tenant ID>`.
     #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]

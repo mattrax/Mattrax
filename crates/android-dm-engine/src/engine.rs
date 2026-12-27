@@ -33,12 +33,12 @@ use android_dm_protocol::{
     Command, CommandAck, CommandId, CommandOutcome, DeviceDescriptor, DiscoveryDocument,
     EncryptedRequest, EncryptedResponse, EnrollLink, EnrollmentCompleteResponse,
     EnrollmentStartResponse, MDM_PREFIX, ManifestChange as WireManifestChange, ROUTE_EVENTS,
-    ROUTE_SYNC, ROUTE_UNENROLL_REPORT, ROUTE_UNENROLL_REQUEST, SyncRequest, SyncResponse,
-    UnenrollNotice, UnenrollResponse, WELL_KNOWN_ENROLLMENT, parse_enroll_callback,
+    ROUTE_SYNC, ROUTE_UNENROLL_REPORT, ROUTE_UNENROLL_REQUEST, ServerOrigin, SyncRequest,
+    SyncResponse, UnenrollNotice, UnenrollResponse, WELL_KNOWN_ENROLLMENT, parse_enroll_callback,
     parse_enroll_uri,
 };
 use mttx_domain::{
-    Clock, Email, Entropy, EntropyRng, Sha256, SystemClock, SystemEntropy, Timestamp,
+    Clock, Email, Entropy, EntropyRng, Sha256, SystemClock, SystemEntropy, TenantId, Timestamp,
 };
 use mttx_machine::Cx;
 use serde::de::DeserializeOwned;
@@ -1395,26 +1395,26 @@ impl Inner {
             EnrollLink::Token {
                 server,
                 key_pin,
-                token,
+                tenant,
                 mode,
             } => {
                 self.enroll(EnrollRequest::Token {
                     server_url: server,
                     key_pin,
-                    token,
+                    tenant,
                     mode,
                 })
                 .await
             }
             EnrollLink::Url {
                 server,
-                token,
+                tenant,
                 key_pin,
                 mode,
             } => {
                 self.enroll(EnrollRequest::Url {
                     server_url: server,
-                    token,
+                    tenant,
                     key_pin,
                     mode,
                 })
@@ -1474,8 +1474,8 @@ impl Inner {
     async fn discover(&self, query: DiscoveryQuery) -> Result<DiscoveryDocument, EngineError> {
         match query {
             DiscoveryQuery::Domain(domain) => self.discover_domain(&domain).await,
-            DiscoveryQuery::Token { server_url, token } => {
-                discover_token(&server_url, &token).await
+            DiscoveryQuery::Token { server_url, tenant } => {
+                discover_token(&server_url, &tenant).await
             }
         }
     }
@@ -2222,16 +2222,13 @@ fn command_scope(spec: &SettingSpec, mode: ManagementMode) -> DpmScope {
     }
 }
 
-/// Asks the server an enrollment URL names which tenant its token enrolls into.
-/// The token travels only in the query; error messages leave it out.
-async fn discover_token(server_url: &str, token: &str) -> Result<DiscoveryDocument, EngineError> {
-    validate_https_origin(server_url)?;
-    let encoded: String = url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
-    let label = format!(
-        "{}{WELL_KNOWN_ENROLLMENT}",
-        server_url.trim_end_matches('/')
-    );
-    fetch_discovery(&format!("{label}?token={encoded}"), &label)
+/// Asks the server an enrollment URL names which tenant it is.
+async fn discover_token(
+    server_url: &ServerOrigin,
+    tenant: &TenantId,
+) -> Result<DiscoveryDocument, EngineError> {
+    let label = format!("{server_url}{WELL_KNOWN_ENROLLMENT}");
+    fetch_discovery(&format!("{label}?token={tenant}"), &label)
         .await
         .map_err(|error| match error.code.as_str() {
             "http_404" => EngineError::new(
@@ -2291,7 +2288,8 @@ async fn fetch_discovery(url: &str, label: &str) -> Result<DiscoveryDocument, En
             )
         },
     )?;
-    validate_https_origin(&document.server_url)?;
+    ServerOrigin::parse(&document.server_url)
+        .map_err(|error| EngineError::new("invalid_url", error.to_string()))?;
     let session = url::Url::parse(&document.enrollment_session_url).map_err(|error| {
         EngineError::new(
             "invalid_discovery",
@@ -2308,24 +2306,6 @@ async fn fetch_discovery(url: &str, label: &str) -> Result<DiscoveryDocument, En
         ));
     }
     Ok(document)
-}
-
-fn validate_https_origin(value: &str) -> Result<(), EngineError> {
-    let url = url::Url::parse(value)
-        .map_err(|error| EngineError::new("invalid_url", error.to_string()))?;
-    if url.scheme() != "https" || url.host_str().is_none() {
-        return Err(EngineError::new(
-            "invalid_url",
-            "server origin must be an https origin",
-        ));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(EngineError::new(
-            "invalid_url",
-            "server origin must not contain credentials",
-        ));
-    }
-    Ok(())
 }
 
 async fn http_post_json<Req: Serialize, Resp: DeserializeOwned>(

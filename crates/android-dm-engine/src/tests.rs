@@ -629,7 +629,7 @@ fn route(
             request.mode,
             &request.device_public_key_spki_b64,
             &request.device,
-            request.token.as_deref(),
+            request.tenant.as_ref(),
             request.email.as_ref().map(|email| email.as_str()),
         );
         let Ok(proof) = android_dm_protocol::pem_b64::decode(&request.proof) else {
@@ -1014,7 +1014,7 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-1",
+        "tnt_01J00000000000000000000008",
         ManagementMode::DeviceOwner,
     );
     let snapshot = engine.snapshot();
@@ -1110,7 +1110,7 @@ fn offline_fact_change_reconciles_activation_without_server() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-offline",
+        "tnt_01J0000000000000000000000E",
         ManagementMode::DeviceOwner,
     );
     assert_eq!(
@@ -1161,7 +1161,7 @@ fn removing_policy_releases_unmanaged_settings() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-release",
+        "tnt_01J0000000000000000000000H",
         ManagementMode::DeviceOwner,
     );
     assert_eq!(platform.applied_settings().len(), 1);
@@ -1210,7 +1210,7 @@ fn unsupported_declaration_leaves_previous_state_intact() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-unsupported",
+        "tnt_01J0000000000000000000000Q",
         ManagementMode::DeviceOwner,
     );
     assert_eq!(
@@ -1280,7 +1280,7 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-unenroll",
+        "tnt_01J0000000000000000000000P",
         ManagementMode::DeviceOwner,
     );
     assert_eq!(platform.applied_settings().len(), 1);
@@ -1344,7 +1344,7 @@ fn server_sync_reapplies_settings_and_completes_with_statuses() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-sync-command",
+        "tnt_01J0000000000000000000000M",
         ManagementMode::DeviceOwner,
     );
     engine.submit_intent(Intent::SyncNow);
@@ -1389,7 +1389,7 @@ fn server_sync_is_completed_before_device_actions() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-sync-restart",
+        "tnt_01J0000000000000000000000N",
         ManagementMode::DeviceOwner,
     );
     let sync_id = CommandId::new("cmd-sync-2");
@@ -1419,7 +1419,7 @@ fn server_restart_acknowledges_before_reboot_and_completes() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-restart",
+        "tnt_01J0000000000000000000000J",
         ManagementMode::DeviceOwner,
     );
     let id = CommandId::new("cmd-restart-1");
@@ -1459,7 +1459,7 @@ fn server_lock_acknowledges_before_lock_and_completes() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-lock",
+        "tnt_01J0000000000000000000000D",
         ManagementMode::DeviceOwner,
     );
     let id = CommandId::new("cmd-lock-1");
@@ -1496,7 +1496,7 @@ fn work_profile_restart_is_unsupported_and_lock_works() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-work-profile-actions",
+        "tnt_01J0000000000000000000000T",
         ManagementMode::WorkProfile,
     );
 
@@ -1549,7 +1549,7 @@ fn server_wipe_acknowledges_before_wipe_and_reports_unenroll() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-wipe",
+        "tnt_01J0000000000000000000000S",
         ManagementMode::DeviceOwner,
     );
     assert_eq!(platform.applied_settings().len(), 1);
@@ -1602,7 +1602,7 @@ fn work_profile_wipe_removes_profile_and_unenrolls() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-wp-wipe",
+        "tnt_01J0000000000000000000000V",
         ManagementMode::WorkProfile,
     );
     server.queue_command(Command::Wipe {
@@ -1624,7 +1624,7 @@ fn device_action_failure_is_acknowledged_failed() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-action-failure",
+        "tnt_01J00000000000000000000009",
         ManagementMode::DeviceOwner,
     );
     platform.fail_device_action("lock", "lock_rejected");
@@ -1660,7 +1660,7 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-user-unenroll",
+        "tnt_01J0000000000000000000000R",
         ManagementMode::DeviceOwner,
     );
 
@@ -1730,7 +1730,7 @@ fn provisioning_extras_enroll() {
             uri: None,
             url: None,
             server: Some(server.origin.clone()),
-            token: Some("provision-token".into()),
+            token: Some("tnt_01J00000000000000000000007".into()),
             key: Some(server.key_pin.clone()),
             mode: Some(ManagementMode::DeviceOwner),
         },
@@ -1755,7 +1755,7 @@ fn capability_failures_are_explicit() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-capability",
+        "tnt_01J0000000000000000000000A",
         ManagementMode::DeviceOwner,
     );
     let snapshot = engine.snapshot();
@@ -1905,7 +1905,10 @@ fn token_enrollment_shows_the_code_the_server_issued() {
     let engine =
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.token_uri("token-code", ManagementMode::DeviceOwner),
+        uri: server.token_uri(
+            "tnt_01J0000000000000000000000B",
+            ManagementMode::DeviceOwner,
+        ),
     });
     let session_id = awaiting_session(&snapshot);
     let Snapshot::Enrolling { progress, .. } = &snapshot else {
@@ -1957,7 +1960,7 @@ fn unsupported_predicate_does_not_apply_declaration() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-predicate",
+        "tnt_01J0000000000000000000000G",
         ManagementMode::DeviceOwner,
     );
     let snapshot = engine.snapshot();
@@ -2007,7 +2010,7 @@ fn conflicting_settings_are_reported_not_applied() {
     let engine = enroll_with_token(
         &server,
         Arc::clone(&platform),
-        "token-conflict",
+        "tnt_01J0000000000000000000000C",
         ManagementMode::DeviceOwner,
     );
     let snapshot = engine.snapshot();
@@ -2033,7 +2036,10 @@ fn state_persists_across_engine_restart() {
     let engine =
         Engine::new(dir.clone(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.token_uri("token-persist", ManagementMode::DeviceOwner),
+        uri: server.token_uri(
+            "tnt_01J0000000000000000000000F",
+            ManagementMode::DeviceOwner,
+        ),
     });
     let snapshot = complete_approval(&server, &engine, &snapshot);
     assert!(snapshot.enrolled());
@@ -2062,7 +2068,10 @@ fn sse_stream_syncs_on_connect_and_on_wake_event() {
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
     engine.start().expect("start");
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.token_uri("token-sse", ManagementMode::DeviceOwner),
+        uri: server.token_uri(
+            "tnt_01J0000000000000000000000K",
+            ManagementMode::DeviceOwner,
+        ),
     });
     let snapshot = complete_approval(&server, &engine, &snapshot);
     assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
@@ -2100,7 +2109,7 @@ fn wrong_key_pin_refuses_enrollment() {
         .append_pair("v", "2")
         .append_pair("server", &server.origin)
         .append_pair("key", &wrong_pin)
-        .append_pair("token", "token-wrong-pin")
+        .append_pair("token", "tnt_01J0000000000000000000000W")
         .append_pair("mode", "device_owner");
     let uri = format!("mattrax://enroll?{}", serializer.finish());
     let snapshot = engine.submit_intent(Intent::EnrollUri { uri });
@@ -2113,13 +2122,20 @@ fn wrong_key_pin_refuses_enrollment() {
 #[test]
 fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_approval() {
     let server = TestServer::new();
-    server.enroll_by_url("mtenr_url", vec![ManagementMode::DeviceOwner]);
+    server.enroll_by_url(
+        "tnt_01J00000000000000000000005",
+        vec![ManagementMode::DeviceOwner],
+    );
     let platform = Arc::new(FakePlatform::new());
     platform.set_role(ManagementRole::DeviceOwner);
     let engine =
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.url_link("mtenr_url", Some(&server.key_pin), None),
+        uri: server.url_link(
+            "tnt_01J00000000000000000000005",
+            Some(&server.key_pin),
+            None,
+        ),
     });
     assert!(
         snapshot.last_error().is_none(),
@@ -2136,11 +2152,14 @@ fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_approval() {
             .requests()
             .iter()
             .any(|request| request.method == "GET"
-                && request.path == "/.well-known/mattrax-android-enrollment?token=mtenr_url")
+                && request.path == "/.well-known/mattrax-android-enrollment?token=tnt_01J00000000000000000000005")
     );
     let starts = server.start_requests();
     assert_eq!(starts.len(), 1);
-    assert_eq!(starts[0].token.as_deref(), Some("mtenr_url"));
+    assert_eq!(
+        starts[0].tenant.as_ref().map(TenantId::as_str),
+        Some("tnt_01J00000000000000000000005")
+    );
     assert_eq!(starts[0].email, None);
     assert_eq!(starts[0].mode, ManagementMode::DeviceOwner);
 
@@ -2152,13 +2171,16 @@ fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_approval() {
 #[test]
 fn enrollment_url_without_a_pin_or_mode_uses_the_tenants_only_mode() {
     let server = TestServer::new();
-    server.enroll_by_url("mtenr_wp", vec![ManagementMode::WorkProfile]);
+    server.enroll_by_url(
+        "tnt_01J00000000000000000000006",
+        vec![ManagementMode::WorkProfile],
+    );
     let platform = Arc::new(FakePlatform::new());
     platform.set_role(ManagementRole::WorkProfile);
     let engine =
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.url_link("mtenr_wp", None, None),
+        uri: server.url_link("tnt_01J00000000000000000000006", None, None),
     });
     let snapshot = complete_approval(&server, &engine, &snapshot);
     assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
@@ -2171,35 +2193,35 @@ fn enrollment_url_refusals_stop_before_a_key_or_start_request() {
     let wrong_pin = "A".repeat(43);
     let cases = [
         (
-            "mtenr_rotated",
+            "tnt_01J00000000000000000000004",
             None,
             None,
             ManagementRole::DeviceOwner,
             "enrollment_not_found",
         ),
         (
-            "mtenr_ok",
+            "tnt_01J00000000000000000000002",
             None,
             Some("work_profile"),
             ManagementRole::WorkProfile,
             "mode_not_supported",
         ),
         (
-            "mtenr_ok",
+            "tnt_01J00000000000000000000002",
             None,
             None,
             ManagementRole::WorkProfile,
             "management_role_mismatch",
         ),
         (
-            "mtenr_ok",
+            "tnt_01J00000000000000000000002",
             Some(wrong_pin.as_str()),
             None,
             ManagementRole::DeviceOwner,
             "key_pin_mismatch",
         ),
         (
-            "mtenr_ok",
+            "tnt_01J00000000000000000000002",
             None,
             None,
             ManagementRole::None,
@@ -2208,7 +2230,10 @@ fn enrollment_url_refusals_stop_before_a_key_or_start_request() {
     ];
     for (token, key, mode, role, expected) in cases {
         let server = TestServer::new();
-        server.enroll_by_url("mtenr_ok", vec![ManagementMode::DeviceOwner]);
+        server.enroll_by_url(
+            "tnt_01J00000000000000000000002",
+            vec![ManagementMode::DeviceOwner],
+        );
         let platform = Arc::new(FakePlatform::new());
         platform.set_role(role);
         let engine = Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>)
@@ -2231,7 +2256,10 @@ fn enrollment_url_refusals_stop_before_a_key_or_start_request() {
 #[test]
 fn enrollment_url_refuses_a_server_that_describes_another_origin() {
     let server = TestServer::new();
-    server.enroll_by_url("mtenr_moved", vec![ManagementMode::DeviceOwner]);
+    server.enroll_by_url(
+        "tnt_01J00000000000000000000001",
+        vec![ManagementMode::DeviceOwner],
+    );
     if let Some(discovery) = server.state().discovery.as_mut() {
         discovery.server_url = "https://elsewhere.example".into();
         discovery.enrollment_session_url =
@@ -2241,7 +2269,7 @@ fn enrollment_url_refuses_a_server_that_describes_another_origin() {
     let engine =
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.url_link("mtenr_moved", None, None),
+        uri: server.url_link("tnt_01J00000000000000000000001", None, None),
     });
     assert_eq!(snapshot.last_error().as_deref(), Some("server_mismatch"));
     assert!(server.start_requests().is_empty());
@@ -2251,13 +2279,19 @@ fn enrollment_url_refuses_a_server_that_describes_another_origin() {
 #[test]
 fn provisioning_extras_with_the_enrollment_url_enroll() {
     let server = TestServer::new();
-    server.enroll_by_url("mtenr_qr", vec![ManagementMode::DeviceOwner]);
+    server.enroll_by_url(
+        "tnt_01J00000000000000000000003",
+        vec![ManagementMode::DeviceOwner],
+    );
     let platform = Arc::new(FakePlatform::new());
     let engine =
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
     let snapshot = engine.submit_intent(Intent::EnrollProvisioning {
         extras: ProvisioningExtras {
-            url: Some(format!("{}/enroll/mtenr_qr", server.origin)),
+            url: Some(format!(
+                "{}/enroll/tnt_01J00000000000000000000003",
+                server.origin
+            )),
             key: Some(server.key_pin.clone()),
             ..ProvisioningExtras::default()
         },
@@ -2265,8 +2299,11 @@ fn provisioning_extras_with_the_enrollment_url_enroll() {
     let snapshot = complete_approval(&server, &engine, &snapshot);
     assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
     assert_eq!(
-        server.start_requests()[0].token.as_deref(),
-        Some("mtenr_qr")
+        server.start_requests()[0]
+            .tenant
+            .as_ref()
+            .map(TenantId::as_str),
+        Some("tnt_01J00000000000000000000003")
     );
     engine.stop().expect("stop");
 }

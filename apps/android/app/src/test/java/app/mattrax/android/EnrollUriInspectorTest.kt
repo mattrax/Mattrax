@@ -14,10 +14,11 @@ class EnrollUriInspectorTest {
     }
 
     private val pin = "A".repeat(43)
+    private val TENANT = "tnt_01JABCDEFGHJKMNPQRSTVWXYZ0"
 
     @Test
     fun adminTokenLinkRequiresConfirmationAndHidesToken() {
-        val token = "super-secret-one-time-token"
+        val token = TENANT
         val uri = "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key=$pin&token=" +
             token + "&mode=device_owner"
         val summary = EnrollUriInspector.inspect(uri)
@@ -53,15 +54,15 @@ class EnrollUriInspectorTest {
 
     @Test
     fun enrollmentUrlLinkRequiresConfirmationAndNamesTheServer() {
-        val uri = "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.acme.example%2Fenroll%2Fmtenr_secret&key=$pin"
+        val uri = "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.acme.example%2Fenroll%2F$TENANT&key=$pin"
         val summary = EnrollUriInspector.inspect(uri)
         assertEquals(EnrollUriSummary.Kind.URL, summary.kind)
         assertEquals("https://mdm.acme.example", summary.server)
         assertEquals(null, summary.mode)
         assertTrue(summary.requiresConfirmation)
-        assertFalse(summary.display.contains("mtenr_secret"))
+        assertFalse(summary.display.contains(TENANT))
         val withMode = EnrollUriInspector.inspect(
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%3A8443%2Fenroll%2Ft&mode=work_profile",
+            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%3A8443%2Fenroll%2F$TENANT&mode=work_profile",
         )
         assertEquals(EnrollUriSummary.Kind.URL, withMode.kind)
         assertEquals("https://mdm.example:8443", withMode.server)
@@ -106,6 +107,8 @@ class EnrollUriInspectorTest {
             "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft&token=t",
             "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft&email=a%40b.com",
             "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft&server=https%3A%2F%2Fmdm.example",
+            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Fmtenr_abc",
+            "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.example&key=$pin&token=mtenr_abc&mode=device_owner",
         ).forEach { uri ->
             assertEquals(uri, EnrollUriSummary.Kind.INVALID, EnrollUriInspector.inspect(uri).kind)
         }

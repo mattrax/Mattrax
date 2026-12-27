@@ -41,6 +41,7 @@ data class EnrollUriSummary(
 object EnrollUriInspector {
     private val RECOGNISED = setOf("v", "email", "token", "server", "key", "mode", "id", "url")
     private val MODES = setOf("work_profile", "device_owner")
+    private val TENANT_ID = Regex("tnt_[0-7][0-9A-Z]{25}", RegexOption.IGNORE_CASE)
     private const val MAX_PARAM_LEN = 4096
 
     fun isCallbackUri(raw: String): Boolean = inspect(raw).kind == Kind.CALLBACK
@@ -85,7 +86,7 @@ object EnrollUriInspector {
             }
             if (!isHttpsOrigin(server)) return invalid("Server must be an https origin")
             if (!isKeyPin(key)) return invalid("Invalid server key pin")
-            if (!isToken(token)) return invalid("Invalid enrollment token")
+            if (!isTenantId(token)) return invalid("Invalid tenant ID")
             return EnrollUriSummary(Kind.TOKEN, server = server, mode = mode)
         }
         if (email == null) return invalid("Missing enrollment parameters")
@@ -111,13 +112,11 @@ object EnrollUriInspector {
         val server = "https://$host"
         if (!isHttpsOrigin(server)) return null
         val token = rest.substringAfter('/', "").removePrefix("enroll/")
-        if (token == rest.substringAfter('/', "") || token.any { it in "/?#%" } || !isToken(token)) return null
+        if (token == rest.substringAfter('/', "") || !isTenantId(token)) return null
         return server
     }
 
-    private fun isToken(token: String): Boolean =
-        token.isNotEmpty() && token.toByteArray(StandardCharsets.UTF_8).size <= 512 &&
-            token.none { it.isISOControl() || it.isWhitespace() }
+    private fun isTenantId(id: String): Boolean = TENANT_ID.matches(id)
 
     private fun isKeyPin(key: String): Boolean {
         if (key.contains('=')) return false

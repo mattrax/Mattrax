@@ -2829,7 +2829,6 @@ impl World {
         {
             return Ok(Outcome::Skipped);
         }
-        let token = tenant_id.to_string();
         let active = model
             .active
             .and_then(|version| model.deployment(version))
@@ -2846,7 +2845,7 @@ impl World {
         let start = EnrollmentStart {
             key: DeviceKey::generate_from(&*self.shared.entropy),
             mode: ManagementMode::DeviceOwner,
-            token: (!by_email).then_some(token),
+            tenant: (!by_email).then_some(tenant_id),
             email: by_email.then_some(email),
             device: DeviceDescriptor {
                 model: "Pixel".to_owned(),

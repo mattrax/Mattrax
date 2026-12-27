@@ -353,7 +353,7 @@ impl World {
     ) -> Result<Outcome, Failure> {
         let Some(holder) = self.domain_holder() else {
             let found = self.discover(replica, &format!("domain={DOMAIN}")).await?;
-            if found.status != 404 || code(&found) != Some("tenant-not-found") {
+            if found.status != 404 || code(&found) != Some("enrollment-not-found") {
                 return Err(Failure::new(
                     "domains",
                     format!(

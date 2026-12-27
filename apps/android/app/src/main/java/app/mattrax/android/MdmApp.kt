@@ -581,8 +581,7 @@ private fun PendingLinkDialog(link: PendingLink, onConfirm: () -> Unit, onDismis
                 link.summary.mode?.let { Text("Mode: " + EnrollUriSummary.modeLabel(it)) }
                 if (link.summary.kind == EnrollUriSummary.Kind.TOKEN || link.summary.kind == EnrollUriSummary.Kind.URL) {
                     Text(
-                        "This link contains your organisation's enrollment token. It will not be shown or logged. " +
-                            "You'll approve the enrollment in your browser.",
+                        "This link names your organisation's tenant. You'll approve the enrollment in your browser.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

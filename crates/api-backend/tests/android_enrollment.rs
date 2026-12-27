@@ -116,7 +116,10 @@ async fn discovery_refuses_unknown_tokens_disabled_tenants_and_ambiguous_queries
     let server = TestServer::builder().fake_oidc().build().await;
     discover(&server, "token=mtenr_unknown")
         .await
-        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-token");
+    discover(&server, "token=tnt_01JABCDEFGHJKMNPQRSTVWXYZ0")
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "enrollment-not-found");
     let disabled = server.tenant().await;
     let disabled_token = disabled.id.to_string();
     discover(&server, &format!("token={disabled_token}"))
@@ -255,7 +258,7 @@ async fn start_refuses_unknown_tokens_other_modes_and_unsigned_requests() {
 
     server
         .start_enrollment(&EnrollmentStart::token(
-            "mtenr_unknown",
+            "tnt_01JABCDEFGHJKMNPQRSTVWXYZ0",
             ManagementMode::DeviceOwner,
         ))
         .await
@@ -267,7 +270,7 @@ async fn start_refuses_unknown_tokens_other_modes_and_unsigned_requests() {
 
     let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
     let mut request = start.request();
-    request.token = Some("mtenr_tampered".to_owned());
+    request.tenant = Some(mttx_domain::TenantId::parse("tnt_01JABCDEFGHJKMNPQRSTVWXYZ0").unwrap());
     server
         .mdm_post(format!("{MDM_PREFIX}/enroll/sessions"))
         .json(request)
