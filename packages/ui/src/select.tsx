@@ -7,9 +7,9 @@ import {
   SelectItem,
   SelectItemIndicator,
   SelectLabel,
+  SelectTrigger,
   SelectValue,
 } from "@ui-sdk/solid/select";
-import { SelectTrigger } from "@ui-sdk/solid/select";
 import { cn } from "./lib/cn";
 import { fieldBase } from "./input";
 import { Check, ChevronDown } from "./icons";

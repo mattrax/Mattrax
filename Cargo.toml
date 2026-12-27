@@ -58,13 +58,13 @@ mttx-storage-s3 = { path = "crates/storage-s3" }
 mttx-testkit = { path = "crates/testkit" }
 mttx-version = { path = "crates/version" }
 
-ruse = { version = "0.2.12", default-features = false, features = ["yaml"] }
-ruse-hyper = { version = "0.2.12", default-features = false }
-ruse-openapi = { version = "0.2.12", features = ["scalar-bundled"] }
-ruse-restart = "0.2.12"
-ruse-static = "0.2.12"
-ruse-static-build = "0.2.12"
-ruse-tracing = "0.2.12"
+ruse = { version = "0.2.14", default-features = false, features = ["yaml"] }
+ruse-hyper = { version = "0.2.14", default-features = false }
+ruse-openapi = { version = "0.2.14", features = ["scalar-bundled"] }
+ruse-restart = "0.2.14"
+ruse-static = "0.2.14"
+ruse-static-build = "0.2.14"
+ruse-tracing = "0.2.14"
 
 [patch.crates-io]
 # Specta main + syn 3 update for specta-macros.
@@ -86,6 +86,9 @@ opentelemetry_sdk = { git = "https://github.com/scottgerring/opentelemetry-rust"
 jni = { git = "https://github.com/oscartbeaumont/jni-rs", rev = "719e4fae758b8befbedce3f0aa409acbe39a8446" }
 # Upstream der_derive v0.8.0 with syn 3; no upstream PR yet.
 der_derive = { git = "https://github.com/oscartbeaumont/formats", rev = "a8f3da4de8725e31db50f04255f1b2bf7609c3e8" }
+# Upstream main 9edc936 (rsa 0.10, fixing RUSTSEC-2023-0071) with thiserror 2, base64 0.23, rand 0.10, sha2 0.11 and
+# no serde-value; its oauth2 fork (same author) is pinned by Cargo.lock. No upstream PR yet.
+openidconnect = { git = "https://github.com/explodingcamera-contrib/openidconnect-rs", rev = "c563e433d962" }
 # Upstream PR #56: jni-sys-macros with syn 3.
 jni-sys-macros = { git = "https://github.com/jni-rs/jni-sys", rev = "733f7ab59b8a298e17a40c1ab64d03c4f0fab5fd" }
 # Upstream prost-derive v0.14.6 with syn 3 (and without itertools); upstream PR #1446 is based on 0.14.4.
@@ -105,8 +108,6 @@ nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term", rev = "1881830
 rustls-platform-verifier = { git = "https://github.com/rustls/rustls-platform-verifier", rev = "3394da20674614b1d4b6f9c872e010d9cb3adb14" }
 # Upstream socket2 v0.6.7 allowing windows-sys 0.101; upstream PR #696 is based on 0.6.5 and #715 uses windows-link 0.2.
 socket2 = { git = "https://github.com/oscartbeaumont/socket2", rev = "3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3" }
-# Upstream rpassword v7.5.5 with windows-sys 0.101; no upstream PR yet.
-rpassword = { git = "https://github.com/oscartbeaumont/rpassword", rev = "6c65f32228ae79976c6c6b73ca7bd259513818dc" }
 # Upstream rtoolbox v0.0.6 with windows-sys 0.101; no upstream PR yet.
 rtoolbox = { git = "https://github.com/oscartbeaumont/rtoolbox", rev = "e455e522c7bb911cdcd0f9317379ff4373925389" }
 
@@ -155,9 +156,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.rsa]
-opt-level = 3
-
-[profile.dev.package.num-bigint-dig]
 opt-level = 3
 
 [profile.dev.package.crypto-bigint]

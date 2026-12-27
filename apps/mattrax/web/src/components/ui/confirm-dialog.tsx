@@ -1,8 +1,7 @@
 import { createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Button } from "@mattrax/ui";
-import { ErrorText } from "~/components/layout";
 import {
+  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -11,6 +10,7 @@ import {
   DialogTitle,
   Input,
 } from "@mattrax/ui";
+import { ErrorText } from "~/components/layout";
 
 /**
  * Shared destructive confirmation. Native `window.confirm` is blocking,

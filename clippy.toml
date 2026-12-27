@@ -5,7 +5,6 @@ disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "use the injected Clock (mttx_domain::Clock), not the wall clock" },
   { path = "time::OffsetDateTime::now_utc", reason = "use the injected Clock (mttx_domain::Clock), not the wall clock" },
   { path = "chrono::Utc::now", reason = "use the injected Clock (mttx_domain::Clock), not the wall clock" },
-  { path = "chrono::Local::now", reason = "use the injected Clock (mttx_domain::Clock), not the wall clock" },
   { path = "mttx_domain::Timestamp::now", reason = "SystemClock is the only wall-clock reader; use the injected Clock" },
   { path = "std::time::Instant::now", reason = "use tokio::time::Instant, which a paused runtime controls" },
   { path = "std::thread::sleep", reason = "use tokio::time::sleep, which a paused runtime controls" },

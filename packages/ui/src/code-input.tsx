@@ -117,7 +117,7 @@ export default function CodeInput(props: CodeInputProps) {
         autocapitalize={props.mode === "alphanumeric" ? "characters" : "off"}
         autocorrect="off"
         enterkeyhint={props.enterKeyHint}
-        pattern={props.mode === "alphanumeric" ? "[A-Za-z0-9\\-]*" : "[0-9]*"}
+        pattern={props.mode === "alphanumeric" ? String.raw`[A-Za-z0-9\-]*` : "[0-9]*"}
         spellcheck={false}
         disabled={props.disabled}
         required

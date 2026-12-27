@@ -14,7 +14,7 @@ android-dm-policy = { path = "../android-dm-policy", features = ["parse"] }
 apple-dm-policy = { path = "../apple-dm-policy" }
 mttx-config-schema.workspace = true
 mttx-domain = { workspace = true }
-saphyr = { version = "0.4", default-features = false }
+saphyr = { version = "0.5", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1"

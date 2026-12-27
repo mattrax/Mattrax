@@ -35,10 +35,10 @@ const assets = path.join(outputRoot, version, "workers/default/assets");
 const require = createRequire(import.meta.url);
 const font = (pkg, file) => readFile(require.resolve(`${pkg}/files/${file}`));
 const fonts = [
-  { name: "Geist", weight: 400, data: await font("@fontsource/geist", "geist-latin-400-normal.woff") },
-  { name: "Geist", weight: 700, data: await font("@fontsource/geist", "geist-latin-700-normal.woff") },
-  { name: "JetBrains Mono", weight: 400, data: await font("@fontsource/jetbrains-mono", "jetbrains-mono-latin-400-normal.woff") },
-  { name: "JetBrains Mono", weight: 700, data: await font("@fontsource/jetbrains-mono", "jetbrains-mono-latin-700-normal.woff") },
+  { name: "Geist", weight: 400, data: await font("@fontsource/geist", "geist-latin-400-normal.woff2") },
+  { name: "Geist", weight: 700, data: await font("@fontsource/geist", "geist-latin-700-normal.woff2") },
+  { name: "JetBrains Mono", weight: 400, data: await font("@fontsource/jetbrains-mono", "jetbrains-mono-latin-400-normal.woff2") },
+  { name: "JetBrains Mono", weight: 700, data: await font("@fontsource/jetbrains-mono", "jetbrains-mono-latin-700-normal.woff2") },
 ];
 const wordmark = `data:image/png;base64,${(await readFile(path.join(appRoot, "public/mattrax.png"))).toString("base64")}`;
 
