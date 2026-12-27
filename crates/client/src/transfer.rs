@@ -100,6 +100,9 @@ fn read_local(context: &Context, path: &Path) -> Result<Bytes, Error> {
         .map_err(|error| Error::Other(format!("could not read '{}': {error}", path.display())))
 }
 
+/// Attempts per `PUT`: the first try and two retries.
+const ATTEMPTS: u32 = 3;
+
 /// Wait before retry `attempt` (0-based): 250ms, 500ms, 1s, ...
 async fn backoff(attempt: u32) {
     tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
@@ -150,6 +153,41 @@ async fn send_put(
         .map_err(Error::Http)
 }
 
+/// `PUT`s `body` to `url`, retrying server errors and transport failures.
+/// Returns the last response, which may still be an error status.
+async fn put_with_retry(
+    context: &Context,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let mut attempt = 0;
+    loop {
+        let result = send_put(context, url, headers, body.clone()).await;
+        attempt += 1;
+        let retryable = match &result {
+            Ok(response) => response.status.is_server_error(),
+            Err(_) => true,
+        };
+        if !retryable || attempt == ATTEMPTS {
+            return result;
+        }
+        backoff(attempt - 1).await;
+    }
+}
+
+/// Fails with `label`, the status and the body unless `response` is a success.
+fn expect_success(response: Response, label: &str) -> Result<Response, Error> {
+    if response.status.is_success() {
+        return Ok(response);
+    }
+    Err(Error::Other(format!(
+        "{label} failed with {}: {}",
+        response.status,
+        String::from_utf8_lossy(&response.body)
+    )))
+}
+
 async fn upload_single(
     context: &Context,
     paths: &BTreeMap<Sha256, PathBuf>,
@@ -157,33 +195,10 @@ async fn upload_single(
 ) -> Result<(), Error> {
     let path = local_path(paths, &upload.sha256)?;
     let body = read_local(context, &path)?;
-    let mut last_error = None;
-    for attempt in 0..3u32 {
-        match send_put(context, &upload.url, &upload.headers, body.clone()).await {
-            Ok(response) if response.status.is_success() => return Ok(()),
-            Ok(response) => {
-                let status = response.status;
-                let text = String::from_utf8_lossy(&response.body).into_owned();
-                if status.is_server_error() && attempt + 1 < 3 {
-                    backoff(attempt).await;
-                    continue;
-                }
-                return Err(Error::Other(format!("upload failed with {status}: {text}")));
-            }
-            Err(error) => {
-                last_error = Some(error);
-                if attempt + 1 < 3 {
-                    backoff(attempt).await;
-                }
-            }
-        }
-    }
-    Err(Error::Other(format!(
-        "upload failed: {}",
-        last_error
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "unknown error".to_owned())
-    )))
+    put_with_retry(context, &upload.url, &upload.headers, body)
+        .await
+        .and_then(|response| expect_success(response, "upload"))
+        .map(drop)
 }
 
 /// Upload one part of a multipart upload, returning its number and ETag.
@@ -203,22 +218,10 @@ async fn upload_part(
             part.part_number
         )));
     }
-    let mut request = Request::new(Method::PUT, parse_url(&part.url)?);
-    apply_headers(&mut request, &part.headers, size)?;
-    request.body = file.slice(start..end);
-    let response = context
-        .egress
-        .send(Policy::Trusted, request)
+    let label = format!("part {} upload", part.part_number);
+    let response = put_with_retry(context, &part.url, &part.headers, file.slice(start..end))
         .await
-        .map_err(Error::Http)?;
-    if !response.status.is_success() {
-        let status = response.status;
-        let text = String::from_utf8_lossy(&response.body).into_owned();
-        return Err(Error::Other(format!(
-            "part {} upload failed with {status}: {text}",
-            part.part_number
-        )));
-    }
+        .and_then(|response| expect_success(response, &label))?;
     let etag = response
         .headers
         .get("etag")
@@ -236,12 +239,30 @@ async fn upload_multipart(
     upload: MultipartUpload,
     jobs: usize,
 ) -> Result<(), Error> {
-    let path = local_path(paths, &upload.sha256)?;
-    let file = read_local(context, &path)?;
     let target = UploadPath {
         tenant: tenant.clone(),
         upload_id: upload.upload_id.clone(),
     };
+    let result = send_parts(client, context, paths, &target, &upload, jobs).await;
+    if result.is_err() {
+        let _ = client.abort_file_upload(target).await;
+    }
+    result
+}
+
+/// Uploads every part of `upload` and completes it. Any failure is returned
+/// and leaves the upload open: `upload_multipart` aborts it, whichever step
+/// failed, so no path can leak the upload.
+async fn send_parts(
+    client: &mut Client,
+    context: &Context,
+    paths: &BTreeMap<Sha256, PathBuf>,
+    target: &UploadPath,
+    upload: &MultipartUpload,
+    jobs: usize,
+) -> Result<(), Error> {
+    let path = local_path(paths, &upload.sha256)?;
+    let file = read_local(context, &path)?;
     let mut parts = Vec::new();
     let batch_size = 500u32;
     let mut targets = upload.parts.clone();
@@ -250,19 +271,13 @@ async fn upload_multipart(
         if targets.is_empty() {
             let end = (next_part + batch_size - 1).min(upload.part_count);
             let numbers: Vec<u32> = (next_part..=end).collect();
-            targets = match client
+            targets = client
                 .create_file_upload_parts(
                     target.clone(),
                     CreateFileUploadPartsRequest { parts: numbers },
                 )
-                .await
-            {
-                Ok(urls) => urls.parts,
-                Err(error) => {
-                    let _ = client.abort_file_upload(target.clone()).await;
-                    return Err(error);
-                }
-            };
+                .await?
+                .parts;
             next_part = end + 1;
         }
         let batch = std::mem::take(&mut targets);
@@ -270,20 +285,13 @@ async fn upload_multipart(
             .map(|part| {
                 let context = context.clone();
                 let file = file.clone();
-                let upload = &upload;
                 async move { upload_part(&context, &file, upload, part).await }
             })
             .buffer_unordered(jobs.max(1))
             .collect()
             .await;
         for result in results {
-            match result {
-                Ok(part) => parts.push(part),
-                Err(error) => {
-                    let _ = client.abort_file_upload(target.clone()).await;
-                    return Err(error);
-                }
-            }
+            parts.push(result?);
         }
     }
 
@@ -292,13 +300,9 @@ async fn upload_multipart(
         .into_iter()
         .map(|(part_number, etag)| mttx_api::UploadedPartInput { part_number, etag })
         .collect();
-    if let Err(error) = client
+    client
         .complete_file_upload(target.clone(), CompleteFileUploadRequest { parts: inputs })
-        .await
-    {
-        let _ = client.abort_file_upload(target.clone()).await;
-        return Err(error);
-    }
+        .await?;
     Ok(())
 }
 
