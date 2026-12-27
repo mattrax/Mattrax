@@ -3,29 +3,29 @@ import { createSignal, onSettled, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText } from "~/components/layout";
-import { api, signInForm } from "~/lib/api";
-import type { ProviderOption, Session } from "~/lib/api";
+import { deleteSession, getAuthProviders, getSession, signInForm } from "~/lib/api";
+import type { SessionInfo, SignInProvider } from "~/lib/api";
 import { MATTRAX_PROVIDER } from "~/lib/creation";
 import { setShell } from "~/lib/shell";
 
 export default function LoginPage() {
   const navigate = useNavigate();
-  const [providers, setProviders] = createSignal<ProviderOption[] | undefined>(undefined);
-  const [session, setSession] = createSignal<Session | null | undefined>(undefined);
+  const [providers, setProviders] = createSignal<SignInProvider[] | undefined>(undefined);
+  const [session, setSession] = createSignal<SessionInfo | null | undefined>(undefined);
   const [error, setError] = createSignal<unknown>(null);
   const [busy, setBusy] = createSignal(false);
   const mattrax = () => providers()?.find((provider) => provider.id === MATTRAX_PROVIDER);
 
   onSettled(() => {
     document.title = "Sign in · Mattrax";
-    api.session().then(setSession, () => setSession(null));
-    api.providers().then((response) => setProviders(response.providers), setError);
+    getSession().then(setSession, () => setSession(null));
+    getAuthProviders().then((response) => setProviders(response.providers), setError);
   });
 
   const signOut = async () => {
     setBusy(true);
     try {
-      await api.endSession();
+      await deleteSession();
       setShell(null);
       setSession(null);
     } catch (error_) {

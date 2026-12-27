@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, status};
-use ruse_openapi::OpenAPI;
+use ruse_openapi::{ExternalDocs, OpenAPI};
 
 use crate::state::ApiState;
 use crate::{
@@ -25,7 +25,17 @@ pub fn app_router(state: Arc<ApiState>) -> Router {
         .with(well_known(Arc::clone(&state)))
         .with(tls::ask_endpoint(Arc::clone(&state)))
         .with(root())
-        .annotate(OpenAPI::Transform(mttx_api::openapi::collapse_phase_twins));
+        .annotate(OpenAPI::Transform(mttx_api::openapi::collapse_phase_twins))
+        .annotate(OpenAPI::Summary(
+            "Open-source device management for Windows, Apple and Android.",
+        ))
+        .annotate(OpenAPI::Description(
+            "Manage Mattrax tenants, deployments, secrets, files, devices and enrollment. Clients get access tokens through the OAuth 2.1 endpoints.",
+        ))
+        .annotate(OpenAPI::ExternalDocs(&ExternalDocs {
+            url: "https://mattrax.app",
+            description: Some("Mattrax website"),
+        }));
     for endpoint in apple_device::routes(Arc::clone(&state))
         .into_iter()
         .chain(windows_discovery::routes(state))

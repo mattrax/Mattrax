@@ -5,8 +5,8 @@ import AuthCard from "~/components/auth-card";
 import { ErrorText } from "~/components/layout";
 import QrCode from "~/components/qr-code";
 import CopyValue from "~/components/ui/copy-value";
-import { api, isStatus, signInForm } from "~/lib/api";
-import type { EnrollmentInfo, Session } from "~/lib/api";
+import { getEnrollment, getSession, isStatus, signInForm } from "~/lib/api";
+import type { EnrollmentInfo, SessionInfo } from "~/lib/api";
 import { firstSearchValue } from "~/lib/auth";
 
 export default function EnrollPage() {
@@ -14,7 +14,7 @@ export default function EnrollPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [page, setPage] = createSignal<EnrollmentInfo | null | undefined>(undefined);
   const [loadError, setLoadError] = createSignal<unknown>(null);
-  const [session, setSession] = createSignal<Session | null>(null);
+  const [session, setSession] = createSignal<SessionInfo | null>(null);
   const platform = () => firstSearchValue(searchParams.platform);
   const enrollmentUrl = () => `${window.location.origin}/enroll/${params.tenant}`;
   const appLink = () => {
@@ -26,11 +26,11 @@ export default function EnrollPage() {
 
   onSettled(() => {
     document.title = "Enroll a device · Mattrax";
-    api.enrollment(params.tenant).then(setPage, (error: unknown) => {
+    getEnrollment({ path: { tenant: params.tenant } }).then(setPage, (error: unknown) => {
       if (isStatus(error, 404)) setPage(null);
       else setLoadError(error);
     });
-    api.session().then(setSession, () => setSession(null));
+    getSession().then(setSession, () => setSession(null));
   });
 
   return (

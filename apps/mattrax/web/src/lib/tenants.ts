@@ -1,4 +1,6 @@
-import type { TenantSummary } from "~/lib/api";
+import type { TenantEntry } from "~/lib/api";
+
+export type TenantSummary = Pick<TenantEntry, "id" | "name" | "permissions">;
 
 const LAST_TENANT_KEY = "mattrax:last-tenant";
 

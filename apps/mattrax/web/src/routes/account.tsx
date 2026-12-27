@@ -4,7 +4,7 @@ import { useNavigate } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { ErrorText, Page, PageHeader, Panel } from "~/components/layout";
 import ThemeSwitcher from "~/components/theme-switcher";
-import { api } from "~/lib/api";
+import { deleteSession } from "~/lib/api";
 import { setShell, shell } from "~/lib/shell";
 import { dashboardTenants, readLastTenant, rememberTenant } from "~/lib/tenants";
 import { displayName, signInLabel } from "~/lib/identity";
@@ -18,7 +18,7 @@ export default function AccountPage() {
   const signOut = async () => {
     setBusy(true);
     try {
-      await api.endSession();
+      await deleteSession();
       setShell(null);
       navigate("/login", { replace: true });
     } catch (error_) {

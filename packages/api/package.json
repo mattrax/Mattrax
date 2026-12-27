@@ -1,0 +1,18 @@
+{
+  "name": "@mattrax/api",
+  "version": "0.0.0",
+  "private": true,
+  "description": "TypeScript client for the Mattrax API, generated from openapi.json",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "generate": "openapi-ts"
+  },
+  "devDependencies": {
+    "@hey-api/openapi-ts": "catalog:",
+    "typescript": "6.0.3"
+  }
+}

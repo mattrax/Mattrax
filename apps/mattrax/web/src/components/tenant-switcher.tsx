@@ -13,7 +13,7 @@ import {
   IdentityRow,
 } from "@mattrax/ui";
 import { Building2, ChevronsUpDown, Plus } from "~/components/icons";
-import type { TenantSummary } from "~/lib/api";
+import type { TenantSummary } from "~/lib/tenants";
 import { permissionSummary, rememberTenant } from "~/lib/tenants";
 
 export function tenantInitials(name: string) {

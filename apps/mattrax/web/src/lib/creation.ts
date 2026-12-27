@@ -1,4 +1,4 @@
-import type { ProviderOption, TenantCreation } from "~/lib/api";
+import type { SignInProvider, TenantCreation } from "~/lib/api";
 import { newUlid } from "~/lib/ulid";
 
 export const MATTRAX_PROVIDER = "mattrax";
@@ -23,7 +23,7 @@ export function accountGenesis(tenantId: string, name: string, subject: string) 
   };
 }
 
-export function servicesUrl(mattrax: ProviderOption | null): string | null {
+export function servicesUrl(mattrax: SignInProvider | null): string | null {
   if (!mattrax) return null;
   const match = /^oidc:(.+)#[^#]*$/.exec(mattrax.identity);
   if (!match?.[1]) return null;

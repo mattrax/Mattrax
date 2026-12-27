@@ -4,8 +4,8 @@ import { useNavigate, useSearchParams } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { ErrorText, EmptyState, Field, Page, PageHeader, Panel } from "~/components/layout";
 import CopyValue from "~/components/ui/copy-value";
-import { api, isCode } from "~/lib/api";
-import type { ProviderOption, ServicesHealth, Session } from "~/lib/api";
+import { createTenant, deploymentConfigYaml, isCode } from "~/lib/api";
+import type { ServicesHealth, SessionInfo, SignInProvider } from "~/lib/api";
 import { firstSearchValue } from "~/lib/auth";
 import { renderGenesisConfig } from "~/lib/genesis";
 import { loadShell, shell } from "~/lib/shell";
@@ -24,7 +24,7 @@ function GenesisConfig(props: { tenantId: string }) {
   const [error, setError] = createSignal<unknown>(null);
 
   onSettled(() => {
-    api.genesisYaml(props.tenantId).then((exported) => {
+    deploymentConfigYaml(props.tenantId, 1).then((exported) => {
       const rendered = renderGenesisConfig(exported, props.tenantId, window.location.origin);
       if (rendered === null) setError(new Error("The server's configuration has no tenant block."));
       else setYaml(rendered);
@@ -131,10 +131,8 @@ function ContinueWithMattrax(props: {
     }
     setBusy(true);
     try {
-      const tenant = await api.createTenant({
-        tenant_id: grant.tenantId,
-        name: grant.name,
-        grant: grant.grant,
+      const tenant = await createTenant({
+        body: { tenant_id: grant.tenantId, name: grant.name, grant: grant.grant },
       });
       rememberTenant(tenant.id);
       await loadShell();
@@ -211,7 +209,7 @@ function ContinueWithMattrax(props: {
   );
 }
 
-function CreateWithSecret(props: { session: Session; mattrax: ProviderOption | null }) {
+function CreateWithSecret(props: { session: SessionInfo; mattrax: SignInProvider | null }) {
   const navigate = useNavigate();
   const [name, setName] = createSignal("");
   const [secret, setSecret] = createSignal("");
@@ -223,11 +221,13 @@ function CreateWithSecret(props: { session: Session; mattrax: ProviderOption | n
     const tenantId = newTenantId();
     setBusy(true);
     try {
-      const tenant = await api.createTenant({
-        tenant_id: tenantId,
-        name: trimmed,
-        setup_secret: secret().trim(),
-        config: accountGenesis(tenantId, trimmed, props.session.actor.subject),
+      const tenant = await createTenant({
+        body: {
+          tenant_id: tenantId,
+          name: trimmed,
+          setup_secret: secret().trim(),
+          config: accountGenesis(tenantId, trimmed, props.session.actor.subject),
+        },
       });
       rememberTenant(tenant.id);
       await loadShell();

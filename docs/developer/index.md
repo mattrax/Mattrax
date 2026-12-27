@@ -92,6 +92,7 @@ The crates fall into a few groups. Crates prefixed `mttx-` are shared by the ser
 | Package | What it is |
 | --- | --- |
 | [`packages/ui`](https://github.com/mattrax/Mattrax/tree/main/packages/ui) | Shared SolidJS component library. `INDEX.md` lists every component. |
+| [`packages/api`](https://github.com/mattrax/Mattrax/tree/main/packages/api) | TypeScript client for the Mattrax API, generated from the server's OpenAPI document. Run `pnpm api:generate` after changing the API. |
 | [`packages/tools`](https://github.com/mattrax/Mattrax/tree/main/packages/tools) | Repository tooling and custom Oxlint rules. |
 
 ## Getting started

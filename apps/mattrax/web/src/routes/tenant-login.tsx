@@ -3,18 +3,18 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText, errorMessage } from "~/components/layout";
-import { api, signInForm } from "~/lib/api";
-import type { ProviderOption, TenantBranding } from "~/lib/api";
+import { getAuthProviders, signInForm } from "~/lib/api";
+import type { SignInProvider, TenantBranding } from "~/lib/api";
 
 export default function TenantLoginPage() {
   const params = useParams<{ tenant: string }>();
-  const [providers, setProviders] = createSignal<ProviderOption[] | undefined>(undefined);
+  const [providers, setProviders] = createSignal<SignInProvider[] | undefined>(undefined);
   const [branding, setBranding] = createSignal<TenantBranding | null>(null);
   const [error, setError] = createSignal<unknown>(null);
 
   onSettled(() => {
     document.title = "Sign in · Mattrax";
-    api.providers(params.tenant).then((response) => {
+    getAuthProviders({ query: { tenant: params.tenant } }).then((response) => {
       setProviders(response.providers);
       setBranding(response.tenant);
     }, setError);

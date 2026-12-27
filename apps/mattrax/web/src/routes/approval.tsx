@@ -3,12 +3,12 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText, errorMessage } from "~/components/layout";
-import { api, isCode, signInForm } from "~/lib/api";
-import type { Approval, DeviceOwnership } from "~/lib/api";
+import { getApproval, isCode, postApproval, signInForm } from "~/lib/api";
+import type { ApprovalContext, DeviceOwnership } from "~/lib/api";
 
 type Outcome = "approved" | "denied" | "wrong-code";
 
-function requestLine(approval: Approval) {
+function requestLine(approval: ApprovalContext) {
   if (approval.subject.kind === "android") {
     const details = [approval.subject.model, approval.subject.os].filter(Boolean).join(", ");
     const device = details ? ` (${details})` : "";
@@ -19,7 +19,7 @@ function requestLine(approval: Approval) {
 
 export default function ApprovalPage() {
   const params = useParams<{ id: string }>();
-  const [approval, setApproval] = createSignal<Approval | null | undefined>(undefined);
+  const [approval, setApproval] = createSignal<ApprovalContext | null | undefined>(undefined);
   const [loadError, setLoadError] = createSignal<unknown>(null);
   const [code, setCode] = createSignal("");
   const [deviceUser, setDeviceUser] = createSignal<DeviceOwnership>("self");
@@ -29,7 +29,7 @@ export default function ApprovalPage() {
   const [outcome, setOutcome] = createSignal<Outcome | null>(null);
 
   const load = () =>
-    api.approval(params.id).then(setApproval, (error_: unknown) => {
+    getApproval({ path: { approval: params.id } }).then(setApproval, (error_: unknown) => {
       if (isCode(error_, "approval-not-found", "approval-finished")) setApproval(null);
       else setLoadError(error_);
     });
@@ -43,10 +43,13 @@ export default function ApprovalPage() {
     setBusy(true);
     setError(null);
     try {
-      const result = await api.decideApproval(params.id, {
-        decision,
-        user_code: code().trim(),
-        ownership: approval()?.subject.kind === "android" ? deviceUser() : undefined,
+      const result = await postApproval({
+        path: { approval: params.id },
+        body: {
+          decision,
+          user_code: code().trim(),
+          ownership: approval()?.subject.kind === "android" ? deviceUser() : undefined,
+        },
       });
       setOutcome(decision === "approve" && result === "denied" ? "wrong-code" : result);
     } catch (error_) {
