@@ -91,7 +91,6 @@ pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub property: &'static str,
-    pub step: Option<usize>,
     pub detail: String,
 }
 
@@ -99,7 +98,6 @@ impl Failure {
     pub(crate) fn new(property: &'static str, detail: impl fmt::Display) -> Self {
         Self {
             property,
-            step: None,
             detail: detail.to_string(),
         }
     }
@@ -107,14 +105,7 @@ impl Failure {
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.step {
-            Some(step) => write!(
-                f,
-                "{} failed at step {step}: {}",
-                self.property, self.detail
-            ),
-            None => write!(f, "{} failed: {}", self.property, self.detail),
-        }
+        write!(f, "{} failed: {}", self.property, self.detail)
     }
 }
 

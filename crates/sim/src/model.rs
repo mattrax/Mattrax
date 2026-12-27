@@ -6,7 +6,9 @@
 //!
 //! A run records a choice trace (`mttx_machine::sim::Trace`): every offer
 //! taken, by label, with its fate, payload and scheduler picks. It replays
-//! with [`replay_choices`].
+//! with [`replay_choices`]. An action trial is the same simulator under a
+//! driver that injects each action as an input with default fates
+//! ([`run_actions`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -15,8 +17,8 @@ use std::sync::Arc;
 
 use mttx_domain::TenantId;
 use mttx_machine::sim::{
-    self, CallFate, Choice, Config, Delivery, Driver, Env, FailureKind, Offer, Part, Picker,
-    Replay, Scripted, Trace, Work,
+    self, CallFate, Choice, Config, Delivery, Driver, Env, FailureKind, FirstReady, Offer, Part,
+    Picker, Replay, Scripted, Trace, Work,
 };
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
@@ -29,6 +31,10 @@ use mttx_domain::{CommandKind, DeploymentVersion, DevicePlatform};
 
 /// How long healing runs.
 pub const HEAL_HORIZON_HOURS: i64 = 97;
+
+/// How long one step may take in virtual time. A step that waits on a permit
+/// it already holds sits idle, so the runtime jumps here and the step fails.
+const STEP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// The world's periodic work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +221,15 @@ impl SimModel {
             .map_err(|failure| failure.to_string())
     }
 
+    /// The failure the world recorded, or else the simulator's own failure.
+    fn take_failure(&self, failure: sim::Failure) -> Failure {
+        self.inner
+            .borrow_mut()
+            .failure
+            .take()
+            .unwrap_or_else(|| Failure::new("driver", failure.reason))
+    }
+
     /// The coverage the run reached.
     pub fn coverage(&self) -> Vec<&'static str> {
         self.inner
@@ -245,7 +260,15 @@ impl SimModel {
                 tokio::time::advance(ahead).await;
                 world.load_refresh_claims().await?;
             }
-            let value = f(world).await?;
+            let value = match tokio::time::timeout(STEP_DEADLINE, f(world)).await {
+                Ok(value) => value?,
+                Err(_) => {
+                    return Err(Failure::new(
+                        "no-quiet",
+                        "a step did not finish within its virtual-time deadline",
+                    ));
+                }
+            };
             world.quiet().await?;
             Ok(value)
         });
@@ -862,12 +885,17 @@ pub(crate) fn start(seed: u64, steps: u64) -> Result<sim::World<SimModel>, sim::
             steps: Vec::new(),
         },
     })?;
+    Ok(schedule(model, seed, steps))
+}
+
+/// The simulator over `model`, with the world's periodic work scheduled.
+fn schedule(model: SimModel, seed: u64, steps: u64) -> sim::World<SimModel> {
     let now = model.now();
     let mut world = sim::World::new(model, now, config(seed, steps));
     for tick in Tick::ALL {
         world.after(tick.every(), tick.label(), tick);
     }
-    Ok(world)
+    world
 }
 
 fn finish(
@@ -896,6 +924,83 @@ pub fn explore_choices(seed: u64, steps: u64) -> ChoiceRun {
     finish(start(seed, steps), |world| {
         sim::run(world, &mut Explorer::new(seed))
     })
+}
+
+/// The result of one action-driven run.
+pub struct ActionRun {
+    /// The actions taken, up to and including the one that failed.
+    pub actions: Vec<Action>,
+    pub result: Result<(), Failure>,
+    pub coverage: Vec<&'static str>,
+}
+
+/// Takes the actions `next` yields, one at a time. Each is injected as an input
+/// with default delivery fates, and the messages it sends are delivered before
+/// the next one is taken.
+struct Actions<F> {
+    next: F,
+    taken: Vec<Action>,
+}
+
+impl<F: FnMut(&SimModel) -> Option<Action>> Driver<SimModel> for Actions<F> {
+    fn choose(
+        &mut self,
+        world: &sim::World<SimModel>,
+        offers: &[Offer<Node, Input>],
+    ) -> Result<Option<Choice>, String> {
+        let find = |want: fn(&sim::Action<Node, Input>) -> bool| {
+            offers.iter().position(|offer| want(&offer.action))
+        };
+        if let Some(index) = find(|action| matches!(action, sim::Action::Deliver(_))) {
+            return Ok(Some(Choice {
+                index,
+                ..Choice::default()
+            }));
+        }
+        let Some(action) = (self.next)(&world.model) else {
+            return Ok(None);
+        };
+        let index = find(|action| matches!(action, sim::Action::Input(Input::Act)))
+            .ok_or_else(|| "no input is on offer".to_owned())?;
+        let payload = serde_json::to_string(&action).map_err(|error| error.to_string())?;
+        self.taken.push(action);
+        Ok(Some(Choice {
+            index,
+            payload: Some(payload),
+            ..Choice::default()
+        }))
+    }
+}
+
+/// Runs the actions `next` yields against a world from `seed`, checking the
+/// properties after each. Stops at the first failure, or when `next` is done.
+/// Racing work runs in the order the first ready task goes first.
+pub fn run_actions(seed: u64, next: impl FnMut(&SimModel) -> Option<Action>) -> ActionRun {
+    let mut model = match SimModel::new(seed) {
+        Ok(model) => model,
+        Err(failure) => {
+            return ActionRun {
+                actions: Vec::new(),
+                result: Err(failure),
+                coverage: Vec::new(),
+            };
+        }
+    };
+    model.use_picker(Box::new(|| -> Box<dyn Picker> { Box::new(FirstReady) }));
+    let mut world = schedule(model, seed, u64::MAX);
+    let mut driver = Actions {
+        next,
+        taken: Vec::new(),
+    };
+    let result = match sim::run(&mut world, &mut driver) {
+        Ok(_) => Ok(()),
+        Err(failure) => Err(world.model.take_failure(failure)),
+    };
+    ActionRun {
+        actions: driver.taken,
+        result,
+        coverage: world.model.coverage(),
+    }
 }
 
 /// Follows a recorded trace, then heals once it runs out, so a saved trace is
@@ -969,7 +1074,7 @@ impl Recorded {
                 let run = crate::trial::replay_run(trace.seed, &trace.actions);
                 RecordedRun {
                     result: run.result.map_err(|failure| failure.to_string()),
-                    coverage: run.coverage,
+                    coverage: run.coverage.into_iter().collect(),
                 }
             }
         }
