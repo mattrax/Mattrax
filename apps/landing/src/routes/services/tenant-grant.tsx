@@ -67,8 +67,8 @@ export default function TenantGrantPage() {
                 </>
               }
             >
-              <div class="space-y-6">
-                <div class="rounded-xl border border-border bg-card p-4 shadow-card">
+              <div class="space-y-5">
+                <div class="rounded-lg border border-border bg-surface/60 p-4">
                   <p class="text-xs text-subtle-foreground">Mattrax server</p>
                   <p class="mt-1 font-mono text-xs break-all text-muted-foreground">{value().serverKey}</p>
                   <p class="mt-3 text-xs text-subtle-foreground">Tenant</p>

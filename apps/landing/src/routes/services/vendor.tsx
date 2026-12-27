@@ -1,17 +1,4 @@
-import {
-  Alert,
-  Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  CircleCheck,
-  Field,
-  Input,
-  Label,
-  TriangleAlert,
-} from "@mattrax/ui";
+import { Alert, Button, CircleCheck, Field, Input, Label, TriangleAlert } from "@mattrax/ui";
 import { createSignal, onSettled, Show } from "solid-js";
 import { AuthShell, ServicesHead } from "~/components/services";
 import { VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/paths";
@@ -70,7 +57,7 @@ export default function ServicesVendorPage() {
         title="MDM vendor certificate"
         description="Renew the Apple MDM vendor certificate that Mattrax Services signs push certificate requests with."
       >
-        <div class="space-y-4">
+        <div class="space-y-5">
           <Show when={expiresAt()}>
             {(notAfter) => (
               <Alert tone="success" icon={<CircleCheck />} title="The new certificate is live">
@@ -80,57 +67,53 @@ export default function ServicesVendorPage() {
           </Show>
 
           <Show when={!expiresAt()}>
-            <Card>
-              <CardHeader>
-                <CardTitle>1. Download the CSR</CardTitle>
-                <CardDescription>
+            <section class="space-y-4 rounded-lg border border-border bg-surface/60 p-4">
+              <div class="space-y-1">
+                <h2 class="text-sm font-semibold">1. Download the CSR</h2>
+                <p class="text-[13px] leading-5 text-muted-foreground">
                   Upload it in the Apple Developer portal under Certificates, MDM CSR, then download the certificate
                   Apple returns.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <Button as="a" href={VENDOR_CSR_PATH} variant="outline" class="w-full" download>
-                  Download CSR
-                </Button>
-              </CardContent>
-            </Card>
+                </p>
+              </div>
+              <Button as="a" href={VENDOR_CSR_PATH} variant="outline" class="w-full" download>
+                Download CSR
+              </Button>
+            </section>
 
-            <Card>
-              <CardHeader>
-                <CardTitle>2. Upload the certificate</CardTitle>
-                <CardDescription>The .cer file from Apple. It goes live as soon as it passes the checks.</CardDescription>
-              </CardHeader>
-              <CardContent class="space-y-4">
-                <Show
-                  when={token()}
-                  fallback={
-                    <Alert tone="destructive" icon={<TriangleAlert />} title="No upload link">
-                      Open this page from the link in the latest renewal email.
-                    </Alert>
-                  }
-                >
-                  <Field>
-                    <Label for="certificate">Certificate</Label>
-                    <Input
-                      id="certificate"
-                      type="file"
-                      accept=".cer,.crt,.pem,application/pkix-cert"
-                      onChange={(event) => setFile(event.currentTarget.files?.[0] ?? null)}
-                    />
-                  </Field>
-                  <Button type="button" class="w-full" pending={busy()} disabled={!file() || busy()} onClick={() => void upload()}>
-                    Upload certificate
-                  </Button>
-                </Show>
-                <Show when={error()}>
-                  {(message) => (
-                    <p role="alert" class="page-enter text-center text-sm text-destructive">
-                      {message()}
-                    </p>
-                  )}
-                </Show>
-              </CardContent>
-            </Card>
+            <section class="space-y-4 rounded-lg border border-border bg-surface/60 p-4">
+              <div class="space-y-1">
+                <h2 class="text-sm font-semibold">2. Upload the certificate</h2>
+                <p class="text-[13px] leading-5 text-muted-foreground">The .cer file from Apple. It goes live as soon as it passes the checks.</p>
+              </div>
+              <Show
+                when={token()}
+                fallback={
+                  <Alert tone="destructive" icon={<TriangleAlert />} title="No upload link">
+                    Open this page from the link in the latest renewal email.
+                  </Alert>
+                }
+              >
+                <Field>
+                  <Label for="certificate">Certificate</Label>
+                  <Input
+                    id="certificate"
+                    type="file"
+                    accept=".cer,.crt,.pem,application/pkix-cert"
+                    onChange={(event) => setFile(event.currentTarget.files?.[0] ?? null)}
+                  />
+                </Field>
+                <Button type="button" class="w-full" pending={busy()} disabled={!file() || busy()} onClick={() => void upload()}>
+                  Upload certificate
+                </Button>
+              </Show>
+              <Show when={error()}>
+                {(message) => (
+                  <p role="alert" class="page-enter text-center text-sm text-destructive">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+            </section>
           </Show>
         </div>
       </AuthShell>

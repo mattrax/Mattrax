@@ -1,7 +1,7 @@
-import { Alert, Button, Check, Input, TriangleAlert } from "@mattrax/ui";
+import { Alert, Button, Check, CodeInput, TriangleAlert } from "@mattrax/ui";
 import { useSearchParams } from "@solidjs/router";
 import { createSignal, Match, Show, Switch } from "solid-js";
-import { AuthLabel, AuthShell, ErrorAlert, ServicesHead } from "~/components/services";
+import { AuthShell, ErrorAlert, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
 import { authClient, session } from "~/services/auth-client";
@@ -18,7 +18,7 @@ type Step = { readonly kind: "enter" } | { readonly kind: "review"; readonly use
 
 export default function DevicePage() {
   const [search] = useSearchParams();
-  const [code, setCode] = createSignal(normaliseUserCode(text(search.user_code)));
+  const [code, setCode] = createSignal(normaliseUserCode(text(search.user_code)).slice(0, 8));
   const [step, setStep] = createSignal<Step>({ kind: "enter" });
   const { busy, error, run, setError } = createAction();
   const done = () => {
@@ -30,10 +30,10 @@ export default function DevicePage() {
     return current.status === "signedIn" ? current.user.email : "";
   };
 
-  const lookUp = (event: SubmitEvent) => {
-    event.preventDefault();
+  const submit = (value: string = code()) => {
+    if (busy()) return;
     void run("look-up", async () => {
-      const userCode = normaliseUserCode(code());
+      const userCode = normaliseUserCode(value);
       if (!userCode) throw new Error("Enter the code shown in your terminal.");
       const { data, error: failure } = await authClient.device({ query: { user_code: userCode } });
       if (failure) throw deviceError(failure, "That code is not valid or has expired.");
@@ -41,6 +41,11 @@ export default function DevicePage() {
       if (data.client_id !== MTTX_CLIENT_ID) throw new Error("That code is not for the Mattrax CLI.");
       setStep({ kind: "review", userCode });
     });
+  };
+
+  const lookUp = (event: SubmitEvent) => {
+    event.preventDefault();
+    submit();
   };
 
   const decide = (approve: boolean) =>
@@ -62,26 +67,35 @@ export default function DevicePage() {
           <Match when={step().kind === "enter"}>
             <AuthShell title="Sign in to the Mattrax CLI" description="Enter the code shown by mttx auth login in your terminal.">
               <form class="space-y-4" onSubmit={lookUp} novalidate aria-labelledby="auth-heading">
-                <div class="space-y-1.5">
-                  <AuthLabel for="user-code">Code</AuthLabel>
-                  <Input
-                    autofocus
+                <div class="flex flex-col items-center gap-2">
+                  <span id="user-code-label" class="sr-only">Code from your terminal</span>
+                  <CodeInput
                     id="user-code"
                     name="user-code"
-                    autocomplete="one-time-code"
-                    autocapitalize="characters"
-                    spellcheck={false}
-                    placeholder="ABCD2345"
+                    autofocus
+                    length={8}
+                    groupSize={4}
+                    mode="alphanumeric"
+                    autocomplete="off"
+                    enterKeyHint="go"
                     value={code()}
-                    onInput={(event) => {
-                      setCode(event.currentTarget.value);
+                    invalid={error() !== null}
+                    disabled={busy() === "look-up"}
+                    aria-labelledby="user-code-label"
+                    aria-describedby={error() ? "user-code-error" : undefined}
+                    onValueChange={(value) => {
+                      setCode(value);
                       setError(null);
                     }}
-                    class="h-10 font-mono text-sm tracking-widest uppercase"
+                    onComplete={(value) => submit(value)}
                   />
                 </div>
-                <ErrorAlert title="Could not continue" message={error()} />
-                <Button type="submit" size="lg" class="h-10 w-full" pending={busy() === "look-up"}>
+                <Show when={error()}>
+                  <div id="user-code-error">
+                    <ErrorAlert title="Could not continue" message={error()} />
+                  </div>
+                </Show>
+                <Button type="submit" size="lg" class="h-10 w-full" pending={busy() === "look-up"} disabled={code().length !== 8}>
                   Continue
                 </Button>
               </form>
@@ -98,7 +112,7 @@ export default function DevicePage() {
                 </>
               }
             >
-              <div class="space-y-6">
+              <div class="space-y-5">
                 <Alert tone="warning" icon={<TriangleAlert />} title="Only continue if you started this">
                   Allow only if you just ran mttx auth login yourself and the code matches your terminal.
                 </Alert>

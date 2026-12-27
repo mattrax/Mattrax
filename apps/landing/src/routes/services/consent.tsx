@@ -1,10 +1,10 @@
-import { Alert, Button, TriangleAlert } from "@mattrax/ui";
+import { Alert, Button, Check, TriangleAlert } from "@mattrax/ui";
 import { useSearchParams } from "@solidjs/router";
 import { For, Show } from "solid-js";
-import { AuthShell, ErrorAlert, ServicesHead } from "~/components/services";
+import { AuthShell, ErrorAlert, ServerIdentity, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
-import { hostOf, isServerOrigin, MATTRAX_CLOUD_ORIGIN, originOf, shortKey } from "~/lib/server-origin";
+import { hostOf, isServerOrigin, MATTRAX_CLOUD_ORIGIN, originOf } from "~/lib/server-origin";
 import { authClient, authError } from "~/services/auth-client";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
@@ -48,7 +48,7 @@ export default function ConsentPage() {
           title={cloud() ? "Sign in to Mattrax Cloud" : "Allow a Mattrax server to sign you in"}
           description="Your Mattrax Services account is used to sign in to the server below."
         >
-          <div class="space-y-6">
+          <div class="space-y-5">
             <ErrorAlert title="Something went wrong" message={error()} />
             <Show
               when={valid()}
@@ -58,17 +58,19 @@ export default function ConsentPage() {
                 </Alert>
               }
             >
-              <div class="rounded-xl border border-border bg-card p-4 shadow-card">
-                <p class="text-xs text-subtle-foreground">{cloud() ? "Mattrax Cloud" : "Mattrax server"}</p>
-                <p class="mt-1 text-base font-semibold tracking-tight break-all">{hostOf(origin())}</p>
-                <p class="mt-1 text-xs break-all text-muted-foreground">{origin()}</p>
-                <p class="mt-1 font-mono text-xs text-subtle-foreground">Key {shortKey(serverKey())}</p>
-              </div>
+              <ServerIdentity hosted={cloud()} title={hostOf(origin())} detail={origin()} serverKey={serverKey()} />
               <Show when={scopes().length > 0}>
-                <div>
-                  <h2 class="text-sm font-semibold">It will be able to</h2>
-                  <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-muted-foreground">
-                    <For each={scopes()}>{(scope) => <li>{scopeLabels[scope] ?? scope}</li>}</For>
+                <div class="space-y-2">
+                  <h2 class="text-xs font-medium text-subtle-foreground">It will be able to</h2>
+                  <ul class="space-y-2">
+                    <For each={scopes()}>
+                      {(scope) => (
+                        <li class="flex items-center gap-2 text-sm text-muted-foreground">
+                          <Check class="size-3.5 text-success" />
+                          {scopeLabels[scope] ?? scope}
+                        </li>
+                      )}
+                    </For>
                   </ul>
                 </div>
               </Show>

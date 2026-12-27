@@ -1,6 +1,6 @@
 import { Button, CodeInput, Input } from "@mattrax/ui";
 import { onCleanup, onSettled, Show, createSignal } from "solid-js";
-import { AuthLabel, AuthShell, ServicesHead } from "~/components/services";
+import { AuthDivider, AuthLabel, AuthShell, ServicesHead } from "~/components/services";
 import { authClient, authError, errorText, refreshSession } from "~/services/auth-client";
 import { AUTH_PREFIX, servicesNextPath } from "~/services/paths";
 
@@ -198,6 +198,7 @@ export default function ServicesLoginPage() {
               <Button type="submit" size="lg" class="h-10 w-full" pending={busy()}>
                 Continue with email
               </Button>
+              <AuthDivider>or</AuthDivider>
               <Button type="button" variant="outline" size="lg" class="h-10 w-full" disabled={busy()} onClick={() => void signInWithPasskey()}>
                 Sign in with a passkey
               </Button>

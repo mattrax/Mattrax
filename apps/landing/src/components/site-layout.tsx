@@ -1,5 +1,5 @@
 import { useLocation } from "@solidjs/router";
-import { createEffect } from 'solid-js';
+import { createEffect, Show } from 'solid-js';
 import type { ParentProps } from 'solid-js';
 import Footer from "./footer";
 import Nav from "./nav";
@@ -23,7 +23,7 @@ export default function SiteLayout(props: ParentProps) {
   );
 
   return (
-    <>
+    <Show when={!location.pathname.startsWith("/services")} fallback={props.children}>
       <div class="edge-strip" aria-hidden="true" />
       <a href="#main" class="skip-link">
         Skip to content
@@ -33,6 +33,6 @@ export default function SiteLayout(props: ParentProps) {
         {props.children}
       </main>
       <Footer />
-    </>
+    </Show>
   );
 }

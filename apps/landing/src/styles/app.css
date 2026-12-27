@@ -104,6 +104,10 @@
     background-color: var(--color-canvas);
   }
 
+  body:has([data-services-root]) {
+    background-color: var(--page);
+  }
+
   /* The footer owns the bottom safe area (including the home indicator in
      standalone mode). Main fills any extra viewport height so short pages keep
      the footer compact at the bottom instead of stretching it. The navigation

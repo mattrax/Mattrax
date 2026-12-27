@@ -1,10 +1,17 @@
-import { Badge, EmptyState, LoadingState } from "@mattrax/ui";
+import { ChevronRight, Skeleton } from "@mattrax/ui";
 import { For, Show } from "solid-js";
-import { ErrorAlert, ServicesHead } from "~/components/services";
-import { ServicesShell } from "~/components/services/shell";
+import {
+  accessSummary,
+  ErrorAlert,
+  ServerIcon,
+  serverLabel,
+  ServicesHead,
+  StatusDot,
+  TenantTile,
+} from "~/components/services";
+import { ServicesShell, signedIn } from "~/components/services/shell";
 import { createLoader } from "~/lib/loader";
 import { hostOf, shortKey } from "~/lib/server-origin";
-import { session } from "~/services/auth-client";
 import { errorMessage, listServers } from "~/services/client";
 import type { ConnectedServer, Server, Tenant } from "~/services/client";
 import { tenantPagePath } from "~/services/paths";
@@ -14,40 +21,46 @@ function TenantRow(props: { server: ConnectedServer; tenant: Tenant }) {
     <li>
       <a
         href={tenantPagePath(props.server.server_key, props.tenant.tenant_id)}
-        class="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4 hover:bg-hover"
+        class="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-hover"
       >
-        <p class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{props.tenant.name}</p>
-        <span class="text-xs text-muted-foreground">
-          {props.tenant.permissions.length} {props.tenant.permissions.length === 1 ? "permission" : "permissions"}
+        <TenantTile size="sm" name={props.tenant.name} />
+        <span class="min-w-0 flex-1">
+          <span class="block truncate text-sm font-medium text-foreground">{props.tenant.name}</span>
+          <span class="block text-xs text-muted-foreground">{accessSummary(props.tenant.permissions)}</span>
         </span>
+        <ChevronRight class="size-3.5 text-subtle-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
       </a>
     </li>
   );
 }
 
-const STATUS = {
-  connected: { label: "Connected", variant: "success", dot: "success" },
-  offline: { label: "Offline", variant: "subtle", dot: "neutral" },
-} as const;
-
 function ServerCard(props: { server: Server }) {
   const connected = () => (props.server.status === "connected" ? props.server : null);
+  const subtitle = () => {
+    const server = props.server;
+    if (server.status === "connected") {
+      return `${server.hosted ? hostOf(server.origin) : "Self-hosted"} · ${shortKey(server.server_key)}`;
+    }
+    return `Key ${shortKey(server.server_key)}`;
+  };
+
   return (
     <section class="overflow-hidden rounded-xl border border-border bg-card shadow-card">
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-surface px-5 py-3">
+      <div class="flex items-center gap-3 border-b border-border bg-surface/60 px-4 py-3">
+        <ServerIcon hosted={connected()?.hosted ?? false} size="sm" />
         <div class="min-w-0 flex-1">
-          <p class="truncate text-sm font-semibold text-foreground">
-            {connected()?.hosted ? "Mattrax Cloud" : props.server.origin === null ? "Mattrax server" : hostOf(props.server.origin)}
-          </p>
-          <p class="mt-0.5 truncate font-mono text-xs text-muted-foreground">Key {shortKey(props.server.server_key)}</p>
+          <p class="truncate text-[13px] font-semibold">{serverLabel(props.server)}</p>
+          <p class="truncate font-mono text-[11px] text-subtle-foreground">{subtitle()}</p>
         </div>
-        <Badge variant={STATUS[props.server.status].variant} dot={STATUS[props.server.status].dot}>
-          {STATUS[props.server.status].label}
-        </Badge>
+        <StatusDot connected={props.server.status === "connected"} />
       </div>
       <Show
         when={connected()}
-        fallback={<p class="px-5 py-4 text-sm text-muted-foreground">This server isn't connected, so it can't tell us which of its tenants you can use.</p>}
+        fallback={
+          <p class="px-4 py-3 text-[13px] text-muted-foreground">
+            This server is offline, so it can't tell us which of its tenants you can use.
+          </p>
+        }
       >
         {(server) => (
           <ul class="divide-y divide-border">
@@ -59,28 +72,89 @@ function ServerCard(props: { server: Server }) {
   );
 }
 
+function SkeletonRow() {
+  return (
+    <div class="flex items-center gap-3 px-4 py-3">
+      <Skeleton class="size-8 rounded-md" />
+      <div class="min-w-0 flex-1 space-y-1.5">
+        <Skeleton class="h-3 w-36" />
+        <Skeleton class="h-2.5 w-20" />
+      </div>
+    </div>
+  );
+}
+
+function ServerSkeleton() {
+  return (
+    <section class="overflow-hidden rounded-xl border border-border bg-card shadow-card">
+      <div class="flex items-center gap-3 border-b border-border bg-surface/60 px-4 py-3">
+        <Skeleton class="size-7 rounded-md" />
+        <div class="min-w-0 flex-1 space-y-1.5">
+          <Skeleton class="h-3 w-28" />
+          <Skeleton class="h-2.5 w-44" />
+        </div>
+      </div>
+      <div class="divide-y divide-border">
+        <SkeletonRow />
+        <SkeletonRow />
+      </div>
+    </section>
+  );
+}
+
+function TenantsSkeleton() {
+  return (
+    <div class="space-y-4" aria-busy="true">
+      <span class="sr-only">Loading tenants</span>
+      <ServerSkeleton />
+      <ServerSkeleton />
+    </div>
+  );
+}
+
+function NoTenants() {
+  return (
+    <div class="rounded-xl border border-dashed border-border-strong px-6 py-12 text-center">
+      <div class="flex justify-center">
+        <ServerIcon hosted={false} size="lg" />
+      </div>
+      <p class="mt-4 text-sm font-semibold">No tenants yet</p>
+      <p class="mx-auto mt-1 max-w-sm text-[13px] text-muted-foreground">
+        Sign in to a Mattrax server with your Mattrax account. Its tenants that give you a permission appear here while
+        the server is connected.
+      </p>
+    </div>
+  );
+}
+
 export default function ServicesIndexPage() {
   const servers = createLoader(
-    () => (session().status === "signedIn" ? session() : null),
-    (state) => (state ? listServers() : Promise.resolve<Server[]>([])),
+    () => signedIn()?.user.id ?? null,
+    (id): Promise<Server[] | null> => (id ? listServers() : Promise.resolve(null)),
   );
 
   return (
     <>
       <ServicesHead title="Tenants" />
-      <ServicesShell page="Tenants" title="Tenants" description="Tenants on the servers you signed in to with your Mattrax account, as each server reports your access right now.">
-        <ErrorAlert title="Could not load your tenants" message={servers.error() ? errorMessage(servers.error()) : null} />
-        <Show when={servers.data()} fallback={<Show when={!servers.error()}><LoadingState label="Loading tenants" /></Show>}>
+      <ServicesShell
+        page="Tenants"
+        title="Tenants"
+        description="Tenants on the servers you signed in to with your Mattrax account, as each server reports your access right now."
+      >
+        <ErrorAlert
+          title="Could not load your tenants"
+          message={servers.error() ? errorMessage(servers.error()) : null}
+        />
+        <Show
+          when={servers.data()}
+          fallback={
+            <Show when={!servers.error()}>
+              <TenantsSkeleton />
+            </Show>
+          }
+        >
           {(list) => (
-            <Show
-              when={list().length > 0}
-              fallback={
-                <EmptyState
-                  title="No tenants yet"
-                  description="Sign in to a Mattrax server with your Mattrax account. Its tenants that give you a permission appear here while the server is connected."
-                />
-              }
-            >
+            <Show when={list().length > 0} fallback={<NoTenants />}>
               <div class="space-y-4">
                 <For each={list()}>{(server) => <ServerCard server={server} />}</For>
               </div>

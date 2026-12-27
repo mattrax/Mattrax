@@ -20,6 +20,7 @@ export type CodeInputProps = {
   autofocus?: boolean;
   /** Defaults to `one-time-code` so the OS can offer codes from messages. */
   autocomplete?: string;
+  enterKeyHint?: "done" | "go" | "next" | "send";
   ref?: (input: HTMLInputElement) => void;
   "aria-label"?: string;
   "aria-labelledby"?: string;
@@ -67,7 +68,7 @@ export default function CodeInput(props: CodeInputProps) {
     <div
       data-slot="code-input"
       class={cn(
-        "relative flex w-fit items-center gap-1.5",
+        "relative flex w-full max-w-full items-center justify-center gap-1.5",
         props.disabled && "opacity-50",
         props.class,
       )}
@@ -80,7 +81,7 @@ export default function CodeInput(props: CodeInputProps) {
               data-active={focused() && index === active() ? "" : undefined}
               data-filled={props.value[index] ? "" : undefined}
               class={cn(
-                "flex h-11 w-9 items-center justify-center rounded-md border border-input bg-card font-mono text-lg font-medium text-foreground shadow-card transition duration-150",
+                "flex h-11 min-w-0 flex-1 basis-0 max-w-10 items-center justify-center rounded-md border border-input bg-card font-mono text-lg font-medium text-foreground shadow-card transition duration-150 forced-colors:border-[CanvasText]",
                 "data-active:border-ring data-active:ring-3 data-active:ring-ring/20",
                 props.invalid &&
                   "border-destructive data-active:border-destructive data-active:ring-destructive/15",
@@ -98,7 +99,7 @@ export default function CodeInput(props: CodeInputProps) {
               </Show>
             </div>
             <Show when={separatorAfter(index)}>
-              <span aria-hidden="true" class="mx-0.5 h-px w-2.5 shrink-0 bg-border-strong" />
+              <span aria-hidden="true" class="mx-0.5 h-px w-2 shrink-0 bg-border-strong" />
             </Show>
           </>
         )}
@@ -115,6 +116,8 @@ export default function CodeInput(props: CodeInputProps) {
         autocomplete={props.autocomplete ?? "one-time-code"}
         autocapitalize={props.mode === "alphanumeric" ? "characters" : "off"}
         autocorrect="off"
+        enterkeyhint={props.enterKeyHint}
+        pattern={props.mode === "alphanumeric" ? "[A-Za-z0-9\\-]*" : "[0-9]*"}
         spellcheck={false}
         disabled={props.disabled}
         required
@@ -124,7 +127,10 @@ export default function CodeInput(props: CodeInputProps) {
         aria-describedby={props["aria-describedby"]}
         value={props.value}
         data-1p-ignore=""
-        class="absolute inset-0 h-full w-full cursor-text bg-transparent text-transparent caret-transparent outline-none selection:bg-transparent disabled:cursor-not-allowed"
+        data-lpignore="true"
+        data-bwignore="true"
+        data-form-type="other"
+        class="absolute inset-0 h-full w-full cursor-text bg-transparent text-base text-transparent caret-transparent outline-none selection:bg-transparent disabled:cursor-not-allowed"
         onFocus={(event) => {
           setFocused(true);
           moveCaretToEnd(event.currentTarget);
