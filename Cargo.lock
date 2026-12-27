@@ -2746,8 +2746,9 @@ dependencies = [
 
 [[package]]
 name = "rtoolbox"
-version = "0.0.6"
-source = "git+https://github.com/oscartbeaumont/rtoolbox?rev=e455e522c7bb911cdcd0f9317379ff4373925389#e455e522c7bb911cdcd0f9317379ff4373925389"
+version = "0.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fb768b4677f3225ac2d5817e9402bcac0e377ddb2c709013ff1e9728aa46c03"
 dependencies = [
  "libc",
  "windows-sys",

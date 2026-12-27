@@ -108,8 +108,6 @@ nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term", rev = "1881830
 rustls-platform-verifier = { git = "https://github.com/rustls/rustls-platform-verifier", rev = "3394da20674614b1d4b6f9c872e010d9cb3adb14" }
 # Upstream socket2 v0.6.7 allowing windows-sys 0.101; upstream PR #696 is based on 0.6.5 and #715 uses windows-link 0.2.
 socket2 = { git = "https://github.com/oscartbeaumont/socket2", rev = "3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3" }
-# Upstream rtoolbox v0.0.6 with windows-sys 0.101; no upstream PR yet.
-rtoolbox = { git = "https://github.com/oscartbeaumont/rtoolbox", rev = "e455e522c7bb911cdcd0f9317379ff4373925389" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
