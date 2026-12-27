@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use mttx_api::{Issue, Problem};
-use mttx_config_schema::{PolicyEntry, ResolvedConfig};
+use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
 use mttx_depot::SecretRejection;
 use mttx_domain::{FileInfo, SecretRef, Sha256, TenantId};
 use ruse::{Errors, StatusCode};
@@ -103,11 +103,7 @@ pub(crate) async fn prepare(
         }
     }
 
-    let android = if config
-        .policies
-        .iter()
-        .any(|entry| matches!(entry, PolicyEntry::Android(_)))
-    {
+    let android = if config.has_policies(PolicyPlatform::Android) {
         Some(
             prepare_android_compilation(state, tenant, &config)
                 .await
@@ -185,7 +181,7 @@ pub(crate) async fn persist(
 
 /// Apple policies and enrollment need an APNs certificate.
 fn needs_apns(config: &ResolvedConfig) -> bool {
-    crate::apple_deploy::has_apple_policies(config)
+    config.has_policies(PolicyPlatform::Apple)
         || config
             .tenant
             .apple

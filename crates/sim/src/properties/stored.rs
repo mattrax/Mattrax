@@ -4,7 +4,7 @@
 use crate::actions::Actor;
 use crate::world::{Auth, Failure, World};
 use http::Method;
-use mttx_config_schema::{PolicyEntry, ResolvedConfig};
+use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
 use mttx_domain::{Sha256, TenantId};
 
 impl World {
@@ -85,10 +85,7 @@ impl World {
                 })?;
             let config: ResolvedConfig =
                 serde_json::from_slice(&bytes).map_err(|error| fail(error.to_string()))?;
-            let has_android = config
-                .policies
-                .iter()
-                .any(|entry| matches!(entry, PolicyEntry::Android(_)));
+            let has_android = config.has_policies(PolicyPlatform::Android);
             if has_android != manifest.is_some() {
                 return Err(fail(format!(
                     "deployment {version} of tenant {tenant} has an Android manifest: {}, but its Android policies: {has_android}",

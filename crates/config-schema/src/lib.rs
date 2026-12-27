@@ -9,7 +9,7 @@ use std::fmt;
 
 pub use mttx_domain::normalise_hostname;
 use mttx_domain::{
-    Domain, Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef,
+    Domain, Email, Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef,
     SecretVersion, Sha256, TenantId,
 };
 use serde::de::{self, MapAccess, Visitor};
@@ -17,8 +17,17 @@ use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 
 /// The fields whose value is an `Asset`, as JSON pointer segments. A `$file` at one of
-/// these is a binary asset; a `$file` anywhere else must be UTF-8 text.
+/// these is a binary asset that must be an image; a `$file` anywhere else must be UTF-8 text.
 pub const ASSET_POINTERS: &[&[&str]] = &[&["tenant", "icon"]];
+
+/// Whether `bytes` start with the signature of a PNG, JPEG, GIF or WebP image.
+pub fn is_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+}
 
 /// The configuration as written in a source file. Policy entries are file paths that
 /// the resolver loads into `ResolvedConfig`.
@@ -233,6 +242,13 @@ impl ConfigReferences {
 }
 
 impl ResolvedConfig {
+    /// Whether any policy targets `platform`.
+    pub fn has_policies(&self, platform: PolicyPlatform) -> bool {
+        self.policies
+            .iter()
+            .any(|entry| entry.platform() == platform)
+    }
+
     /// The secrets and files the configuration references. Every field is named here, so a new
     /// field is a compile error until it is decided whether it can hold one. Policy payloads
     /// are not walked: they are compiled by their own validators, which take no references.
@@ -362,6 +378,31 @@ impl ResolvedConfig {
                     )
                 }
                 (Some(_), Some(_)) => {}
+            }
+        }
+
+        if let Some(support) = &self.tenant.support {
+            if support
+                .name
+                .as_plain()
+                .is_some_and(|name| name.trim().is_empty())
+            {
+                issue(
+                    "support-invalid-name",
+                    "/tenant/support/name".to_owned(),
+                    "support name must not be empty".to_owned(),
+                );
+            }
+            if support
+                .email
+                .as_plain()
+                .is_some_and(|email| Email::parse(email).is_err())
+            {
+                issue(
+                    "support-invalid-email",
+                    "/tenant/support/email".to_owned(),
+                    "support email must be an email address".to_owned(),
+                );
             }
         }
 
@@ -809,12 +850,26 @@ pub enum PolicyEntry {
     Apple(ApplePolicy),
 }
 
+/// The platform a policy targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyPlatform {
+    Android,
+    Apple,
+}
+
 impl PolicyEntry {
     /// The entry's source key, which identifies it across deployments.
     pub fn source(&self) -> &PolicySource {
         match self {
             Self::Android(policy) => &policy.source,
             Self::Apple(policy) => &policy.source,
+        }
+    }
+
+    pub fn platform(&self) -> PolicyPlatform {
+        match self {
+            Self::Android(_) => PolicyPlatform::Android,
+            Self::Apple(_) => PolicyPlatform::Apple,
         }
     }
 }
@@ -1318,6 +1373,22 @@ mod tests {
                 mttx_domain::is_administrator(&expected)
             );
         }
+    }
+
+    #[test]
+    fn support_needs_a_name_and_an_email_address() {
+        let mut config = base();
+        config.tenant.support = Some(Support {
+            name: Text::Plain("  ".to_owned()),
+            email: Text::Plain("it at example".to_owned()),
+        });
+        let issues = config
+            .validate(&ServerContext::Unknown)
+            .err()
+            .unwrap_or_default();
+        let codes: Vec<_> = issues.iter().map(|issue| issue.code.as_ref()).collect();
+        assert!(codes.contains(&"support-invalid-name"));
+        assert!(codes.contains(&"support-invalid-email"));
     }
 
     #[test]

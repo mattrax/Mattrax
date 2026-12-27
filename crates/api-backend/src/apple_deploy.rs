@@ -203,14 +203,6 @@ pub async fn store_apple_compilation(
     Ok(Some(sha))
 }
 
-/// Whether a configuration has Apple policies.
-pub fn has_apple_policies(config: &ResolvedConfig) -> bool {
-    config
-        .policies
-        .iter()
-        .any(|entry| matches!(entry, PolicyEntry::Apple(_)))
-}
-
 /// The bundle of a deployment. A deployment without Apple policies has no bundle
 /// and gets an empty one; a bundle the deployment names must exist in storage.
 pub async fn load_bundle(

@@ -50,6 +50,9 @@ impl Drop for TempDir {
     }
 }
 
+/// Bytes that start with a PNG signature, so they pass as an `icon`.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nlogo";
+
 fn secret(name: &str) -> SecretName {
     SecretName::parse(name).expect("valid secret name")
 }
@@ -63,7 +66,7 @@ fn first_code(diagnostics: &mttx_config::Diagnostics, code: &str) -> bool {
 #[test]
 fn yaml_tags_and_files_resolve() {
     let dir = TempDir::new();
-    dir.write("logo.bin", [0u8, 1, 2, 255]);
+    dir.write("logo.bin", PNG);
     dir.write("support-name.txt", "Acme Support\n");
     let config_path = dir.write(
         "mattrax.yaml",
@@ -89,9 +92,9 @@ fn yaml_tags_and_files_resolve() {
         .icon
         .as_ref()
         .expect("icon should resolve");
-    let expected_sha = Sha256::from_bytes(&[0u8, 1, 2, 255]);
+    let expected_sha = Sha256::from_bytes(PNG);
     assert_eq!(icon.file.sha256, expected_sha);
-    assert_eq!(icon.file.size, 4);
+    assert_eq!(icon.file.size, PNG.len() as u64);
     assert_eq!(icon.file.name, "logo.bin");
     assert_eq!(
         resolved.assets().cloned().collect::<Vec<_>>(),
@@ -267,6 +270,19 @@ tenant:
 }
 
 #[test]
+fn icon_must_be_an_image() {
+    let dir = TempDir::new();
+    dir.write("logo.txt", "not an image");
+    let config_path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: Acme\n  icon: !File ./logo.txt\n",
+    );
+
+    let diagnostics = resolve(&config_path, &DiskFiles).expect_err("a text icon must fail");
+    assert!(first_code(&diagnostics, "asset-not-image"));
+}
+
+#[test]
 fn extends_cycle_is_an_error() {
     let dir = TempDir::new();
     dir.write("a.yaml", "extends: ./b.yaml\n");
@@ -283,7 +299,7 @@ fn extends_cycle_is_an_error() {
 #[test]
 fn json_tags_resolve() {
     let dir = TempDir::new();
-    dir.write("logo.bin", [9u8, 8, 7]);
+    dir.write("logo.bin", PNG);
     dir.write("support.txt", "Support team");
     let config_path = dir.write(
         "mattrax.json",
@@ -303,8 +319,8 @@ fn json_tags_resolve() {
 
     let resolved = resolve(&config_path, &DiskFiles).expect("JSON config should resolve");
     let icon = resolved.config.tenant.icon.as_ref().expect("icon");
-    assert_eq!(icon.file.sha256, Sha256::from_bytes(&[9u8, 8, 7]));
-    assert_eq!(icon.file.size, 3);
+    assert_eq!(icon.file.sha256, Sha256::from_bytes(PNG));
+    assert_eq!(icon.file.size, PNG.len() as u64);
     assert_eq!(icon.file.name, "logo.bin");
     assert_eq!(
         resolved
@@ -328,8 +344,8 @@ fn json_tags_resolve() {
     assert_eq!(
         asset.file,
         AssetFile {
-            sha256: Sha256::from_bytes(&[9u8, 8, 7]),
-            size: 3,
+            sha256: Sha256::from_bytes(PNG),
+            size: PNG.len() as u64,
             name: "logo.bin".to_owned(),
         }
     );
@@ -779,7 +795,7 @@ fn policy_sources_are_normalised_so_one_file_has_one_identity() {
 #[test]
 fn files_in_an_extended_file_resolve_from_that_file() {
     let dir = TempDir::new();
-    dir.write("brand/logo.png", [1u8, 2, 3]);
+    dir.write("brand/logo.png", PNG);
     dir.write("brand/brand.yaml", "tenant:\n  icon: !File ./logo.png\n");
     let root = dir.write(
         "mattrax.yaml",
@@ -788,7 +804,7 @@ fn files_in_an_extended_file_resolve_from_that_file() {
 
     let resolved = resolve(&root, &DiskFiles).expect("config should resolve");
     let icon = resolved.config.tenant.icon.expect("icon");
-    assert_eq!(icon.file.sha256, Sha256::from_bytes(&[1, 2, 3]));
+    assert_eq!(icon.file.sha256, Sha256::from_bytes(PNG));
     assert_eq!(resolved.asset_paths.len(), 1);
     assert!(resolved.asset_paths[0].path.ends_with("brand/logo.png"));
 }

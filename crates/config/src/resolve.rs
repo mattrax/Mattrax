@@ -11,7 +11,7 @@ use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
 use crate::files::ConfigFiles;
 use mttx_config_schema::{
     ASSET_POINTERS, AndroidPolicy, ApplePolicy, ApplePolicyContent, AssetFile, PolicyEntry,
-    PolicySource, PolicySpec, ResolvedConfig, ServerContext, SourceConfig,
+    PolicySource, PolicySpec, ResolvedConfig, ServerContext, SourceConfig, is_image,
 };
 use mttx_domain::Issue;
 
@@ -1011,6 +1011,18 @@ impl Resolver<'_> {
                 return Node::new(NodeKind::Null, span);
             }
         };
+
+        if is_asset && !is_image(&bytes) {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "asset-not-image",
+                    format!("`{raw}` is not a PNG, JPEG, GIF or WebP image"),
+                    span.clone(),
+                )
+                .with_help("`tenant.icon` must be an image"),
+            );
+            return Node::new(NodeKind::Null, span);
+        }
 
         if is_asset {
             let sha256 = Sha256::from_bytes(&bytes);
