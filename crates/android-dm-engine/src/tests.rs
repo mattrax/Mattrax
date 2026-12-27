@@ -26,9 +26,9 @@ use android_dm_protocol::{
     Command, CommandAck, CommandId, CommandOutcome, DiscoveryDocument, EncryptedRequest,
     EnrollmentCompleteRequest, EnrollmentCompleteResponse, EnrollmentSessionId,
     EnrollmentStartRequest, EnrollmentStartResponse, ManifestChange, SyncRequest, SyncResponse,
-    UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
+    UnenrollNotice, UnenrollResponse,
 };
-use mttx_domain::{EntropyRng, Sha256, SystemEntropy, TenantId, Timestamp};
+use mttx_domain::{DeviceState, EntropyRng, Sha256, SystemEntropy, TenantId, Timestamp};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -783,26 +783,26 @@ fn route_authenticated(state: &mut ServerState, path: &str, body: &[u8]) -> (u16
         return json_response(200, &response);
     }
     if path == "/mdm/v1/unenroll/request" {
-        let Ok(_request) = serde_json::from_slice::<UserUnenrollRequest>(body) else {
+        let Ok(_request) = serde_json::from_slice::<UnenrollNotice>(body) else {
             return json_response(400, &serde_json::json!({"code": "invalid-request"}));
         };
         state.unenroll_request_count += 1;
         return json_response(
             200,
             &UnenrollResponse {
-                state: "unenrolling".into(),
+                state: DeviceState::Unenrolling,
             },
         );
     }
     if path == "/mdm/v1/unenroll/report" {
-        let Ok(_request) = serde_json::from_slice::<UnenrollReportRequest>(body) else {
+        let Ok(_request) = serde_json::from_slice::<UnenrollNotice>(body) else {
             return json_response(400, &serde_json::json!({"code": "invalid-request"}));
         };
         state.unenroll_report_count += 1;
         return json_response(
             200,
             &UnenrollResponse {
-                state: "unenrolled".into(),
+                state: DeviceState::Unenrolled,
             },
         );
     }
@@ -1702,7 +1702,7 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
         .iter()
         .find(|request| request.path == "/mdm/v1/unenroll/request")
         .expect("user unenroll notice");
-    let parsed: UserUnenrollRequest =
+    let parsed: UnenrollNotice =
         serde_json::from_slice(request.plaintext.as_deref().unwrap_or(&request.body))
             .expect("request json");
     assert_eq!(parsed.reason.as_deref(), Some("user"));

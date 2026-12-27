@@ -1,5 +1,7 @@
 //! Authenticated Android device routes and lifecycle transitions.
 
+use std::future::Future;
+
 use super::*;
 use mttx_domain::EntropyRng;
 
@@ -76,10 +78,6 @@ pub(super) async fn authenticate_envelope(
     })
 }
 
-fn parse_envelope_body(body: &[u8]) -> Result<EncryptedRequest, Response<RespBody>> {
-    decode_json(body)
-}
-
 async fn seal_http_response(
     state: &ApiState,
     opened: &envelope::OpenedRequest,
@@ -99,6 +97,30 @@ async fn seal_http_response(
         Ok(sealed) => json_response(status, &sealed),
         Err(error) => internal_error(error),
     }
+}
+
+/// Authenticates an encrypted device request, runs `handle` on the decrypted payload and seals its response.
+async fn enveloped<Fut: Future<Output = ApiResult>>(
+    state: &ApiState,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    handle: impl FnOnce(Device, Vec<u8>) -> Fut,
+) -> Response<RespBody> {
+    let request: EncryptedRequest = match decode_json(body) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    let AuthenticatedRequest {
+        device,
+        payload,
+        opened,
+    } = match authenticate_envelope(state, method, path, &request).await {
+        Ok(authenticated) => authenticated,
+        Err(response) => return response,
+    };
+    let result = handle(device, payload).await;
+    seal_http_response(state, &opened, result).await
 }
 
 pub(super) async fn load_manifest(
@@ -182,16 +204,10 @@ pub(super) async fn sync_device(
     path: &str,
     body: &[u8],
 ) -> Response<RespBody> {
-    let request = match parse_envelope_body(body) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    let authenticated = match authenticate_envelope(state, method, path, &request).await {
-        Ok(authenticated) => authenticated,
-        Err(response) => return response,
-    };
-    let result = sync_inner(state, &authenticated.device, &authenticated.payload).await;
-    seal_http_response(state, &authenticated.opened, result).await
+    enveloped(state, method, path, body, |device, payload| async move {
+        sync_inner(state, &device, &payload).await
+    })
+    .await
 }
 
 async fn sync_inner(state: &ApiState, device: &Device, body: &[u8]) -> ApiResult {
@@ -278,34 +294,19 @@ async fn sync_inner(state: &ApiState, device: &Device, body: &[u8]) -> ApiResult
     }))
 }
 
-pub(super) async fn user_unenroll_request(
+pub(super) async fn unenroll_notice(
     state: &ApiState,
     method: &str,
     path: &str,
     body: &[u8],
 ) -> Response<RespBody> {
-    let request = match parse_envelope_body(body) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    let authenticated = match authenticate_envelope(state, method, path, &request).await {
-        Ok(authenticated) => authenticated,
-        Err(response) => return response,
-    };
-    let result = (|| async {
-        let _request: UserUnenrollRequest = if authenticated.payload.is_empty() {
-            UserUnenrollRequest { reason: None }
-        } else {
-            decode_json(&authenticated.payload)?
-        };
-        let now = state.now();
-        let Some(device) = state
+    enveloped(state, method, path, body, |device, payload| async move {
+        if !payload.is_empty() {
+            let _notice: UnenrollNotice = decode_json(&payload)?;
+        }
+        let Some(unenrolled) = state
             .depot
-            .device_unenrolled(
-                &authenticated.device.tenant_id,
-                &authenticated.device.id,
-                now,
-            )
+            .device_unenrolled(&device.tenant_id, &device.id, state.now())
             .await
             .map_err(internal_error)?
         else {
@@ -315,57 +316,11 @@ pub(super) async fn user_unenroll_request(
                 "device not found",
             ));
         };
-        Ok::<_, Response<RespBody>>(ok(&UnenrollResponse {
-            state: device.state.as_str().to_owned(),
+        Ok(ok(&UnenrollResponse {
+            state: unenrolled.state,
         }))
-    })()
-    .await;
-    seal_http_response(state, &authenticated.opened, result).await
-}
-
-pub(super) async fn unenroll_report(
-    state: &ApiState,
-    method: &str,
-    path: &str,
-    body: &[u8],
-) -> Response<RespBody> {
-    let request = match parse_envelope_body(body) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    let authenticated = match authenticate_envelope(state, method, path, &request).await {
-        Ok(authenticated) => authenticated,
-        Err(response) => return response,
-    };
-    let result = (|| async {
-        let _request: UnenrollReportRequest = if authenticated.payload.is_empty() {
-            UnenrollReportRequest { reason: None }
-        } else {
-            decode_json(&authenticated.payload)?
-        };
-        let now = state.now();
-        let Some(device) = state
-            .depot
-            .device_unenrolled(
-                &authenticated.device.tenant_id,
-                &authenticated.device.id,
-                now,
-            )
-            .await
-            .map_err(internal_error)?
-        else {
-            return Err(problem(
-                StatusCode::NOT_FOUND,
-                "device-not-found",
-                "device not found",
-            ));
-        };
-        Ok::<_, Response<RespBody>>(ok(&UnenrollResponse {
-            state: device.state.as_str().to_owned(),
-        }))
-    })()
-    .await;
-    seal_http_response(state, &authenticated.opened, result).await
+    })
+    .await
 }
 
 pub(super) async fn events(

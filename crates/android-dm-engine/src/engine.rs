@@ -32,9 +32,10 @@ use android_dm_protocol::envelope;
 use android_dm_protocol::{
     Command, CommandAck, CommandId, CommandOutcome, DeviceDescriptor, DiscoveryDocument,
     EncryptedRequest, EncryptedResponse, EnrollLink, EnrollmentCompleteResponse,
-    EnrollmentStartResponse, MDM_PREFIX, ManifestChange as WireManifestChange, SyncRequest,
-    SyncResponse, UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
-    WELL_KNOWN_ENROLLMENT, parse_enroll_callback, parse_enroll_uri,
+    EnrollmentStartResponse, MDM_PREFIX, ManifestChange as WireManifestChange, ROUTE_EVENTS,
+    ROUTE_SYNC, ROUTE_UNENROLL_REPORT, ROUTE_UNENROLL_REQUEST, SyncRequest, SyncResponse,
+    UnenrollNotice, UnenrollResponse, WELL_KNOWN_ENROLLMENT, parse_enroll_callback,
+    parse_enroll_uri,
 };
 use mttx_domain::{
     Clock, Email, Entropy, EntropyRng, Sha256, SystemClock, SystemEntropy, Timestamp,
@@ -855,8 +856,8 @@ impl Inner {
             {
                 break;
             }
-            let path = format!("{MDM_PREFIX}/events");
-            let url = join_mdm(&enrollment.server_url, "/events");
+            let path = format!("{MDM_PREFIX}{ROUTE_EVENTS}");
+            let url = join_mdm(&enrollment.server_url, ROUTE_EVENTS);
             if let Ok((request, response_key, context_hash)) =
                 self.prepare_envelope(&enrollment, "GET", &path, &[]).await
             {
@@ -976,7 +977,7 @@ impl Inner {
             )
         };
 
-        let response: SyncResponse = match self.send_encrypted("/sync", &request).await {
+        let response: SyncResponse = match self.send_encrypted(ROUTE_SYNC, &request).await {
             Ok(response) => response,
             Err(error) => {
                 self.set_last_error(Some(&error))?;
@@ -1681,11 +1682,11 @@ impl Inner {
     }
 
     async fn report_unenroll(&self, reason: &str) {
-        let report = UnenrollReportRequest {
+        let report = UnenrollNotice {
             reason: Some(reason.to_owned()),
         };
         let _: Result<UnenrollResponse, EngineError> =
-            self.send_encrypted("/unenroll/report", &report).await;
+            self.send_encrypted(ROUTE_UNENROLL_REPORT, &report).await;
     }
 
     async fn clear_local_and_delete_keys(&self, event: Event) {
@@ -1714,11 +1715,11 @@ impl Inner {
         }
         // Notify the server best-effort before deleting the local key.
         if state.agent.enrollment().is_some() {
-            let request = UserUnenrollRequest {
+            let request = UnenrollNotice {
                 reason: Some("user".to_owned()),
             };
             let _: Result<UnenrollResponse, EngineError> =
-                self.send_encrypted("/unenroll/request", &request).await;
+                self.send_encrypted(ROUTE_UNENROLL_REQUEST, &request).await;
         }
         let _ = self.drive(Event::Unenroll).await;
         let _ = self.release_all_settings().await;
@@ -1791,7 +1792,7 @@ impl Inner {
             command_acks: acks.clone(),
         };
         let sent_status_token = request.statuses.as_ref().and(request.status_token.clone());
-        let response: SyncResponse = self.send_encrypted("/sync", &request).await?;
+        let response: SyncResponse = self.send_encrypted(ROUTE_SYNC, &request).await?;
         let ids: Vec<CommandId> = acks.iter().map(|ack| ack.id.clone()).collect();
         self.update_state(|state| {
             state

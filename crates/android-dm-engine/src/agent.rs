@@ -12,7 +12,7 @@ use android_dm_protocol::envelope;
 use android_dm_protocol::{
     DeviceDescriptor, DeviceId, DiscoveryDocument, EnrollCallback, EnrollmentCompleteRequest,
     EnrollmentCompleteResponse, EnrollmentSessionId, EnrollmentStartRequest,
-    EnrollmentStartResponse, MDM_PREFIX,
+    EnrollmentStartResponse, MDM_PREFIX, ROUTE_ENROLL_SESSIONS,
 };
 use mttx_domain::{Email, TenantId, Timestamp};
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
@@ -402,7 +402,7 @@ fn start_enrollment(
             mode,
         } => {
             check_role(role, mode)?;
-            let start_url = join_mdm(&server_url, "/enroll/sessions");
+            let start_url = join_mdm(&server_url, ROUTE_ENROLL_SESSIONS);
             let plan = Plan {
                 mode,
                 device,
@@ -542,7 +542,7 @@ fn step_enrollment(
                 Ok(response) => {
                     let complete_url = join_mdm(
                         &plan.server_url,
-                        &format!("/enroll/sessions/{}/complete", response.session_id),
+                        &format!("{ROUTE_ENROLL_SESSIONS}/{}/complete", response.session_id),
                     );
                     let pending = Pending {
                         plan,
@@ -722,7 +722,7 @@ fn check_discovered(
     else {
         return Ok(());
     };
-    let session_url = join_mdm(server_url, "/enroll/sessions");
+    let session_url = join_mdm(server_url, ROUTE_ENROLL_SESSIONS);
     if discovery.server_url.trim_end_matches('/') != server_url.trim_end_matches('/')
         || discovery.enrollment_session_url != session_url
     {

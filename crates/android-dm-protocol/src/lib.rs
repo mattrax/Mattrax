@@ -10,13 +10,20 @@ use std::str::FromStr;
 
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
-use mttx_domain::{Sha256, TenantId, Timestamp};
+use mttx_domain::{DeviceState, Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub mod envelope;
 
 /// Versioned prefix for device routes on the management server.
 pub const MDM_PREFIX: &str = "/mdm/v1";
+
+/// Device route suffixes under [`MDM_PREFIX`], shared by the server and the device engine.
+pub const ROUTE_ENROLL_SESSIONS: &str = "/enroll/sessions";
+pub const ROUTE_SYNC: &str = "/sync";
+pub const ROUTE_EVENTS: &str = "/events";
+pub const ROUTE_UNENROLL_REQUEST: &str = "/unenroll/request";
+pub const ROUTE_UNENROLL_REPORT: &str = "/unenroll/report";
 
 /// Public discovery document route.
 pub const WELL_KNOWN_ENROLLMENT: &str = "/.well-known/mattrax-android-enrollment";
@@ -633,24 +640,17 @@ pub struct SyncResponse {
     pub full_resync: bool,
 }
 
-/// Device-initiated user unenroll notice.
+/// A device telling the server it is unenrolling: a user request or a completion report.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserUnenrollRequest {
+pub struct UnenrollNotice {
     #[serde(default)]
     pub reason: Option<String>,
 }
 
-/// Completion report from a device that finished unenrolling.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnenrollReportRequest {
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-/// Acknowledgement for unenroll routes.
+/// Acknowledgement for unenroll routes, carrying the device's state after the notice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnenrollResponse {
-    pub state: String,
+    pub state: DeviceState,
 }
 
 /// Why a device was woken.
@@ -679,6 +679,23 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[tear_pbt::test]
+    fn unenroll_response_is_the_state_as_snake_case_json(index: u8) {
+        let states = [
+            DeviceState::Enrolling,
+            DeviceState::Enrolled,
+            DeviceState::Unenrolling,
+            DeviceState::Unenrolled,
+            DeviceState::UnenrollUnconfirmed,
+            DeviceState::Revoked,
+        ];
+        let state = states[usize::from(index) % states.len()];
+        assert_eq!(
+            serde_json::to_value(UnenrollResponse { state }).unwrap(),
+            serde_json::json!({ "state": state.as_str() })
+        );
+    }
 
     fn valid_key() -> String {
         b64url::encode(&[7u8; 32])
