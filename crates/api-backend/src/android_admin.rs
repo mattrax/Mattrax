@@ -398,7 +398,7 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
                     "device-not-found",
-                    "device not found",
+                    "no device with this ID in this tenant",
                 ));
             };
             Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
@@ -410,7 +410,7 @@ fn device_not_found<L: ruse::ResponseSet>() -> ruse::Errors<L> {
     problem(
         StatusCode::NOT_FOUND,
         "device-not-found",
-        "device not found",
+        "no device with this ID in this tenant",
     )
 }
 
@@ -418,7 +418,7 @@ fn action_not_found<L: ruse::ResponseSet>() -> ruse::Errors<L> {
     problem(
         StatusCode::NOT_FOUND,
         "action-not-found",
-        "device action not found",
+        "no action with this ID on this device",
     )
 }
 

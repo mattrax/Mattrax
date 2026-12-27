@@ -336,10 +336,8 @@ async fn lifecycle_transition(
             "not-deleted",
             "the tenant is already active",
         )),
-        Err(LifecycleError::NotDue) => Err(problem(
-            StatusCode::CONFLICT,
-            "not-due",
-            "the tenant's restore window has not passed",
+        Err(LifecycleError::NotDue) => Err(internal(
+            "a tenant can only be restored or deleted before its purge is due",
         )),
         Err(LifecycleError::Expired) => Err(problem(
             StatusCode::GONE,

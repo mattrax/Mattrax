@@ -382,10 +382,12 @@ fn token(state: Arc<ApiState>) -> Handled<OAuth> {
             let headers = req.raw().headers.clone();
             let method = req.raw().method.clone();
             let uri = req.raw().uri.clone();
-            let bytes =
-                req.payload.collect().await.map_err(|_| {
-                    bad_request("invalid-request", "could not read the token request")
-                })?;
+            let Ok(bytes) = req.payload.collect().await else {
+                return Ok(Responses::raw(json(
+                    StatusCode::BAD_REQUEST,
+                    &PostOAuthTokenError::InvalidGrant,
+                )));
+            };
             let form: BTreeMap<String, String> = url::form_urlencoded::parse(&bytes)
                 .map(|(key, value)| (key.into_owned(), value.into_owned()))
                 .collect();

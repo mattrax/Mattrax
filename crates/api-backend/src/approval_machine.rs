@@ -88,14 +88,18 @@ pub enum ApprovalState {
         sign_in: SignIn,
         ownership: Option<DeviceOwnership>,
     },
+    Denied {
+        base: ApprovalBase,
+    },
 }
 
 impl ApprovalState {
     pub fn base(&self) -> &ApprovalBase {
         match self {
-            Self::Pending { base } | Self::SignedIn { base, .. } | Self::Approved { base, .. } => {
-                base
-            }
+            Self::Pending { base }
+            | Self::SignedIn { base, .. }
+            | Self::Approved { base, .. }
+            | Self::Denied { base } => base,
         }
     }
 }
@@ -148,6 +152,7 @@ pub enum Error {
     NotSignedIn,
     Forbidden(Refusal),
     Pending,
+    Denied,
     InvalidGrant,
     WrongTenant,
     WrongKey,
@@ -161,7 +166,7 @@ transitions! {
         Pending : SignIn => SignedIn,
         SignedIn : SignIn => SignedIn,
         SignedIn : Decide => Approved,
-        SignedIn : Decide => _,
+        SignedIn : Decide => Denied,
         Approved : Take => _,
         Approved : Grant => Approved,
     }
@@ -196,7 +201,10 @@ impl Machine for Approval {
                 binding,
                 sign_in,
             },
-            (Some(ApprovalState::Approved { .. }), Event::SignIn { .. } | Event::Decide { .. }) => {
+            (
+                Some(ApprovalState::Approved { .. } | ApprovalState::Denied { .. }),
+                Event::SignIn { .. } | Event::Decide { .. },
+            ) => {
                 return Err(Error::Finished);
             }
             (Some(ApprovalState::Pending { .. }), Event::Decide { .. }) => {
@@ -220,7 +228,10 @@ impl Machine for Approval {
                     return Err(Error::Binding);
                 }
                 if decision == Decision::Deny || normalize_code(&typed_code) != base.user_code {
-                    return Ok(Next::new(None, Vec::new()));
+                    return Ok(Next::new(
+                        Some(ApprovalState::Denied { base: base.clone() }),
+                        Vec::new(),
+                    ));
                 }
                 ApprovalState::Approved {
                     base: base.clone(),
@@ -246,6 +257,7 @@ impl Machine for Approval {
                 }
                 return match state {
                     ApprovalState::Approved { .. } => Ok(Next::new(None, Vec::new())),
+                    ApprovalState::Denied { .. } => Err(Error::Denied),
                     ApprovalState::Pending { .. } | ApprovalState::SignedIn { .. } => {
                         Err(Error::Pending)
                     }
@@ -253,7 +265,10 @@ impl Machine for Approval {
             }
             (Some(state), Event::Grant { tenant, device_key }) => {
                 let ApprovalState::Approved { base, .. } = state else {
-                    return Err(Error::Pending);
+                    return Err(match state {
+                        ApprovalState::Denied { .. } => Error::Finished,
+                        _ => Error::Pending,
+                    });
                 };
                 let Subject::Android {
                     tenant: approval_tenant,
@@ -482,7 +497,7 @@ mod tests {
 
         fn terminal(&self, state: Option<&ApprovalState>) -> bool {
             match state {
-                None => true,
+                None | Some(ApprovalState::Denied { .. }) => true,
                 Some(ApprovalState::Approved { base, .. }) => {
                     matches!(base.subject, Subject::Android { .. })
                 }

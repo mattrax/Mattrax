@@ -661,7 +661,7 @@ fn download_blob(state: Arc<ApiState>) -> Handled<Files> {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
                     "file-not-found",
-                    "file not found",
+                    "the file for this download link is not stored",
                 ));
             };
             Ok(Responses::new(bytes))

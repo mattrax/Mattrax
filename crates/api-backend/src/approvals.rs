@@ -67,6 +67,17 @@ fn not_found() -> Errors<()> {
     )
 }
 
+/// Loads an approval the browser can still act on. A denied approval has ended, so it reads as
+/// not found; only the device's token poll sees it, to learn it was refused.
+async fn load_open(state: &ApiState, id: &str) -> Result<(ApprovalState, Vec<u8>), Errors<()>> {
+    match load(state, id).await? {
+        Some((approval, raw)) if !matches!(approval, ApprovalState::Denied { .. }) => {
+            Ok((approval, raw))
+        }
+        _ => Err(not_found()),
+    }
+}
+
 async fn load(state: &ApiState, id: &str) -> Result<Option<(ApprovalState, Vec<u8>)>, Errors<()>> {
     let Some(raw) = state
         .depot
@@ -130,7 +141,7 @@ async fn apply_transition(
 fn map_machine_error(error: approval_machine::Error) -> Errors<()> {
     match error {
         approval_machine::Error::NotFound => not_found(),
-        approval_machine::Error::Finished => problem(
+        approval_machine::Error::Finished | approval_machine::Error::Denied => problem(
             StatusCode::CONFLICT,
             "approval-finished",
             "this approval has already been decided",
@@ -194,7 +205,7 @@ pub async fn context(
     id: &str,
     binding: Option<&str>,
 ) -> Result<ApprovalContext, Errors<()>> {
-    let (approval, _) = load(state, id).await?.ok_or_else(not_found)?;
+    let (approval, _) = load_open(state, id).await?;
     let base = approval.base();
     let (tenant, providers) = match base.subject.tenant() {
         Some(tenant_id) => {
@@ -238,7 +249,7 @@ pub async fn context(
 }
 
 pub async fn signed_in(state: &ApiState, id: &str, sign_in: SignIn) -> Result<String, Errors<()>> {
-    let (approval, raw) = load(state, id).await?.ok_or_else(not_found)?;
+    let (approval, raw) = load_open(state, id).await?;
     let binding_secret = crypto::generate_secret(&*state.entropy);
     let entropy = ApprovalEntropy(&*state.entropy);
     let transition = run::<Approval>(
@@ -271,7 +282,7 @@ pub async fn decide(
     typed_code: &str,
     ownership: Option<DeviceOwnership>,
 ) -> Result<DecisionState, Errors<()>> {
-    let (approval, raw) = load(state, id).await?.ok_or_else(not_found)?;
+    let (approval, raw) = load_open(state, id).await?;
     let ownership = match &approval {
         ApprovalState::SignedIn { base, sign_in, .. } => match &base.subject {
             Subject::Android { tenant, .. } => {
@@ -280,7 +291,9 @@ pub async fn decide(
             }
             Subject::Cli { .. } => Ok(None),
         },
-        ApprovalState::Pending { .. } | ApprovalState::Approved { .. } => Ok(None),
+        ApprovalState::Pending { .. }
+        | ApprovalState::Approved { .. }
+        | ApprovalState::Denied { .. } => Ok(None),
     };
     let entropy = ApprovalEntropy(&*state.entropy);
     let transition = run::<Approval>(
@@ -298,7 +311,7 @@ pub async fn decide(
         &cx(state, &entropy),
     )
     .map_err(map_machine_error)?;
-    let denied = transition.to().is_none();
+    let denied = matches!(transition.to(), Some(ApprovalState::Denied { .. }));
     apply_transition(state, id, transition, Some(&raw)).await?;
     if denied {
         Ok(DecisionState::Denied)
@@ -310,6 +323,7 @@ pub async fn decide(
 fn take_error(error: approval_machine::Error) -> PostOAuthTokenError {
     match error {
         approval_machine::Error::Pending => PostOAuthTokenError::AuthorizationPending,
+        approval_machine::Error::Denied => PostOAuthTokenError::AccessDenied,
         approval_machine::Error::InvalidGrant => PostOAuthTokenError::InvalidGrant,
         approval_machine::Error::NotFound => PostOAuthTokenError::ExpiredToken,
         _ => PostOAuthTokenError::ServerError,

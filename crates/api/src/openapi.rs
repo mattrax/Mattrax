@@ -1,9 +1,11 @@
-//! Document-level cleanup of the OpenAPI schemas for the tenant configuration.
+//! Document-level cleanup of the OpenAPI schemas for the tenant configuration and the typed errors.
 //!
 //! The configuration is one type graph, and `specta-serde` documents each of its types twice when
 //! the request and response shapes differ: `<Name>_Deserialize` for what clients send and
 //! `<Name>_Serialize` for what the server returns. The two describe the same configuration, so
 //! this transform collapses each pair into one `<Name>` component and points every reference at it.
+//! An error enum is documented as a wrapper that holds one of the two twins; the wrapper is replaced
+//! by the collapsed union, so each error response references the variants themselves.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,12 +16,12 @@ const SCHEMA_REF: &str = "#/components/schemas/";
 /// The components whose phase twins make up the tenant configuration, and every type reachable from them.
 const CONFIG_ROOTS: [&str; 2] = ["ResolvedConfig_Serialize", "ResolvedConfig_Deserialize"];
 
-/// Collapses the phase twins of the tenant configuration into one component per type.
+/// Collapses the phase twins of the tenant configuration and of the typed errors into one component per type.
 ///
-/// Every type reachable from `ResolvedConfig` gets a component named after the type, taken from its
-/// `_Deserialize` shape (or its `_Serialize` shape when only that exists). Optional fields lose their
-/// explicit `null` alternative and keep their place in `required`, and every `$ref` in the document
-/// points at the plain names. Twins outside the configuration, such as errors, are left as generated.
+/// Every type reachable from `ResolvedConfig` or an error enum gets a component named after the type,
+/// taken from its `_Deserialize` shape (or its `_Serialize` shape when only that exists). Optional fields
+/// lose their explicit `null` alternative and keep their place in `required`, and every `$ref` in the
+/// document points at the plain names. Other twins are left as generated.
 ///
 /// Registered as an `OpenAPI::Transform` on the router, so it runs on the finished document.
 pub fn collapse_config_twins(document: &mut Value) {
@@ -50,6 +52,12 @@ pub fn collapse_config_twins(document: &mut Value) {
             rename_refs(&mut schema, &renames);
             if let Some(object) = schema.as_object_mut() {
                 object.insert("title".into(), json!(base));
+                if let Some(description) = components
+                    .get(base)
+                    .and_then(|wrapper| wrapper.get("description"))
+                {
+                    object.insert("description".into(), description.clone());
+                }
             }
             Some((base.clone(), schema))
         })
@@ -64,6 +72,7 @@ fn config_bases(components: &Map<String, Value>) -> BTreeSet<String> {
     let mut bases = BTreeSet::new();
     let mut visited = BTreeSet::new();
     let mut pending: Vec<String> = CONFIG_ROOTS.iter().map(|root| (*root).to_owned()).collect();
+    pending.extend(twin_wrappers(components));
     while let Some(name) = pending.pop() {
         if !visited.insert(name.clone()) {
             continue;
@@ -78,6 +87,30 @@ fn config_bases(components: &Map<String, Value>) -> BTreeSet<String> {
         }
     }
     bases
+}
+
+/// The components that wrap a pair of phase twins as a choice between them, as error enums are documented.
+fn twin_wrappers(components: &Map<String, Value>) -> Vec<String> {
+    components
+        .iter()
+        .filter(|(_, schema)| {
+            let Some(choices) = schema.get("oneOf").and_then(Value::as_array) else {
+                return false;
+            };
+            choices.len() == 2
+                && choices.iter().all(|choice| {
+                    choice
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|properties| {
+                            properties.len() == 1
+                                && (properties.contains_key("Serialize")
+                                    || properties.contains_key("Deserialize"))
+                        })
+                })
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 fn twin_base(name: &str) -> Option<&str> {

@@ -255,6 +255,7 @@ async fn approving_needs_the_signed_in_browser_its_origin_and_the_typed_code() {
     let key = DpopKey::generate();
     let polled = poll(&server, &device_code, &key).await;
     assert_eq!(polled.status, StatusCode::BAD_REQUEST);
+    assert_eq!(polled.json_value()["error"], "access_denied");
     assert!(polled.json_value().get("access_token").is_none());
 
     server

@@ -7,8 +7,14 @@
 #![allow(clippy::unwrap_used)]
 //! The generated OpenAPI document.
 
+use std::collections::BTreeSet;
+
+use mttx_api::operation_errors;
 use mttx_testkit::TestServer;
 use serde_json::Value;
+
+const TYPED_ERROR: &str = "A typed error response.";
+const DECODE_DEFAULT: &str = "The request could not be decoded.";
 
 #[tokio::test]
 async fn internal_endpoints_are_excluded_from_openapi() {
@@ -185,5 +191,177 @@ async fn resolved_config_keeps_field_docs_and_optional_fields() {
     assert_eq!(
         schemas["TenantConfig"]["properties"]["providers"]["items"]["$ref"],
         "#/components/schemas/Provider"
+    );
+}
+
+fn each_operation(document: &Value) -> Vec<&Value> {
+    document["paths"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(Value::as_object)
+        .flat_map(|item| item.values())
+        .filter(|operation| operation.get("operationId").is_some())
+        .collect()
+}
+
+fn error_schema_of(operation: &Value) -> &str {
+    let content = operation["responses"]["500"]["content"]
+        .as_object()
+        .unwrap();
+    let reference = content.values().next().unwrap()["schema"]["$ref"]
+        .as_str()
+        .unwrap();
+    reference.strip_prefix("#/components/schemas/").unwrap()
+}
+
+#[tokio::test]
+async fn every_error_response_has_a_specific_description() {
+    let document = document().await;
+    for operation in each_operation(&document) {
+        let id = operation["operationId"].as_str().unwrap();
+        for (status, response) in operation["responses"].as_object().unwrap() {
+            if status.parse::<u16>().unwrap() < 400 {
+                continue;
+            }
+            let description = response["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{id} {status} has no description"));
+            assert!(
+                !description.is_empty()
+                    && description != TYPED_ERROR
+                    && description != DECODE_DEFAULT,
+                "{id} {status} is generic: {description:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_typed_error_status_lists_its_codes() {
+    let document = document().await;
+    let mut checked = 0;
+    for operation in each_operation(&document) {
+        let id = operation["operationId"].as_str().unwrap();
+        let Some(errors) = operation_errors(id) else {
+            continue;
+        };
+        checked += 1;
+        let statuses: BTreeSet<u16> = errors.iter().map(|info| info.status).collect();
+        for status in statuses {
+            let description = operation["responses"][status.to_string()]["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{id} has no {status} response"));
+            assert!(
+                description.starts_with(&format!("{status} ")),
+                "{id} {status}: {description}"
+            );
+            for info in errors.iter().filter(|info| info.status == status) {
+                assert!(
+                    description.contains(&format!("- `{}` — {}", info.code, info.description)),
+                    "{id} {status} does not describe {}",
+                    info.code
+                );
+            }
+        }
+    }
+    assert!(checked > 30, "only {checked} operations have typed errors");
+}
+
+#[tokio::test]
+async fn every_error_schema_describes_each_variant() {
+    let document = document().await;
+    let schemas = document["components"]["schemas"].as_object().unwrap();
+    for (name, schema) in schemas.iter().filter(|(name, _)| name.ends_with("Error")) {
+        let Some(variants) = schema.get("anyOf").and_then(Value::as_array) else {
+            continue;
+        };
+        for variant in variants {
+            assert!(
+                variant["description"].as_str().is_some(),
+                "{name} has an undescribed variant: {variant}"
+            );
+        }
+    }
+    for operation in each_operation(&document) {
+        let id = operation["operationId"].as_str().unwrap();
+        let Some(errors) = operation_errors(id) else {
+            continue;
+        };
+        let variants = schemas[error_schema_of(operation)]["anyOf"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{id} errors are not a union"));
+        for info in errors {
+            let variant = variants
+                .iter()
+                .find(|variant| {
+                    variant["properties"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|properties| properties.values())
+                        .any(|property| property["const"] == info.code)
+                })
+                .unwrap_or_else(|| panic!("{id} has no variant for {}", info.code));
+            assert_eq!(
+                variant["description"], info.description,
+                "{id} {}",
+                info.code
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn oauth_token_errors_are_documented_as_json() {
+    let document = document().await;
+    let operation = operation(&document, "oauthToken");
+    let expected = [
+        (
+            "400",
+            vec![
+                "authorization_pending",
+                "access_denied",
+                "expired_token",
+                "invalid_grant",
+            ],
+        ),
+        ("500", vec!["server_error"]),
+    ];
+    for (status, codes) in expected {
+        let response = &operation["responses"][status];
+        assert_eq!(
+            response["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/PostOAuthTokenError"
+        );
+        assert!(
+            response["content"]
+                .get("application/problem+json")
+                .is_none()
+        );
+        let description = response["description"].as_str().unwrap();
+        for code in codes {
+            assert!(
+                description.contains(&format!("`{code}`")),
+                "{status} lacks {code}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn undecodable_requests_explain_the_decode_error_body() {
+    let document = document().await;
+    let response = &operation(&document, "restoreTenant")["responses"]["400"];
+    let description = response["description"].as_str().unwrap();
+    assert!(description.contains("The request is malformed"));
+    assert!(description.contains("`location`"));
+    assert!(description.contains("`invalid-tenant`"));
+    assert_eq!(
+        response["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/DecodeError"
+    );
+    assert_eq!(
+        response["content"]["application/problem+json"]["schema"]["$ref"],
+        "#/components/schemas/RestoreTenantError"
     );
 }
