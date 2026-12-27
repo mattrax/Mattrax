@@ -12,7 +12,7 @@ use http::{Method, StatusCode};
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::{apple_device, install_tls_provider, sessions};
+use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_access};
 use mttx_depot::{CommandState, Depot};
 use mttx_domain::{Clock, DeviceActionKind, DevicePlatform, DeviceState, Email, Entropy, TenantId};
 use mttx_storage::Storage;
@@ -422,7 +422,8 @@ pub(crate) struct Replica {
 
 impl Replica {
     pub(crate) fn new(state: Arc<ApiState>, services: bool) -> Self {
-        let router = Arc::new(app_router(&state));
+        validate_app_access(Arc::clone(&state)).expect("the app declares its access control");
+        let router = Arc::new(app_router(Arc::clone(&state)));
         #[expect(
             clippy::disallowed_methods,
             reason = "the connection runs for the replica's life on the trial's runtime, as mattrax serve runs it; the world settles it after every step and aborts it with the replica"
@@ -568,17 +569,6 @@ fn judge_replacement(
         ));
     }
     Ok(())
-}
-
-/// The routes the server mounts, as `mattrax serve` mounts them.
-fn app_router(state: &Arc<ApiState>) -> ruse::Router {
-    let mut router = ruse::Router::new()
-        .nest("/api/v1", mttx_api_backend::router(Arc::clone(state)))
-        .merge(mttx_api_backend::root_auth_router(Arc::clone(state)));
-    for endpoint in apple_device::routes(Arc::clone(state)) {
-        router = router.with(endpoint);
-    }
-    router
 }
 
 /// Everything the replicas share, kept so a replica can be rebuilt.

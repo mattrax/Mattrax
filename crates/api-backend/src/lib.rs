@@ -14,6 +14,7 @@ pub mod access;
 pub mod analytics;
 pub mod android_admin;
 pub mod android_deploy;
+pub mod app;
 pub mod apple_admin;
 pub mod apple_deploy;
 pub mod apple_device;
@@ -59,6 +60,7 @@ pub mod warnings;
 pub mod windows_discovery;
 pub mod worker;
 
+pub use app::{app_router, validate_app_access};
 pub use crypto::SecretCrypto;
 pub use state::ApiState;
 
