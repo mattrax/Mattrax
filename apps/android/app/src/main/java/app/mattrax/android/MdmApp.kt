@@ -289,7 +289,7 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
     val context = LocalContext.current
     var callbackSent by remember(authUrl) { mutableStateOf(false) }
     val deliverCallback: (String) -> Unit = { url ->
-        if (!callbackSent && EnrollUriInspector.isCallbackUri(url)) {
+        if (!callbackSent && EngineHost.isEnrollCallback(url)) {
             callbackSent = true
             onCallback(url)
         }
@@ -322,12 +322,12 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val url = request.url.toString()
-                                if (!EnrollUriInspector.isCallbackUri(url)) return false
+                                if (!EngineHost.isEnrollCallback(url)) return false
                                 deliverCallback(url)
                                 return true
                             }
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                                if (EnrollUriInspector.isCallbackUri(url)) {
+                                if (EngineHost.isEnrollCallback(url)) {
                                     view.stopLoading()
                                     deliverCallback(url)
                                 }

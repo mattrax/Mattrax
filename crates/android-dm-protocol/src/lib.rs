@@ -408,6 +408,65 @@ pub fn parse_enroll_callback(raw: &str) -> Result<EnrollCallback, EnrollUriError
     })
 }
 
+/// What an enrollment URI asks the app to do. The app chooses its UI from this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrollUriKind {
+    /// `mattrax://enroll` with no parameters opens setup.
+    Bare,
+    /// Email discovery link, confirmed by the user before it is used.
+    Email,
+    /// Tenant enrollment URL link, confirmed by the user before it is used.
+    Url,
+    /// `mattrax://enroll/callback`, handed to the engine as an approval callback.
+    Callback,
+    /// A link the engine rejects; `reason` says why.
+    Invalid,
+}
+
+/// How the app presents an enrollment URI. Produced by the same parser the
+/// engine validates with, so the UI cannot classify a link differently.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EnrollUriSummary {
+    pub kind: EnrollUriKind,
+    pub server: Option<String>,
+    pub mode: Option<ManagementMode>,
+    pub email: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// Classify a `mattrax://` URI without side effects. Rejections are
+/// [`EnrollUriKind::Invalid`] with the parser's reason.
+pub fn inspect_enroll_uri(raw: &str) -> EnrollUriSummary {
+    let summary = |kind: EnrollUriKind| EnrollUriSummary {
+        kind,
+        server: None,
+        mode: None,
+        email: None,
+        reason: None,
+    };
+    if parse_uri(raw).is_ok_and(|parsed| parsed.path == "callback") {
+        return summary(EnrollUriKind::Callback);
+    }
+    match parse_enroll_uri(raw) {
+        Ok(EnrollLink::Setup) => summary(EnrollUriKind::Bare),
+        Ok(EnrollLink::Email { email, mode }) => EnrollUriSummary {
+            email: Some(email.as_str().to_owned()),
+            mode,
+            ..summary(EnrollUriKind::Email)
+        },
+        Ok(EnrollLink::Url { server, mode, .. }) => EnrollUriSummary {
+            server: Some(server.to_string()),
+            mode,
+            ..summary(EnrollUriKind::Url)
+        },
+        Err(error) => EnrollUriSummary {
+            reason: Some(error.to_string()),
+            ..summary(EnrollUriKind::Invalid)
+        },
+    }
+}
+
 /// Identifiers used by enrollment sessions, devices and commands.
 macro_rules! wire_id {
     ($name:ident, $prefix:literal) => {
@@ -875,6 +934,62 @@ mod tests {
             "https://enroll/callback?id=ens_1",
         ] {
             assert!(parse_enroll_callback(uri).is_err(), "accepted {uri}");
+        }
+    }
+
+    #[test]
+    fn inspects_each_link_kind() {
+        let setup = inspect_enroll_uri("mattrax://enroll");
+        assert_eq!(setup.kind, EnrollUriKind::Bare);
+        assert_eq!(
+            inspect_enroll_uri("mattrax://enroll?future=1").kind,
+            EnrollUriKind::Bare
+        );
+        let email =
+            inspect_enroll_uri("mattrax://enroll?v=2&email=alice%40example.com&mode=work_profile");
+        assert_eq!(email.kind, EnrollUriKind::Email);
+        assert_eq!(email.email.as_deref(), Some("alice@example.com"));
+        assert_eq!(email.mode, Some(ManagementMode::WorkProfile));
+        let url = inspect_enroll_uri(&format!(
+            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%3A8443%2Fenroll%2F{TENANT}&mode=device_owner"
+        ));
+        assert_eq!(url.kind, EnrollUriKind::Url);
+        assert_eq!(url.server.as_deref(), Some("https://mdm.example:8443"));
+        assert_eq!(url.mode, Some(ManagementMode::DeviceOwner));
+        assert_eq!(url.email, None);
+        assert_eq!(url.reason, None);
+        assert_eq!(
+            inspect_enroll_uri("mattrax://enroll/callback?id=ens_1").kind,
+            EnrollUriKind::Callback
+        );
+    }
+
+    #[test]
+    fn inspection_rejects_what_the_parser_rejects() {
+        let key = valid_key();
+        for uri in [
+            "https://example.com".to_owned(),
+            "mattrax://enroll/other".to_owned(),
+            "mattrax://enroll?v=2&email=alice%40example.com&mode=kiosk".to_owned(),
+            "mattrax://enroll?v=2&email=alice%40example.com%ZZ".to_owned(),
+            "mattrax://enroll?v=2&email=alice%40example.com&email=bob%40example.com".to_owned(),
+            format!("mattrax://enroll?v=2&email=alice%40example.com&token={TENANT}"),
+            format!("mattrax://enroll?v=2&token={TENANT}&mode=device_owner"),
+            format!(
+                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}&key=abc"
+            ),
+            format!("mattrax://enroll?v=2&key={key}&mode=work_profile"),
+            format!(
+                "mattrax://enroll?v=2&email=a%40b.com&x={}",
+                "a".repeat(8192)
+            ),
+        ] {
+            let summary = inspect_enroll_uri(&uri);
+            assert_eq!(summary.kind, EnrollUriKind::Invalid, "accepted {uri}");
+            assert!(
+                summary.reason.is_some_and(|reason| !reason.is_empty()),
+                "no reason for {uri}"
+            );
         }
     }
 }

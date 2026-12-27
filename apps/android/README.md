@@ -46,7 +46,7 @@ app/src/main/java/app/mattrax/android/
   PackageInstallerAdapter.kt    self-hosted APK installs
   MdmService.kt, Receivers.kt   foreground service, boot/admin/install receivers
   MainActivity.kt, MdmViewModel.kt, Snapshot.kt, MdmApp.kt
-  EnrollUriInspector.kt, EnrollmentIntents.kt
+  EnrollUriSummary.kt, EnrollmentIntents.kt
 app/src/test/java/...           unit tests for pure Kotlin helpers
 app/src/main/res/xml/           device admin, backup and network config
 ```

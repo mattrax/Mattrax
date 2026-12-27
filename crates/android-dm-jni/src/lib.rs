@@ -14,6 +14,7 @@ use android_dm_engine::{
     Notification, OsEvent, PackageInstallRequest, PackageInstallResult, Platform, PlatformError,
     ProvisioningRequest, ProvisioningResult, ScheduledWork, SigningAlgorithm,
 };
+use android_dm_protocol::inspect_enroll_uri;
 use jni::errors::{Error as JniError, ThrowRuntimeExAndDefault};
 use jni::objects::{Global, JClass, JObject, JString, JValue, JValueOwned};
 use jni::signature::MethodSignature;
@@ -418,10 +419,10 @@ fn status_result(env: &mut Env<'_>, result: Result<(), String>) -> jint {
     }
 }
 
-/// Serialise a snapshot into a Java string, throwing `RuntimeException` and
+/// Serialise a value into a Java string, throwing `RuntimeException` and
 /// returning null on failure.
-fn snapshot_json(env: &mut Env<'_>, snapshot: &android_dm_engine::Snapshot) -> jstring {
-    match serde_json::to_string(snapshot) {
+fn json_string(env: &mut Env<'_>, value: &impl Serialize) -> jstring {
+    match serde_json::to_string(value) {
         Ok(json) => java_string(env, &json),
         Err(error) => {
             throw_runtime(env, &error.to_string());
@@ -496,7 +497,7 @@ pub extern "system" fn Java_app_mattrax_android_Engine_nativeSubmitIntent<'calle
         let Some(engine) = require_engine(env) else {
             return Ok(std::ptr::null_mut());
         };
-        Ok(snapshot_json(env, &engine.submit_intent(intent)))
+        Ok(json_string(env, &engine.submit_intent(intent)))
     })
 }
 
@@ -509,7 +510,25 @@ pub extern "system" fn Java_app_mattrax_android_Engine_nativeSnapshot<'caller>(
         let snapshot = current_engine()
             .map(|engine| engine.snapshot())
             .unwrap_or_default();
-        Ok(snapshot_json(env, &snapshot))
+        Ok(json_string(env, &snapshot))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_mattrax_android_Engine_nativeInspectEnrollUri<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    uri: JString<'caller>,
+) -> jstring {
+    enter_jni(unowned_env, |env| {
+        let raw = match uri.try_to_string(env) {
+            Ok(raw) => raw,
+            Err(error) => {
+                throw_illegal_argument(env, &error.to_string());
+                return Ok(std::ptr::null_mut());
+            }
+        };
+        Ok(json_string(env, &inspect_enroll_uri(&raw)))
     })
 }
 

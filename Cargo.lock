@@ -109,6 +109,7 @@ name = "android-dm-jni"
 version = "0.0.0"
 dependencies = [
  "android-dm-engine",
+ "android-dm-protocol",
  "async-trait",
  "base64 0.23.1",
  "jni",
