@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use ruse::StatusCode;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -595,7 +594,7 @@ pub fn apply_openapi_errors(operation: &mut serde_json::Value) {
             Some(DECODE_ERROR_DEFAULT) => Some(DECODE_ERROR_DESCRIPTION.to_owned()),
             other => other.map(str::to_owned),
         };
-        let description = status_description(status, body.as_deref(), &infos);
+        let description = status_description(body.as_deref(), &infos);
         let mut response = responses
             .remove(&key)
             .unwrap_or_else(|| serde_json::json!({}));
@@ -621,23 +620,19 @@ pub fn apply_openapi_errors(operation: &mut serde_json::Value) {
     }
 }
 
-/// A status response's description: its reason, any body text the response already had, then
-/// one line per error code sent with that status.
-fn status_description(status: u16, body: Option<&str>, infos: &[ErrorInfo]) -> String {
-    let reason = StatusCode::from_u16(status)
-        .ok()
-        .and_then(|status| status.canonical_reason())
-        .unwrap_or("Error");
-    let mut text = format!("{status} {reason}");
-    if let Some(body) = body {
-        text.push_str("\n\n");
-        text.push_str(body);
+/// A status response's description: any body text the response already had, then one line per
+/// error code sent with that status.
+fn status_description(body: Option<&str>, infos: &[ErrorInfo]) -> String {
+    let lines = infos
+        .iter()
+        .map(|info| format!("- `{}` — {}", info.code, info.description))
+        .collect::<Vec<_>>()
+        .join("\n");
+    match body {
+        Some(body) if !lines.is_empty() => format!("{body}\n\n{lines}"),
+        Some(body) => body.to_owned(),
+        None => lines,
     }
-    text.push('\n');
-    for info in infos {
-        text.push_str(&format!("\n- `{}` — {}", info.code, info.description));
-    }
-    text
 }
 
 #[cfg(test)]

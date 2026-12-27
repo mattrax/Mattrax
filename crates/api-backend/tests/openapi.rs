@@ -253,8 +253,8 @@ async fn each_typed_error_status_lists_its_codes() {
                 .as_str()
                 .unwrap_or_else(|| panic!("{id} has no {status} response"));
             assert!(
-                description.starts_with(&format!("{status} ")),
-                "{id} {status}: {description}"
+                !description.starts_with(&status.to_string()),
+                "{id} {status} repeats its status: {description}"
             );
             for info in errors.iter().filter(|info| info.status == status) {
                 assert!(
