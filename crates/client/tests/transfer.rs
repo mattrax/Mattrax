@@ -6,6 +6,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use http::header::ETAG;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use mttx_api::CreateFileUploadsResponse;
-use mttx_client::transfer::{download_file, upload_assets};
+use mttx_client::transfer::{FileDownload, download_file, download_files, upload_assets};
 use mttx_client::{Client, Context, Error, Files, Mode};
 use mttx_config::{AssetFile, AssetPath};
 use mttx_domain::{
@@ -74,6 +75,40 @@ fn context(files: Arc<MemoryFiles>, egress: Arc<dyn Egress>) -> Context {
 }
 
 const URL: &str = "https://upstream.example/icon.png";
+
+/// Serves each URL its body, and answers any other URL with 404.
+#[derive(Default)]
+struct ByUrl(Mutex<BTreeMap<String, Vec<u8>>>);
+
+impl Egress for ByUrl {
+    fn send(&self, _policy: Policy, request: Request) -> SendFuture<'_> {
+        let found = self
+            .0
+            .lock()
+            .unwrap()
+            .get(&request.url.to_string())
+            .cloned();
+        Box::pin(async move {
+            let (status, body) = match found {
+                Some(body) => (StatusCode::OK, body),
+                None => (StatusCode::NOT_FOUND, Vec::new()),
+            };
+            Ok(Response {
+                status,
+                headers: HeaderMap::new(),
+                body: body.into(),
+            })
+        })
+    }
+}
+
+fn file_download(name: &str, body: &[u8]) -> FileDownload {
+    FileDownload {
+        url: format!("https://files.example/{name}"),
+        destination: Path::new("/virtual/files").join(name),
+        sha256: Sha256::from_bytes(body),
+    }
+}
 
 #[tokio::test]
 async fn download_writes_content_that_matches_the_hash() {
@@ -290,4 +325,60 @@ fn a_part_is_put_at_most_three_times_and_the_upload_completes_only_when_an_attem
     assert_eq!(upload.part_one_puts, expected_puts);
     assert_eq!(upload.result.is_ok(), expected_ok);
     assert_eq!(upload.aborted, !expected_ok);
+}
+
+#[tokio::test]
+async fn every_file_is_downloaded_to_its_destination_across_several_jobs() {
+    let bodies: Vec<(String, Vec<u8>)> = (0..5)
+        .map(|index| {
+            (
+                format!("file-{index}.bin"),
+                format!("body {index}").into_bytes(),
+            )
+        })
+        .collect();
+    let egress = Arc::new(ByUrl::default());
+    for (name, body) in &bodies {
+        egress
+            .0
+            .lock()
+            .unwrap()
+            .insert(format!("https://files.example/{name}"), body.clone());
+    }
+    let files = Arc::new(MemoryFiles::new(clock_at(0)));
+    let downloads = bodies
+        .iter()
+        .map(|(name, body)| file_download(name, body))
+        .collect();
+
+    download_files(&context(files.clone(), egress), 2, downloads)
+        .await
+        .unwrap();
+
+    for (name, body) in &bodies {
+        let destination = Path::new("/virtual/files").join(name);
+        assert_eq!(files.read(&destination).unwrap(), *body);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_download_is_reported_after_the_others_finish() {
+    let egress = Arc::new(ByUrl::default());
+    egress.0.lock().unwrap().insert(
+        "https://files.example/good.bin".to_owned(),
+        b"good".to_vec(),
+    );
+    let files = Arc::new(MemoryFiles::new(clock_at(0)));
+    let downloads = vec![
+        file_download("missing.bin", b"missing"),
+        file_download("good.bin", b"good"),
+    ];
+
+    let result = download_files(&context(files.clone(), egress), 2, downloads).await;
+
+    assert!(result.is_err());
+    assert_eq!(
+        files.read(Path::new("/virtual/files/good.bin")).unwrap(),
+        b"good"
+    );
 }

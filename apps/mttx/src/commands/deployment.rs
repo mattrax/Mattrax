@@ -339,10 +339,10 @@ fn export(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
     let version =
         DeploymentVersion::from_str(&positionals[0]).map_err(|error| error.to_string())?;
     let directory = PathBuf::from(&positionals[1]);
-    let _ = default_jobs(jobs)?;
+    let jobs = default_jobs(jobs)?;
 
     with_tenant(async |client, tenant| {
-        deployment::export(client, tenant, version, &directory).await?;
+        deployment::export(client, tenant, version, &directory, jobs).await?;
         println!("Exported deployment v{version} to {}", directory.display());
         Ok::<(), Error>(())
     })

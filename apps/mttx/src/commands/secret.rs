@@ -5,7 +5,7 @@ use mttx_api::ListState;
 use mttx_api::{CreateSecretVersionRequest, ListSecretsQuery, SecretPath, TenantPath};
 use mttx_domain::SecretName;
 
-use super::{Kind, Node, print_help, with_tenant};
+use super::{Kind, Node, positionals, print_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use mttx_client::secret;
@@ -104,35 +104,27 @@ fn list(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error>
     })
 }
 
-fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
-    let mut name_arg = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_help(action);
-                return Ok(());
-            }
-            Value(value) => {
-                if name_arg.is_some() {
-                    return Err(Usage::new(format!(
-                        "unexpected argument '{}'",
-                        value.to_string_lossy()
-                    ))
-                    .into());
-                }
-                name_arg = Some(value.into_string().map_err(|v| {
-                    Usage::new(format!("name is not UTF-8: {}", v.to_string_lossy()))
-                })?);
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-
-    let name_text = match name_arg {
+/// The optional `[name]` argument, prompted for when absent. `None` after `--help`.
+fn name_argument(
+    parser: &mut lexopt::Parser,
+    action: &'static Node,
+) -> Result<Option<SecretName>, Error> {
+    let Some(values) = positionals(parser, action, 1)? else {
+        return Ok(None);
+    };
+    let text = match values.into_iter().next() {
         Some(name) => name,
         None => prompt::ask("Secret name: ")?,
     };
-    let name = SecretName::parse(&name_text).map_err(|error| error.to_string())?;
+    Ok(Some(
+        SecretName::parse(&text).map_err(|error| error.to_string())?,
+    ))
+}
+
+fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
+    let Some(name) = name_argument(parser, action)? else {
+        return Ok(());
+    };
 
     let value = if !prompt::stdin_is_terminal() {
         let raw = prompt::read_stdin()?;
@@ -164,33 +156,9 @@ fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
 }
 
 fn delete(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
-    let mut name_arg = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_help(action);
-                return Ok(());
-            }
-            Value(value) => {
-                if name_arg.is_some() {
-                    return Err(Usage::new(format!(
-                        "unexpected argument '{}'",
-                        value.to_string_lossy()
-                    ))
-                    .into());
-                }
-                name_arg = Some(value.into_string().map_err(|v| {
-                    Usage::new(format!("name is not UTF-8: {}", v.to_string_lossy()))
-                })?);
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-    let name_text = match name_arg {
-        Some(name) => name,
-        None => prompt::ask("Secret name: ")?,
+    let Some(name) = name_argument(parser, action)? else {
+        return Ok(());
     };
-    let name = SecretName::parse(&name_text).map_err(|error| error.to_string())?;
 
     with_tenant(async |client, tenant| {
         if let Some(usage) = secret::active_usage(client, tenant, &name).await?

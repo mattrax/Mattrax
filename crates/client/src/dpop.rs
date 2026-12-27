@@ -33,8 +33,8 @@ impl KeyProtection {
     pub fn name(self) -> &'static str {
         match self {
             Self::Software => "software",
-            Self::SecureEnclave => Protection::SecureEnclave.name(),
-            Self::Tpm => Protection::Tpm.name(),
+            Self::SecureEnclave => HardwareProtection::SecureEnclave.name(),
+            Self::Tpm => HardwareProtection::Tpm.name(),
         }
     }
 
@@ -44,12 +44,45 @@ impl KeyProtection {
     }
 }
 
-impl From<Protection> for KeyProtection {
-    fn from(protection: Protection) -> Self {
+/// Where a hardware key's private part is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardwareProtection {
+    /// The macOS Secure Enclave.
+    SecureEnclave,
+    /// A TPM 2.0, on Windows or Linux.
+    Tpm,
+}
+
+impl HardwareProtection {
+    pub(crate) fn keygu(self) -> Protection {
+        match self {
+            Self::SecureEnclave => Protection::SecureEnclave,
+            Self::Tpm => Protection::Tpm,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        self.keygu().name()
+    }
+}
+
+impl TryFrom<Protection> for HardwareProtection {
+    type Error = String;
+
+    fn try_from(protection: Protection) -> Result<Self, String> {
         match protection {
-            Protection::SecureEnclave => Self::SecureEnclave,
-            Protection::Tpm => Self::Tpm,
-            _ => unreachable!("keygu returned an unknown hardware protection"),
+            Protection::SecureEnclave => Ok(Self::SecureEnclave),
+            Protection::Tpm => Ok(Self::Tpm),
+            other => Err(format!("unsupported key protection '{}'", other.name())),
+        }
+    }
+}
+
+impl From<HardwareProtection> for KeyProtection {
+    fn from(protection: HardwareProtection) -> Self {
+        match protection {
+            HardwareProtection::SecureEnclave => Self::SecureEnclave,
+            HardwareProtection::Tpm => Self::Tpm,
         }
     }
 }
@@ -86,14 +119,23 @@ pub fn create_key_with(
     if store == KeyStore::Hardware {
         let mut seed = [0u8; 32];
         entropy.fill_bytes(&mut seed);
-        match hardware(&seed) {
+        let made = hardware(&seed)
+            .map_err(|error| error.to_string())
+            .and_then(|key| {
+                let protection = HardwareProtection::try_from(key.protection())?;
+                Ok(DpopKey::Hardware {
+                    protection,
+                    key: Arc::new(key),
+                })
+            });
+        match made {
             Ok(key) => {
                 return Ok(NewKey {
-                    key: DpopKey::Hardware(Arc::new(key)),
+                    key,
                     hardware_unavailable: None,
                 });
             }
-            Err(error) => hardware_unavailable = Some(error.to_string()),
+            Err(error) => hardware_unavailable = Some(error),
         }
     }
     Ok(NewKey {
@@ -108,7 +150,10 @@ pub enum DpopKey {
     /// A P-256 key held in process memory and stored in the credentials file.
     Software(SecretKey),
     /// A key held by the Secure Enclave or a TPM.
-    Hardware(Arc<HardwareKey>),
+    Hardware {
+        protection: HardwareProtection,
+        key: Arc<HardwareKey>,
+    },
 }
 
 impl std::fmt::Debug for DpopKey {
@@ -122,7 +167,7 @@ impl DpopKey {
     pub fn protection(&self) -> KeyProtection {
         match self {
             Self::Software(_) => KeyProtection::Software,
-            Self::Hardware(key) => key.protection().into(),
+            Self::Hardware { protection, .. } => (*protection).into(),
         }
     }
 
@@ -154,7 +199,7 @@ impl DpopKey {
                 x_bytes.copy_from_slice(x.as_slice());
                 y_bytes.copy_from_slice(y.as_slice());
             }
-            Self::Hardware(key) => {
+            Self::Hardware { key, .. } => {
                 let public = key.public_key();
                 x_bytes.copy_from_slice(&public[..32]);
                 y_bytes.copy_from_slice(&public[32..]);
@@ -183,7 +228,7 @@ impl DpopKey {
                 let signature: Signature = signing_key.sign(message);
                 Ok(signature.to_bytes().to_vec())
             }
-            Self::Hardware(key) => {
+            Self::Hardware { key, .. } => {
                 let digest: [u8; 32] = Sha256::digest(message).into();
                 key.sign_digest(&digest)
                     .map(|signature| signature.to_vec())
@@ -203,12 +248,18 @@ impl DpopKey {
     }
 
     /// Reopens a hardware key from its stored reference.
-    pub fn hardware_from_reference(protection: Protection, encoded: &str) -> Result<Self, String> {
+    pub fn hardware_from_reference(
+        protection: HardwareProtection,
+        encoded: &str,
+    ) -> Result<Self, String> {
         let reference = URL_SAFE_NO_PAD
             .decode(encoded)
             .map_err(|error| format!("stored key reference is not base64url: {error}"))?;
-        HardwareKey::open(protection, &reference)
-            .map(|key| Self::Hardware(Arc::new(key)))
+        HardwareKey::open(protection.keygu(), &reference)
+            .map(|key| Self::Hardware {
+                protection,
+                key: Arc::new(key),
+            })
             .map_err(|error| format!("could not open the {} key: {error}", protection.name()))
     }
 }

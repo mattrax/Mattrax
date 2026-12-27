@@ -147,7 +147,7 @@ impl Depot {
             .execute(&mut tx)
             .await?;
             write_policy_mappings(&mut tx, &id, &policies).await?;
-            append_activation(&mut tx, &id, DeploymentVersion::new(1)?, created_by, created_at)
+            append_activation(&mut tx, &id, DeploymentVersion::FIRST, created_by, created_at)
                 .await?;
             tx.commit().await?;
 
@@ -157,7 +157,7 @@ impl Depot {
                 domain: None,
                 management_host: None,
                 created_at,
-                active_deployment: Some(DeploymentVersion::new(1)?),
+                active_deployment: Some(DeploymentVersion::FIRST),
                 deleted_at: None,
                 restore_by: None,
             }))

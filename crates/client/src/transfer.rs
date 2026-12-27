@@ -306,6 +306,39 @@ async fn send_parts(
     Ok(())
 }
 
+/// One file to download: a presigned URL, where to write it and the hash it must have.
+pub struct FileDownload {
+    pub url: String,
+    pub destination: PathBuf,
+    pub sha256: Sha256,
+}
+
+/// Download every file, `jobs` at a time. Returns the first failure in input
+/// order, once every download has finished.
+pub async fn download_files(
+    context: &Context,
+    jobs: usize,
+    downloads: Vec<FileDownload>,
+) -> Result<(), Error> {
+    let results: Vec<Result<(), Error>> = futures_util::stream::iter(downloads)
+        .map(|download| {
+            let context = context.clone();
+            async move {
+                download_file(
+                    &context,
+                    &download.url,
+                    &download.destination,
+                    &download.sha256,
+                )
+                .await
+            }
+        })
+        .buffered(jobs.max(1))
+        .collect()
+        .await;
+    results.into_iter().collect()
+}
+
 /// Download a URL to a file, skipping when the existing file matches `sha256`.
 pub async fn download_file(
     context: &Context,

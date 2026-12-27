@@ -140,6 +140,13 @@ id_type!(
     "A tenant identifier: `tnt_` followed by a ULID."
 );
 
+impl TenantId {
+    /// The tenant ID for `ulid`. Every ULID has a valid form, so this cannot fail.
+    pub fn from_ulid(ulid: ulid::Ulid) -> Self {
+        Self(format!("tnt_{ulid}"))
+    }
+}
+
 /// A deployment version number, starting at 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeploymentVersion(u32);
@@ -151,6 +158,9 @@ impl Type for DeploymentVersion {
 }
 
 impl DeploymentVersion {
+    /// The first version of every tenant's deployments.
+    pub const FIRST: Self = Self(1);
+
     /// Construct a version, rejecting zero.
     pub fn new(value: u32) -> Result<Self, ParseError> {
         if value == 0 {

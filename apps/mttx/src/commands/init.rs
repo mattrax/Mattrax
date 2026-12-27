@@ -8,7 +8,6 @@
 
 use mttx_api::{DeploymentPath, TenantPath};
 use std::path::Path;
-use std::str::FromStr as _;
 
 use lexopt::prelude::*;
 use mttx_client::init::{AdministratorBy, GenesisProvider};
@@ -144,7 +143,7 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                         client
                             .get_deployment_config_yaml(DeploymentPath {
                                 tenant: tenant_id.clone(),
-                                version: first_version()?,
+                                version: DeploymentVersion::FIRST,
                             })
                             .await,
                     )
@@ -287,8 +286,4 @@ fn write_agents_md(config_path: &Path) -> Result<(), Error> {
         println!("Wrote {}", agents_path.display());
     }
     Ok(())
-}
-
-fn first_version() -> Result<DeploymentVersion, Error> {
-    DeploymentVersion::from_str("1").map_err(|error| crate::error::msg(error.to_string()))
 }

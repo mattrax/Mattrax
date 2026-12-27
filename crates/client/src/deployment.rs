@@ -121,7 +121,8 @@ pub async fn latest_pending(
         .max())
 }
 
-/// Download a deployment's configuration and assets to a directory.
+/// Download a deployment's configuration and assets to a directory, `jobs`
+/// assets at a time.
 ///
 /// Asset references are rewritten to point at the downloaded files and the
 /// configuration is written to `mattrax.json`. Returns the config path.
@@ -130,6 +131,7 @@ pub async fn export(
     tenant: &TenantId,
     version: DeploymentVersion,
     directory: &Path,
+    jobs: usize,
 ) -> Result<PathBuf, Error> {
     let config = client
         .get_deployment_config(DeploymentPath {
@@ -163,6 +165,7 @@ pub async fn export(
 
     let context = client.context().clone();
     let mut relative_paths: BTreeMap<Sha256, String> = BTreeMap::new();
+    let mut transfers = Vec::with_capacity(assets.len());
     for (sha, file) in &assets {
         let extension = Path::new(&file.name)
             .extension()
@@ -173,13 +176,17 @@ pub async fn export(
             None => sha.to_string(),
         };
         let relative = format!("files/{filename}");
-        let destination = directory.join(&relative);
         let url = downloads.get(sha).ok_or_else(|| {
             Error::Other(format!("server did not return a download URL for {sha}"))
         })?;
-        transfer::download_file(&context, url, &destination, sha).await?;
+        transfers.push(transfer::FileDownload {
+            url: url.clone(),
+            destination: directory.join(&relative),
+            sha256: sha.clone(),
+        });
         relative_paths.insert(sha.clone(), relative);
     }
+    transfer::download_files(&context, jobs, transfers).await?;
 
     let rewritten = rewrite_asset_refs(value, &relative_paths);
     let config_path = directory.join("mattrax.json");

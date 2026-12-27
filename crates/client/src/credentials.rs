@@ -8,12 +8,11 @@ use std::io;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use keygu::Protection;
 use mttx_config_schema::ProviderIdentity;
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
-use crate::dpop::{DpopKey, KeyProtection};
+use crate::dpop::{DpopKey, HardwareProtection, KeyProtection};
 use crate::files::Mode;
 
 /// A session `mttx` holds on one server, through one provider. The provider is
@@ -59,14 +58,11 @@ impl StoredKey {
             DpopKey::Software(secret) => Self::Software {
                 private_key: URL_SAFE_NO_PAD.encode(secret.to_bytes().as_slice()),
             },
-            DpopKey::Hardware(hardware) => {
-                let reference = URL_SAFE_NO_PAD.encode(hardware.reference());
-                match KeyProtection::from(hardware.protection()) {
-                    KeyProtection::SecureEnclave => Self::SecureEnclave { reference },
-                    KeyProtection::Tpm => Self::Tpm { reference },
-                    KeyProtection::Software => {
-                        unreachable!("hardware keys are never software-backed")
-                    }
+            DpopKey::Hardware { protection, key } => {
+                let reference = URL_SAFE_NO_PAD.encode(key.reference());
+                match protection {
+                    HardwareProtection::SecureEnclave => Self::SecureEnclave { reference },
+                    HardwareProtection::Tpm => Self::Tpm { reference },
                 }
             }
         }
@@ -84,9 +80,11 @@ impl StoredKey {
         match self {
             Self::Software { private_key } => DpopKey::software_from_private(private_key),
             Self::SecureEnclave { reference } => {
-                DpopKey::hardware_from_reference(Protection::SecureEnclave, reference)
+                DpopKey::hardware_from_reference(HardwareProtection::SecureEnclave, reference)
             }
-            Self::Tpm { reference } => DpopKey::hardware_from_reference(Protection::Tpm, reference),
+            Self::Tpm { reference } => {
+                DpopKey::hardware_from_reference(HardwareProtection::Tpm, reference)
+            }
         }
     }
 
@@ -95,13 +93,13 @@ impl StoredKey {
     pub fn delete(&self) -> Result<(), String> {
         let (protection, reference) = match self {
             Self::Software { .. } => return Ok(()),
-            Self::SecureEnclave { reference } => (Protection::SecureEnclave, reference),
-            Self::Tpm { reference } => (Protection::Tpm, reference),
+            Self::SecureEnclave { reference } => (HardwareProtection::SecureEnclave, reference),
+            Self::Tpm { reference } => (HardwareProtection::Tpm, reference),
         };
         let reference = URL_SAFE_NO_PAD
             .decode(reference)
             .map_err(|error| format!("stored key reference is not base64url: {error}"))?;
-        keygu::delete(protection, &reference).map_err(|error| error.to_string())
+        keygu::delete(protection.keygu(), &reference).map_err(|error| error.to_string())
     }
 }
 

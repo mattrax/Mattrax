@@ -202,3 +202,11 @@ fn timestamp_arithmetic_saturates_instead_of_panicking() {
     assert_eq!(epoch.add_days(1).unix_timestamp(), 86_400);
     assert_eq!(epoch.add_minutes(-1).unix_timestamp(), -60);
 }
+
+#[test]
+fn every_ulid_makes_a_tenant_id_that_parses_back() {
+    for value in [0, 1, u128::MAX / 3, u128::MAX - 1, u128::MAX] {
+        let id = TenantId::from_ulid(ulid::Ulid::from(value));
+        assert_eq!(TenantId::parse(id.as_str()).unwrap(), id);
+    }
+}
