@@ -36,7 +36,7 @@ use crate::actions::{Action, Actor, Extras, Role};
 use crate::seams::{SimEntropy, splitmix};
 use crate::trial::Prng;
 use crate::util::lock;
-use crate::world::{Ctx, Failure, Outcome, PUBLIC_URL, Reply, SESSION_COOKIE, World};
+use crate::world::{Ctx, Failure, PUBLIC_URL, Reply, SESSION_COOKIE, World};
 
 /// The IdP's entity ID, which every assertion's `Issuer` names.
 pub const IDP_ENTITY_ID: &str = "https://saml.example.test/idp";
@@ -654,12 +654,12 @@ impl World {
         tenant: usize,
         replica: usize,
         twist: SamlTwist,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         if twist == SamlTwist::ForeignKey && self.saml.generation >= MAX_GENERATION {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let id = self.tenants[tenant].id.clone();
         let deleted = self.tenant_deleted(tenant).await?;
@@ -690,14 +690,14 @@ impl World {
             if start.status != 404 {
                 return fail("saml-sign-in", &start, "the tenant is deleted");
             }
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let Some(grant) = grant else {
             if start.status != 404 {
                 return fail("saml-sign-in", &start, "the tenant has no SAML provider");
             }
             self.coverage.insert("saml-no-provider");
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         let (Some(location), Some(binding)) = (
             start
@@ -712,7 +712,7 @@ impl World {
         }
         if self.saml.removed.contains(&actor) {
             self.coverage.insert("saml-idp-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let sp = self.saml_sp(replica).await?;
         let (response, relay_state) = self.idp_answer(&sp, &location, actor, twist)?;
@@ -736,7 +736,7 @@ impl World {
                 return fail("saml-assertion", &reply, "the assertion must be refused");
             }
             self.coverage.insert(label);
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let groups = self.saml.groups.get(&actor).cloned().unwrap_or_default();
         if granted_roles(&grant, actor, &groups).is_empty() {
@@ -744,7 +744,7 @@ impl World {
                 return fail("effective-access", &reply, "no entry grants this person");
             }
             self.coverage.insert("saml-not-granted");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let Some(secret) = reply.cookie(SESSION_COOKIE).filter(|_| reply.status == 303) else {
             return fail("saml-sign-in", &reply, "the sign-in must create a session");
@@ -780,12 +780,12 @@ impl World {
             signed_in_at: self.now_unix(),
             groups,
         });
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
-    async fn saml_replay_last(&mut self, replica: usize) -> Result<Outcome, Failure> {
+    async fn saml_replay_last(&mut self, replica: usize) -> Result<(), Failure> {
         let Some(last) = self.saml.last.clone() else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let reply = self
             .post_acs(replica, &last.response, &last.relay_state, &last.binding)
@@ -800,10 +800,10 @@ impl World {
             ));
         }
         self.coverage.insert("saml-replay-refused");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
-    pub(crate) async fn act_saml(&mut self, action: &SamlAction) -> Result<Outcome, Failure> {
+    pub(crate) async fn act_saml(&mut self, action: &SamlAction) -> Result<(), Failure> {
         match action {
             SamlAction::SignIn {
                 actor,
@@ -814,26 +814,26 @@ impl World {
             SamlAction::ReplayLast { replica } => self.saml_replay_last(*replica).await,
             SamlAction::RotateKey => {
                 if self.saml.generation >= MAX_GENERATION {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 }
                 self.saml.generation += 1;
                 self.coverage.insert("saml-key-rotated");
-                Ok(Outcome::Applied)
+                Ok(())
             }
             SamlAction::RemoveUser { actor } => {
                 self.saml.removed.insert(*actor);
-                Ok(Outcome::Applied)
+                Ok(())
             }
             SamlAction::RestoreUser { actor } => {
                 self.saml.removed.remove(actor);
-                Ok(Outcome::Applied)
+                Ok(())
             }
             SamlAction::ToggleGroup { actor, group } => {
                 let groups = self.saml.groups.entry(*actor).or_default();
                 if !groups.remove(group) {
                     groups.insert(*group);
                 }
-                Ok(Outcome::Applied)
+                Ok(())
             }
         }
     }

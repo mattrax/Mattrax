@@ -23,7 +23,7 @@ use crate::actions::{Action, Actor, CsrfTarget, EnrollTwist, Job, Role};
 use crate::race::Prepared;
 use crate::trial::Prng;
 use crate::world::{
-    ActionModel, Auth, EVIL_ORIGIN, Failure, Outcome, PUBLIC_URL, Replica, Reply, SESSION_COOKIE,
+    ActionModel, Auth, EVIL_ORIGIN, Failure, PUBLIC_URL, Replica, Reply, SESSION_COOKIE,
     ServicesMode, World, expect, expect_code, expect_denied,
 };
 
@@ -305,12 +305,12 @@ impl World {
         actor: Actor,
         replica: usize,
         tenant: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(holder) = self.domain_holder() else {
             let found = self.discover(replica, &format!("domain={DOMAIN}")).await?;
             expect_code(&found, 404, "enrollment-not-found", "domains")?;
             self.coverage.insert("domain-unclaimed-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         let found = self.discover(replica, &format!("domain={DOMAIN}")).await?;
         let found_id = found
@@ -336,11 +336,10 @@ impl World {
             ));
         }
         let _ = tenant;
-        let outcome = self
-            .enroll_android(actor, replica, holder, false, EnrollTwist::None, true)
+        self.enroll_android(actor, replica, holder, false, EnrollTwist::None, true)
             .await?;
         self.coverage.insert("enroll-by-domain");
-        Ok(outcome)
+        Ok(())
     }
 
     fn device_index(&self, tenant: usize, device: usize) -> Option<usize> {
@@ -636,7 +635,7 @@ impl World {
         }
     }
 
-    pub(crate) async fn run_job(&mut self, replica: usize, job: Job) -> Result<Outcome, Failure> {
+    pub(crate) async fn run_job(&mut self, replica: usize, job: Job) -> Result<(), Failure> {
         let index = self.replica(replica);
         let state = Arc::clone(&self.replicas[index].state);
         match job {
@@ -654,7 +653,7 @@ impl World {
                 self.coverage.insert("job-worker");
             }
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// Marks the tenants a purge removed. A tenant may only go once its restore
@@ -702,9 +701,9 @@ impl World {
         &mut self,
         replica: usize,
         services: bool,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         if self.config().services == ServicesMode::Off {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let index = self.replica(replica);
         let state = self.shared.state(index, services).await?;
@@ -713,7 +712,7 @@ impl World {
         self.routers
             .set(index, Arc::clone(&self.replicas[index].router));
         self.coverage.insert("restart-env");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     pub(crate) async fn csrf(
@@ -722,9 +721,9 @@ impl World {
         replica: usize,
         tenant: usize,
         target: CsrfTarget,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let refused = |reply: &Reply, what: &str| {
             if ok(reply) || reply.status == 303 {
@@ -742,11 +741,11 @@ impl World {
         match target {
             CsrfTarget::Approve => {
                 let Some(tenant) = self.tenant(tenant) else {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 };
                 let Some(version) = self.tenants[tenant].deployments.last().map(|d| d.version)
                 else {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 };
                 let reply = self
                     .call(
@@ -762,10 +761,10 @@ impl World {
             }
             CsrfTarget::DeleteTenant => {
                 let Some(tenant) = self.tenant(tenant) else {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 };
                 if self.tenants[tenant].purged {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 }
                 let reply = self
                     .call(
@@ -811,7 +810,7 @@ impl World {
                 return self.login_csrf(actor, replica).await;
             }
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     async fn sso_start(&self, replica: usize) -> Result<Reply, Failure> {
@@ -828,7 +827,7 @@ impl World {
     /// The attacker starts a sign-in, finishes it at the IdP as themself and
     /// lands the victim's browser on the callback. The victim's browser holds
     /// its own binding, not the attacker's, so no session may come of it.
-    async fn login_csrf(&mut self, victim: Actor, replica: usize) -> Result<Outcome, Failure> {
+    async fn login_csrf(&mut self, victim: Actor, replica: usize) -> Result<(), Failure> {
         let attacker = if victim == Actor::Mallory {
             Actor::Bob
         } else {
@@ -838,7 +837,7 @@ impl World {
         let ours = self.sso_start(replica).await?;
         if theirs.status != 303 || ours.status != 303 {
             if self.idp_down_for(replica) {
-                return Ok(Outcome::Skipped);
+                return Ok(());
             }
             return Err(Failure::new(
                 "sign-in",
@@ -868,7 +867,7 @@ impl World {
             ));
         };
         let Some(code) = self.shared.idp.authorize(attacker.email().as_str(), &nonce) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let callback = self
             .browser(
@@ -889,7 +888,7 @@ impl World {
             ));
         }
         self.coverage.insert("csrf-login-refused");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 }
 

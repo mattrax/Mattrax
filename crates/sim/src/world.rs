@@ -87,14 +87,6 @@ pub(crate) struct SessionRef<'a> {
 /// The longest single clock advance: two days, past every session lifetime.
 pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;
 
-/// What a step did. A step whose names point at nothing is skipped, which
-/// keeps shrunk traces valid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Applied,
-    Skipped,
-}
-
 /// A property that failed, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -906,10 +898,10 @@ impl World {
 
     /// Signs `actor` in at the IdP and creates a DPoP-bound session holding the
     /// IdP's refresh token, as the CLI's device flow does.
-    pub(crate) async fn sign_in(&mut self, actor: Actor) -> Result<Outcome, Failure> {
+    pub(crate) async fn sign_in(&mut self, actor: Actor) -> Result<(), Failure> {
         let Some(refresh) = self.shared.idp.sign_in(actor.email().as_str()) else {
             self.coverage.insert("idp-refused-sign-in");
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let key = DpopKey::generate_from(&*self.shared.entropy);
         let email = actor.email();
@@ -943,7 +935,7 @@ impl World {
             credential: Credential { secret, key },
             refresh,
         });
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     pub(crate) fn now_unix(&self) -> i64 {
@@ -1460,17 +1452,17 @@ impl World {
         replica: usize,
         wrong_code: bool,
         account: bool,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         if account {
             return self.cli_account_sign_in(actor, wrong_code).await;
         }
         if self.cli_session_usable(actor) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let tenant_id = match self.config().provider {
             Provider::Tenant => match self.visible(actor).into_iter().next() {
                 Some(tenant) => Some(tenant),
-                None => return Ok(Outcome::Skipped),
+                None => return Ok(()),
             },
             Provider::Mattrax => None,
         };
@@ -1533,7 +1525,7 @@ impl World {
         self.cli_errors()?;
         let Some(reply) = decision? else {
             self.coverage.insert("cli-sign-in-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         let signed = signed.ok_or_else(|| {
             Failure::new(
@@ -1550,7 +1542,7 @@ impl World {
             }
             judge_replacement(&before, &stored_sessions(&context)?, None)?;
             self.coverage.insert("wrong-code");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if !approved(&reply) {
             return Err(Failure::new(
@@ -1588,23 +1580,19 @@ impl World {
             tenant: tenant_id,
         });
         self.coverage.insert("cli-sign-in");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// `mttx auth login` with no server: the Mattrax account's device sign-in
     /// on Cloud Services, approved on mattrax.app, or denied there after a
     /// wrong code. No server session changes.
-    async fn cli_account_sign_in(
-        &mut self,
-        actor: Actor,
-        wrong_code: bool,
-    ) -> Result<Outcome, Failure> {
+    async fn cli_account_sign_in(&mut self, actor: Actor, wrong_code: bool) -> Result<(), Failure> {
         if self.config().services == ServicesMode::Off
             || self.cli_account(actor)
             || self.services.is_down()
             || !self.services.fake.account_active(actor.email().as_str())
         {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         self.cli(actor);
         let context = self.cli_context(actor, 0);
@@ -1633,7 +1621,7 @@ impl World {
                 ));
             }
             self.coverage.insert("cli-account-denied");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let stored = signed.map_err(|error| Failure::new("cli-account", error.to_string()))?;
         if stored.email.as_deref() != Some(actor.email().as_str()) {
@@ -1648,19 +1636,19 @@ impl World {
         self.secrets.push(stored.token.clone());
         self.cli(actor).account = true;
         self.coverage.insert("cli-account-sign-in");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// `mttx tenants list`: the CLI lists exactly the tenants the active
     /// configurations grant the actor through what it holds. With the account,
     /// `mattrax` is listed through a fresh ID token rather than a stored session.
-    async fn cli_list_tenants(&mut self, actor: Actor, replica: usize) -> Result<Outcome, Failure> {
+    async fn cli_list_tenants(&mut self, actor: Actor, replica: usize) -> Result<(), Failure> {
         let Some(cli) = self.clis.get(&actor) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let (session, account) = (cli.session.clone(), cli.account);
         if (session.is_none() && !account) || self.cli_disturbed(actor) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let mattrax = self.config().provider == Provider::Mattrax;
         let session_ok = self.cli_session_usable(actor);
@@ -1697,7 +1685,7 @@ impl World {
             self.coverage.insert("cli-account-token");
         }
         self.coverage.insert("cli-list");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// A tenant command on the actor's CLI: it chooses its credential from the
@@ -1710,12 +1698,12 @@ impl World {
         actor: Actor,
         replica: usize,
         tenant: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         if !self.tenants[tenant].live() || self.cli_disturbed(actor) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let id = self.tenants[tenant].id.clone();
         self.cli(actor);
@@ -1751,7 +1739,7 @@ impl World {
                     ));
                 }
                 self.coverage.insert("cli-sign-in-needed");
-                return Ok(Outcome::Applied);
+                return Ok(());
             }
             Err(error) => {
                 return Err(Failure::new(
@@ -1817,7 +1805,7 @@ impl World {
             ));
         }
         self.coverage.insert("cli-tenant-credential");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// `mttx auth logout`: every server session ends on every replica at once.
@@ -1827,10 +1815,10 @@ impl World {
         actor: Actor,
         replica: usize,
         account: bool,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         if account {
             if !self.cli_account(actor) {
-                return Ok(Outcome::Skipped);
+                return Ok(());
             }
             let context = self.cli_context(actor, replica);
             let down = self.services.is_down();
@@ -1859,10 +1847,10 @@ impl World {
             }
             self.cli(actor).account = false;
             self.coverage.insert("cli-account-sign-out");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if !self.cli_session_usable(actor) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let context = self.cli_context(actor, replica);
         let stored: Vec<mttx_client::StoredCredential> = mttx_client::Credentials::load(&context)
@@ -1919,11 +1907,12 @@ impl World {
         }
         self.cli_errors()?;
         self.coverage.insert("cli-sign-out");
-        Ok(Outcome::Applied)
+        Ok(())
     }
-    /// Applies one action, then drains the server's background work.
-    pub async fn act(&mut self, action: &Action) -> Result<Outcome, Failure> {
-        let outcome = match action {
+    /// Applies one action, then drains the server's background work. A step
+    /// whose names point at nothing does nothing, which keeps shrunk traces valid.
+    pub async fn act(&mut self, action: &Action) -> Result<(), Failure> {
+        match action {
             Action::SignIn { actor } => self.sign_in(*actor).await?,
             Action::CliSignIn {
                 actor,
@@ -1949,15 +1938,12 @@ impl World {
             } => self.cli_sign_out(*actor, *replica, *account).await?,
             Action::IdpRemove { actor } => {
                 self.shared.idp.remove(actor.email().as_str());
-                Outcome::Applied
             }
             Action::IdpRestore { actor } => {
                 self.shared.idp.restore(actor.email().as_str());
-                Outcome::Applied
             }
             Action::IdpOutage { down } => {
                 self.shared.idp.set_down(*down);
-                Outcome::Applied
             }
             Action::SignOut {
                 actor,
@@ -2047,17 +2033,15 @@ impl World {
             Action::Restart { replica } => {
                 self.restart_replica(*replica).await?;
                 self.coverage.insert("restart");
-                Outcome::Applied
             }
             Action::Advance { seconds } => {
                 tokio::time::advance(Duration::from_secs((*seconds).clamp(1, MAX_ADVANCE))).await;
                 self.load_refresh_claims().await?;
-                Outcome::Applied
             }
         };
         self.shared.background.settle().await;
         self.steps += 1;
-        Ok(outcome)
+        Ok(())
     }
 
     /// Rebuilds a replica with empty caches, on the same depot.
@@ -2079,7 +2063,7 @@ impl World {
         actor: Actor,
         index: usize,
         replicas: (usize, usize),
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let candidates: Vec<usize> = self
             .actors
             .get(&actor)
@@ -2090,7 +2074,7 @@ impl World {
             .map(|(position, _)| position)
             .collect();
         if candidates.is_empty() {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let position = candidates[index % candidates.len()];
         let Some(session) = self
@@ -2099,7 +2083,7 @@ impl World {
             .and_then(|sessions| sessions.get(position))
             .cloned()
         else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let view = session.view();
         let age = self.age(view);
@@ -2180,7 +2164,7 @@ impl World {
             let ended = sessions.remove(position);
             self.ended.push((actor, ended.credential));
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     async fn sign_out(
@@ -2188,7 +2172,7 @@ impl World {
         actor: Actor,
         replica: usize,
         index: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let usable: Vec<usize> = self
             .actors
             .get(&actor)
@@ -2199,7 +2183,7 @@ impl World {
             .map(|(position, _)| position)
             .collect();
         if usable.len() < 2 {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let position = usable[index % usable.len()];
         let credential = self
@@ -2219,7 +2203,7 @@ impl World {
         expect(&reply, "sign-out", |status| (200..300).contains(&status))?;
         self.signed_out.push((actor, credential));
         self.coverage.insert("sign-out");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// The `POST /tenants` body an actor sends with a grant from `creator`,
@@ -2308,18 +2292,18 @@ impl World {
         replica: usize,
         tenant: usize,
         creator: Creator,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let existing = self.tenant(tenant);
         let id = self.creation_id(tenant);
         let Some((body, created_by)) = self.creation(actor, replica, creator, &id)? else {
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         let reply = self
             .browser(replica, Method::POST, "/api/v1/tenants", &[], Some(body))
             .await?;
         self.judge_creation(existing, &id, (actor, creator, replica), created_by, &reply)
             .await?;
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// Judges a creation's reply: a grant the server doesn't trust creates
@@ -2516,9 +2500,9 @@ impl World {
         first: u32,
         second: u32,
         replicas: (usize, usize),
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let model = &self.tenants[tenant];
         if !model.live()
@@ -2526,7 +2510,7 @@ impl World {
             || model.deployment(first).is_none()
             || model.deployment(second).is_none()
         {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let creator = model.creator;
         let (a, b) = (self.replica(replicas.0), self.replica(replicas.1));
@@ -2546,7 +2530,7 @@ impl World {
                 force: true,
             })?,
         ) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let replies = self
             .sched
@@ -2636,7 +2620,7 @@ impl World {
         }
         self.tenants[tenant].active = observed;
         self.tenants[tenant].domain = claims;
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     pub(crate) async fn observed_active(
@@ -2672,13 +2656,13 @@ impl World {
         replica: usize,
         tenant: usize,
         index: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let usable = self.credentials(actor);
         if usable.is_empty() {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let credential = usable[index % usable.len()].clone();
         let id = self.tenants[tenant].id.clone();
@@ -2702,7 +2686,7 @@ impl World {
             ));
         }
         self.coverage.insert("cross-site-refused");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 }
 
@@ -2811,13 +2795,13 @@ impl World {
         shared: bool,
         twist: EnrollTwist,
         by_email: bool,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let model = &self.tenants[tenant];
         if model.purged {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let id = model.id.clone();
         if self
@@ -2829,7 +2813,7 @@ impl World {
             .map(|record| record.tenant)
             .is_none()
         {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let active = model
             .active
@@ -2868,7 +2852,7 @@ impl World {
                 ));
             }
             self.coverage.insert("enroll-deleted-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if by_email
             && started.body.get("tenant_id").and_then(Value::as_str) != Some(id.as_str())
@@ -2886,7 +2870,7 @@ impl World {
         if !active.as_ref().is_some_and(|deployment| deployment.android) {
             expect_code(&started, 409, "android-enrollment-disabled", "enrollment")?;
             self.coverage.insert("enrollment-disabled");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         expect(&started, "enrollment", |status| status == 200)?;
         let (Some(session), Some(user_code)) = (
@@ -2934,7 +2918,7 @@ impl World {
             .await?
         else {
             self.coverage.insert("enroll-sign-in-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         if !allowed {
             if approved(&decided) {
@@ -2957,7 +2941,7 @@ impl World {
                 ));
             }
             self.coverage.insert("enroll-not-granted");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if !approved(&decided) {
             return Err(Failure::new(
@@ -3032,14 +3016,14 @@ impl World {
                 expect_code(reply, 409, "device-limit-reached", "max-devices")?;
             }
             self.coverage.insert("max-devices-reached");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if limited {
             for reply in &replies {
                 expect_code(reply, 409, "device-limit-reached", "free-devices")?;
             }
             self.coverage.insert("enrollment-limit-reached");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let replies: Vec<_> = if mixed {
             for reply in &replies {
@@ -3063,7 +3047,7 @@ impl World {
             replies
         };
         if replies.is_empty() {
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let mut ids = BTreeSet::new();
         for reply in &replies {
@@ -3113,7 +3097,7 @@ impl World {
         } else {
             "enrolled-self"
         });
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// Whether the tenant's Cloud Services allowance refuses a new device on `replica`.
@@ -3173,16 +3157,16 @@ impl World {
         tenant: usize,
         device: usize,
         replay: bool,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let Some(index) = self.tenants[tenant].device_index(DevicePlatform::Android, device) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let model = self.tenants[tenant].devices[index].clone();
         if model.unenrolled() || model.android().abandoned {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let android = model.android();
         let live = self.tenants[tenant].live();
@@ -3236,7 +3220,7 @@ impl World {
             }
             self.tenants[tenant].devices[index].android_mut().sequence = sequence;
             self.coverage.insert("deleted-device-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if reply.status != 200 {
             return Err(Failure::new(
@@ -3325,7 +3309,7 @@ impl World {
         if unenroll {
             self.device_leaves(replica, tenant, index).await?;
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 }
 

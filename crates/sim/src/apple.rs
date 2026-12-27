@@ -29,7 +29,7 @@ use crate::seams::SimEntropy;
 use crate::trial::Prng;
 use crate::util::lock;
 use crate::world::{
-    ActionModel, Auth, Ctx, DeploymentModel, DeviceModel, Failure, Outcome, PUBLIC_URL, Platform,
+    ActionModel, Auth, Ctx, DeploymentModel, DeviceModel, Failure, PUBLIC_URL, Platform,
     ServerDevice, World, expect, expect_code,
 };
 
@@ -953,7 +953,7 @@ impl World {
         self.tenants[tenant].device_index(DevicePlatform::Apple, device)
     }
 
-    pub(crate) async fn act_apple(&mut self, action: &AppleAction) -> Result<Outcome, Failure> {
+    pub(crate) async fn act_apple(&mut self, action: &AppleAction) -> Result<(), Failure> {
         match *action {
             AppleAction::EnableApple { replica, tenant } => {
                 self.apple_enable(replica, tenant).await
@@ -983,16 +983,16 @@ impl World {
                 answer,
             } => {
                 let Some(tenant) = self.apple_tenant(tenant) else {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 };
                 let Some(index) = self.apple_device(tenant, device) else {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 };
                 if self.tenants[tenant].devices[index].server().is_none() {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 }
                 self.apple_session(replica, tenant, index, answer).await?;
-                Ok(Outcome::Applied)
+                Ok(())
             }
             AppleAction::QueueAction {
                 actor,
@@ -1021,19 +1021,19 @@ impl World {
     /// The creator redeploys the active configuration with Apple enrollment on,
     /// and approves it. Validation refuses it until the tenant has an APNs
     /// certificate.
-    async fn apple_enable(&mut self, replica: usize, tenant: usize) -> Result<Outcome, Failure> {
+    async fn apple_enable(&mut self, replica: usize, tenant: usize) -> Result<(), Failure> {
         let Some(tenant) = self.apple_tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let creator = self.tenants[tenant].creator;
         let Some(active) = self.apple_active(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         if active.extras.apple || active.access.get(&creator) != Some(&Role::Administrator) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let Some(credential) = self.first_credential(creator).cloned() else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let id = self.tenants[tenant].id.clone();
         let mut extras = active.extras.clone();
@@ -1057,7 +1057,7 @@ impl World {
         if !self.apple.certified.contains(&tenant) {
             expect_code(&reply, 422, "missing-apns", "apple-enrollment")?;
             self.coverage.insert("apple-missing-apns");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         expect(&reply, "deploy", |status| (200..300).contains(&status))?;
         let version = reply
@@ -1085,18 +1085,18 @@ impl World {
         expect(&approved, "approve", |status| (200..300).contains(&status))?;
         self.tenants[tenant].active = Some(version);
         self.coverage.insert("apple-turned-on");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// Installs an APNs certificate for the tenant straight into the depot, as
     /// the testkit does: the import API checks the certificate against Apple's
     /// real roots, which a simulated certificate can't satisfy.
-    async fn apple_install_apns(&mut self, tenant: usize) -> Result<Outcome, Failure> {
+    async fn apple_install_apns(&mut self, tenant: usize) -> Result<(), Failure> {
         let Some(tenant) = self.apple_tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         if self.apple.certified.contains(&tenant) {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let model = &self.tenants[tenant];
         let tenant_id = model.id.clone();
@@ -1153,7 +1153,7 @@ impl World {
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         self.apple.certified.insert(tenant);
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// A new simulated device: its UDID, push token and built-in identity.
@@ -1208,19 +1208,19 @@ impl World {
         device: Option<usize>,
         twist: ScepTwist,
         stage: Stage,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.apple_tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let existing = match device {
             Some(device) => match self.apple_device(tenant, device) {
                 Some(index) => Some(index),
-                None => return Ok(Outcome::Skipped),
+                None => return Ok(()),
             },
             None => None,
         };
         let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let tenant_id = self.tenants[tenant].id.clone();
         if self
@@ -1232,11 +1232,11 @@ impl World {
             .map(|record| record.tenant)
             .is_none()
         {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let token = tenant_id.to_string();
         let Some(active) = self.apple_active(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let role = active.access.get(&actor).copied();
         let path = format!(
@@ -1264,7 +1264,7 @@ impl World {
                 ));
             }
             self.coverage.insert(label);
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if downloaded.status != 200 {
             return Err(Failure::new(
@@ -1391,17 +1391,17 @@ impl World {
         };
         if stage == Stage::Certificate && existing.is_none() {
             self.coverage.insert("apple-certified");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let user = (!shared).then_some(actor);
         if !self
             .apple_authenticate(replica, tenant, index, user, active.max_devices)
             .await?
         {
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if stage != Stage::Enrolled {
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         self.apple_token_update_at(replica, tenant, index).await?;
         self.apple_session(replica, tenant, index, Answer::Acknowledged)
@@ -1411,7 +1411,7 @@ impl World {
         } else {
             "apple-enrolled"
         });
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// The device authenticates with its newest certificate. Returns whether
@@ -1545,15 +1545,15 @@ impl World {
         replica: usize,
         tenant: usize,
         device: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.apple_tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let Some(index) = self.apple_device(tenant, device) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         self.apple_token_update_at(replica, tenant, index).await?;
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// The device registers its push token. Only a device the server holds
@@ -1858,19 +1858,19 @@ impl World {
         tenant: usize,
         device: usize,
         kind: DeviceActionKind,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.apple_tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let Some(index) = self.apple_device(tenant, device) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let model = self.tenants[tenant].devices[index].clone();
         let Some(device_id) = model.server().map(|server| server.id.clone()) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
         let id = self.tenants[tenant].id.clone();
@@ -1885,7 +1885,7 @@ impl World {
             .await?;
         if !allowed {
             crate::world::expect_denied(&reply, "effective-access")?;
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let code = reply.code();
         let expected = if model.pending(kind) {
@@ -1910,7 +1910,7 @@ impl World {
                 ));
             }
             self.coverage.insert("apple-action-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if !(200..300).contains(&reply.status) {
             return Err(Failure::new(
@@ -1943,7 +1943,7 @@ impl World {
             stored.set_state(DeviceState::Unenrolling);
         }
         self.coverage.insert("apple-action-queued");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// `actor` cancels the device's oldest pending action. Only one the
@@ -1955,12 +1955,12 @@ impl World {
         replica: usize,
         tenant: usize,
         device: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.apple_tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let Some(index) = self.apple_device(tenant, device) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let model = self.tenants[tenant].devices[index].clone();
         let (Some(device_id), Some(action)) = (
@@ -1971,10 +1971,10 @@ impl World {
                 .find(|action| action.pending())
                 .cloned(),
         ) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
         let id = self.tenants[tenant].id.clone();
@@ -2002,7 +2002,7 @@ impl World {
             .await?;
         let Some(before) = before else {
             crate::world::expect_denied(&reply, "effective-access")?;
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         let finished = ["completed_at", "failed_at", "cancelled_at"]
             .iter()
@@ -2020,7 +2020,7 @@ impl World {
                 ));
             }
             self.coverage.insert("apple-cancel-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         if !(200..300).contains(&reply.status) {
             return Err(Failure::new(
@@ -2049,7 +2049,7 @@ impl World {
         if delivered {
             self.coverage.insert("apple-delivered-cancelled");
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// The device removes its profile and checks out. The server retires its
@@ -2059,16 +2059,16 @@ impl World {
         replica: usize,
         tenant: usize,
         device: usize,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(), Failure> {
         let Some(tenant) = self.apple_tenant(tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let Some(index) = self.apple_device(tenant, device) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let device = self.tenants[tenant].devices[index].clone();
         if device.server().is_none() {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         }
         let reply = self
             .apple_checkin(
@@ -2089,7 +2089,7 @@ impl World {
                 ));
             }
             self.coverage.insert("apple-checked-out-refused");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         expect_raw(&reply, "apple-check-in")?;
         let stored = &mut self.tenants[tenant].devices[index];
@@ -2097,7 +2097,7 @@ impl World {
         stored.set_state(DeviceState::Unenrolled);
         stored.apple_mut().checked_out = true;
         self.coverage.insert("apple-checked-out");
-        Ok(Outcome::Applied)
+        Ok(())
     }
 }
 

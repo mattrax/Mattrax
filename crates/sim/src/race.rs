@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::actions::{Action, Actor, Role};
 use crate::faults::Task;
 use crate::world::{
-    Auth, DeploymentModel, Failure, Intent, Outcome, Reply, TenantModel, World, deploy_access,
+    Auth, DeploymentModel, Failure, Intent, Reply, TenantModel, World, deploy_access,
 };
 use mttx_domain::{DeviceActionKind, DevicePlatform};
 
@@ -295,9 +295,9 @@ impl World {
     /// Runs one action on its own: its request, then its strict judge. The
     /// intent stays in flight until the judge has read the reply, so a call
     /// that times out or a crash after a commit leaves it for `resync`.
-    pub(crate) async fn solo(&mut self, action: &Action) -> Result<Outcome, Failure> {
+    pub(crate) async fn solo(&mut self, action: &Action) -> Result<(), Failure> {
         let Some(request) = self.request_for(action)? else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         self.intent = request.intent.clone();
         let reply = self.send(&request).await?;
@@ -317,7 +317,7 @@ impl World {
             _ => return Err(Failure::new("setup", "only solo actions are judged alone")),
         }
         self.intent = None;
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     /// Records a deployment the server named `version`, unless the model has it.
