@@ -131,6 +131,28 @@ impl Depot {
         .await
     }
 
+    /// Every live value under `kind`, with its key.
+    pub async fn ephemeral_list(
+        &self,
+        kind: &str,
+        now: Timestamp,
+    ) -> Result<Vec<(String, Vec<u8>)>, Error> {
+        op("list ephemeral values", async {
+            let rows: Vec<(String, Option<Vec<u8>>)> = mttx_sql::query(
+                "SELECT `key`, value FROM ephemeral_values WHERE kind = ? AND expires_at > ? ORDER BY `key`",
+            )
+            .bind(kind)
+            .bind(now.to_sql_text())
+            .fetch_all(&self.pool)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(key, value)| (key, value.unwrap_or_default()))
+                .collect())
+        })
+        .await
+    }
+
     /// Deletes the live value under `kind` and `key` and returns it. Returns `None`
     /// when no live value exists or another writer changed it first.
     pub async fn ephemeral_take(

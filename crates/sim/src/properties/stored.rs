@@ -5,7 +5,8 @@ use crate::actions::Actor;
 use crate::world::{Auth, Failure, World};
 use http::Method;
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
-use mttx_domain::{Sha256, TenantId};
+use mttx_depot::{Depot, Device, DeviceActionRecord, DeviceListFilter, Page, Platform};
+use mttx_domain::{CommandKind, DeploymentVersion, DeviceActionKind, TenantId};
 
 impl World {
     /// A deleted or purged tenant is gone for everyone: it answers no one and
@@ -52,120 +53,166 @@ impl World {
         if !observed.is_empty() {
             self.coverage.insert("transitions-observed");
         }
-        self.check_stored_states().await?;
-        self.check_acknowledged_actions().await?;
+        let devices = self.stored_devices().await?;
+        check_acknowledged_actions(&devices)?;
         self.check_deployment_manifests().await
     }
 
-    /// A deployment records an Android manifest exactly when its stored
-    /// configuration has Android policies.
+    /// Every device of every tenant with its actions, read through the depot's typed
+    /// API. A stored row that doesn't read back as its record fails here.
+    async fn stored_devices(&self) -> Result<Vec<(Device, Vec<DeviceActionRecord>)>, Failure> {
+        let depot = &self.shared.depot;
+        let fail =
+            |error: mttx_depot::Error| Failure::new("stored-states-parse", error.to_string());
+        let mut rows = Vec::new();
+        for tenant in depot.tenant_list(true).await.map_err(fail)? {
+            let mut cursor = None;
+            loop {
+                let page = depot
+                    .device_list_all(
+                        &tenant.id,
+                        DeviceListFilter {
+                            platform: None,
+                            mode: None,
+                            state: None,
+                            search: None,
+                            limit: 100,
+                            cursor,
+                        },
+                    )
+                    .await
+                    .map_err(fail)?;
+                for device in page.items {
+                    let actions = depot
+                        .device_command_list(&tenant.id, &device.id)
+                        .await
+                        .map_err(fail)?;
+                    rows.push((device, actions));
+                }
+                match page.next_cursor {
+                    Some(next) => cursor = Some(next),
+                    None => break,
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    /// A deployment records an Android manifest and an Apple bundle exactly when its
+    /// stored configuration has policies of that platform.
     async fn check_deployment_manifests(&self) -> Result<(), Failure> {
         let fail = |message: String| Failure::new("deployment-manifests", message);
-        let rows: Vec<(String, i64, Option<String>, String)> = mttx_sql::query(
-            "SELECT tenant_id, version, android_manifest, config_sha256 FROM deployments ORDER BY tenant_id, version",
-        )
-        .fetch_all(self.sqlite.pool())
-        .await
-        .map_err(|error| fail(error.to_string()))?;
-        for (tenant, version, manifest, sha) in rows {
-            let key = mttx_api_backend::state::config_key(
-                &TenantId::parse(tenant.as_str()).map_err(|error| fail(error.to_string()))?,
-                &Sha256::from_hex(&sha).map_err(|error| fail(error.to_string()))?,
-            );
-            let bytes = self
-                .shared
-                .storage
-                .get(&key)
+        let depot = &self.shared.depot;
+        for tenant in depot
+            .tenant_list(true)
+            .await
+            .map_err(|error| fail(error.to_string()))?
+        {
+            let versions = deployment_versions(depot, &tenant.id)
                 .await
-                .map_err(|error| fail(error.to_string()))?
-                .ok_or_else(|| {
-                    fail(format!(
-                        "the configuration of deployment {version} of tenant {tenant} is missing"
-                    ))
-                })?;
-            let config: ResolvedConfig =
-                serde_json::from_slice(&bytes).map_err(|error| fail(error.to_string()))?;
-            let has_android = config
-                .policies
-                .iter()
-                .any(|entry| matches!(entry, PolicyEntry::Android(_)));
-            if has_android != manifest.is_some() {
-                return Err(fail(format!(
-                    "deployment {version} of tenant {tenant} has an Android manifest: {}, but its Android policies: {has_android}",
-                    manifest.is_some()
-                )));
+                .map_err(|error| fail(error.to_string()))?;
+            for version in versions {
+                let artefacts = depot
+                    .deployment_artefacts(&tenant.id, version)
+                    .await
+                    .map_err(|error| fail(error.to_string()))?
+                    .ok_or_else(|| {
+                        fail(format!(
+                            "deployment {version} of tenant {} is missing",
+                            tenant.id.as_str()
+                        ))
+                    })?;
+                let key = mttx_api_backend::state::config_key(&tenant.id, &artefacts.config);
+                let bytes = self
+                    .shared
+                    .storage
+                    .get(&key)
+                    .await
+                    .map_err(|error| fail(error.to_string()))?
+                    .ok_or_else(|| {
+                        fail(format!(
+                            "the configuration of deployment {version} of tenant {} is missing",
+                            tenant.id.as_str()
+                        ))
+                    })?;
+                let config: ResolvedConfig =
+                    serde_json::from_slice(&bytes).map_err(|error| fail(error.to_string()))?;
+                let has_android = config
+                    .policies
+                    .iter()
+                    .any(|entry| matches!(entry, PolicyEntry::Android(_)));
+                let has_apple = config
+                    .policies
+                    .iter()
+                    .any(|entry| matches!(entry, PolicyEntry::Apple(_)));
+                let manifest = artefacts.android_manifest.is_some();
+                let bundle = artefacts.apple_bundle.is_some();
+                if has_android != manifest || has_apple != bundle {
+                    return Err(fail(format!(
+                        "deployment {version} of tenant {} has an Android manifest: {manifest} and an Apple bundle: {bundle}, but its Android policies: {has_android} and Apple policies: {has_apple}",
+                        tenant.id.as_str()
+                    )));
+                }
             }
         }
         Ok(())
     }
+}
 
-    /// Every action a device acknowledges was sent to it first, and its kind is one
-    /// its platform is sent: a command, or for Apple a sync push.
-    async fn check_acknowledged_actions(&self) -> Result<(), Failure> {
-        let fail = |detail: String| Failure::new("acknowledged-sent", detail);
-        let rows: Vec<(String, String, String, i64)> = mttx_sql::query(
-            "SELECT a.id, d.platform, a.action_type, a.delivered_at IS NOT NULL
-             FROM device_actions a
-             JOIN devices d ON d.tenant_id = a.tenant_id AND d.id = a.device_id
-             WHERE a.acknowledged_at IS NOT NULL",
-        )
-        .fetch_all(self.sqlite.pool())
-        .await
-        .map_err(|error| fail(error.to_string()))?;
-        for (id, platform, action_type, delivered) in rows {
-            let kind = mttx_domain::CommandKind::parse(&action_type)
-                .ok_or_else(|| fail(format!("action {id} has unknown type {action_type:?}")))?;
-            let sent_to_platform = match (mttx_domain::DevicePlatform::parse(&platform), kind) {
-                (
-                    Some(mttx_domain::DevicePlatform::Android),
-                    mttx_domain::CommandKind::Action(kind),
-                ) => mttx_domain::DeviceActionKind::ANDROID.contains(&kind),
-                (Some(mttx_domain::DevicePlatform::Apple), _) => match kind {
-                    mttx_domain::CommandKind::Action(kind) => {
-                        kind == mttx_domain::DeviceActionKind::Sync
-                            || mttx_domain::DeviceActionKind::APPLE.contains(&kind)
-                    }
-                    mttx_domain::CommandKind::DeviceInformation => true,
-                },
-                _ => false,
+/// Every deployment version the depot holds for a tenant, read a page at a time.
+pub(crate) async fn deployment_versions(
+    depot: &Depot,
+    tenant: &TenantId,
+) -> Result<Vec<DeploymentVersion>, mttx_depot::Error> {
+    let mut versions = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = depot
+            .deployment_list(tenant, Page { limit: 100, cursor })
+            .await?;
+        versions.extend(page.items.iter().map(|deployment| deployment.version));
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => return Ok(versions),
+        }
+    }
+}
+
+/// Every action a device acknowledges was sent to it first, and its kind is one
+/// its platform is sent: a command, or for Apple a sync push.
+fn check_acknowledged_actions(
+    devices: &[(Device, Vec<DeviceActionRecord>)],
+) -> Result<(), Failure> {
+    for (device, actions) in devices {
+        for action in actions
+            .iter()
+            .filter(|action| action.acknowledged_at.is_some())
+        {
+            let sent_to_platform = match (&device.platform, action.action_type) {
+                (Platform::Android(_), CommandKind::Action(kind)) => {
+                    DeviceActionKind::ANDROID.contains(&kind)
+                }
+                (Platform::Apple(_), CommandKind::Action(kind)) => {
+                    kind == DeviceActionKind::Sync || DeviceActionKind::APPLE.contains(&kind)
+                }
+                (Platform::Apple(_), CommandKind::DeviceInformation) => true,
+                (Platform::Android(_), CommandKind::DeviceInformation) => false,
             };
-            if delivered == 0 || !sent_to_platform {
-                return Err(fail(format!(
-                    "action {id} ({action_type}) on a {platform} device was acknowledged, delivered: {}, sent to its platform: {sent_to_platform}",
-                    delivered == 1
-                )));
+            let delivered = action.delivered_at.is_some();
+            if !delivered || !sent_to_platform {
+                let platform = match device.platform {
+                    Platform::Android(_) => "android",
+                    Platform::Apple(_) => "apple",
+                };
+                return Err(Failure::new(
+                    "acknowledged-sent",
+                    format!(
+                        "action {} ({:?}) on {platform} device {} was acknowledged, delivered: {delivered}, sent to its platform: {sent_to_platform}",
+                        action.id, action.action_type, device.id
+                    ),
+                ));
             }
         }
-        Ok(())
     }
-
-    /// Every stored state names a variant of its machine's state, and its data
-    /// is a JSON object.
-    async fn check_stored_states(&self) -> Result<(), Failure> {
-        let pool = self.sqlite.pool();
-        let fail = |detail: String| Failure::new("stored-states-parse", detail);
-        let devices: Vec<(String, String, String)> =
-            mttx_sql::query("SELECT id, platform, state FROM devices")
-                .fetch_all(pool)
-                .await
-                .map_err(|error| fail(error.to_string()))?;
-        for (id, platform, state) in devices {
-            if mttx_depot::DeviceState::parse(&state).is_none() {
-                return Err(fail(format!(
-                    "device {id} ({platform}) is stored as {state:?}"
-                )));
-            }
-        }
-        let actions: Vec<(String, String)> =
-            mttx_sql::query("SELECT id, state FROM device_actions")
-                .fetch_all(pool)
-                .await
-                .map_err(|error| fail(error.to_string()))?;
-        for (id, state) in actions {
-            if mttx_depot::CommandState::parse(&state).is_none() {
-                return Err(fail(format!("device action {id} is stored as {state:?}")));
-            }
-        }
-        Ok(())
-    }
+    Ok(())
 }

@@ -148,6 +148,14 @@ pub struct DeploymentRecord {
     pub secrets: Vec<SecretRef>,
 }
 
+/// What a deployment was compiled to: its stored configuration and the bundles built from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeploymentArtefacts {
+    pub config: Sha256,
+    pub android_manifest: Option<Sha256>,
+    pub apple_bundle: Option<Sha256>,
+}
+
 /// What an activation changes, computed by the caller before the transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivationPlan {

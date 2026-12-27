@@ -469,24 +469,26 @@ impl Depot {
         .await
     }
 
-    /// The Android manifest and Apple bundle a deployment was compiled to, or
-    /// none when the deployment does not exist. A missing part means the deployment
-    /// has no policies of that platform.
+    /// What a deployment was compiled to, or none when the deployment does not exist.
+    /// A missing manifest or bundle means the deployment has no policies of that platform.
     pub async fn deployment_artefacts(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Option<(Option<Sha256>, Option<Sha256>)>, Error> {
+    ) -> Result<Option<crate::DeploymentArtefacts>, Error> {
         op("get deployment artefacts", async {
-            mttx_sql::query(
-                "SELECT android_manifest, apple_bundle FROM deployments WHERE tenant_id = ? AND version = ?",
+            let row: Option<(Sha256, Option<Sha256>, Option<Sha256>)> = mttx_sql::query(
+                "SELECT config_sha256, android_manifest, apple_bundle FROM deployments WHERE tenant_id = ? AND version = ?",
             )
             .bind(tenant)
             .bind(version)
-            .fetch_optional::<(Option<Sha256>, Option<Sha256>)>(&self.pool)
-            .await
-
-            .map_err(Error::from)
+            .fetch_optional(&self.pool)
+            .await?;
+            Ok(row.map(|(config, android_manifest, apple_bundle)| crate::DeploymentArtefacts {
+                config,
+                android_manifest,
+                apple_bundle,
+            }))
         })
         .await
     }

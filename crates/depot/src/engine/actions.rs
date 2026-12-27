@@ -309,25 +309,47 @@ impl Depot {
         .await
     }
 
+    /// The device's requested actions, oldest first. Internal commands, such as
+    /// Apple's DeviceInformation query, are left out.
     pub async fn device_action_list(
         &self,
         tenant: &TenantId,
         device_id: &DeviceId,
     ) -> Result<Vec<DeviceActionRecord>, Error> {
         op("list device actions", async {
-            let rows = mttx_sql::query(format!(
-                "SELECT {} FROM device_actions
-         WHERE tenant_id = ? AND device_id = ? AND requested_by IS NOT NULL
-         ORDER BY requested_at ASC, id ASC",
-                DeviceActionRow::COLUMNS
-            ))
-            .bind(tenant)
-            .bind(Text(device_id.clone()))
-            .fetch_all::<DeviceActionRow>(&self.pool)
-            .await?;
-            Ok(rows.into_iter().map(DeviceActionRecord::from).collect())
+            self.device_command_rows(tenant, device_id, " AND requested_by IS NOT NULL")
+                .await
         })
         .await
+    }
+
+    /// Every command the device has, requested or internal, oldest first.
+    pub async fn device_command_list(
+        &self,
+        tenant: &TenantId,
+        device_id: &DeviceId,
+    ) -> Result<Vec<DeviceActionRecord>, Error> {
+        op("list device commands", async {
+            self.device_command_rows(tenant, device_id, "").await
+        })
+        .await
+    }
+
+    async fn device_command_rows(
+        &self,
+        tenant: &TenantId,
+        device_id: &DeviceId,
+        filter: &str,
+    ) -> Result<Vec<DeviceActionRecord>, Error> {
+        let rows = mttx_sql::query(format!(
+            "SELECT {} FROM device_actions WHERE tenant_id = ? AND device_id = ?{filter} ORDER BY requested_at ASC, id ASC",
+            DeviceActionRow::COLUMNS
+        ))
+        .bind(tenant)
+        .bind(Text(device_id.clone()))
+        .fetch_all::<DeviceActionRow>(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(DeviceActionRecord::from).collect())
     }
 
     pub async fn device_action_page(

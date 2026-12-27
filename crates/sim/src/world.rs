@@ -678,8 +678,6 @@ pub struct World {
     pub(crate) intent: Option<Intent>,
     /// Interleaves concurrent steps and records the picks.
     pub(crate) sched: Sched,
-    /// The depot, typed, for reading rows the traits don't expose.
-    pub(crate) sqlite: Arc<Depot>,
     /// Every transition a machine built, and whether its table allows it.
     pub(crate) observed: std::rc::Rc<std::cell::RefCell<Vec<mttx_machine::observe::Observed>>>,
     _observer: mttx_machine::observe::Installed,
@@ -713,7 +711,7 @@ impl World {
         let clock: Arc<dyn Clock> = Arc::new(VirtualClock::new());
         let entropy: Arc<dyn Entropy> = Arc::new(SimEntropy::new(seed));
         let gate = Arc::new(CrashGate::default());
-        let sqlite = Arc::new(
+        let depot: Arc<Depot> = Arc::new(
             Depot::connect_sqlite_same_thread_gated(
                 "sqlite::memory:",
                 Arc::clone(&clock),
@@ -722,7 +720,6 @@ impl World {
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?,
         );
-        let depot: Arc<Depot> = Arc::clone(&sqlite);
         let observed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = std::rc::Rc::clone(&observed);
         let observer = mttx_machine::observe::install(move |transition| {
@@ -803,7 +800,6 @@ impl World {
             allowance_checked: None,
             gate,
             sched: Sched::default(),
-            sqlite,
             observed,
             _observer: observer,
             dns,
@@ -1016,28 +1012,11 @@ impl World {
     /// and which of those another request has claimed to refresh.
     pub(crate) async fn load_refresh_claims(&mut self) -> Result<(), Failure> {
         let now = self.shared.clock.now();
-        let rows: Vec<(String, Vec<u8>)> = mttx_sql::query(
-            "SELECT `key`, value FROM ephemeral_values WHERE kind = 'session' AND expires_at > ?",
-        )
-        .bind(now.to_sql_text())
-        .fetch_all(self.sqlite.pool())
-        .await
-        .map_err(|error| Failure::new("setup", error.to_string()))?;
-        let stale_before = now.add_seconds(-REFRESH_AFTER);
-        let mut due = BTreeSet::new();
-        let mut refreshing = BTreeSet::new();
-        for (key, value) in rows {
-            let session: sessions::StoredSession = serde_json::from_slice(&value)
-                .map_err(|error| Failure::new("setup", error.to_string()))?;
-            if session.claims_checked_at < stale_before {
-                if session.refreshing_until.is_some_and(|until| until > now) {
-                    refreshing.insert(key.clone());
-                }
-                due.insert(key);
-            }
-        }
-        self.refresh_claims = refreshing;
-        self.due = due;
+        let stale = sessions::stale(&self.replicas[0].state, now)
+            .await
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        self.refresh_claims = stale.refreshing;
+        self.due = stale.due;
         Ok(())
     }
 

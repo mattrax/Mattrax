@@ -678,21 +678,25 @@ impl World {
     }
 
     /// What the server's access depends on, read twice around a Cloud Services
-    /// request: the tenants' rows and the sessions.
-    async fn access_fingerprint(&self) -> Result<Value, Failure> {
-        let fail = |error: String| Failure::new("setup", error);
-        let rows: Vec<(String, Option<i64>, Option<String>)> =
-            mttx_sql::query("SELECT id, (SELECT a.version FROM deployment_activations a WHERE a.tenant_id = tenants.id ORDER BY a.seq DESC LIMIT 1), deleted_at FROM tenants ORDER BY id")
-                .fetch_all(self.sqlite.pool())
-                .await
-                .map_err(|error| fail(error.to_string()))?;
-        let sessions: Vec<(String,)> = mttx_sql::query(
-            "SELECT `key` FROM ephemeral_values WHERE kind = 'session' ORDER BY `key`",
-        )
-        .fetch_all(self.sqlite.pool())
-        .await
-        .map_err(|error| fail(error.to_string()))?;
-        Ok(json!({ "tenants": rows, "sessions": sessions }))
+    /// request: the tenants' rows and the live sessions.
+    async fn access_fingerprint(&self) -> Result<String, Failure> {
+        let fail = |error: mttx_depot::Error| Failure::new("setup", error.to_string());
+        let depot = &self.shared.depot;
+        let tenants: Vec<_> = depot
+            .tenant_list(true)
+            .await
+            .map_err(fail)?
+            .into_iter()
+            .map(|tenant| (tenant.id, tenant.active_deployment, tenant.deleted_at))
+            .collect();
+        let sessions: Vec<String> = depot
+            .ephemeral_list("session", self.shared.clock.now())
+            .await
+            .map_err(fail)?
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        Ok(format!("{tenants:?} {sessions:?}"))
     }
 
     /// What the server must answer for `actor` at this moment: each live tenant whose

@@ -997,7 +997,37 @@ async fn test_android_policies_and_domains(depot: &Depot) {
         ok(depot
             .deployment_artefacts(&tenant, deployment.version)
             .await),
-        Some((Some(manifest.token.clone()), None))
+        Some(mttx_depot::DeploymentArtefacts {
+            config: sha("android-policy-config"),
+            android_manifest: Some(manifest.token.clone()),
+            apple_bundle: None,
+        })
+    );
+    let DeploymentCreate::Created(apple) = ok(depot
+        .deployment_create(
+            &tenant,
+            NewDeployment {
+                config: sha("apple-policy-config"),
+                message: None,
+                secrets: Vec::new(),
+                warnings: vec![],
+                android_manifest: None,
+                apple_bundle: Some(sha("apple-bundle")),
+                policies: vec![],
+            },
+            &account(&owner),
+        )
+        .await)
+    else {
+        panic!("apple deployment was not created");
+    };
+    assert_eq!(
+        ok(depot.deployment_artefacts(&tenant, apple.version).await),
+        Some(mttx_depot::DeploymentArtefacts {
+            config: sha("apple-policy-config"),
+            android_manifest: None,
+            apple_bundle: Some(sha("apple-bundle")),
+        })
     );
 
     let second = PolicyId::generate(&SystemClock, &SystemEntropy);

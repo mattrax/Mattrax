@@ -15,7 +15,7 @@ mod quiet;
 mod saml;
 mod services;
 mod sessions;
-mod stored;
+pub(crate) mod stored;
 
 pub(crate) use services::AllowanceCheck;
 

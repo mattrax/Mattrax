@@ -594,13 +594,13 @@ pub async fn active_manifest_for_device(
     let Some(version) = tenant_record.active_deployment else {
         return Ok(None);
     };
-    let (_, apple) = state
+    let artefacts = state
         .depot
         .deployment_artefacts(tenant, version)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("deployment {version} is missing"))?;
-    let bundle = load_bundle(state, tenant, apple.as_ref()).await?;
+    let bundle = load_bundle(state, tenant, artefacts.apple_bundle.as_ref()).await?;
     if bundle.policies.is_empty() {
         return Ok(None);
     }

@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 use mttx_domain::TenantId;
 use mttx_machine::sim::{
@@ -23,8 +24,8 @@ use time::{Duration, OffsetDateTime};
 use crate::actions::{Action, Job};
 use crate::trial::{Prng, REPLICAS};
 use crate::world::{ActionModel, Failure, TenantModel, World};
-use mttx_depot::CommandState;
-use mttx_domain::{DeviceActionKind, DevicePlatform};
+use android_dm_protocol::DeviceId;
+use mttx_domain::{CommandKind, DeploymentVersion, DevicePlatform};
 
 /// How long healing runs.
 pub const HEAL_HORIZON_HOURS: i64 = 97;
@@ -259,24 +260,17 @@ impl SimModel {
     }
 }
 
-/// A tenant's ID, active version, deletion time and domain, as stored.
-type TenantRow = (String, Option<i64>, Option<String>, Option<String>);
-
 impl World {
     /// After a delivery crashed or timed out, reads back what the depot holds
     /// for what the action touched.
     pub(crate) async fn resync(&mut self) -> Result<(), Failure> {
         let intent = self.intent.take();
-        let pool = self.sqlite.pool();
-        let fail = |error: mttx_sql::Error| Failure::new("resync", error.to_string());
-        let rows: Vec<TenantRow> = mttx_sql::query(
-            "SELECT id, (SELECT a.version FROM deployment_activations a WHERE a.tenant_id = tenants.id ORDER BY a.seq DESC LIMIT 1), deleted_at, domain FROM tenants ORDER BY created_at, id",
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(fail)?;
+        let depot = Arc::clone(&self.shared.depot);
+        let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
+        let tenants = depot.tenant_list(true).await.map_err(fail)?;
         let now = self.now_unix();
-        for (id, active, deleted_at, domain) in rows {
+        for row in tenants {
+            let id = row.id.as_str().to_owned();
             if self.home.as_ref().map(TenantId::as_str) == Some(id.as_str()) {
                 continue;
             }
@@ -315,15 +309,11 @@ impl World {
                     self.tenants.len() - 1
                 }
             };
-            let versions: Vec<(i64,)> = mttx_sql::query(
-                "SELECT version FROM deployments WHERE tenant_id = ? ORDER BY version",
-            )
-            .bind(id.as_str())
-            .fetch_all(pool)
-            .await
-            .map_err(fail)?;
-            for (version,) in versions {
-                let version = u32::try_from(version).unwrap_or(0);
+            for version in crate::properties::stored::deployment_versions(&depot, &row.id)
+                .await
+                .map_err(fail)?
+            {
+                let version = version.get();
                 if self.tenants[index].deployment(version).is_some() {
                     continue;
                 }
@@ -349,47 +339,34 @@ impl World {
                 }
             }
             let tenant = &mut self.tenants[index];
-            tenant.active = active.and_then(|version| u32::try_from(version).ok());
-            tenant.domain = domain.is_some();
-            match (deleted_at.is_some(), tenant.deleted_at.is_some()) {
+            tenant.active = row.active_deployment.map(DeploymentVersion::get);
+            tenant.domain = row.domain.is_some();
+            match (row.deleted_at.is_some(), tenant.deleted_at.is_some()) {
                 (true, false) => tenant.deleted_at = Some(now),
                 (false, true) => tenant.deleted_at = None,
                 _ => {}
             }
-            let actions: Vec<(String, String, String, String)> = mttx_sql::query(
-                "SELECT id, device_id, action_type, state FROM device_actions WHERE tenant_id = ?",
-            )
-            .bind(id.as_str())
-            .fetch_all(pool)
-            .await
-            .map_err(fail)?;
-            for (action_id, device_id, kind, state) in actions {
-                let Some(device) = tenant
-                    .devices
-                    .iter_mut()
-                    .find(|device| device.server().is_some_and(|server| server.id == device_id))
-                else {
+            for device in tenant.devices.iter_mut() {
+                let Some(server_id) = device.server().map(|server| server.id.clone()) else {
                     continue;
                 };
-                let kind = match DeviceActionKind::parse(&kind) {
-                    Some(kind) => kind,
-                    None => continue,
-                };
-                let state = match CommandState::parse(&state) {
-                    Some(state) => state,
-                    None => continue,
-                };
-                match device
-                    .actions
-                    .iter_mut()
-                    .find(|known| known.id == action_id)
-                {
-                    Some(known) => known.state = state,
-                    None => device.actions.push(ActionModel {
-                        id: action_id,
-                        kind,
-                        state,
-                    }),
+                let actions = depot
+                    .device_action_list(&row.id, &DeviceId::new(server_id))
+                    .await
+                    .map_err(fail)?;
+                for action in actions {
+                    let CommandKind::Action(kind) = action.action_type else {
+                        continue;
+                    };
+                    let id = action.id.to_string();
+                    match device.actions.iter_mut().find(|known| known.id == id) {
+                        Some(known) => known.state = action.state,
+                        None => device.actions.push(ActionModel {
+                            id,
+                            kind,
+                            state: action.state,
+                        }),
+                    }
                 }
             }
         }
