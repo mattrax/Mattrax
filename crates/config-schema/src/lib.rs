@@ -5,14 +5,102 @@
 //! JSON document before storing a deployment.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 pub use mttx_domain::normalise_hostname;
 use mttx_domain::{
     Domain, Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef, Sha256,
     TenantId,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
+
+/// The fields whose value is an `Asset`, as JSON pointer segments. A `$file` at one of
+/// these is a binary asset; a `$file` anywhere else must be UTF-8 text.
+pub const ASSET_POINTERS: &[&[&str]] = &[&["tenant", "icon"]];
+
+/// The configuration as written in a source file. Policy entries are file paths that
+/// the resolver loads into `ResolvedConfig`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceConfig {
+    pub tenant: TenantConfig,
+    #[serde(default)]
+    pub policies: Vec<PolicySpec>,
+}
+
+/// One entry in a source file's `policies:` list: a file path, or an object with the path
+/// and its options. The two forms deserialise to the same spec.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PolicySpec {
+    /// The policy file, relative to the file that lists it.
+    pub path: String,
+    /// The Apple policy kind. Without it the kind comes from the file extension.
+    pub kind: Option<apple_dm_policy::ApplePolicyKind>,
+    /// When true, skip signing profiles and send bytes exactly as written.
+    pub raw: bool,
+    /// Conditions that decide whether the policy applies to a device.
+    pub conditions: Option<apple_dm_policy::PolicyConditions>,
+    /// Whether the policy is validated before it is deployed.
+    pub validate: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyOptions {
+    path: String,
+    #[serde(default)]
+    kind: Option<apple_dm_policy::ApplePolicyKind>,
+    #[serde(default)]
+    raw: bool,
+    #[serde(default)]
+    conditions: Option<apple_dm_policy::PolicyConditions>,
+    #[serde(default = "default_true")]
+    validate: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl<'de> Deserialize<'de> for PolicySpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PolicyVisitor;
+
+        impl<'de> Visitor<'de> for PolicyVisitor {
+            type Value = PolicySpec;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a policy file path or an object with a `path`")
+            }
+
+            fn visit_str<E: de::Error>(self, path: &str) -> Result<PolicySpec, E> {
+                Ok(PolicySpec {
+                    path: path.to_owned(),
+                    kind: None,
+                    raw: false,
+                    conditions: None,
+                    validate: true,
+                })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<PolicySpec, A::Error> {
+                let options =
+                    PolicyOptions::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(PolicySpec {
+                    path: options.path,
+                    kind: options.kind,
+                    raw: options.raw,
+                    conditions: options.conditions,
+                    validate: options.validate,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(PolicyVisitor)
+    }
+}
 
 /// The root of a resolved tenant configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -764,6 +852,8 @@ pub struct ApplePolicy {
     pub conditions: Option<apple_dm_policy::PolicyConditions>,
     /// Validated content bytes and their hash.
     pub content: ApplePolicyContent,
+    #[serde(default = "default_true")]
+    pub validate: bool,
 }
 
 /// Validated Apple policy bytes and their SHA-256 hash.
@@ -1016,6 +1106,8 @@ pub struct AndroidPolicy {
     /// configuration root.
     pub source: String,
     pub document: android_dm_policy::PolicyDocument,
+    #[serde(default = "default_true")]
+    pub validate: bool,
 }
 
 impl Type for AndroidPolicy {
@@ -1239,6 +1331,60 @@ mod tests {
                 mttx_domain::is_administrator(&expected)
             );
         }
+    }
+
+    #[test]
+    fn every_asset_pointer_names_an_asset_field() {
+        let mut config = base();
+        config.tenant.icon = Some(Asset {
+            file: AssetFile {
+                sha256: Sha256::from_bytes(b"icon"),
+                size: 4,
+                name: "icon.png".to_owned(),
+            },
+        });
+        let document = serde_json::to_value(&config).expect("serialize");
+        for pointer in ASSET_POINTERS {
+            let value = document
+                .pointer(&format!("/{}", pointer.join("/")))
+                .expect("asset pointer names a field");
+            serde_json::from_value::<Asset>(value.clone()).expect("the field is an asset");
+        }
+    }
+
+    #[tear_pbt::test]
+    fn source_config_round_trips(bytes: Vec<u8>) {
+        let mut choices = Choices { bytes, next: 0 };
+        let tenant = generated_config(&mut choices).tenant;
+        let policies: Vec<PolicySpec> = (0..choices.pick(3))
+            .map(|index| PolicySpec {
+                path: format!("policies/{index}.mobileconfig"),
+                kind: choices
+                    .present()
+                    .then_some(apple_dm_policy::ApplePolicyKind::Declaration),
+                raw: choices.present(),
+                conditions: choices
+                    .present()
+                    .then(|| apple_dm_policy::PolicyConditions {
+                        os: None,
+                        os_version: Some(">= 17".to_owned()),
+                    }),
+                validate: choices.present(),
+            })
+            .collect();
+        let source = SourceConfig { tenant, policies };
+        let json = serde_json::to_value(&source).expect("serialize");
+        let back: SourceConfig = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, source);
+    }
+
+    #[tear_pbt::test]
+    fn a_policy_path_and_its_object_form_resolve_to_the_same_spec(bytes: Vec<u8>) {
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        let bare: PolicySpec = serde_json::from_value(json!(path)).expect("path");
+        let object: PolicySpec = serde_json::from_value(json!({ "path": path })).expect("object");
+        assert_eq!(bare, object);
+        assert!(bare.validate);
     }
 
     #[tear_pbt::test]

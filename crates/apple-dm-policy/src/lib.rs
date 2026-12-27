@@ -12,13 +12,21 @@ pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
 
 /// An Apple operating system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", try_from = "String")]
 pub enum Os {
     Macos,
     Ios,
     Ipados,
     Tvos,
     Visionos,
+}
+
+impl TryFrom<String> for Os {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        Self::parse(&value)
+    }
 }
 
 impl Os {
@@ -264,37 +272,6 @@ pub enum ApplePolicyKind {
     Profile,
     Declaration,
     Certificate,
-}
-
-impl ApplePolicyKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Profile => "profile",
-            Self::Declaration => "declaration",
-            Self::Certificate => "certificate",
-        }
-    }
-}
-
-impl fmt::Display for ApplePolicyKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for ApplePolicyKind {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "profile" => Ok(Self::Profile),
-            "declaration" => Ok(Self::Declaration),
-            "certificate" => Ok(Self::Certificate),
-            other => Err(format!(
-                "unknown Apple policy kind '{other}'; expected profile, declaration or certificate"
-            )),
-        }
-    }
 }
 
 #[cfg(feature = "validation")]

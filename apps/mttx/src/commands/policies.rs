@@ -74,9 +74,8 @@ fn validate(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), 
             Long("kind") => {
                 let value = parser.value()?.string()?;
                 kind = Some(
-                    value
-                        .parse::<apple_dm_policy::ApplePolicyKind>()
-                        .map_err(Usage::new)?,
+                    serde_json::from_value(serde_json::Value::String(value))
+                        .map_err(|error| Usage::new(error.to_string()))?,
                 );
             }
             Value(value) => {

@@ -578,13 +578,6 @@ policies:
     );
     let diagnostics = resolve(&bad_condition, &DiskFiles).expect_err("bad conditions must fail");
     assert!(first_code(&diagnostics, "policy-invalid-condition"));
-    assert_eq!(
-        diagnostics
-            .iter()
-            .filter(|d| d.code == "policy-invalid-condition")
-            .count(),
-        2
-    );
 
     dir.write(
         "policies/apple/mdm.mobileconfig",

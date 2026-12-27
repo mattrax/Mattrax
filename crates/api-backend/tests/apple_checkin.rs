@@ -45,6 +45,7 @@ fn macos_wifi_policy() -> PolicyEntry {
             os_version: Some(">= 17".to_owned()),
         }),
         content: ApplePolicyContent::from_bytes(wifi_profile()),
+        validate: true,
     })
 }
 

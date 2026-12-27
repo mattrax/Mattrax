@@ -2063,7 +2063,6 @@ dependencies = [
  "android-dm-policy",
  "annotate-snippets",
  "apple-dm-policy",
- "base64 0.23.1",
  "mttx-config-schema",
  "mttx-domain",
  "saphyr",
