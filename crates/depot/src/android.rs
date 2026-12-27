@@ -2,9 +2,8 @@
 
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
-use android_dm_protocol::{Command, CommandAck, CommandId, DeviceId, WakeReason};
+use android_dm_protocol::{Command, CommandAck, DeviceId, WakeReason};
 use mttx_domain::{Sha256, TenantId, Timestamp};
-use serde::{Deserialize, Serialize};
 
 use crate::device::{Device, EnrolledUser};
 
@@ -84,27 +83,4 @@ pub struct DeviceSyncOutcome {
 pub struct DeviceWake {
     pub seq: u64,
     pub latest: Option<(WakeReason, Timestamp)>,
-}
-
-/// A queued command row as stored in the depot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandRow {
-    pub id: CommandId,
-    pub tenant_id: TenantId,
-    pub device_id: DeviceId,
-    pub action_type: String,
-    pub state: String,
-    pub created_at: Timestamp,
-    pub delivered_at: Option<Timestamp>,
-    pub acknowledged_at: Option<Timestamp>,
-    pub completed_at: Option<Timestamp>,
-    pub detail: Option<String>,
-}
-
-/// A PKI metadata entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PkiStateRecord {
-    pub key: String,
-    pub value: String,
-    pub updated_at: Timestamp,
 }

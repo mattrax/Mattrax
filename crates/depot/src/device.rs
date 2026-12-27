@@ -122,13 +122,6 @@ impl Device {
         }
     }
 
-    pub fn android_mut(&mut self) -> Option<&mut Android> {
-        match &mut self.platform {
-            Platform::Android(android) => Some(android),
-            Platform::Apple(_) => None,
-        }
-    }
-
     pub fn apple(&self) -> Option<&Apple> {
         match &self.platform {
             Platform::Apple(apple) => Some(apple),

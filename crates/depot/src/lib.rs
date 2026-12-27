@@ -31,8 +31,8 @@ pub use actions::{
 };
 pub use admission::admit;
 pub use android::{
-    CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceSyncOutcome,
-    DeviceSyncUpdate, DeviceWake, NewDeviceEnrollment, PkiStateRecord,
+    DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceSyncOutcome, DeviceSyncUpdate,
+    DeviceWake, NewDeviceEnrollment,
 };
 pub use apple::{
     ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,

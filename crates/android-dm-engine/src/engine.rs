@@ -576,12 +576,12 @@ impl Inner {
             )),
             Effect::Start { url, request } => {
                 let result: Result<EnrollmentStartResponse, EngineError> =
-                    http_post_json(self, &url, &request).await;
+                    http_post_json(&url, &request).await;
                 Some(Event::Started(result))
             }
             Effect::Complete { url, request } => {
                 let result: Result<EnrollmentCompleteResponse, EngineError> =
-                    http_post_json(self, &url, &request).await;
+                    http_post_json(&url, &request).await;
                 Some(Event::Completed(result))
             }
             Effect::DeleteKey { alias } => {
@@ -2328,7 +2328,6 @@ fn validate_https_origin(value: &str) -> Result<(), EngineError> {
 }
 
 async fn http_post_json<Req: Serialize, Resp: DeserializeOwned>(
-    _inner: &Inner,
     url: &str,
     body: &Req,
 ) -> Result<Resp, EngineError> {

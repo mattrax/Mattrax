@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use android_dm_declarations::{DeclarationStatus, StatusReport};
+use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -459,7 +459,6 @@ macro_rules! wire_id {
 wire_id!(EnrollmentSessionId, "ens_");
 wire_id!(DeviceId, "dev_");
 wire_id!(CommandId, "cmd_");
-wire_id!(CertificateId, "crt_");
 
 /// What the enrolling device reports about itself. The approver sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,15 +554,6 @@ pub struct EncryptedResponse {
     pub ciphertext: String,
 }
 
-/// Server-side enrollment session state exposed to the admin API.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrollmentSessionStatus {
-    pub session_id: EnrollmentSessionId,
-    pub state: String,
-    pub expires_at: Timestamp,
-    pub completed: bool,
-}
-
 /// The result of a manifest check-in.
 pub use android_dm_declarations::ManifestSync as ManifestChange;
 
@@ -643,13 +633,6 @@ pub struct SyncResponse {
     pub full_resync: bool,
 }
 
-impl SyncResponse {
-    /// Build an unchanged response for a server that has no stored status.
-    pub fn status_ack(status: &StatusReport) -> Sha256 {
-        status.token.clone()
-    }
-}
-
 /// Device-initiated user unenroll notice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserUnenrollRequest {
@@ -686,14 +669,6 @@ pub struct WakeEvent {
     pub id: String,
     pub reason: WakeReason,
     pub occurred_at: Timestamp,
-}
-
-impl WakeEvent {
-    /// Encode as a Server-Sent Event frame.
-    pub fn to_sse_frame(&self) -> String {
-        let data = serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned());
-        format!("id: {}\nevent: wake\ndata: {}\n\n", self.id, data)
-    }
 }
 
 /// A heartbeat comment frame keeping the SSE connection alive.
@@ -884,18 +859,5 @@ mod tests {
         ] {
             assert!(parse_enroll_callback(uri).is_err(), "accepted {uri}");
         }
-    }
-
-    #[test]
-    fn sse_frame_contains_id_and_json() {
-        let event = WakeEvent {
-            id: "42".into(),
-            reason: WakeReason::CommandQueued,
-            occurred_at: Timestamp::UNIX_EPOCH,
-        };
-        let frame = event.to_sse_frame();
-        assert!(frame.contains("id: 42\n"));
-        assert!(frame.contains("event: wake\n"));
-        assert!(frame.contains("command_queued"));
     }
 }
