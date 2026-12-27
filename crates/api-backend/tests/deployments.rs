@@ -119,7 +119,7 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     config["tenant"]["icon"] = file_ref(&icon);
     config["tenant"]["support"] = json!({
         "name": "Help",
-        "email": secret_ref(&email.name, email.version),
+        "email": secret_ref(&email.name, email.version.get()),
     });
 
     let created: Deployment = try_create(&server, &tenant, &config)

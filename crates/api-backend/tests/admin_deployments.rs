@@ -114,7 +114,7 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
     let mut config = base_config(&tenant);
     config["tenant"]["support"] = json!({
         "name": "Help",
-        "email": secret_ref(&email.name, email.version),
+        "email": secret_ref(&email.name, email.version.get()),
     });
     config["tenant"]["icon"] = file_ref(&file);
 

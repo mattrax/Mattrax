@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used)]
 
 use mttx_api_backend::deployment_secrets::load_secret_map;
-use mttx_domain::{DeploymentDetail, SecretInfo, SecretName, SecretRef};
+use mttx_domain::{DeploymentDetail, SecretInfo, SecretName, SecretRef, SecretVersion};
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, minimal_config,
     secret_ref,
@@ -82,14 +82,14 @@ async fn each_put_appends_the_next_version() {
         server.create_secret_version(&tenant, "db", "two").await,
     ]
     .iter()
-    .map(|info| info.version)
+    .map(|info| info.version.get())
     .collect();
     assert_eq!(versions, [1, 2, 3]);
 
     let secrets = list_secrets(&server, &tenant, "active").await;
     assert_eq!(secrets.len(), 1);
     assert_eq!(secrets[0].name, name("db"));
-    assert_eq!(secrets[0].latest_version, 3);
+    assert_eq!(secrets[0].latest_version.get(), 3);
     assert!(secrets[0].updated_at >= secrets[0].created_at);
     assert_eq!(secrets[0].deleted_at, None);
 }
@@ -185,7 +185,8 @@ async fn secrets_with_the_same_name_are_separate_per_tenant() {
         server
             .create_secret_version(&globex, "db", "globex-1")
             .await
-            .version,
+            .version
+            .get(),
         1
     );
 
@@ -194,7 +195,7 @@ async fn secrets_with_the_same_name_are_separate_per_tenant() {
         .assert_status(StatusCode::NO_CONTENT);
     let acme_secrets = list_secrets(&server, &acme, "active").await;
     assert_eq!(acme_secrets.len(), 1);
-    assert_eq!(acme_secrets[0].latest_version, 2);
+    assert_eq!(acme_secrets[0].latest_version.get(), 2);
 
     server
         .post_as(
@@ -227,7 +228,7 @@ async fn deleted_secret_is_hidden_unless_requested() {
     assert!(list_secrets(&server, &tenant, "active").await.is_empty());
     let deleted = list_secrets(&server, &tenant, "deleted").await;
     assert_eq!(deleted.len(), 1);
-    assert_eq!(deleted[0].latest_version, 2);
+    assert_eq!(deleted[0].latest_version.get(), 2);
     assert!(deleted[0].deleted_at.is_some());
 
     delete_secret(&server, &tenant, "db")
@@ -284,7 +285,10 @@ async fn secret_detail_lists_each_version_with_the_deployments_that_use_it() {
     let deployment = server
         .create_deployment(
             &tenant,
-            &config_with_secret(&tenant, secret_ref(&name("support-email"), first.version)),
+            &config_with_secret(
+                &tenant,
+                secret_ref(&name("support-email"), first.version.get()),
+            ),
         )
         .await;
     let second = server
@@ -298,8 +302,8 @@ async fn secret_detail_lists_each_version_with_the_deployments_that_use_it() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(detail["name"], "support-email");
-    assert_eq!(detail["latest_version"], second.version);
-    assert_eq!(detail["versions"][0]["version"], first.version);
+    assert_eq!(detail["latest_version"], second.version.get());
+    assert_eq!(detail["versions"][0]["version"], first.version.get());
     assert_eq!(
         detail["versions"][0]["deployments"],
         json!([deployment.version.get()])
@@ -315,7 +319,7 @@ async fn secret_detail_lists_each_version_with_the_deployments_that_use_it() {
 }
 
 #[tokio::test]
-async fn secret_version_zero_is_invalid() {
+async fn secret_version_zero_is_rejected_with_the_request() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     server
@@ -332,12 +336,9 @@ async fn secret_version_zero_is_invalid() {
         )
         .send()
         .await
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
+        .assert_status(StatusCode::BAD_REQUEST)
         .json_value();
-    assert_eq!(
-        problem["issues"][0]["pointer"],
-        "/tenant/support/email/version"
-    );
+    assert_eq!(problem["location"], "body");
 }
 
 #[tokio::test]
@@ -391,7 +392,7 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
         values
             .get(&SecretRef {
                 name: name("support-email"),
-                version: 1
+                version: SecretVersion::new(1).expect("version")
             })
             .map(String::as_str),
         Some("help@acme.example")
@@ -401,11 +402,12 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
         server
             .create_secret_version(&tenant, "support-email", "new.example")
             .await
-            .version,
+            .version
+            .get(),
         2
     );
     let live = list_secrets(&server, &tenant, "active").await;
-    assert_eq!(live[0].latest_version, 2);
+    assert_eq!(live[0].latest_version.get(), 2);
     assert_eq!(live[0].deleted_at, None);
 }
 
@@ -442,7 +444,7 @@ async fn deployment_secrets_decrypt_to_the_referenced_version() {
             values
                 .get(&SecretRef {
                     name: name("support-email"),
-                    version
+                    version: SecretVersion::new(version).expect("version"),
                 })
                 .map(String::as_str),
             Some(value)
@@ -467,7 +469,7 @@ async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
     let recreated = server
         .create_secret_version(&tenant, "support-email", "three.example")
         .await;
-    assert_eq!(recreated.version, 3);
+    assert_eq!(recreated.version.get(), 3);
 
     server
         .post_as(
@@ -493,7 +495,7 @@ async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
         values
             .get(&SecretRef {
                 name: name("support-email"),
-                version: 3
+                version: SecretVersion::new(3).expect("version")
             })
             .map(String::as_str),
         Some("three.example")

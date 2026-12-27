@@ -23,8 +23,8 @@ use mttx_domain::Clock;
 use mttx_domain::Issue;
 use mttx_domain::{
     Activation, Actor, Deployment, DeploymentState, DeploymentVersion, Envelope, SecretDetail,
-    SecretInfo, SecretName, SecretRef, SecretVersionDetail, SecretVersionInfo, Sha256, Tenant,
-    TenantId, Timestamp,
+    SecretInfo, SecretName, SecretRef, SecretVersion, SecretVersionDetail, SecretVersionInfo,
+    Sha256, Tenant, TenantId, Timestamp,
 };
 use mttx_sql::{ConnectOptions, Dialect, Json, Pool, Transaction, sql_row};
 use std::collections::BTreeSet;

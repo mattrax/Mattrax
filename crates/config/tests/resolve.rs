@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mttx_config::{Asset, AssetFile, DiskFiles, resolve};
-use mttx_domain::{SecretInfo, SecretName, Sha256, TenantId, Timestamp};
+use mttx_domain::{SecretInfo, SecretName, SecretVersion, Sha256, TenantId, Timestamp};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -93,7 +93,10 @@ fn yaml_tags_and_files_resolve() {
     assert_eq!(icon.file.sha256, expected_sha);
     assert_eq!(icon.file.size, 4);
     assert_eq!(icon.file.name, "logo.bin");
-    assert_eq!(resolved.assets, vec![icon.file.clone()]);
+    assert_eq!(
+        resolved.assets().cloned().collect::<Vec<_>>(),
+        vec![icon.file.clone()]
+    );
 
     assert_eq!(
         resolved
@@ -119,7 +122,12 @@ fn yaml_tags_and_files_resolve() {
         .map(|site| site.name().clone())
         .collect();
     assert_eq!(names, vec![secret("support-email")]);
-    assert!(resolved.secret_refs.iter().all(|site| site.version() == 1));
+    assert!(
+        resolved
+            .secret_refs
+            .iter()
+            .all(|site| site.reference.version.get() == 1)
+    );
     assert_eq!(resolved.sources.len(), 1);
 
     let missing = resolved.check_secrets(&[]);
@@ -926,7 +934,7 @@ tenant:
     let refs: Vec<String> = resolved
         .secret_refs
         .iter()
-        .map(|site| format!("{}@{}", site.name(), site.version()))
+        .map(|site| format!("{}@{}", site.name(), site.reference.version))
         .collect();
     assert_eq!(refs, ["okta-secret@1", "support@3"]);
     let support = resolved.secret_refs.last().expect("support ref");
@@ -1032,7 +1040,7 @@ fn secret_info(name: &str, latest_version: u32, deleted: bool) -> SecretInfo {
     let now = Timestamp::now();
     SecretInfo {
         name: secret(name),
-        latest_version,
+        latest_version: SecretVersion::new(latest_version).expect("version"),
         created_at: now,
         updated_at: now,
         deleted_at: deleted.then_some(now),

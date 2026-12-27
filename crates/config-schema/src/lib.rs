@@ -9,8 +9,8 @@ use std::fmt;
 
 pub use mttx_domain::normalise_hostname;
 use mttx_domain::{
-    Domain, Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef, Sha256,
-    TenantId,
+    Domain, Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef,
+    SecretVersion, Sha256, TenantId,
 };
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -362,16 +362,6 @@ impl ResolvedConfig {
                     )
                 }
                 (Some(_), Some(_)) => {}
-            }
-        }
-
-        for (secret, pointer) in self.references().secrets {
-            if secret.version == 0 {
-                issue(
-                    "invalid-secret",
-                    format!("{pointer}/version"),
-                    "secret version must be a positive integer".to_owned(),
-                );
             }
         }
 
@@ -802,15 +792,12 @@ pub struct AppleEnrollment {}
 pub struct ConfigSecretRef {
     #[serde(rename = "$secret")]
     pub name: SecretName,
-    pub version: u32,
+    pub version: SecretVersion,
 }
 
 impl ConfigSecretRef {
     pub fn to_domain(&self) -> DomainSecretRef {
-        DomainSecretRef {
-            name: self.name.clone(),
-            version: self.version,
-        }
+        DomainSecretRef::new(self.name.clone(), self.version)
     }
 }
 
@@ -1084,7 +1071,7 @@ pub enum Text {
     Secret {
         #[serde(rename = "$secret")]
         name: SecretName,
-        version: u32,
+        version: SecretVersion,
     },
 }
 
@@ -1106,10 +1093,7 @@ impl Text {
     pub fn secret_ref(&self) -> Option<DomainSecretRef> {
         match self {
             Self::Plain(_) => None,
-            Self::Secret { name, version } => Some(DomainSecretRef {
-                name: name.clone(),
-                version: *version,
-            }),
+            Self::Secret { name, version } => Some(DomainSecretRef::new(name.clone(), *version)),
         }
     }
 }
@@ -1185,7 +1169,7 @@ mod tests {
                 let name = SecretName::parse(SECRETS[usize::from(self.pick(3))]).expect("name");
                 Text::Secret {
                     name,
-                    version: u32::from(self.pick(2)) + 1,
+                    version: SecretVersion::new(u32::from(self.pick(2)) + 1).expect("version"),
                 }
             } else {
                 Text::Plain("plain".to_owned())
@@ -1260,26 +1244,6 @@ mod tests {
             },
             policies: Vec::new(),
         }
-    }
-
-    #[test]
-    fn a_secret_version_must_be_positive() {
-        let mut config = base();
-        config.tenant.support = Some(Support {
-            name: Text::Secret {
-                name: SecretName::parse("alpha").expect("name"),
-                version: 0,
-            },
-            email: Text::Plain("support@example.com".to_owned()),
-        });
-        let issues = config
-            .validate(&ServerContext::Unknown)
-            .map_or_else(|issues| issues, Validated::into_warnings);
-        assert!(
-            issues.iter().any(|issue| issue.code == "invalid-secret"
-                && issue.pointer == "/tenant/support/name/version"),
-            "{issues:?}"
-        );
     }
 
     /// A configuration with a sign-in provider, custom roles and access

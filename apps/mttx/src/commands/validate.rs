@@ -55,7 +55,7 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
     println!(
         "Configuration {} is valid ({} asset(s), {} secret reference(s))",
         path.display(),
-        resolved.assets.len(),
+        resolved.assets().count(),
         resolved.secret_refs.len()
     );
     Ok(())

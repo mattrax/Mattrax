@@ -184,10 +184,7 @@ pub fn resolve_text(text: &Text, secrets: &BTreeMap<SecretRef, String>) -> Resul
     match text {
         Text::Plain(value) => Ok(value.clone()),
         Text::Secret { name, version } => {
-            let reference = SecretRef {
-                name: name.clone(),
-                version: *version,
-            };
+            let reference = SecretRef::new(name.clone(), *version);
             secrets
                 .get(&reference)
                 .cloned()

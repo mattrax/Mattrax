@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use mttx_domain::{SecretInfo, SecretName, SecretRef, Sha256};
+use mttx_domain::{SecretInfo, SecretName, SecretRef, SecretVersion, Sha256};
 use serde::de::IntoDeserializer;
 use serde_json::Value;
 
@@ -30,10 +30,6 @@ impl SecretRefSite {
     pub fn name(&self) -> &SecretName {
         &self.reference.name
     }
-
-    pub fn version(&self) -> u32 {
-        self.reference.version
-    }
 }
 
 /// Where an asset came from on disk.
@@ -50,9 +46,7 @@ pub struct Resolved {
     pub config: ResolvedConfig,
     /// Every secret reference in the document, in source order.
     pub secret_refs: Vec<SecretRefSite>,
-    /// Unique binary assets referenced by the document.
-    pub assets: Vec<AssetFile>,
-    /// Local source paths for the assets, keyed by content hash.
+    /// Unique binary assets referenced by the document, with their local source paths.
     pub asset_paths: Vec<AssetPath>,
     /// All files consulted during resolution, for rendering diagnostics later.
     pub sources: Vec<SourceFile>,
@@ -61,6 +55,11 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    /// The unique binary assets the document references.
+    pub fn assets(&self) -> impl Iterator<Item = &AssetFile> {
+        self.asset_paths.iter().map(|asset| &asset.file)
+    }
+
     /// Check every secret reference against the secrets the server knows about.
     ///
     /// A reference must point at the latest live version of an existing secret.
@@ -116,7 +115,6 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
         cache: BTreeMap::new(),
         loading: Vec::new(),
         secret_refs: Vec::new(),
-        assets: Vec::new(),
         asset_paths: Vec::new(),
         root_path: path.to_path_buf(),
     };
@@ -178,7 +176,6 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
             return Ok(Resolved {
                 config,
                 secret_refs: resolver.secret_refs,
-                assets: resolver.assets,
                 asset_paths: resolver.asset_paths,
                 sources: resolver.sources,
                 warnings: resolver.warnings,
@@ -190,6 +187,103 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
         resolver.diagnostics,
         resolver.sources,
     ))
+}
+
+const SECRET_HELP: &str = "write !Secret name@1, or {\"$secret\": \"name\", \"version\": 1}";
+
+/// The secret reference a node spells: `name@version` text (from `!Secret` or
+/// `{"$secret": "name@version"}`), or an object whose `$secret` is the name and whose
+/// `version` is a separate number.
+fn secret_reference(node: &Node) -> Result<SecretRef, Box<Diagnostic>> {
+    let invalid = |message: String| {
+        Box::new(Diagnostic::new("invalid-tag", message, node.span.clone()).with_help(SECRET_HELP))
+    };
+    let (text, version) = match &node.kind {
+        NodeKind::String(text) => (text.as_str(), None),
+        NodeKind::Map(entries) => {
+            let mut name = None;
+            let mut version = None;
+            for entry in entries {
+                match entry.key.as_str() {
+                    "$secret" => name = Some(&entry.value),
+                    "version" => version = Some(&entry.value),
+                    key => {
+                        return Err(Box::new(
+                            Diagnostic::new(
+                                "invalid-tag",
+                                format!("unknown key `{key}` in secret reference"),
+                                entry.key_span.clone(),
+                            )
+                            .with_help("a secret reference has only `$secret` and `version`"),
+                        ));
+                    }
+                }
+            }
+            let text = name
+                .and_then(|value| value.as_string())
+                .ok_or_else(|| invalid("`$secret` expects a secret name string".to_owned()))?;
+            (text, version)
+        }
+        _ => return Err(invalid("`!Secret` expects a secret reference".to_owned())),
+    };
+
+    let Some(version_node) = version else {
+        if text.contains('@') {
+            return SecretRef::parse(text)
+                .map_err(|error| invalid(format!("invalid secret reference `{text}`: {error}")));
+        }
+        let name = SecretName::parse(text)
+            .map_err(|error| invalid(format!("invalid secret name `{text}`: {error}")))?;
+        return Err(Box::new(
+            Diagnostic::new(
+                "secret-version-required",
+                format!("secret `{name}` must name a version"),
+                node.span.clone(),
+            )
+            .with_help(format!("write !Secret {name}@1")),
+        ));
+    };
+    let name = SecretName::parse(text)
+        .map_err(|error| invalid(format!("invalid secret name `{text}`: {error}")))?;
+    let number = match &version_node.kind {
+        NodeKind::Int(value) => u32::try_from(*value).ok(),
+        _ => None,
+    };
+    let version = number
+        .and_then(|number| SecretVersion::new(number).ok())
+        .ok_or_else(|| {
+            Box::new(
+                Diagnostic::new(
+                    "invalid-tag",
+                    "secret version must be a positive integer",
+                    version_node.span.clone(),
+                )
+                .with_help("for example \"version\": 1"),
+            )
+        })?;
+    Ok(SecretRef::new(name, version))
+}
+
+/// The resolved form of a secret reference: `{"$secret": name, "version": n}`.
+fn secret_node(reference: &SecretRef, span: Span) -> Node {
+    Node::new(
+        NodeKind::Map(vec![
+            MapEntry {
+                key: "$secret".to_owned(),
+                key_span: span.clone(),
+                value: Node::new(NodeKind::String(reference.name.to_string()), span.clone()),
+            },
+            MapEntry {
+                key: "version".to_owned(),
+                key_span: span.clone(),
+                value: Node::new(
+                    NodeKind::Int(i64::from(reference.version.get())),
+                    span.clone(),
+                ),
+            },
+        ]),
+        span,
+    )
 }
 
 fn deserialize_source(
@@ -347,7 +441,6 @@ struct Resolver<'a> {
     cache: BTreeMap<PathBuf, Option<Node>>,
     loading: Vec<(PathBuf, PathBuf)>,
     secret_refs: Vec<SecretRefSite>,
-    assets: Vec<AssetFile>,
     asset_paths: Vec<AssetPath>,
     root_path: PathBuf,
 }
@@ -749,7 +842,7 @@ impl Resolver<'_> {
             }
             NodeKind::Map(mut entries) => {
                 if entries.iter().any(|entry| entry.key == "$secret") {
-                    return self.resolve_secret_map(entries, span);
+                    return self.resolve_secret(Node::new(NodeKind::Map(entries), span));
                 }
                 if entries.len() == 1 && entries[0].key.starts_with('$') {
                     let entry = entries.remove(0);
@@ -772,129 +865,25 @@ impl Resolver<'_> {
         }
     }
 
-    fn resolve_secret_map(&mut self, entries: Vec<MapEntry>, node_span: Span) -> Node {
-        let mut name_entry = None;
-        let mut version_entry = None;
-        for entry in entries {
-            match entry.key.as_str() {
-                "$secret" => name_entry = Some(entry),
-                "version" => version_entry = Some(entry),
-                key => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            format!("unknown key `{key}` in secret reference"),
-                            entry.key_span,
-                        )
-                        .with_help("a secret reference has only `$secret` and `version`"),
-                    );
-                }
+    fn resolve_secret(&mut self, node: Node) -> Node {
+        let span = node.span.clone();
+        match secret_reference(&node) {
+            Ok(reference) => {
+                self.secret_refs.push(SecretRefSite {
+                    reference: reference.clone(),
+                    span: span.clone(),
+                });
+                secret_node(&reference, span)
+            }
+            Err(diagnostic) => {
+                self.diagnostics.push(*diagnostic);
+                Node::new(NodeKind::Null, span)
             }
         }
-        let Some(name_entry) = name_entry else {
-            return Node::new(NodeKind::Null, node_span);
-        };
-        let Some(raw) = name_entry.value.as_string() else {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "invalid-tag",
-                    "`$secret` expects a secret name string",
-                    node_span.clone(),
-                )
-                .with_help("write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1"),
-            );
-            return Node::new(NodeKind::Null, node_span);
-        };
-        let name = match SecretName::parse(raw) {
-            Ok(name) => name,
-            Err(error) => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "invalid-tag",
-                        format!("invalid secret name `{raw}`: {error}"),
-                        name_entry.value.span.clone(),
-                    )
-                    .with_help("secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$"),
-                );
-                return Node::new(NodeKind::Null, node_span);
-            }
-        };
-        let Some(version_entry) = version_entry else {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "secret-version-required",
-                    format!("secret `{name}` must name a version"),
-                    node_span.clone(),
-                )
-                .with_help(format!(
-                    "write {{\"$secret\": \"{name}\", \"version\": 1}} or use !Secret {name}@1"
-                )),
-            );
-            return Node::new(NodeKind::Null, node_span);
-        };
-        let version = match &version_entry.value.kind {
-            NodeKind::Int(value) if *value >= 1 && *value <= i64::from(u32::MAX) => *value as u32,
-            _ => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "invalid-tag",
-                        "secret version must be a positive integer",
-                        version_entry.value.span.clone(),
-                    )
-                    .with_help("for example \"version\": 1"),
-                );
-                return Node::new(NodeKind::Null, node_span);
-            }
-        };
-        let reference = SecretRef { name, version };
-        self.secret_refs.push(SecretRefSite {
-            reference: reference.clone(),
-            span: node_span.clone(),
-        });
-        Node::new(
-            NodeKind::Map(vec![
-                MapEntry {
-                    key: "$secret".to_owned(),
-                    key_span: node_span.clone(),
-                    value: Node::new(
-                        NodeKind::String(reference.name.to_string()),
-                        node_span.clone(),
-                    ),
-                },
-                MapEntry {
-                    key: "version".to_owned(),
-                    key_span: node_span.clone(),
-                    value: Node::new(
-                        NodeKind::Int(i64::from(reference.version)),
-                        node_span.clone(),
-                    ),
-                },
-            ]),
-            node_span,
-        )
     }
 
     fn resolve_dollar(&mut self, entry: MapEntry, node_span: Span, path: &mut Vec<String>) -> Node {
         match entry.key.as_str() {
-            "$secret" => {
-                match entry.value.as_string() {
-                    Some(raw) => {
-                        let raw = raw.to_owned();
-                        self.resolve_secret_text(&raw, node_span)
-                    }
-                    None => {
-                        self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            "`$secret` expects a secret name string",
-                            node_span.clone(),
-                        )
-                        .with_help("write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1"),
-                    );
-                        Node::new(NodeKind::Null, node_span)
-                    }
-                }
-            }
             "$file" => match entry.value.as_string() {
                 Some(raw) => {
                     let raw = raw.to_owned();
@@ -944,25 +933,7 @@ impl Resolver<'_> {
         path: &mut Vec<String>,
     ) -> Node {
         match tag.as_str() {
-            "!Secret" => match value.as_string() {
-                Some(raw) => {
-                    let raw = raw.to_owned();
-                    self.resolve_secret_text(&raw, span)
-                }
-                None => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            "`!Secret` expects a secret reference",
-                            span.clone(),
-                        )
-                        .with_help(
-                            "write !Secret name@version, for example !Secret support-email@1",
-                        ),
-                    );
-                    Node::new(NodeKind::Null, span)
-                }
-            },
+            "!Secret" => self.resolve_secret(value),
             "!File" => match value.as_string() {
                 Some(raw) => {
                     let raw = raw.to_owned();
@@ -984,82 +955,6 @@ impl Resolver<'_> {
                 self.resolve_tags(value, path)
             }
         }
-    }
-
-    fn resolve_secret_text(&mut self, raw: &str, span: Span) -> Node {
-        let Some((name_raw, version_raw)) = raw.rsplit_once('@') else {
-            let name = match SecretName::parse(raw) {
-                Ok(name) => name.to_string(),
-                Err(error) => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            format!("invalid secret name `{raw}`: {error}"),
-                            span.clone(),
-                        )
-                        .with_help("secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$"),
-                    );
-                    return Node::new(NodeKind::Null, span);
-                }
-            };
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "secret-version-required",
-                    format!("secret `{name}` must name a version"),
-                    span.clone(),
-                )
-                .with_help(format!("write !Secret {name}@1")),
-            );
-            return Node::new(NodeKind::Null, span);
-        };
-        let name = match SecretName::parse(name_raw) {
-            Ok(name) => name,
-            Err(error) => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "invalid-tag",
-                        format!("invalid secret name `{name_raw}`: {error}"),
-                        span.clone(),
-                    )
-                    .with_help("secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$"),
-                );
-                return Node::new(NodeKind::Null, span);
-            }
-        };
-        let version = match version_raw.parse::<u32>() {
-            Ok(version) if version >= 1 => version,
-            _ => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "invalid-tag",
-                        format!("invalid secret version `{version_raw}`"),
-                        span.clone(),
-                    )
-                    .with_help(format!("write !Secret {name}@1")),
-                );
-                return Node::new(NodeKind::Null, span);
-            }
-        };
-        let reference = SecretRef { name, version };
-        self.secret_refs.push(SecretRefSite {
-            reference: reference.clone(),
-            span: span.clone(),
-        });
-        Node::new(
-            NodeKind::Map(vec![
-                MapEntry {
-                    key: "$secret".to_owned(),
-                    key_span: span.clone(),
-                    value: Node::new(NodeKind::String(reference.name.to_string()), span.clone()),
-                },
-                MapEntry {
-                    key: "version".to_owned(),
-                    key_span: span.clone(),
-                    value: Node::new(NodeKind::Int(i64::from(reference.version)), span.clone()),
-                },
-            ]),
-            span,
-        )
     }
 
     fn resolve_file_tag(&mut self, raw: &str, span: Span, path: &[String]) -> Node {
@@ -1137,8 +1032,11 @@ impl Resolver<'_> {
                 size,
                 name: name.clone(),
             };
-            if !self.assets.iter().any(|asset| asset.sha256 == sha256) {
-                self.assets.push(file.clone());
+            if !self
+                .asset_paths
+                .iter()
+                .any(|asset| asset.file.sha256 == sha256)
+            {
                 let canonical = self
                     .files
                     .canonicalize(&joined)

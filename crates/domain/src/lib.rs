@@ -5,6 +5,7 @@
 //! code, and its only dependencies are serde, specta, time and ulid.
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 pub mod permissions;
@@ -197,21 +198,58 @@ impl<'de> Deserialize<'de> for DeploymentVersion {
     }
 }
 
+/// A secret version: a positive number, starting at 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SecretVersion(NonZeroU32);
+
+impl SecretVersion {
+    /// Construct a version, rejecting zero.
+    pub fn new(value: u32) -> Result<Self, ParseError> {
+        NonZeroU32::new(value)
+            .map(Self)
+            .ok_or_else(|| ParseError::new("secret version must be at least 1"))
+    }
+
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl Type for SecretVersion {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::u32)
+    }
+}
+
+impl fmt::Display for SecretVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl Serialize for SecretVersion {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(self.get())
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretVersion {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = u32::deserialize(deserializer)?;
+        Self::new(value).map_err(DeError::custom)
+    }
+}
+
 /// A reference to one immutable version of a secret: `name@version`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SecretRef {
     pub name: SecretName,
-    /// The secret's version, starting at 1.
-    pub version: u32,
+    pub version: SecretVersion,
 }
 
 impl SecretRef {
-    /// Construct a reference, rejecting version zero.
-    pub fn new(name: SecretName, version: u32) -> Result<Self, ParseError> {
-        if version == 0 {
-            return Err(ParseError::new("secret version must be at least 1"));
-        }
-        Ok(Self { name, version })
+    pub fn new(name: SecretName, version: SecretVersion) -> Self {
+        Self { name, version }
     }
 
     /// Parse a `name@version` reference.
@@ -226,7 +264,7 @@ impl SecretRef {
         let version = version
             .parse::<u32>()
             .map_err(|_| ParseError::new(format!("invalid secret version '{version}'")))?;
-        Self::new(name, version)
+        Ok(Self::new(name, SecretVersion::new(version)?))
     }
 }
 
@@ -883,7 +921,7 @@ pub struct DeploymentDetail {
 pub struct SecretInfo {
     pub name: SecretName,
     /// The highest version of the secret.
-    pub latest_version: u32,
+    pub latest_version: SecretVersion,
     pub created_at: Timestamp,
     /// When the secret's latest version was created.
     pub updated_at: Timestamp,
@@ -903,7 +941,7 @@ pub struct SecretDetail {
 /// One immutable version of a secret and the deployments that reference it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SecretVersionDetail {
-    pub version: u32,
+    pub version: SecretVersion,
     /// When the version was created.
     pub created_at: Timestamp,
     /// Who created the version.
@@ -918,7 +956,7 @@ pub struct SecretVersionDetail {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SecretVersionInfo {
     pub name: SecretName,
-    pub version: u32,
+    pub version: SecretVersion,
     pub created_at: Timestamp,
     /// The actor that created the version.
     pub created_by: Actor,
@@ -926,10 +964,7 @@ pub struct SecretVersionInfo {
 
 impl SecretVersionInfo {
     pub fn reference(&self) -> SecretRef {
-        SecretRef {
-            name: self.name.clone(),
-            version: self.version,
-        }
+        SecretRef::new(self.name.clone(), self.version)
     }
 }
 
@@ -1059,6 +1094,25 @@ mod tests {
             );
             assert_eq!(Domain::parse(input.to_ascii_uppercase()), Ok(domain));
         }
+    }
+
+    #[tear_pbt::test]
+    fn a_secret_reference_renders_as_a_tag_that_parses_back(bytes: Vec<u8>, version: u32) {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_-";
+        let mut name = String::from("s");
+        name.extend(
+            bytes
+                .iter()
+                .take(62)
+                .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()])),
+        );
+        let reference = SecretRef::new(
+            SecretName::parse(&name).expect("name"),
+            SecretVersion::new(version.max(1)).expect("version"),
+        );
+        let tag = format!("!Secret {reference}");
+        let parsed = SecretRef::parse(tag.strip_prefix("!Secret ").expect("tag")).expect("parse");
+        assert_eq!(parsed, reference);
     }
 
     #[test]
