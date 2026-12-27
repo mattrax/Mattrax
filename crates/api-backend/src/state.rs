@@ -232,10 +232,15 @@ impl ApiState {
         config: &ResolvedConfig,
         secrets: &BTreeMap<SecretRef, String>,
     ) -> Result<CompiledAccess, Vec<ConfigIssue>> {
+        let validated = config.validate(&self.server_context()).map_err(|issues| {
+            issues
+                .into_iter()
+                .filter(|issue| !issue.warning)
+                .collect::<Vec<_>>()
+        })?;
         CompiledAccess::compile(
-            config,
+            &validated,
             self.base_url(),
-            self.mattrax_sso().as_ref(),
             secrets,
             sso::system_time(self.now()),
         )

@@ -12,10 +12,10 @@ use std::time::SystemTime;
 
 use mttx_api::access::{Caller, Identity};
 use mttx_config_schema::{
-    AccessEntry, ClaimValue, ConfigIssue, MATTRAX_PROVIDER, MattraxSso, OidcConfig, Provider,
-    ResolvedConfig, ServerContext, oidc_token_identity, parse_max_session_age,
+    ClaimValue, ConfigIssue, MATTRAX_PROVIDER, OidcConfig, Provider, Validated, ValidatedProvider,
+    oidc_token_identity, parse_max_session_age,
 };
-use mttx_domain::{Permission, PermissionSet, Timestamp, is_administrator};
+use mttx_domain::{PermissionSet, Timestamp};
 use mttx_domain::{SecretRef, Tenant, TenantId};
 use mttx_services_sdk::{Account, TenantAccess};
 use serde::{Deserialize, Serialize};
@@ -184,100 +184,65 @@ pub struct CompiledAccess {
 }
 
 impl CompiledAccess {
-    /// Checks the configuration against the server and compiles its access
-    /// entries. Inline SAML metadata is parsed against `now`.
+    /// Compiles a validated configuration's access rules. Inline SAML metadata
+    /// is parsed against `now`; `public_url` is the default token audience.
     pub fn compile(
-        config: &ResolvedConfig,
+        validated: &Validated<'_>,
         public_url: &str,
-        mattrax: Option<&MattraxSso>,
         secrets: &BTreeMap<SecretRef, String>,
         now: SystemTime,
     ) -> Result<Self, Vec<ConfigIssue>> {
-        let server = ServerContext::Known {
-            public_url: public_url.to_owned(),
-            mattrax: mattrax.cloned(),
-        };
-        let issues: Vec<ConfigIssue> = config
-            .validate(&server)
-            .into_iter()
-            .filter(|issue| !issue.warning)
-            .collect();
-        if !issues.is_empty() {
-            return Err(issues);
-        }
-
         let mut providers = Vec::new();
-        let mut valid_until: Option<Timestamp> = None;
-        for provider in &config.tenant.providers {
-            let settings_issue = |message: String| {
-                vec![ConfigIssue {
-                    code: "provider-missing-settings",
-                    pointer: format!("/tenant/providers/{}", provider.id),
-                    message,
-                    warning: false,
-                }]
-            };
-            let compiled = match &provider.oidc {
-                Some(oidc) if oidc.client_id.is_none() => {
-                    token_provider(provider, oidc, public_url)
-                }
-                _ => {
-                    let (runtime, until) =
-                        sso::tenant_runtime(provider, secrets, now).map_err(settings_issue)?;
-                    valid_until = until.into_iter().chain(valid_until).min();
-                    CompiledProvider::SignIn(runtime)
-                }
-            };
-            providers.push(compiled);
-        }
-
-        if config
-            .tenant
-            .access
-            .iter()
-            .any(|entry| entry.provider == MATTRAX_PROVIDER)
-        {
-            let Some(mattrax) = mattrax else {
-                return Err(vec![ConfigIssue {
-                    code: "mattrax-unavailable",
-                    pointer: "/tenant/access".to_owned(),
-                    message: "`provider: mattrax` needs Mattrax Cloud Services".to_owned(),
-                    warning: false,
-                }]);
-            };
-            providers.push(CompiledProvider::SignIn(sso::mattrax_runtime(
-                &mattrax.services_url,
-                &mattrax.key_id,
-            )));
-        }
         let mut entries = Vec::new();
-        for entry in &config.tenant.access {
-            let provider = providers
-                .iter()
-                .find(|candidate| candidate.id() == entry.provider)
-                .ok_or_else(|| {
-                    vec![ConfigIssue {
-                        code: "access-unknown-provider",
-                        pointer: format!("/tenant/access/{}", entries.len()),
-                        message: format!("access names unknown provider `{}`", entry.provider),
-                        warning: false,
-                    }]
-                })?
-                .identity()
-                .to_owned();
-            let (permissions, administrator) = entry_permissions(config, entry);
-            entries.push(CompiledEntry {
-                provider,
-                subject: entry.subject.clone(),
-                email: entry.email.as_ref().map(|email| email.to_ascii_lowercase()),
-                email_domain: entry
-                    .email_domain
-                    .as_ref()
-                    .map(|domain| domain.to_ascii_lowercase()),
-                claims: entry.claims.clone(),
-                permissions,
-                administrator,
-            });
+        let mut valid_until: Option<Timestamp> = None;
+        for provider in &validated.providers {
+            let compiled = match provider {
+                ValidatedProvider::Mattrax(sso) => {
+                    CompiledProvider::SignIn(sso::mattrax_runtime(&sso.services_url, &sso.key_id))
+                }
+                ValidatedProvider::Tenant(provider) => match &provider.oidc {
+                    Some(oidc) if oidc.client_id.is_none() => {
+                        token_provider(provider, oidc, public_url)
+                    }
+                    _ => {
+                        let (runtime, until) = sso::tenant_runtime(provider, secrets, now)
+                            .map_err(|message| {
+                                vec![ConfigIssue {
+                                    code: "provider-missing-settings",
+                                    pointer: format!("/tenant/providers/{}", provider.id),
+                                    message,
+                                    warning: false,
+                                }]
+                            })?;
+                        valid_until = until.into_iter().chain(valid_until).min();
+                        CompiledProvider::SignIn(runtime)
+                    }
+                },
+            };
+            entries.extend(
+                validated
+                    .access
+                    .iter()
+                    .filter(|entry| entry.entry.provider == compiled.id())
+                    .map(|access| CompiledEntry {
+                        provider: compiled.identity().to_owned(),
+                        subject: access.entry.subject.clone(),
+                        email: access
+                            .entry
+                            .email
+                            .as_ref()
+                            .map(|email| email.to_ascii_lowercase()),
+                        email_domain: access
+                            .entry
+                            .email_domain
+                            .as_ref()
+                            .map(|domain| domain.to_ascii_lowercase()),
+                        claims: access.entry.claims.clone(),
+                        permissions: access.permissions.clone(),
+                        administrator: access.administrator,
+                    }),
+            );
+            providers.push(compiled);
         }
 
         Ok(Self {
@@ -400,20 +365,6 @@ pub fn claim_matches(actual: &Value, expected: &ClaimValue) -> bool {
     }
 }
 
-/// The permissions an access entry grants, and whether they make an administrator.
-fn entry_permissions(config: &ResolvedConfig, entry: &AccessEntry) -> (PermissionSet, bool) {
-    let mut permissions = PermissionSet::new();
-    for role in entry.role.iter().chain(entry.roles.iter()) {
-        if let Some(built_in) = mttx_domain::built_in_role(role) {
-            permissions.extend(built_in.iter().copied());
-        } else if let Some(custom) = config.tenant.roles.get(role) {
-            permissions.extend(custom.iter().filter_map(|name| Permission::parse(name)));
-        }
-    }
-    let administrator = is_administrator(&permissions);
-    (permissions, administrator)
-}
-
 /// The identity a Mattrax account has on this server: the one a `mattrax` sign-in with
 /// those ID token claims would have.
 pub fn account_identity(mattrax_identity: &str, account: &Account) -> Identity {
@@ -483,7 +434,7 @@ mod tests {
 
     use std::collections::BTreeSet;
 
-    use mttx_domain::{Actor, Email};
+    use mttx_domain::{Actor, Email, Permission};
 
     use super::*;
     use serde_json::json;

@@ -132,7 +132,11 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
             resolver.diagnostics.extend(conversion_diagnostics);
             match deserialize_config(value) {
                 Ok(parsed) => {
-                    for issue in parsed.validate(&ServerContext::Unknown) {
+                    let issues = parsed.validate(&ServerContext::Unknown).map_or_else(
+                        |issues| issues,
+                        mttx_config_schema::Validated::into_warnings,
+                    );
+                    for issue in issues {
                         let span = pointer_span(&resolved_node, &issue.pointer)
                             .unwrap_or_else(|| resolved_node.span.clone());
                         resolver

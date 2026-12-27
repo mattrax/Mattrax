@@ -244,8 +244,11 @@ impl ResolvedConfig {
 
     /// Check rules the types alone cannot express. The CLI reports these
     /// against the source files and the server refuses deployments that have
-    /// any errors (warnings don't block).
-    pub fn validate(&self, server: &ServerContext) -> Vec<ConfigIssue> {
+    /// any errors (warnings don't block). A configuration without errors comes
+    /// back as `Validated`, which keeps what validation resolved so nothing
+    /// downstream checks the same rules again. Otherwise the `Err` lists every
+    /// issue, warnings included, for diagnostics.
+    pub fn validate(&self, server: &ServerContext) -> Result<Validated<'_>, Vec<ConfigIssue>> {
         let mut issues = Vec::new();
         let mut issue = |code, pointer: String, message: String| {
             issues.push(ConfigIssue {
@@ -496,6 +499,7 @@ impl ResolvedConfig {
             .map(|k| (k.as_str(), false))
             .collect();
         let mut sign_in_admin = false;
+        let mut validated_access = Vec::new();
 
         // Access.
         for (index, entry) in self.tenant.access.iter().enumerate() {
@@ -582,6 +586,11 @@ impl ResolvedConfig {
                         .to_owned(),
                 );
             }
+            validated_access.push(ValidatedEntry {
+                entry,
+                administrator: mttx_domain::is_administrator(&grants),
+                permissions: grants,
+            });
         }
 
         if !sign_in_admin {
@@ -602,8 +611,66 @@ impl ResolvedConfig {
             }
         }
 
-        issues
+        if issues.iter().any(|issue| !issue.warning) {
+            return Err(issues);
+        }
+        let mut providers: Vec<ValidatedProvider<'_>> = self
+            .tenant
+            .providers
+            .iter()
+            .map(ValidatedProvider::Tenant)
+            .collect();
+        if let Some(sso) = mattrax.filter(|_| {
+            self.tenant
+                .access
+                .iter()
+                .any(|entry| entry.provider == MATTRAX_PROVIDER)
+        }) {
+            providers.push(ValidatedProvider::Mattrax(sso.clone()));
+        }
+        Ok(Validated {
+            providers,
+            access: validated_access,
+            warnings: issues,
+        })
     }
+}
+
+/// A configuration that passed validation against a server. Only
+/// `ResolvedConfig::validate` makes one.
+#[derive(Clone, Debug)]
+pub struct Validated<'a> {
+    /// The providers the configuration uses: the tenant's own, then `mattrax` when an access entry names it.
+    pub providers: Vec<ValidatedProvider<'a>>,
+    /// Every access entry, in document order.
+    pub access: Vec<ValidatedEntry<'a>>,
+    warnings: Vec<ConfigIssue>,
+}
+
+impl Validated<'_> {
+    /// The warnings: risky settings that don't block a deployment.
+    pub fn into_warnings(self) -> Vec<ConfigIssue> {
+        self.warnings
+    }
+}
+
+/// A provider a validated configuration uses.
+#[derive(Clone, Debug)]
+pub enum ValidatedProvider<'a> {
+    /// Mattrax SSO, with the Cloud Services it signs in through.
+    Mattrax(MattraxSso),
+    /// One of the tenant's own providers.
+    Tenant(&'a Provider),
+}
+
+/// An access entry with the permissions its roles grant.
+#[derive(Clone, Debug)]
+pub struct ValidatedEntry<'a> {
+    pub entry: &'a AccessEntry,
+    /// The permissions the entry's roles grant.
+    pub permissions: PermissionSet,
+    /// Whether those permissions make an administrator.
+    pub administrator: bool,
 }
 
 /// The `tenant.android:` block.
@@ -1076,12 +1143,102 @@ mod tests {
             },
             email: Text::Plain("support@example.com".to_owned()),
         });
-        let issues = config.validate(&ServerContext::Unknown);
+        let issues = config
+            .validate(&ServerContext::Unknown)
+            .map_or_else(|issues| issues, Validated::into_warnings);
         assert!(
             issues.iter().any(|issue| issue.code == "invalid-secret"
                 && issue.pointer == "/tenant/support/name/version"),
             "{issues:?}"
         );
+    }
+
+    /// A configuration with a sign-in provider, custom roles and access
+    /// entries that validation accepts unless the choices make it invalid.
+    fn generated_access_config(choices: &mut Choices) -> ResolvedConfig {
+        let mut config = base();
+        config.tenant.providers.push(Provider {
+            id: "sign-in".to_owned(),
+            name: None,
+            saml: None,
+            oidc: Some(OidcConfig {
+                issuer: "https://issuer.example".to_owned(),
+                client_id: Some("client".to_owned()),
+                client_secret: None,
+                audience: None,
+                authorization_params: BTreeMap::new(),
+            }),
+            max_session_age: None,
+        });
+        let permissions: Vec<&str> = Permission::ALL
+            .iter()
+            .map(|permission| permission.name())
+            .collect();
+        for index in 0..choices.pick(3) {
+            let granted = (0..choices.pick(4))
+                .map(|_| {
+                    let pick = choices.pick(u8::try_from(permissions.len()).expect("permissions"));
+                    permissions[usize::from(pick)].to_owned()
+                })
+                .collect();
+            config.tenant.roles.insert(format!("role-{index}"), granted);
+        }
+        let mut role_names = vec!["administrator".to_owned(), "self-enrollment".to_owned()];
+        role_names.extend(config.tenant.roles.keys().cloned());
+        let entry = |email: String, role: String| AccessEntry {
+            role: Some(role),
+            roles: Vec::new(),
+            provider: "sign-in".to_owned(),
+            subject: None,
+            email: Some(email),
+            email_domain: None,
+            claims: BTreeMap::new(),
+        };
+        config.tenant.access.push(entry(
+            "admin@example.com".to_owned(),
+            "administrator".to_owned(),
+        ));
+        for index in 0..choices.pick(4) {
+            let pick = choices.pick(u8::try_from(role_names.len()).expect("roles"));
+            let role = role_names[usize::from(pick)].clone();
+            config
+                .tenant
+                .access
+                .push(entry(format!("person{index}@example.com"), role));
+        }
+        config
+    }
+
+    #[tear_pbt::test]
+    fn validated_access_grants_the_union_of_its_roles(bytes: Vec<u8>) {
+        let config = generated_access_config(&mut Choices { bytes, next: 0 });
+        let Ok(validated) = config.validate(&ServerContext::Unknown) else {
+            return;
+        };
+        assert_eq!(validated.access.len(), config.tenant.access.len());
+        for (access, entry) in validated.access.iter().zip(&config.tenant.access) {
+            let mut expected = PermissionSet::new();
+            for role in entry.role.iter().chain(entry.roles.iter()) {
+                match mttx_domain::built_in_role(role) {
+                    Some(built_in) => expected.extend(built_in.iter().copied()),
+                    None => expected.extend(
+                        config
+                            .tenant
+                            .roles
+                            .get(role)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|name| Permission::parse(name)),
+                    ),
+                }
+            }
+            assert_eq!(access.entry, entry);
+            assert_eq!(access.permissions, expected);
+            assert_eq!(
+                access.administrator,
+                mttx_domain::is_administrator(&expected)
+            );
+        }
     }
 
     #[tear_pbt::test]

@@ -40,6 +40,10 @@ pub(crate) fn split_validation(
 ) -> (Vec<Issue>, Vec<Issue>) {
     let (warnings, errors): (Vec<_>, Vec<_>) = config
         .validate(server)
+        .map_or_else(
+            |issues| issues,
+            mttx_config_schema::Validated::into_warnings,
+        )
         .into_iter()
         .partition(|issue| issue.warning);
     (
