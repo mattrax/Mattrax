@@ -17,17 +17,12 @@ class EnrollUriInspectorTest {
     private val TENANT = "tnt_01JABCDEFGHJKMNPQRSTVWXYZ0"
 
     @Test
-    fun adminTokenLinkRequiresConfirmationAndHidesToken() {
-        val token = TENANT
+    fun directTokenLinkIsRejectedForTheEnrollmentUrl() {
         val uri = "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key=$pin&token=" +
-            token + "&mode=device_owner"
+            TENANT + "&mode=device_owner"
         val summary = EnrollUriInspector.inspect(uri)
-        assertEquals(EnrollUriSummary.Kind.TOKEN, summary.kind)
-        assertTrue(summary.requiresConfirmation)
-        assertEquals("https://mdm.acme.example", summary.server)
-        assertEquals("device_owner", summary.mode)
-        assertFalse(summary.display.contains(token))
-        assertFalse(summary.toString().contains(token))
+        assertEquals(EnrollUriSummary.Kind.INVALID, summary.kind)
+        assertEquals("Missing url or email", summary.reason)
     }
 
     @Test

@@ -97,7 +97,7 @@ Each tenant has one enrollment URL, `https://mdm.example.com/enroll/<tenant ID>`
 mttx tenant show
 ```
 
-Anyone with `devices:manage` can also see it in the dashboard. Share it with the person setting up the device, or put it in your provisioning tool's extras. Anyone with the URL can start an enrollment, but nothing enrolls until someone signed in approves it.
+Anyone with `devices:manage` can also see it in the dashboard. Share it with the person setting up the device, or put it in your provisioning tool's extras as `url`, with `key` (the server key pin) and `mode` optional. Anyone with the URL can start an enrollment, but nothing enrolls until someone signed in approves it.
 
 ### Enroll a device
 

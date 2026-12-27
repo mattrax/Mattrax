@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
         val summary = EnrollUriInspector.inspect(raw)
         when (summary.kind) {
             EnrollUriSummary.Kind.CALLBACK -> model.submitEnrollCallback(raw)
-            EnrollUriSummary.Kind.TOKEN, EnrollUriSummary.Kind.URL, EnrollUriSummary.Kind.EMAIL ->
+            EnrollUriSummary.Kind.URL, EnrollUriSummary.Kind.EMAIL ->
                 model.proposeLink(raw, summary)
             EnrollUriSummary.Kind.BARE, EnrollUriSummary.Kind.INVALID -> model.submitEnrollUri(raw)
         }

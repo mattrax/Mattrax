@@ -31,8 +31,7 @@ object ProvisioningAdapter {
         val intent = Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE).apply {
             putExtra(DevicePolicyManager.EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME, admin)
             val values = ProvisioningExtras.extract(mapOf(
-                "server" to firstString(request, "server", "server_url"),
-                "token" to firstString(request, "token"),
+                "url" to firstString(request, "url"),
                 "key" to firstString(request, "key", "key_pin"),
                 "mode" to mode,
             ))

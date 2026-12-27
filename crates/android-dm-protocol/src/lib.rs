@@ -68,8 +68,7 @@ pub mod pem_b64 {
 pub struct DiscoveryDocument {
     pub tenant_id: TenantId,
     pub tenant_name: String,
-    /// The tenant's verified email domain. Absent when the document was found
-    /// by enrollment token for a tenant without a domain.
+    /// The tenant's verified email domain. Absent for a tenant without a domain.
     #[serde(default)]
     pub domain: Option<String>,
     /// HTTPS origin of the Mattrax server.
@@ -101,13 +100,6 @@ pub enum EnrollLink {
         tenant: TenantId,
         key_pin: Option<String>,
         mode: Option<ManagementMode>,
-    },
-    /// Administrator token flow: the tenant's ID, with the server key pinned.
-    Token {
-        server: ServerOrigin,
-        key_pin: String,
-        tenant: TenantId,
-        mode: ManagementMode,
     },
 }
 
@@ -309,14 +301,15 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
             "callback parameters are not accepted on the enrollment link".into(),
         ));
     }
-    let email = params.get("email");
-    let token = params.get("token");
     let mode = params
         .get("mode")
         .map(|text| parse_mode(text))
         .transpose()?;
     if let Some(url) = params.get("url") {
-        if email.is_some() || token.is_some() || params.contains_key("server") {
+        if params.contains_key("email")
+            || params.contains_key("token")
+            || params.contains_key("server")
+        {
             return Err(EnrollUriError::ConflictingParameters(
                 "url is mutually exclusive with email, token and server".into(),
             ));
@@ -333,34 +326,16 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
             mode,
         });
     }
-    if email.is_some() && token.is_some() {
+    let email = params
+        .get("email")
+        .ok_or(EnrollUriError::MissingParameter("url or email"))?;
+    if ["token", "server", "key"]
+        .iter()
+        .any(|name| params.contains_key(*name))
+    {
         return Err(EnrollUriError::ConflictingParameters(
-            "email and token are mutually exclusive".into(),
-        ));
-    }
-    if let Some(token) = token {
-        let mode = mode.ok_or(EnrollUriError::MissingParameter("mode"))?;
-        let server = params
-            .get("server")
-            .ok_or(EnrollUriError::MissingParameter("server"))?;
-        let key = params
-            .get("key")
-            .ok_or(EnrollUriError::MissingParameter("key"))?;
-        let server = ServerOrigin::parse(server)?;
-        validate_key_pin(key)?;
-        let tenant = TenantId::parse(token)
-            .map_err(|error| EnrollUriError::InvalidParameter("token".into(), error.to_string()))?;
-        return Ok(EnrollLink::Token {
-            server,
-            key_pin: key.clone(),
-            tenant,
-            mode,
-        });
-    }
-    let email = email.ok_or(EnrollUriError::MissingParameter("email or token"))?;
-    if params.contains_key("server") || params.contains_key("key") {
-        return Err(EnrollUriError::ConflictingParameters(
-            "server and key are only valid with a token".into(),
+            "email cannot be combined with token, server or key; use url for a tenant enrollment URL"
+                .into(),
         ));
     }
     let email = mttx_domain::Email::parse(email.clone())
@@ -502,8 +477,8 @@ pub struct EnrollmentStartRequest {
     pub device: DeviceDescriptor,
     /// Base64 DER ECDSA signature over [`envelope::enrollment_start_transcript`].
     pub proof: String,
-    /// The tenant ID an enrollment URL or administrator token link names. Sent
-    /// as `token`. Mutually exclusive with `email`.
+    /// The tenant ID the enrollment URL names. Sent as `token`. Mutually
+    /// exclusive with `email`.
     #[serde(default, rename = "token")]
     pub tenant: Option<TenantId>,
     /// Work email for discovery. Mutually exclusive with `token`.
@@ -750,28 +725,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_token_link() {
-        let key = valid_key();
-        let uri = format!(
-            "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key={key}&token={TENANT}&mode=device_owner&future=x"
-        );
-        match parse_enroll_uri(&uri).unwrap() {
-            EnrollLink::Token {
-                server,
-                key_pin,
-                tenant,
-                mode,
-            } => {
-                assert_eq!(server, origin("https://mdm.acme.example"));
-                assert_eq!(key_pin, key);
-                assert_eq!(tenant, tenant_id());
-                assert_eq!(mode, ManagementMode::DeviceOwner);
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
     fn parses_enrollment_url_link() {
         let key = valid_key();
         let uri = format!(
@@ -869,48 +822,46 @@ mod tests {
             Err(EnrollUriError::UnsupportedVersion(_))
         ));
         assert!(matches!(
-            parse_enroll_uri("mattrax://enroll?v=2&email=a%40b.com&token=x"),
-            Err(EnrollUriError::ConflictingParameters(_))
-        ));
-        assert!(matches!(
-            parse_enroll_uri(
-                "mattrax://enroll?v=2&token=x&server=http%3A%2F%2Fmdm.example&key=abc&mode=device_owner"
-            ),
-            Err(EnrollUriError::InvalidParameter(_, _))
-        ));
-        assert!(matches!(
             parse_enroll_uri("mattrax://enroll?v=2&email=a%40b.com&email=c%40d.com"),
             Err(EnrollUriError::DuplicateParameter(_))
         ));
         let key = valid_key();
-        for server in [
-            "https%3A%2F%2Fmdm.example%2Fpath",
-            "https%3A%2F%2Fuser%3Apass%40mdm.example",
-            "https%3A%2F%2Fmdm.example%3Fq%3D1",
-        ] {
-            let uri = format!(
-                "mattrax://enroll?v=2&server={server}&key={key}&token={TENANT}&mode=device_owner"
-            );
-            assert!(matches!(
-                parse_enroll_uri(&uri),
-                Err(EnrollUriError::InvalidParameter(_, _))
-            ));
-        }
-        for token in ["mtenr_abc", "tnt_", "tnt_01JABCDEFGHJKMNPQRSTVWXYZ0/x"] {
-            let uri = format!(
-                "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.example&key={key}&token={token}&mode=device_owner"
-            );
-            assert!(matches!(
-                parse_enroll_uri(&uri),
-                Err(EnrollUriError::InvalidParameter(name, _)) if name == "token"
-            ));
-        }
         assert!(matches!(
             parse_enroll_uri(&format!(
-                "mattrax://enroll?v=2&token={TENANT}&mode=device_owner"
+                "mattrax://enroll?v=2&email=a%40b.com&token={TENANT}"
             )),
-            Err(EnrollUriError::MissingParameter("server"))
+            Err(EnrollUriError::ConflictingParameters(_))
         ));
+        assert!(matches!(
+            parse_enroll_uri(&format!("mattrax://enroll?v=2&email=a%40b.com&key={key}")),
+            Err(EnrollUriError::ConflictingParameters(_))
+        ));
+        assert!(matches!(
+            parse_enroll_uri(&format!(
+                "mattrax://enroll?v=2&email=a%40b.com&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}"
+            )),
+            Err(EnrollUriError::ConflictingParameters(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_direct_token_links() {
+        let key = valid_key();
+        for uri in [
+            format!("mattrax://enroll?v=2&token={TENANT}&mode=device_owner"),
+            format!(
+                "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key={key}&token={TENANT}&mode=device_owner"
+            ),
+            format!("mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key={key}"),
+            format!("mattrax://enroll?v=2&key={key}&mode=work_profile"),
+            "mattrax://enroll?v=2&mode=device_owner".to_owned(),
+        ] {
+            assert_eq!(
+                parse_enroll_uri(&uri),
+                Err(EnrollUriError::MissingParameter("url or email")),
+                "accepted {uri}"
+            );
+        }
     }
 
     #[test]

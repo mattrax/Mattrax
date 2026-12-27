@@ -69,5 +69,6 @@ app/src/main/res/xml/           device admin, backup and network config
 - Backup is disabled, cleartext traffic is blocked, and no token, verifier,
   key or enrollment code is logged or persisted in UI state.
 - Enrollment links are inspected without exposing tokens, confirmed locally,
-  then exchanged through the authorisation WebView or browser callback;
-  provisioning extras (`server`, `token`, `key`, `mode`) are allow-listed.
+  then exchanged through the authorisation WebView or browser callback. Links
+  name a tenant by its enrollment URL (`url`); provisioning extras
+  (`url`, `key`, `mode`) are allow-listed.

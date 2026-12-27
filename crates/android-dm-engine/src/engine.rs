@@ -90,7 +90,7 @@ fn progress_snapshot(flow: &EnrollFlow) -> EnrollmentProgress {
             return EnrollmentProgress {
                 flow: match target {
                     DiscoveryTarget::Email(_) => "email",
-                    DiscoveryTarget::EnrollmentUrl { .. } => "token",
+                    DiscoveryTarget::Tenant { .. } => "url",
                 }
                 .to_owned(),
                 step: "discovering".to_owned(),
@@ -115,10 +115,10 @@ fn progress_snapshot(flow: &EnrollFlow) -> EnrollmentProgress {
         _ => None,
     };
     EnrollmentProgress {
-        flow: if plan.email.is_some() {
+        flow: if plan.identity.email().is_some() {
             "email"
         } else {
-            "token"
+            "url"
         }
         .to_owned(),
         step: step.to_owned(),
@@ -126,7 +126,7 @@ fn progress_snapshot(flow: &EnrollFlow) -> EnrollmentProgress {
         user_code: pending.map(|pending| pending.user_code.clone()),
         authorization_url: pending.map(|pending| pending.authorization_url.clone()),
         expires_at: pending.map(|pending| pending.expires_at),
-        discovery: plan.discovery.as_ref().map(DiscoverySnapshot::from),
+        discovery: Some(DiscoverySnapshot::from(&plan.discovery)),
     }
 }
 
@@ -137,7 +137,7 @@ fn managed_snapshot(
 ) -> ManagedSnapshot {
     ManagedSnapshot {
         server_url: enrollment.server_url.clone(),
-        tenant_name: enrollment.tenant_name.clone(),
+        tenant_name: Some(enrollment.tenant_name.clone()),
         tenant_id: enrollment.tenant_id.to_string(),
         device_id: enrollment.device_id.to_string(),
         mode: enrollment.mode,
@@ -1392,20 +1392,6 @@ impl Inner {
             .map_err(|error| EngineError::new("invalid_enroll_uri", error.to_string()))?;
         match link {
             EnrollLink::Setup => Ok(()),
-            EnrollLink::Token {
-                server,
-                key_pin,
-                tenant,
-                mode,
-            } => {
-                self.enroll(EnrollRequest::Token {
-                    server_url: server,
-                    key_pin,
-                    tenant,
-                    mode,
-                })
-                .await
-            }
             EnrollLink::Url {
                 server,
                 tenant,
@@ -1430,43 +1416,19 @@ impl Inner {
         if let Some(uri) = extras.uri.as_deref().filter(|uri| !uri.trim().is_empty()) {
             return self.handle_enroll_uri(uri).await;
         }
-        if let Some(url) = extras.url.as_deref().filter(|url| !url.trim().is_empty()) {
-            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-            serializer.append_pair("v", "2").append_pair("url", url);
-            if let Some(key) = &extras.key {
-                serializer.append_pair("key", key);
-            }
-            if let Some(mode) = extras.mode {
-                serializer.append_pair("mode", mode.as_str());
-            }
-            let uri = format!("mattrax://enroll?{}", serializer.finish());
-            return self.handle_enroll_uri(&uri).await;
-        }
-        let server = extras
-            .server
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing server"))?;
-        let token = extras
-            .token
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing token"))?;
-        let key = extras
-            .key
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing key pin"))?;
-        let mode = extras
-            .mode
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing mode"))?;
+        let url = extras
+            .url
+            .as_deref()
+            .filter(|url| !url.trim().is_empty())
+            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing uri or url"))?;
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        serializer
-            .append_pair("v", "2")
-            .append_pair("server", &server)
-            .append_pair("key", &key)
-            .append_pair("token", &token)
-            .append_pair(
-                "mode",
-                match mode {
-                    ManagementMode::DeviceOwner => "device_owner",
-                    ManagementMode::WorkProfile => "work_profile",
-                },
-            );
+        serializer.append_pair("v", "2").append_pair("url", url);
+        if let Some(key) = &extras.key {
+            serializer.append_pair("key", key);
+        }
+        if let Some(mode) = extras.mode {
+            serializer.append_pair("mode", mode.as_str());
+        }
         let uri = format!("mattrax://enroll?{}", serializer.finish());
         self.handle_enroll_uri(&uri).await
     }
@@ -1474,8 +1436,8 @@ impl Inner {
     async fn discover(&self, query: DiscoveryQuery) -> Result<DiscoveryDocument, EngineError> {
         match query {
             DiscoveryQuery::Domain(domain) => self.discover_domain(&domain).await,
-            DiscoveryQuery::Token { server_url, tenant } => {
-                discover_token(&server_url, &tenant).await
+            DiscoveryQuery::Tenant { server_url, tenant } => {
+                discover_tenant(&server_url, &tenant).await
             }
         }
     }
@@ -2223,7 +2185,7 @@ fn command_scope(spec: &SettingSpec, mode: ManagementMode) -> DpmScope {
 }
 
 /// Asks the server an enrollment URL names which tenant it is.
-async fn discover_token(
+async fn discover_tenant(
     server_url: &ServerOrigin,
     tenant: &TenantId,
 ) -> Result<DiscoveryDocument, EngineError> {

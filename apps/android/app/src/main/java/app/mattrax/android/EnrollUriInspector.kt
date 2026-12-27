@@ -17,12 +17,11 @@ data class EnrollUriSummary(
     val email: String? = null,
     val reason: String? = null,
 ) {
-    enum class Kind { BARE, EMAIL, TOKEN, URL, CALLBACK, INVALID }
-    val requiresConfirmation: Boolean get() = kind == Kind.EMAIL || kind == Kind.TOKEN || kind == Kind.URL
+    enum class Kind { BARE, EMAIL, URL, CALLBACK, INVALID }
+    val requiresConfirmation: Boolean get() = kind == Kind.EMAIL || kind == Kind.URL
     val display: String get() = when (kind) {
         Kind.BARE -> "Open Mattrax enrollment setup"
         Kind.CALLBACK -> "Enrollment callback"
-        Kind.TOKEN -> "Administrator enrollment link" + describe()
         Kind.URL -> "Organisation enrollment link" + describe()
         Kind.EMAIL -> "Enrollment link" + describe()
         Kind.INVALID -> "Invalid enrollment link"
@@ -65,11 +64,9 @@ object EnrollUriInspector {
         if (params["v"] != "2") return invalid("Unsupported enrollment link version; update the app")
         val mode = params["mode"]
         if (mode != null && mode !in MODES) return invalid("Unknown management mode")
-        val email = params["email"]
-        val token = params["token"]
         val url = params["url"]
         if (url != null) {
-            if (email != null || token != null || params.containsKey("server")) {
+            if (params.containsKey("email") || params.containsKey("token") || params.containsKey("server")) {
                 return invalid("The enrollment URL can't be combined with an email, token or server")
             }
             val server = enrollmentUrlServer(url) ?: return invalid("Invalid enrollment URL")
@@ -77,21 +74,9 @@ object EnrollUriInspector {
             if (key != null && !isKeyPin(key)) return invalid("Invalid server key pin")
             return EnrollUriSummary(Kind.URL, server = server, mode = mode)
         }
-        if (email != null && token != null) return invalid("Email and token are mutually exclusive")
-        if (token != null) {
-            val server = params["server"]
-            val key = params["key"]
-            if (mode == null || server == null || key == null) {
-                return invalid("Missing enrollment parameters")
-            }
-            if (!isHttpsOrigin(server)) return invalid("Server must be an https origin")
-            if (!isKeyPin(key)) return invalid("Invalid server key pin")
-            if (!isTenantId(token)) return invalid("Invalid tenant ID")
-            return EnrollUriSummary(Kind.TOKEN, server = server, mode = mode)
-        }
-        if (email == null) return invalid("Missing enrollment parameters")
-        if (params.containsKey("server") || params.containsKey("key")) {
-            return invalid("Server and key are only valid with a token")
+        val email = params["email"] ?: return invalid("Missing url or email")
+        if (params.containsKey("token") || params.containsKey("server") || params.containsKey("key")) {
+            return invalid("An email link can't be combined with a token, server or key")
         }
         if (!email.contains('@') || email.any { it.isWhitespace() }) return invalid("Invalid email address")
         return EnrollUriSummary(Kind.EMAIL, email = email, mode = mode)
@@ -111,8 +96,8 @@ object EnrollUriInspector {
         val host = rest.substringBefore('/')
         val server = "https://$host"
         if (!isHttpsOrigin(server)) return null
-        val token = rest.substringAfter('/', "").removePrefix("enroll/")
-        if (token == rest.substringAfter('/', "") || !isTenantId(token)) return null
+        val tenant = rest.substringAfter('/', "").removePrefix("enroll/")
+        if (tenant == rest.substringAfter('/', "") || !isTenantId(tenant)) return null
         return server
     }
 

@@ -579,7 +579,7 @@ private fun PendingLinkDialog(link: PendingLink, onConfirm: () -> Unit, onDismis
                 link.summary.server?.let { Text("Server: " + it) }
                 link.summary.email?.let { Text("Email: " + it) }
                 link.summary.mode?.let { Text("Mode: " + EnrollUriSummary.modeLabel(it)) }
-                if (link.summary.kind == EnrollUriSummary.Kind.TOKEN || link.summary.kind == EnrollUriSummary.Kind.URL) {
+                if (link.summary.kind == EnrollUriSummary.Kind.URL) {
                     Text(
                         "This link names your organisation's tenant. You'll approve the enrollment in your browser.",
                         style = MaterialTheme.typography.bodySmall,

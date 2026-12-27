@@ -337,7 +337,7 @@ impl TestServer {
         self.state().sync_requests.clone()
     }
 
-    /// Serves token discovery for `token`, as a tenant enrolling in `modes`.
+    /// Serves discovery for `token`, as a tenant enrolling in `modes`.
     fn enroll_by_url(&self, token: &str, modes: Vec<ManagementMode>) {
         let mut state = self.state();
         state.enrollment_token = Some(token.to_owned());
@@ -376,19 +376,13 @@ impl TestServer {
             .collect()
     }
 
-    fn token_uri(&self, token: &str, mode: ManagementMode) -> String {
+    /// The link for `tenant` with this server's key pinned, in `mode`.
+    fn enrollment_link(&self, tenant: &str, mode: ManagementMode) -> String {
         let mode = match mode {
             ManagementMode::DeviceOwner => "device_owner",
             ManagementMode::WorkProfile => "work_profile",
         };
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        serializer
-            .append_pair("v", "2")
-            .append_pair("server", &self.origin)
-            .append_pair("key", &self.key_pin)
-            .append_pair("token", token)
-            .append_pair("mode", mode);
-        format!("mattrax://enroll?{}", serializer.finish())
+        self.url_link(tenant, Some(&self.key_pin), Some(mode))
     }
 }
 
@@ -809,15 +803,16 @@ fn route_authenticated(state: &mut ServerState, path: &str, body: &[u8]) -> (u16
     json_response(404, &serde_json::json!({"error": "not found"}))
 }
 
-fn enroll_with_token(
+fn enroll_with_url(
     server: &TestServer,
     platform: Arc<FakePlatform>,
     token: &str,
     mode: ManagementMode,
 ) -> Engine {
+    server.enroll_by_url(token, vec![mode]);
     let engine = Engine::new(temp_data_dir(), platform).expect("engine");
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.token_uri(token, mode),
+        uri: server.enrollment_link(token, mode),
     });
     let session_id = awaiting_session(&snapshot);
     approve_pending(server, &session_id);
@@ -1011,7 +1006,7 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
     server.set_manifest(manifest.clone(), declarations);
 
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J00000000000000000000008",
@@ -1107,7 +1102,7 @@ fn offline_fact_change_reconciles_activation_without_server() {
     );
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000E",
@@ -1158,7 +1153,7 @@ fn removing_policy_releases_unmanaged_settings() {
         compile_single(serde_json::json!({"cameraDisabled": true}), None);
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000H",
@@ -1207,7 +1202,7 @@ fn unsupported_declaration_leaves_previous_state_intact() {
         .collect();
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000Q",
@@ -1277,7 +1272,7 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
         compile_single(serde_json::json!({"cameraDisabled": true}), None);
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000P",
@@ -1341,7 +1336,7 @@ fn server_sync_reapplies_settings_and_completes_with_statuses() {
         compile_single(serde_json::json!({"cameraDisabled": true}), None);
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000M",
@@ -1386,7 +1381,7 @@ fn server_sync_is_completed_before_device_actions() {
     let (manifest, declarations) = compile_single(serde_json::json!({}), None);
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000N",
@@ -1416,7 +1411,7 @@ fn server_restart_acknowledges_before_reboot_and_completes() {
     let (manifest, declarations) = compile_single(serde_json::json!({}), None);
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000J",
@@ -1456,7 +1451,7 @@ fn server_lock_acknowledges_before_lock_and_completes() {
     let (manifest, declarations) = compile_single(serde_json::json!({}), None);
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000D",
@@ -1493,7 +1488,7 @@ fn work_profile_restart_is_unsupported_and_lock_works() {
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
     platform.set_role(ManagementRole::WorkProfile);
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000T",
@@ -1546,7 +1541,7 @@ fn server_wipe_acknowledges_before_wipe_and_reports_unenroll() {
         compile_single(serde_json::json!({"cameraDisabled": true}), None);
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000S",
@@ -1599,7 +1594,7 @@ fn work_profile_wipe_removes_profile_and_unenrolls() {
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
     platform.set_role(ManagementRole::WorkProfile);
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000V",
@@ -1621,7 +1616,7 @@ fn device_action_failure_is_acknowledged_failed() {
     let (manifest, declarations) = compile_single(serde_json::json!({}), None);
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J00000000000000000000009",
@@ -1657,7 +1652,7 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
         compile_single(serde_json::json!({"cameraDisabled": true}), None);
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000R",
@@ -1720,24 +1715,34 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
 }
 
 #[test]
-fn provisioning_extras_enroll() {
+fn provisioning_and_links_without_a_tenant_url_are_refused() {
     let server = TestServer::new();
     let platform = Arc::new(FakePlatform::new());
     let engine =
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
     let snapshot = engine.submit_intent(Intent::EnrollProvisioning {
         extras: ProvisioningExtras {
-            uri: None,
-            url: None,
-            server: Some(server.origin.clone()),
-            token: Some("tnt_01J00000000000000000000007".into()),
             key: Some(server.key_pin.clone()),
             mode: Some(ManagementMode::DeviceOwner),
+            ..ProvisioningExtras::default()
         },
     });
-    let snapshot = complete_approval(&server, &engine, &snapshot);
-    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
-    assert_eq!(platform.applied_settings().len(), 0);
+    assert_eq!(
+        snapshot.last_error().as_deref(),
+        Some("invalid_provisioning_extras")
+    );
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    serializer
+        .append_pair("v", "2")
+        .append_pair("server", &server.origin)
+        .append_pair("key", &server.key_pin)
+        .append_pair("token", "tnt_01J00000000000000000000007")
+        .append_pair("mode", "device_owner");
+    let snapshot = engine.submit_intent(Intent::EnrollUri {
+        uri: format!("mattrax://enroll?{}", serializer.finish()),
+    });
+    assert_eq!(snapshot.last_error().as_deref(), Some("invalid_enroll_uri"));
+    assert!(server.start_requests().is_empty());
     engine.stop().expect("stop");
 }
 
@@ -1752,7 +1757,7 @@ fn capability_failures_are_explicit() {
         None,
     );
     server.set_manifest(manifest, declarations);
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000A",
@@ -1904,8 +1909,12 @@ fn token_enrollment_shows_the_code_the_server_issued() {
     platform.set_role(ManagementRole::DeviceOwner);
     let engine =
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    server.enroll_by_url(
+        "tnt_01J0000000000000000000000B",
+        vec![ManagementMode::DeviceOwner],
+    );
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.token_uri(
+        uri: server.enrollment_link(
             "tnt_01J0000000000000000000000B",
             ManagementMode::DeviceOwner,
         ),
@@ -1922,7 +1931,7 @@ fn token_enrollment_shows_the_code_the_server_issued() {
         .user_code
         .clone();
     assert_eq!(progress.user_code.as_deref(), Some(issued.as_str()));
-    assert_eq!(progress.flow, "token");
+    assert_eq!(progress.flow, "url");
     assert!(!snapshot.enrolled());
     assert_eq!(platform.key_count(), 1, "the key waits for the approval");
     engine.stop().expect("stop");
@@ -1957,7 +1966,7 @@ fn unsupported_predicate_does_not_apply_declaration() {
     );
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000G",
@@ -2007,7 +2016,7 @@ fn conflicting_settings_are_reported_not_applied() {
         .collect();
     server.set_manifest(manifest, declarations);
     let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
+    let engine = enroll_with_url(
         &server,
         Arc::clone(&platform),
         "tnt_01J0000000000000000000000C",
@@ -2035,8 +2044,12 @@ fn state_persists_across_engine_restart() {
     let dir = temp_data_dir();
     let engine =
         Engine::new(dir.clone(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    server.enroll_by_url(
+        "tnt_01J0000000000000000000000F",
+        vec![ManagementMode::DeviceOwner],
+    );
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.token_uri(
+        uri: server.enrollment_link(
             "tnt_01J0000000000000000000000F",
             ManagementMode::DeviceOwner,
         ),
@@ -2067,8 +2080,12 @@ fn sse_stream_syncs_on_connect_and_on_wake_event() {
     let engine =
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
     engine.start().expect("start");
+    server.enroll_by_url(
+        "tnt_01J0000000000000000000000K",
+        vec![ManagementMode::DeviceOwner],
+    );
     let snapshot = engine.submit_intent(Intent::EnrollUri {
-        uri: server.token_uri(
+        uri: server.enrollment_link(
             "tnt_01J0000000000000000000000K",
             ManagementMode::DeviceOwner,
         ),
@@ -2103,16 +2120,12 @@ fn wrong_key_pin_refuses_enrollment() {
     let platform = Arc::new(FakePlatform::new());
     let engine =
         Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let tenant = "tnt_01J0000000000000000000000W";
+    server.enroll_by_url(tenant, vec![ManagementMode::DeviceOwner]);
     let wrong_pin = "A".repeat(43);
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    serializer
-        .append_pair("v", "2")
-        .append_pair("server", &server.origin)
-        .append_pair("key", &wrong_pin)
-        .append_pair("token", "tnt_01J0000000000000000000000W")
-        .append_pair("mode", "device_owner");
-    let uri = format!("mattrax://enroll?{}", serializer.finish());
-    let snapshot = engine.submit_intent(Intent::EnrollUri { uri });
+    let snapshot = engine.submit_intent(Intent::EnrollUri {
+        uri: server.url_link(tenant, Some(&wrong_pin), Some("device_owner")),
+    });
     assert!(!snapshot.enrolled());
     assert_eq!(snapshot.last_error().as_deref(), Some("key_pin_mismatch"));
     assert_eq!(platform.key_count(), 0);
@@ -2145,7 +2158,7 @@ fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_approval() {
     let Snapshot::Enrolling { progress, .. } = &snapshot else {
         panic!("expected an enrollment awaiting approval, got {snapshot:?}");
     };
-    assert_eq!(progress.flow, "token");
+    assert_eq!(progress.flow, "url");
     assert_eq!(progress.mode, Some(ManagementMode::DeviceOwner));
     assert!(
         server

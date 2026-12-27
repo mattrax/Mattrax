@@ -101,7 +101,7 @@ async fn the_enrollment_url_token_discovers_the_server_key_and_the_tenants_mode(
 
     let session = started(
         &server,
-        &EnrollmentStart::token(&token, ManagementMode::WorkProfile),
+        &EnrollmentStart::tenant(&token, ManagementMode::WorkProfile),
     )
     .await;
     assert_eq!(session.tenant_id, tenant.id);
@@ -163,7 +163,7 @@ async fn completing_again_returns_the_same_device() {
     let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let token = tenant.id.to_string();
-    let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
+    let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server
         .approve_enrollment(
@@ -192,7 +192,7 @@ async fn completion_waits_for_approval_and_stops_after_a_denial() {
     let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let token = tenant.id.to_string();
-    let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
+    let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server
         .complete_enrollment(&tenant.id, session.session_id.as_str(), &start.key)
@@ -221,7 +221,7 @@ async fn completion_needs_the_proof_of_the_key_the_session_started_with() {
     let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let token = tenant.id.to_string();
-    let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
+    let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server
         .approve_enrollment(
@@ -233,7 +233,7 @@ async fn completion_needs_the_proof_of_the_key_the_session_started_with() {
         .await
         .assert_status(StatusCode::OK);
 
-    let other_key = EnrollmentStart::token(&token, ManagementMode::DeviceOwner).key;
+    let other_key = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner).key;
     server
         .complete_enrollment(&tenant.id, session.session_id.as_str(), &other_key)
         .await
@@ -257,18 +257,21 @@ async fn start_refuses_unknown_tokens_other_modes_and_unsigned_requests() {
     let token = tenant.id.to_string();
 
     server
-        .start_enrollment(&EnrollmentStart::token(
+        .start_enrollment(&EnrollmentStart::tenant(
             "tnt_01JABCDEFGHJKMNPQRSTVWXYZ0",
             ManagementMode::DeviceOwner,
         ))
         .await
         .assert_error(StatusCode::NOT_FOUND, "enrollment-not-found");
     server
-        .start_enrollment(&EnrollmentStart::token(&token, ManagementMode::WorkProfile))
+        .start_enrollment(&EnrollmentStart::tenant(
+            &token,
+            ManagementMode::WorkProfile,
+        ))
         .await
         .assert_error(StatusCode::CONFLICT, "enrollment-mode-mismatch");
 
-    let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
+    let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let mut request = start.request();
     request.tenant = Some(mttx_domain::TenantId::parse("tnt_01JABCDEFGHJKMNPQRSTVWXYZ0").unwrap());
     server
@@ -287,7 +290,7 @@ async fn a_key_that_enrolled_cannot_enroll_again_through_another_approval() {
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;
     let token = tenant.id.to_string();
-    let mut start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
+    let mut start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     start.key = device.key.clone();
     let session = started(&server, &start).await;
     server
@@ -314,7 +317,7 @@ async fn the_tenant_device_limit_is_enforced_at_completion() {
         .await;
 
     let token = tenant.id.to_string();
-    let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
+    let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server
         .approve_enrollment(
@@ -346,7 +349,7 @@ async fn only_device_managers_can_enroll_a_shared_device() {
     server.deploy(&tenant, &config).await;
 
     let token = tenant.id.to_string();
-    let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
+    let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server
         .approve_enrollment(

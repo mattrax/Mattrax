@@ -172,7 +172,7 @@ impl EnrollmentStart {
     }
 
     /// Start with an enrollment URL's tenant ID.
-    pub fn token(tenant: &str, mode: ManagementMode) -> Self {
+    pub fn tenant(tenant: &str, mode: ManagementMode) -> Self {
         Self::new(
             mode,
             Some(TenantId::parse(tenant).expect("tenant ID")),
@@ -514,10 +514,10 @@ impl TestServer {
     }
 
     /// Enroll an Android device in `tenant` with `mode`, through the full flow:
-    /// start with the tenant's token, approve as its owner, and complete.
+    /// start with the tenant's ID, approve as its owner, and complete.
     /// Needs [`TestServerBuilder::fake_oidc`].
     pub async fn enroll_android(&self, tenant: &TestTenant, mode: ManagementMode) -> AndroidDevice {
-        let start = EnrollmentStart::token(tenant.id.as_str(), mode);
+        let start = EnrollmentStart::tenant(tenant.id.as_str(), mode);
         let started: EnrollmentStartResponse = self
             .start_enrollment(&start)
             .await
