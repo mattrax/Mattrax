@@ -2,6 +2,7 @@ packages:
   - apps/landing
   - apps/mattrax/web
   - packages/*
+  - tests/journeys
 
 catalog:
   "@better-auth/oauth-provider": 1.7.31
@@ -12,6 +13,7 @@ catalog:
   "@fontsource-variable/jetbrains-mono": ^5.3.1
   "@fontsource/geist": ^5.3.1
   "@fontsource/jetbrains-mono": ^5.3.1
+  "@playwright/test": ^1.66.1
   "@resvg/resvg-js": ^2.6.2
   "@rspress/core": ^2.2.0
   "@rspress/plugin-llms": ^2.2.0

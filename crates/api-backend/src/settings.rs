@@ -25,6 +25,9 @@ pub struct Settings {
     /// in debug builds, where `MATTRAX_SERVICES_URL` overrides it, and in tests.
     pub services_url: Option<String>,
     pub apns_url: String,
+    /// MATTRAX_UNSAFE_EGRESS=on, debug builds only: tenant identity providers may be reached over
+    /// http and on private addresses, as a local Keycloak needs.
+    pub unsafe_egress: bool,
     /// DNS-over-HTTPS endpoint used to verify `_mattrax.<domain>` TXT records.
     pub dns_url: String,
     /// `MATTRAX_ANALYTICS=on`: the web UI loads PostHog through the server's first-party proxy.
@@ -131,6 +134,7 @@ impl Settings {
                 on_off("MATTRAX_SERVICES", var("MATTRAX_SERVICES"), true)?,
                 var("MATTRAX_SERVICES_URL"),
             )?,
+            unsafe_egress: unsafe_egress(debug, var("MATTRAX_UNSAFE_EGRESS"))?,
             apns_url: var("MATTRAX_APNS_URL")
                 .unwrap_or_else(|| "https://api.push.apple.com".to_owned())
                 .trim_end_matches('/')
@@ -168,6 +172,7 @@ impl Settings {
             secret_key: None,
             services_url: Some(DEFAULT_SERVICES_URL.to_owned()),
             apns_url: "https://api.push.apple.com".to_owned(),
+            unsafe_egress: false,
             dns_url: "https://cloudflare-dns.com/dns-query".to_owned(),
             analytics: false,
             tenant_creators: None,
@@ -189,6 +194,16 @@ fn on_off(name: &str, value: Option<String>, default: bool) -> Result<bool, Sett
         Some(other) => Err(SettingsError(format!(
             "{name} must be `on` or `off`, not '{other}'"
         ))),
+    }
+}
+
+fn unsafe_egress(debug: bool, value: Option<String>) -> Result<bool, SettingsError> {
+    match value {
+        None => Ok(false),
+        Some(_) if !debug => Err(SettingsError(
+            "MATTRAX_UNSAFE_EGRESS is only read by debug builds; release builds always check outbound addresses".to_owned(),
+        )),
+        Some(value) => on_off("MATTRAX_UNSAFE_EGRESS", Some(value), false),
     }
 }
 

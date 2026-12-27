@@ -99,7 +99,7 @@ impl ServerLayer for SecurityHeaders {
                 .or_insert_with(|| http::HeaderValue::from_static("nosniff"));
             headers
                 .entry(http::header::REFERRER_POLICY)
-                .or_insert_with(|| http::HeaderValue::from_static("no-referrer"));
+                .or_insert_with(|| http::HeaderValue::from_static("same-origin"));
             headers
                 .entry(http::HeaderName::from_static("x-frame-options"))
                 .or_insert_with(|| http::HeaderValue::from_static("DENY"));
@@ -110,7 +110,7 @@ impl ServerLayer for SecurityHeaders {
                 .entry(http::header::CONTENT_SECURITY_POLICY)
                 .or_insert_with(|| {
                     http::HeaderValue::from_static(
-                        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+                        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'",
                     )
                 });
             if path == "/api/docs" || path == "/api/openapi.json" {
@@ -333,8 +333,13 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 }
             };
 
-            let egress = ReqwestEgress::new(concat!("mattrax/", env!("CARGO_PKG_VERSION")))
-                .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
+            let user_agent = concat!("mattrax/", env!("CARGO_PKG_VERSION"));
+            let egress = if settings.unsafe_egress {
+                ReqwestEgress::unrestricted(user_agent)
+            } else {
+                ReqwestEgress::new(user_agent)
+            }
+            .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
             let seams = Seams::production(Arc::new(egress));
             let depot: Arc<dyn Depot> = match depot_backend(&settings.database_url)? {
                 DepotBackend::Sqlite => Arc::new(

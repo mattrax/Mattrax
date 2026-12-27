@@ -265,7 +265,9 @@ Docker. Mattrax Cloud uses a systemd `EnvironmentFile`.
 The Cloud Services URL is always `https://mattrax.app`. Debug builds read
 `MATTRAX_SERVICES_URL` for local development. A release build with it set
 refuses to start, and `MATTRAX_SERVICES_URL=off` is refused with a message to
-use `MATTRAX_SERVICES=off`. `mttx` follows the same rule.
+use `MATTRAX_SERVICES=off`. `mttx` follows the same rule. Debug builds also read `MATTRAX_UNSAFE_EGRESS=on`,
+which lets tenant identity providers be reached over http and on private addresses,
+for a local Keycloak. A release build refuses it.
 
 `MATTRAX_SECRET_KEY` must stay stable. It encrypts secrets, certificate keys and
 the [server key](#server-key) at rest. Losing it means re-entering every secret,
