@@ -27,3 +27,6 @@ plist = { version = "1.11", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }
 serde_norway = { version = "0.9", optional = true }
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }

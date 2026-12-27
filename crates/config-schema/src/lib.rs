@@ -4,7 +4,7 @@
 //! them to produce source diagnostics, and the server validates the resolved
 //! JSON document before storing a deployment.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub use mttx_domain::normalise_hostname;
@@ -550,6 +550,18 @@ impl ResolvedConfig {
             }
         }
 
+        let mut policy_sources = BTreeSet::new();
+        for (index, entry) in self.policies.iter().enumerate() {
+            let source = entry.source();
+            if !policy_sources.insert(source) {
+                issue(
+                    "duplicate-policy-source",
+                    format!("/policies/{index}/source"),
+                    format!("two policies use the same source key '{source}'"),
+                );
+            }
+        }
+
         // Roles.
         let mut role_permissions: BTreeMap<&str, PermissionSet> = BTreeMap::new();
         for (name, permissions) in &self.tenant.roles {
@@ -830,6 +842,51 @@ pub enum PolicyEntry {
     Apple(ApplePolicy),
 }
 
+impl PolicyEntry {
+    /// The entry's source key, which identifies it across deployments.
+    pub fn source(&self) -> &PolicySource {
+        match self {
+            Self::Android(policy) => &policy.source,
+            Self::Apple(policy) => &policy.source,
+        }
+    }
+}
+
+/// A policy's source key: its path relative to the configuration root, or the
+/// explicit `id` of an Android policy. Never empty.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PolicySource(String);
+
+impl PolicySource {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for PolicySource {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        if value.trim().is_empty() {
+            return Err("policy source must not be empty".to_owned());
+        }
+        Ok(Self(value))
+    }
+}
+
+impl From<PolicySource> for String {
+    fn from(source: PolicySource) -> Self {
+        source.0
+    }
+}
+
+impl fmt::Display for PolicySource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl Type for PolicyEntry {
     fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
         specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
@@ -841,7 +898,7 @@ impl Type for PolicyEntry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApplePolicy {
     /// Path relative to the config root; stable identity.
-    pub source: String,
+    pub source: PolicySource,
     /// How the policy is compiled into a declaration.
     pub kind: apple_dm_policy::ApplePolicyKind,
     /// When true, skip signing profiles and send bytes exactly as written.
@@ -850,25 +907,23 @@ pub struct ApplePolicy {
     /// Conditions that decide whether the policy applies to a device.
     #[serde(default)]
     pub conditions: Option<apple_dm_policy::PolicyConditions>,
-    /// Validated content bytes and their hash.
+    /// Validated content bytes.
     pub content: ApplePolicyContent,
     #[serde(default = "default_true")]
     pub validate: bool,
 }
 
-/// Validated Apple policy bytes and their SHA-256 hash.
+/// Validated Apple policy bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplePolicyContent {
     /// The policy bytes, encoded as base64 in JSON.
     #[serde(with = "base64_bytes")]
     pub bytes: Vec<u8>,
-    pub sha256: Sha256,
 }
 
 impl ApplePolicyContent {
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
-        let sha256 = Sha256::from_bytes(&bytes);
-        Self { bytes, sha256 }
+        Self { bytes }
     }
 }
 
@@ -1104,7 +1159,7 @@ pub struct AssetFile {
 pub struct AndroidPolicy {
     /// Source key: the policy's explicit `id` or its path relative to the
     /// configuration root.
-    pub source: String,
+    pub source: PolicySource,
     pub document: android_dm_policy::PolicyDocument,
     #[serde(default = "default_true")]
     pub validate: bool,
@@ -1367,7 +1422,9 @@ mod tests {
                     .present()
                     .then(|| apple_dm_policy::PolicyConditions {
                         os: None,
-                        os_version: Some(">= 17".to_owned()),
+                        os_version: Some(
+                            apple_dm_policy::VersionConstraint::parse(">= 17").expect("valid"),
+                        ),
                     }),
                 validate: choices.present(),
             })

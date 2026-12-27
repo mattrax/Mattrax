@@ -1,7 +1,10 @@
 //! Apple policy compilation, deployment bundles and per-device manifests.
 
+use std::collections::BTreeMap;
+
 use apple_dm_policy::{
-    ApplePolicyKind, CompiledAsset, CompiledDeclaration, DeviceFacts, PolicyConditions,
+    ApplePolicyKind, CompiledAsset, CompiledDeclaration, DeclarationKind, DeviceFacts,
+    PolicyConditions,
 };
 use apple_dm_protocol::{
     DeclarationItemsResponse, DeclarationResponse, ManifestDeclaration, ManifestDeclarationItems,
@@ -13,33 +16,6 @@ use mttx_domain::{Sha256, TenantId};
 use serde::{Deserialize, Serialize};
 
 use crate::state::ApiState;
-
-pub const DEVICE_INFORMATION_ACTIVATION_ID: &str = "DAAF574F-36D4-4089-B2E3-D2008B65D5BE";
-pub const DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN: &str = "660CF896-1647-4FAD-B8A8-7A2190B5B554";
-pub const DEVICE_INFORMATION_CONFIGURATION_ID: &str = "13DE3EE0-D5A8-46E9-B967-27E56A4D918F";
-pub const DEVICE_INFORMATION_CONFIGURATION_SERVER_TOKEN: &str =
-    "9A1D3F6C-4C2B-4E8F-9D5A-7B3E1C2F4A6B";
-pub const DEVICE_INFORMATION_STATUS_ITEMS: &[&str] = &[
-    "device.identifier.serial-number",
-    "device.identifier.udid",
-    "device.model.family",
-    "device.model.identifier",
-    "device.model.marketing-name",
-    "device.model.number",
-    "device.operating-system.build-version",
-    "device.operating-system.family",
-    "device.operating-system.marketing-name",
-    "device.operating-system.supervised",
-    "device.operating-system.supplemental.build-version",
-    "device.operating-system.supplemental.extra-version",
-    "device.operating-system.version",
-    "device.power.battery-health",
-    "diskmanagement.filevault.enabled",
-    "management.client-capabilities",
-    "management.declarations",
-];
-pub const MANAGEMENT_DECLARATION_ID: &str = "F8C4C3A1-2B6E-4D7F-A9E5-3C8B7D9E2F4A";
-pub const POLICIES_ACTIVATION_ID: &str = "app.mattrax.activation";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoredAppleAsset {
@@ -155,14 +131,18 @@ pub async fn prepare_apple_compilation(
                 );
             }
         }
-        let compiled =
-            match apple_dm_policy::compile_policy(&policy.source, policy.kind, &bytes, origin) {
-                Ok(compiled) => compiled,
-                Err(error) => {
-                    issues.push(issue(format!("/policies/{index}"), error));
-                    continue;
-                }
-            };
+        let compiled = match apple_dm_policy::compile_policy(
+            policy.source.as_str(),
+            policy.kind,
+            &bytes,
+            origin,
+        ) {
+            Ok(compiled) => compiled,
+            Err(error) => {
+                issues.push(issue(format!("/policies/{index}"), error));
+                continue;
+            }
+        };
         let asset = compiled.asset.map(
             |CompiledAsset {
                  identifier,
@@ -272,7 +252,7 @@ pub fn policy_facts(apple: &Apple) -> DeviceFacts {
 
 /// The value at `path` in a status report's nested dictionaries.
 fn nested_value<'a>(
-    items: &'a std::collections::BTreeMap<String, plist::Value>,
+    items: &'a BTreeMap<String, plist::Value>,
     path: &[&str],
 ) -> Option<&'a plist::Value> {
     let (first, rest) = path.split_first()?;
@@ -285,7 +265,7 @@ fn nested_value<'a>(
 
 pub fn facts_from_status_items(
     existing: &AppleFacts,
-    items: &std::collections::BTreeMap<String, plist::Value>,
+    items: &BTreeMap<String, plist::Value>,
 ) -> AppleFacts {
     let mut facts = existing.clone();
     let text = |path: &[&str]| {
@@ -334,9 +314,7 @@ pub fn facts_from_status_items(
 }
 
 /// Extract Apple supervision from a DDM status report, if present.
-fn supervised_from_status_items(
-    items: &std::collections::BTreeMap<String, plist::Value>,
-) -> Option<bool> {
+fn supervised_from_status_items(items: &BTreeMap<String, plist::Value>) -> Option<bool> {
     let nested = nested_value(items, &["device", "operating-system", "supervised"])
         .and_then(|value| value.as_boolean());
     nested.or_else(|| {
@@ -347,13 +325,9 @@ fn supervised_from_status_items(
 }
 
 pub struct BuiltManifest {
-    pub token: String,
-    pub activations: Vec<ManifestDeclaration>,
-    pub configurations: Vec<ManifestDeclaration>,
-    pub assets: Vec<ManifestDeclaration>,
-    pub management: Vec<ManifestDeclaration>,
-    pub matched: Vec<StoredApplePolicy>,
-    pub management_payload: serde_json::Value,
+    pub token: Sha256,
+    declarations: Vec<(DeclarationKind, DeclarationResponse)>,
+    assets_by_identifier: BTreeMap<String, StoredAppleAsset>,
 }
 
 fn declaration_response(declaration: &CompiledDeclaration) -> DeclarationResponse {
@@ -365,33 +339,13 @@ fn declaration_response(declaration: &CompiledDeclaration) -> DeclarationRespons
     }
 }
 
-fn management_payload(tenant_name: &str, origin: &str) -> serde_json::Value {
-    serde_json::json!({
-        "Name": tenant_name,
-        "Email": "",
-        "URL": origin,
-    })
-}
-
-fn content_token(ty: &str, payload: &serde_json::Value) -> String {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(ty.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(
-        serde_json::to_string(payload)
-            .unwrap_or_default()
-            .as_bytes(),
-    );
-    Sha256::from_bytes(&bytes).as_hex().to_owned()
-}
-
 pub fn build_manifest(
     bundle: &AppleDeploymentBundle,
     facts: &DeviceFacts,
     tenant_name: &str,
     origin: &str,
 ) -> BuiltManifest {
-    let matched: Vec<StoredApplePolicy> = bundle
+    let matched: Vec<&StoredApplePolicy> = bundle
         .policies
         .iter()
         .filter(|policy| {
@@ -400,180 +354,100 @@ pub fn build_manifest(
                 .as_ref()
                 .is_none_or(|conditions| facts.matches(conditions))
         })
-        .cloned()
         .collect();
 
-    let management_payload = management_payload(tenant_name, origin);
-    let management_token = content_token(
-        "com.apple.management.organization-info",
-        &management_payload,
-    );
-
-    let mut activations = vec![ManifestDeclaration {
-        identifier: DEVICE_INFORMATION_ACTIVATION_ID.to_owned(),
-        server_token: DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN.to_owned(),
-    }];
-    let mut configurations = vec![ManifestDeclaration {
-        identifier: DEVICE_INFORMATION_CONFIGURATION_ID.to_owned(),
-        server_token: DEVICE_INFORMATION_CONFIGURATION_SERVER_TOKEN.to_owned(),
-    }];
-    let mut assets = Vec::new();
-    let mut standard_configurations = Vec::new();
+    let mut declarations = vec![
+        (
+            DeclarationKind::Activation,
+            apple_dm_policy::device_information_activation(),
+        ),
+        (
+            DeclarationKind::Configuration,
+            apple_dm_policy::device_information_configuration(),
+        ),
+    ];
+    let mut assets_by_identifier = BTreeMap::new();
+    let mut configurations = Vec::new();
     for policy in &matched {
-        configurations.push(ManifestDeclaration {
-            identifier: policy.declaration.identifier.clone(),
-            server_token: policy.declaration.server_token.clone(),
-        });
-        standard_configurations.push(policy.declaration.identifier.clone());
-        if let Some(asset) = &policy.asset
-            && let Some(declaration) = &asset.declaration
-        {
-            assets.push(ManifestDeclaration {
-                identifier: declaration.identifier.clone(),
-                server_token: declaration.server_token.clone(),
-            });
+        configurations.push(policy.declaration.clone());
+        declarations.push((DeclarationKind::Configuration, policy.declaration.clone()));
+        if let Some(asset) = &policy.asset {
+            if let Some(declaration) = &asset.declaration {
+                declarations.push((DeclarationKind::Asset, declaration.clone()));
+            }
+            assets_by_identifier.insert(asset.identifier.clone(), asset.clone());
         }
     }
-    if !standard_configurations.is_empty() {
-        let token = apple_dm_policy::manifest_token(
-            &matched
-                .iter()
-                .map(|policy| {
-                    (
-                        policy.declaration.identifier.clone(),
-                        policy.declaration.server_token.clone(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-        );
-        activations.push(ManifestDeclaration {
-            identifier: POLICIES_ACTIVATION_ID.to_owned(),
-            server_token: token,
-        });
+    if !configurations.is_empty() {
+        declarations.push((
+            DeclarationKind::Activation,
+            apple_dm_policy::policies_activation(&configurations),
+        ));
     }
-    let management = vec![ManifestDeclaration {
-        identifier: MANAGEMENT_DECLARATION_ID.to_owned(),
-        server_token: management_token,
-    }];
+    declarations.push((
+        DeclarationKind::Management,
+        apple_dm_policy::management_declaration(tenant_name, origin),
+    ));
 
-    let mut all = Vec::new();
-    all.extend(activations.iter().cloned());
-    all.extend(configurations.iter().cloned());
-    all.extend(assets.iter().cloned());
-    all.extend(management.iter().cloned());
     let token = apple_dm_policy::manifest_token(
-        &all.into_iter()
-            .map(|item| (item.identifier, item.server_token))
+        &declarations
+            .iter()
+            .map(|(_, declaration)| {
+                (
+                    declaration.identifier.clone(),
+                    declaration.server_token.clone(),
+                )
+            })
             .collect::<Vec<_>>(),
     );
     BuiltManifest {
         token,
-        activations,
-        configurations,
-        assets,
-        management,
-        matched,
-        management_payload,
+        declarations: declarations
+            .iter()
+            .map(|(kind, declaration)| (*kind, declaration_response(declaration)))
+            .collect(),
+        assets_by_identifier,
     }
 }
 
 impl BuiltManifest {
     pub fn declaration_items(&self) -> DeclarationItemsResponse {
+        let items = |kind: DeclarationKind| -> Vec<ManifestDeclaration> {
+            self.declarations
+                .iter()
+                .filter(|(declared, _)| *declared == kind)
+                .map(|(_, declaration)| ManifestDeclaration {
+                    identifier: declaration.identifier.clone(),
+                    server_token: declaration.server_token.clone(),
+                })
+                .collect()
+        };
         DeclarationItemsResponse {
-            declarations_token: self.token.clone(),
+            declarations_token: self.token.as_hex().to_owned(),
             declarations: ManifestDeclarationItems {
-                activations: self.activations.clone(),
-                assets: self.assets.clone(),
-                configurations: self.configurations.clone(),
-                management: self.management.clone(),
+                activations: items(DeclarationKind::Activation),
+                assets: items(DeclarationKind::Asset),
+                configurations: items(DeclarationKind::Configuration),
+                management: items(DeclarationKind::Management),
             },
         }
     }
 
-    pub fn declaration(&self, kind: &str, identifier: &str) -> Option<DeclarationResponse> {
-        match kind {
-            "activation" if identifier == DEVICE_INFORMATION_ACTIVATION_ID => {
-                Some(DeclarationResponse {
-                    identifier: DEVICE_INFORMATION_ACTIVATION_ID.to_owned(),
-                    server_token: DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN.to_owned(),
-                    ty: "com.apple.activation.simple".to_owned(),
-                    payload: serde_json::json!({
-                        "StandardConfigurations": [DEVICE_INFORMATION_CONFIGURATION_ID],
-                    }),
-                })
-            }
-            "activation" if identifier == POLICIES_ACTIVATION_ID => {
-                if self.matched.is_empty() {
-                    return None;
-                }
-                let token = apple_dm_policy::manifest_token(
-                    &self
-                        .matched
-                        .iter()
-                        .map(|policy| {
-                            (
-                                policy.declaration.identifier.clone(),
-                                policy.declaration.server_token.clone(),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                Some(DeclarationResponse {
-                    identifier: POLICIES_ACTIVATION_ID.to_owned(),
-                    server_token: token,
-                    ty: "com.apple.activation.simple".to_owned(),
-                    payload: serde_json::json!({
-                        "StandardConfigurations": self
-                            .matched
-                            .iter()
-                            .map(|policy| policy.declaration.identifier.clone())
-                            .collect::<Vec<_>>(),
-                    }),
-                })
-            }
-            "configuration" if identifier == DEVICE_INFORMATION_CONFIGURATION_ID => {
-                Some(DeclarationResponse {
-                    identifier: DEVICE_INFORMATION_CONFIGURATION_ID.to_owned(),
-                    server_token: DEVICE_INFORMATION_CONFIGURATION_SERVER_TOKEN.to_owned(),
-                    ty: "com.apple.configuration.management.status-subscriptions".to_owned(),
-                    payload: serde_json::json!({
-                        "StatusItems": DEVICE_INFORMATION_STATUS_ITEMS
-                            .iter()
-                            .map(|name| serde_json::json!({"Name": name}))
-                            .collect::<Vec<_>>(),
-                    }),
-                })
-            }
-            "configuration" => self.matched.iter().find_map(|policy| {
-                (policy.declaration.identifier == identifier)
-                    .then(|| declaration_response(&policy.declaration))
-            }),
-            "asset" => self.matched.iter().find_map(|policy| {
-                let asset = policy.asset.as_ref()?;
-                let declaration = asset.declaration.as_ref()?;
-                (declaration.identifier == identifier).then(|| declaration_response(declaration))
-            }),
-            "management" if identifier == MANAGEMENT_DECLARATION_ID => {
-                let token = content_token(
-                    "com.apple.management.organization-info",
-                    &self.management_payload,
-                );
-                Some(DeclarationResponse {
-                    identifier: MANAGEMENT_DECLARATION_ID.to_owned(),
-                    server_token: token,
-                    ty: "com.apple.management.organization-info".to_owned(),
-                    payload: self.management_payload.clone(),
-                })
-            }
-            _ => None,
-        }
+    pub fn declaration(
+        &self,
+        kind: DeclarationKind,
+        identifier: &str,
+    ) -> Option<&DeclarationResponse> {
+        self.declarations
+            .iter()
+            .find(|(declared, declaration)| {
+                *declared == kind && declaration.identifier == identifier
+            })
+            .map(|(_, declaration)| declaration)
     }
 
     pub fn asset_by_identifier(&self, identifier: &str) -> Option<&StoredAppleAsset> {
-        self.matched.iter().find_map(|policy| {
-            let asset = policy.asset.as_ref()?;
-            (asset.identifier == identifier).then_some(asset)
-        })
+        self.assets_by_identifier.get(identifier)
     }
 }
 

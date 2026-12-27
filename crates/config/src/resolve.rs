@@ -11,7 +11,7 @@ use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
 use crate::files::ConfigFiles;
 use mttx_config_schema::{
     ASSET_POINTERS, AndroidPolicy, ApplePolicy, ApplePolicyContent, AssetFile, PolicyEntry,
-    PolicySpec, ResolvedConfig, ServerContext, SourceConfig,
+    PolicySource, PolicySpec, ResolvedConfig, ServerContext, SourceConfig,
 };
 
 use crate::node::{MapEntry, Node, NodeKind, parse_document};
@@ -364,6 +364,25 @@ impl Resolver<'_> {
             .collect()
     }
 
+    fn policy_source_key(
+        &mut self,
+        key: String,
+        entry_span: &Span,
+        raw_path: &str,
+    ) -> Option<PolicySource> {
+        match PolicySource::try_from(key) {
+            Ok(source) => Some(source),
+            Err(error) => {
+                self.diagnostics.push(Diagnostic::new(
+                    "policy-invalid-source",
+                    format!("{raw_path}: {error}"),
+                    entry_span.clone(),
+                ));
+                None
+            }
+        }
+    }
+
     fn load_policy(
         &mut self,
         spec: PolicySpec,
@@ -427,17 +446,6 @@ impl Resolver<'_> {
             }
         };
 
-        if let Some(Err(error)) = conditions
-            .as_ref()
-            .map(apple_dm_policy::PolicyConditions::version_constraint)
-        {
-            self.diagnostics.push(Diagnostic::new(
-                "policy-invalid-condition",
-                error,
-                entry_span.clone(),
-            ));
-        }
-
         let bytes = match self.files.read(&joined) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -493,7 +501,11 @@ impl Resolver<'_> {
                     return None;
                 }
             };
-            let source = document.id.clone().unwrap_or(source);
+            let source = self.policy_source_key(
+                document.id.clone().unwrap_or(source),
+                entry_span,
+                &raw_path,
+            )?;
             return Some(PolicyEntry::Android(AndroidPolicy {
                 source,
                 document,
@@ -554,6 +566,7 @@ impl Resolver<'_> {
             }
         }
 
+        let source = self.policy_source_key(source, entry_span, &raw_path)?;
         Some(PolicyEntry::Apple(ApplePolicy {
             source,
             kind,

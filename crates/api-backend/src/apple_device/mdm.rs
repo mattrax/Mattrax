@@ -7,6 +7,7 @@ use mttx_depot::{Apple, AppleStatus, Device, DeviceActionRecord, DeviceChange, D
 use super::*;
 use crate::apple_deploy::BuiltManifest;
 use crate::device_actions::{action_from_record, pin_purpose};
+use apple_dm_policy::DeclarationKind;
 use mttx_domain::{CommandKind, DeviceActionKind};
 
 enum MdmMessage {
@@ -380,11 +381,14 @@ async fn record_manifest_token(
     manifest: &BuiltManifest,
     now: Timestamp,
 ) -> Result<(), String> {
-    let token =
-        mttx_domain::Sha256::from_hex(&manifest.token).map_err(|error| error.to_string())?;
     state
         .depot
-        .device_change(tenant, &device.id, DeviceChange::Manifest(token), now)
+        .device_change(
+            tenant,
+            &device.id,
+            DeviceChange::Manifest(manifest.token.clone()),
+            now,
+        )
         .await
         .map_err(|error| error.to_string())?;
     Ok(())
@@ -444,7 +448,7 @@ async fn declarative_management(
                     StatusCode::OK,
                     &TokensResponse {
                         sync_tokens: SynchronizationTokens {
-                            declarations_token: manifest.token.clone(),
+                            declarations_token: manifest.token.as_hex().to_owned(),
                             timestamp: now.to_string(),
                         },
                     },
@@ -489,7 +493,11 @@ async fn declarative_management(
                     "invalid declaration path",
                 );
             };
-            match manifest.declaration(kind, identifier) {
+            let found = kind
+                .parse::<DeclarationKind>()
+                .ok()
+                .and_then(|kind| manifest.declaration(kind, identifier));
+            match found {
                 Some(declaration) => json_response(StatusCode::OK, &declaration),
                 None => problem(StatusCode::NOT_FOUND, "not-found", "declaration not found"),
             }
@@ -590,7 +598,7 @@ async fn handle_command_results(
     };
     let payload = serde_json::json!({
         "SyncTokens": {
-            "DeclarationsToken": manifest.token,
+            "DeclarationsToken": manifest.token.as_hex(),
             "Timestamp": now.to_string(),
         }
     });

@@ -533,7 +533,7 @@ policies:
     assert_eq!(resolved.config.policies.len(), 5);
     match &resolved.config.policies[0] {
         mttx_config::PolicyEntry::Android(policy) => {
-            assert_eq!(policy.source, "policies/hello_android.yaml")
+            assert_eq!(policy.source.as_str(), "policies/hello_android.yaml")
         }
         other => panic!("expected Android policy, got {other:?}"),
     }
@@ -547,17 +547,16 @@ policies:
         })
         .collect();
     assert_eq!(apple.len(), 4);
-    assert_eq!(apple[0].source, "policies/apple/wifi.mobileconfig");
+    assert_eq!(apple[0].source.as_str(), "policies/apple/wifi.mobileconfig");
     assert_eq!(apple[0].kind, apple_dm_policy::ApplePolicyKind::Profile);
     assert!(!apple[0].raw);
     let conditions = apple[0].conditions.as_ref().expect("conditions");
     assert_eq!(conditions.os, Some(apple_dm_policy::Os::Ios));
-    assert_eq!(conditions.os_version.as_deref(), Some(">= 17"));
-    assert!(apple[0].content.bytes.starts_with(b"<?xml"));
     assert_eq!(
-        apple[0].content.sha256,
-        Sha256::from_bytes(&apple[0].content.bytes)
+        conditions.os_version,
+        Some(apple_dm_policy::VersionConstraint::parse(">= 17").expect("valid"))
     );
+    assert!(apple[0].content.bytes.starts_with(b"<?xml"));
     assert!(apple[1].raw);
     assert_eq!(apple[2].kind, apple_dm_policy::ApplePolicyKind::Declaration);
     assert_eq!(apple[3].kind, apple_dm_policy::ApplePolicyKind::Certificate);
@@ -694,7 +693,7 @@ fn policies_in_an_extended_file_resolve_from_that_file() {
         );
     };
     // The source stays relative to the configuration root so it is a stable identity.
-    assert_eq!(policy.source, "shared/android.yaml");
+    assert_eq!(policy.source.as_str(), "shared/android.yaml");
     assert_eq!(
         serde_json::to_value(&policy.document).expect("policy json")["payload"]["cameraDisabled"],
         serde_json::Value::Bool(true)
@@ -713,7 +712,7 @@ fn policy_sources_are_normalised_so_one_file_has_one_identity() {
     let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
         panic!("expected one Android policy");
     };
-    assert_eq!(policy.source, "policies/android.yaml");
+    assert_eq!(policy.source.as_str(), "policies/android.yaml");
 }
 
 #[test]

@@ -9,8 +9,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-use apple_dm_policy::{ApplePolicyKind, PolicyConditions};
-use mttx_config_schema::{ApplePolicy, ApplePolicyContent, PolicyEntry};
+use apple_dm_policy::{ApplePolicyKind, PolicyConditions, VersionConstraint};
+use mttx_config_schema::{ApplePolicy, ApplePolicyContent, PolicyEntry, PolicySource};
 use mttx_depot::{DeviceListFilter, DevicePlatform, DeviceState};
 use mttx_testkit::{
     APPLE_TOPIC, AppleDevice, CHECKIN_CONTENT_TYPE, FakeHttp, FakeResponse, MDM_PATH, StatusCode,
@@ -37,12 +37,13 @@ fn wifi_profile() -> Vec<u8> {
 /// A profile policy for macOS 17 and later.
 fn macos_wifi_policy() -> PolicyEntry {
     PolicyEntry::Apple(ApplePolicy {
-        source: "policies/apple/wifi.mobileconfig".to_owned(),
+        source: PolicySource::try_from("policies/apple/wifi.mobileconfig".to_owned())
+            .expect("valid source"),
         kind: ApplePolicyKind::Profile,
         raw: false,
         conditions: Some(PolicyConditions {
             os: Some(apple_dm_policy::Os::Macos),
-            os_version: Some(">= 17".to_owned()),
+            os_version: Some(VersionConstraint::parse(">= 17").expect("valid")),
         }),
         content: ApplePolicyContent::from_bytes(wifi_profile()),
         validate: true,

@@ -89,8 +89,23 @@ enum Operator {
     Lt,
 }
 
-/// A version constraint such as `>= 14, < 18`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Operator {
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Ge => ">=",
+            Self::Gt => ">",
+            Self::Le => "<=",
+            Self::Lt => "<",
+        }
+    }
+}
+
+/// A version constraint such as `>= 14, < 18`. Parsed where it enters the system,
+/// so a value of this type always has at least one well-formed clause.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct VersionConstraint {
     clauses: Vec<(Operator, Vec<u64>)>,
 }
@@ -156,6 +171,34 @@ impl FromStr for VersionConstraint {
     }
 }
 
+impl TryFrom<String> for VersionConstraint {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        Self::parse(&value)
+    }
+}
+
+impl From<VersionConstraint> for String {
+    fn from(constraint: VersionConstraint) -> Self {
+        constraint.to_string()
+    }
+}
+
+impl fmt::Display for VersionConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let clauses: Vec<String> = self
+            .clauses
+            .iter()
+            .map(|(operator, version)| {
+                let version: Vec<String> = version.iter().map(u64::to_string).collect();
+                format!("{} {}", operator.symbol(), version.join("."))
+            })
+            .collect();
+        f.write_str(&clauses.join(", "))
+    }
+}
+
 fn parse_version(value: &str) -> Option<Vec<u64>> {
     if value.is_empty() {
         return None;
@@ -191,32 +234,7 @@ pub struct PolicyConditions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<Os>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub os_version: Option<String>,
-}
-
-impl PolicyConditions {
-    /// Parse conditions from already extracted string fields.
-    pub fn parse(os: Option<&str>, os_version: Option<&str>) -> Result<Self, String> {
-        let os = match os {
-            Some(value) => Some(Os::parse(value)?),
-            None => None,
-        };
-        let os_version = match os_version {
-            Some(value) => {
-                VersionConstraint::parse(value)?;
-                Some(value.to_owned())
-            }
-            None => None,
-        };
-        Ok(Self { os, os_version })
-    }
-
-    pub fn version_constraint(&self) -> Result<Option<VersionConstraint>, String> {
-        self.os_version
-            .as_deref()
-            .map(VersionConstraint::parse)
-            .transpose()
-    }
+    pub os_version: Option<VersionConstraint>,
 }
 
 /// Facts reported by a device. Used only to choose policies, never for
@@ -252,9 +270,6 @@ impl DeviceFacts {
             return false;
         }
         if let Some(constraint) = &conditions.os_version {
-            let Ok(constraint) = VersionConstraint::parse(constraint) else {
-                return false;
-            };
             let Some(version) = self.os_version.as_deref() else {
                 return false;
             };
@@ -532,6 +547,134 @@ fn canonical_json(value: &serde_json::Value) -> String {
     }
 }
 
+/// The kind of a declaration in a device's manifest, as the DDM path names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclarationKind {
+    Activation,
+    Asset,
+    Configuration,
+    Management,
+}
+
+impl FromStr for DeclarationKind {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
+        match value {
+            "activation" => Ok(Self::Activation),
+            "asset" => Ok(Self::Asset),
+            "configuration" => Ok(Self::Configuration),
+            "management" => Ok(Self::Management),
+            other => Err(format!("unknown declaration kind '{other}'")),
+        }
+    }
+}
+
+#[cfg(feature = "validation")]
+const DEVICE_INFORMATION_ACTIVATION_ID: &str = "DAAF574F-36D4-4089-B2E3-D2008B65D5BE";
+#[cfg(feature = "validation")]
+const DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN: &str = "660CF896-1647-4FAD-B8A8-7A2190B5B554";
+#[cfg(feature = "validation")]
+const DEVICE_INFORMATION_CONFIGURATION_ID: &str = "13DE3EE0-D5A8-46E9-B967-27E56A4D918F";
+#[cfg(feature = "validation")]
+const DEVICE_INFORMATION_CONFIGURATION_SERVER_TOKEN: &str = "9A1D3F6C-4C2B-4E8F-9D5A-7B3E1C2F4A6B";
+#[cfg(feature = "validation")]
+const DEVICE_INFORMATION_STATUS_ITEMS: &[&str] = &[
+    "device.identifier.serial-number",
+    "device.identifier.udid",
+    "device.model.family",
+    "device.model.identifier",
+    "device.model.marketing-name",
+    "device.model.number",
+    "device.operating-system.build-version",
+    "device.operating-system.family",
+    "device.operating-system.marketing-name",
+    "device.operating-system.supervised",
+    "device.operating-system.supplemental.build-version",
+    "device.operating-system.supplemental.extra-version",
+    "device.operating-system.version",
+    "device.power.battery-health",
+    "diskmanagement.filevault.enabled",
+    "management.client-capabilities",
+    "management.declarations",
+];
+#[cfg(feature = "validation")]
+const MANAGEMENT_DECLARATION_ID: &str = "F8C4C3A1-2B6E-4D7F-A9E5-3C8B7D9E2F4A";
+#[cfg(feature = "validation")]
+const POLICIES_ACTIVATION_ID: &str = "app.mattrax.activation";
+
+#[cfg(feature = "validation")]
+/// The activation every Apple device receives, which installs the device
+/// information configuration.
+pub fn device_information_activation() -> CompiledDeclaration {
+    CompiledDeclaration {
+        identifier: DEVICE_INFORMATION_ACTIVATION_ID.to_owned(),
+        server_token: DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN.to_owned(),
+        ty: "com.apple.activation.simple".to_owned(),
+        payload: serde_json::json!({
+            "StandardConfigurations": [DEVICE_INFORMATION_CONFIGURATION_ID],
+        }),
+    }
+}
+
+#[cfg(feature = "validation")]
+/// The device information configuration, which subscribes to the status items
+/// Mattrax reads from every device.
+pub fn device_information_configuration() -> CompiledDeclaration {
+    CompiledDeclaration {
+        identifier: DEVICE_INFORMATION_CONFIGURATION_ID.to_owned(),
+        server_token: DEVICE_INFORMATION_CONFIGURATION_SERVER_TOKEN.to_owned(),
+        ty: "com.apple.configuration.management.status-subscriptions".to_owned(),
+        payload: serde_json::json!({
+            "StatusItems": DEVICE_INFORMATION_STATUS_ITEMS
+                .iter()
+                .map(|name| serde_json::json!({"Name": name}))
+                .collect::<Vec<_>>(),
+        }),
+    }
+}
+
+#[cfg(feature = "validation")]
+/// The activation that installs the policy configurations, whose token covers
+/// exactly those configurations.
+pub fn policies_activation(configurations: &[CompiledDeclaration]) -> CompiledDeclaration {
+    let pairs: Vec<(String, String)> = configurations
+        .iter()
+        .map(|declaration| {
+            (
+                declaration.identifier.clone(),
+                declaration.server_token.clone(),
+            )
+        })
+        .collect();
+    CompiledDeclaration {
+        identifier: POLICIES_ACTIVATION_ID.to_owned(),
+        server_token: manifest_token(&pairs).as_hex().to_owned(),
+        ty: "com.apple.activation.simple".to_owned(),
+        payload: serde_json::json!({
+            "StandardConfigurations": configurations
+                .iter()
+                .map(|declaration| declaration.identifier.clone())
+                .collect::<Vec<_>>(),
+        }),
+    }
+}
+
+#[cfg(feature = "validation")]
+/// The organisation information every managed device is given.
+pub fn management_declaration(tenant_name: &str, origin: &str) -> CompiledDeclaration {
+    make_declaration(
+        MANAGEMENT_DECLARATION_ID.to_owned(),
+        "com.apple.management.organization-info",
+        serde_json::json!({
+            "Name": tenant_name,
+            "Email": "",
+            "URL": origin,
+        }),
+        &[],
+    )
+}
+
 #[cfg(feature = "validation")]
 fn content_token(ty: &str, payload: &serde_json::Value, extra: &[u8]) -> String {
     let mut bytes = Vec::new();
@@ -639,14 +782,14 @@ pub fn compile_policy(
 
 #[cfg(feature = "validation")]
 /// Compute the manifest token from declaration identifiers and server tokens.
-pub fn manifest_token(declarations: &[(String, String)]) -> String {
+pub fn manifest_token(declarations: &[(String, String)]) -> Sha256 {
     let mut entries: Vec<String> = declarations
         .iter()
         .map(|(identifier, token)| format!("{identifier}:{token}"))
         .collect();
     entries.sort();
     let joined = entries.join("|");
-    Sha256::from_bytes(joined.as_bytes()).as_hex().to_owned()
+    Sha256::from_bytes(joined.as_bytes())
 }
 
 #[cfg(all(test, feature = "validation"))]
@@ -700,7 +843,10 @@ mod tests {
 
     #[test]
     fn conditions_match_device_facts() {
-        let conditions = PolicyConditions::parse(Some("ios"), Some(">= 17")).expect("valid");
+        let conditions = PolicyConditions {
+            os: Some(Os::Ios),
+            os_version: Some(VersionConstraint::parse(">= 17").expect("valid")),
+        };
         let mut facts = DeviceFacts {
             os: Some("ios".to_owned()),
             os_version: Some("17.4".to_owned()),
@@ -712,8 +858,95 @@ mod tests {
         facts.os = Some("macos".to_owned());
         assert!(!facts.matches(&conditions));
         assert!(DeviceFacts::default().matches(&PolicyConditions::default()));
-        assert!(PolicyConditions::parse(Some("plan9"), None).is_err());
-        assert!(PolicyConditions::parse(None, Some("nope")).is_err());
+        assert!(
+            serde_json::from_value::<PolicyConditions>(serde_json::json!({"os": "plan9"})).is_err()
+        );
+        assert!(
+            serde_json::from_value::<PolicyConditions>(serde_json::json!({"os_version": "nope"}))
+                .is_err()
+        );
+    }
+
+    fn constraint_text(clauses: &[(usize, u8, u8)]) -> String {
+        const OPERATORS: [&str; 7] = ["", "==", "!=", ">=", ">", "<=", "<"];
+        clauses
+            .iter()
+            .map(|(operator, major, minor)| {
+                format!("{}{major}.{minor}", OPERATORS[operator % OPERATORS.len()])
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn clauses_from(bytes: &[u8]) -> Vec<(usize, u8, u8)> {
+        (0..bytes.len() / 3)
+            .map(|index| {
+                let clause = &bytes[index * 3..index * 3 + 3];
+                (usize::from(clause[0]), clause[1], clause[2])
+            })
+            .collect()
+    }
+
+    #[tear_pbt::test]
+    fn version_constraint_text_round_trips(bytes: Vec<u8>) {
+        let clauses = clauses_from(&bytes);
+        if clauses.is_empty() {
+            return;
+        }
+        let constraint = VersionConstraint::parse(&constraint_text(&clauses)).expect("valid");
+        assert_eq!(
+            VersionConstraint::parse(&constraint.to_string()),
+            Ok(constraint)
+        );
+    }
+
+    #[tear_pbt::test]
+    fn version_constraint_matches_like_the_reference(bytes: Vec<u8>) {
+        if bytes.len() < 3 {
+            return;
+        }
+        let clauses = clauses_from(&bytes[3..]);
+        if clauses.is_empty() {
+            return;
+        }
+        let version: Vec<u64> = bytes[..3].iter().map(|part| u64::from(*part)).collect();
+        let constraint = VersionConstraint::parse(&constraint_text(&clauses)).expect("valid");
+        let expected = clauses.iter().all(|(operator, major, minor)| {
+            reference_holds(
+                ["", "==", "!=", ">=", ">", "<=", "<"][operator % 7],
+                &version,
+                &[u64::from(*major), u64::from(*minor)],
+            )
+        });
+        let actual = version
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        assert_eq!(
+            constraint.matches(&actual),
+            expected,
+            "{actual} against {constraint}"
+        );
+    }
+
+    /// Versions compare component by component, with missing components as zero.
+    fn reference_holds(operator: &str, actual: &[u64], expected: &[u64]) -> bool {
+        let width = actual.len().max(expected.len());
+        let padded = |version: &[u64]| {
+            let mut padded = version.to_vec();
+            padded.resize(width, 0);
+            padded
+        };
+        let (actual, expected) = (padded(actual), padded(expected));
+        match operator {
+            "" | "==" => actual == expected,
+            "!=" => actual != expected,
+            ">=" => actual >= expected,
+            ">" => actual > expected,
+            "<=" => actual <= expected,
+            _ => actual < expected,
+        }
     }
 
     #[test]
@@ -809,7 +1042,7 @@ mod tests {
         let c = manifest_token(&[("a".to_owned(), "2".to_owned())]);
         assert_eq!(a, b);
         assert_ne!(a, c);
-        assert_eq!(a.len(), 64);
+        assert_eq!(a.as_hex().len(), 64);
     }
 
     fn compiled_cert_ty(compiled: &CompiledPolicy) -> &str {

@@ -37,7 +37,9 @@ impl World {
     ///   each in the state the model expects and recorded against the right
     ///   person, which also means one device per UDID;
     /// - one action, one execution: a completed action was carried out by the
-    ///   device exactly once.
+    ///   device exactly once;
+    /// - declarations agree: each device's declaration items list every
+    ///   identifier once, and each one fetches back under the listed token.
     pub(crate) async fn check_apple(&mut self) -> Result<(), Failure> {
         if self.apple.apns.total() > 0 {
             self.coverage.insert("apple-pushed");
@@ -103,6 +105,9 @@ impl World {
                 let Some(device_id) = &device.id else {
                     continue;
                 };
+                if !device.removed && !device.expired(self.now_unix()) {
+                    self.declarations_agree(replica, device).await?;
+                }
                 let detail = self
                     .call(
                         replica,
