@@ -49,14 +49,6 @@ pub const PUBLIC_URL: &str = "http://mattrax.test";
 pub(crate) const PUBLIC_HOST: &str = "mattrax.test";
 const CLI_CREDENTIALS: &str = "/home/sim/.config/mattrax/credentials.json";
 
-/// Entropy for keys that are never used to sign.
-struct FixedEntropy;
-
-impl Entropy for FixedEntropy {
-    fn fill_bytes(&self, dst: &mut [u8]) {
-        dst.fill(1);
-    }
-}
 const CRYPTO_KEY: [u8; 32] = [7; 32];
 /// The home tenant's administrator, who is none of the actors.
 const HOME_ADMIN: &str = "operator@example.test";
@@ -73,6 +65,23 @@ const REFRESH_AFTER: i64 = sessions::REFRESH_AFTER_SECONDS;
 pub(crate) struct Session {
     pub credential: Credential,
     pub refresh: String,
+}
+
+impl Session {
+    pub(crate) fn view(&self) -> SessionRef<'_> {
+        SessionRef {
+            refresh: &self.refresh,
+            secret: &self.credential.secret,
+        }
+    }
+}
+
+/// What the server checks a session by: the IdP grant behind its claims and
+/// the secret the session was issued with.
+#[derive(Clone, Copy)]
+pub(crate) struct SessionRef<'a> {
+    pub refresh: &'a str,
+    pub secret: &'a str,
 }
 
 /// The longest single clock advance: two days, past every session lifetime.
@@ -523,13 +532,13 @@ pub(crate) struct Ctx<'a> {
 
 /// The session a CLI holds through the people's provider, as the world knows it.
 #[derive(Clone)]
-enum CliSession {
-    /// From the server's device sign-in: the IdP grant behind it, and the
-    /// tenant whose provider it came through (`None` for `mattrax`).
-    SignedIn {
-        refresh: String,
-        tenant: Option<String>,
-    },
+struct CliSession {
+    /// The IdP grant behind the session.
+    refresh: String,
+    /// The session token the CLI stored.
+    secret: String,
+    /// The tenant whose provider it came through (`None` for `mattrax`).
+    tenant: Option<String>,
 }
 
 /// One person's CLI: its credentials file, the session it holds and whether
@@ -948,18 +957,18 @@ impl World {
 
     /// Seconds since the IdP last vouched for this session's claims, which is
     /// when the server last checked them.
-    pub(crate) fn age(&self, session: &Session) -> i64 {
+    pub(crate) fn age(&self, session: SessionRef<'_>) -> i64 {
         self.now_unix()
             - self
                 .shared
                 .idp
-                .confirmed_at(&session.refresh)
+                .confirmed_at(session.refresh)
                 .unwrap_or(i64::MIN / 2)
     }
 
     /// Whether the server accepts this session now on every replica: young enough,
     /// and either fresh or refreshable at an IdP that still knows the user.
-    pub(crate) fn usable(&self, actor: Actor, session: &Session) -> bool {
+    pub(crate) fn usable(&self, actor: Actor, session: SessionRef<'_>) -> bool {
         let age = self.age(session);
         age <= MAX_SESSION_AGE
             && !self.refreshing(session)
@@ -988,19 +997,17 @@ impl World {
     /// Whether the server will refresh this session's claims on its next
     /// request: the IdP confirmed them too long ago, or the server never
     /// stored a confirmation the IdP gave, because the request crashed.
-    pub(crate) fn needs_refresh(&self, session: &Session) -> bool {
-        self.age(session) > REFRESH_AFTER || self.due.contains(&Self::secret_hash(session))
-    }
-
-    fn secret_hash(session: &Session) -> String {
-        sessions::session_key(&session.credential.secret)
+    pub(crate) fn needs_refresh(&self, session: SessionRef<'_>) -> bool {
+        self.age(session) > REFRESH_AFTER
+            || self.due.contains(&sessions::session_key(session.secret))
     }
 
     /// Whether another request holds the claim to refresh this session's
     /// claims, as last read from the depot. While it does and the claims are
     /// due, the server answers `503 session-refreshing`.
-    pub(crate) fn refreshing(&self, session: &Session) -> bool {
-        self.refresh_claims.contains(&Self::secret_hash(session))
+    pub(crate) fn refreshing(&self, session: SessionRef<'_>) -> bool {
+        self.refresh_claims
+            .contains(&sessions::session_key(session.secret))
     }
 
     /// Reads which sessions' claims the server holds as due for a refresh,
@@ -1025,7 +1032,7 @@ impl World {
             .get(&actor)
             .into_iter()
             .flatten()
-            .filter(|session| self.usable(actor, session))
+            .filter(|session| self.usable(actor, session.view()))
             .map(|session| &session.credential)
             .collect()
     }
@@ -1379,24 +1386,24 @@ impl World {
     /// Whether the actor's CLI holds a session through the people's provider
     /// that the server accepts now.
     pub(crate) fn cli_session_usable(&self, actor: Actor) -> bool {
-        match self.clis.get(&actor).and_then(|cli| cli.session.clone()) {
-            Some(CliSession::SignedIn { refresh, tenant }) => {
-                let session = Session {
-                    credential: Credential {
-                        secret: String::new(),
-                        key: DpopKey::generate_from(&FixedEntropy),
-                    },
-                    refresh,
-                };
-                self.usable(actor, &session)
-                    && tenant.is_none_or(|tenant| {
-                        self.tenants
-                            .iter()
-                            .any(|model| model.id == tenant && model.live())
-                    })
-            }
-            None => false,
-        }
+        let Some(session) = self.cli_session(actor) else {
+            return false;
+        };
+        self.usable(
+            actor,
+            SessionRef {
+                refresh: &session.refresh,
+                secret: &session.secret,
+            },
+        ) && session.tenant.as_ref().is_none_or(|tenant| {
+            self.tenants
+                .iter()
+                .any(|model| &model.id == tenant && model.live())
+        })
+    }
+
+    fn cli_session(&self, actor: Actor) -> Option<&CliSession> {
+        self.clis.get(&actor)?.session.as_ref()
     }
 
     /// Whether the actor's CLI is signed in to the Mattrax account.
@@ -1407,25 +1414,25 @@ impl World {
     /// Whether the actor's CLI holds a device-flow session another request is
     /// refreshing, which answers `503` until it's done.
     fn cli_refreshing(&self, actor: Actor) -> bool {
-        match self.clis.get(&actor).and_then(|cli| cli.session.clone()) {
-            Some(CliSession::SignedIn { refresh, .. }) => self.refreshing(&Session {
-                credential: Credential {
-                    secret: String::new(),
-                    key: DpopKey::generate_from(&FixedEntropy),
-                },
-                refresh,
-            }),
-            _ => false,
-        }
+        self.cli_session(actor).is_some_and(|session| {
+            self.refreshing(SessionRef {
+                refresh: &session.refresh,
+                secret: &session.secret,
+            })
+        })
     }
 
     /// Whether anything outside the server would make a CLI step fail: an
-    /// outage, or an IdP that no longer knows the actor.
-    fn cli_disturbed(&self, actor: Actor) -> bool {
+    /// outage, or an IdP that no longer knows the actor. Another request
+    /// refreshing the CLI's session also makes the step fail with `503`.
+    fn cli_disturbed(&mut self, actor: Actor) -> bool {
+        if self.cli_refreshing(actor) {
+            self.coverage.insert("cli-session-refreshing");
+            return true;
+        }
         self.idp_down_anywhere()
             || self.services.is_down()
             || !self.shared.idp.is_active(&actor.email())
-            || self.cli_refreshing(actor)
     }
 
     /// Fails the step if the CLI saw a server error that no outage explains.
@@ -1581,7 +1588,11 @@ impl World {
             .ok_or_else(|| Failure::new("cli-sign-in", "the IdP granted nothing"))?;
         self.secrets.push(credential.token.clone());
         self.secrets.push(refresh.clone());
-        self.cli(actor).session = Some(CliSession::SignedIn { refresh, tenant });
+        self.cli(actor).session = Some(CliSession {
+            refresh,
+            secret: credential.token,
+            tenant,
+        });
         self.coverage.insert("cli-sign-in");
         Ok(Outcome::Applied)
     }
@@ -2080,7 +2091,7 @@ impl World {
             .into_iter()
             .flatten()
             .enumerate()
-            .filter(|(_, session)| self.age(session) <= MAX_SESSION_AGE)
+            .filter(|(_, session)| self.age(session.view()) <= MAX_SESSION_AGE)
             .map(|(position, _)| position)
             .collect();
         if candidates.is_empty() {
@@ -2095,9 +2106,10 @@ impl World {
         else {
             return Ok(Outcome::Skipped);
         };
-        let age = self.age(&session);
-        let refresh = self.needs_refresh(&session);
-        let held = self.refreshing(&session);
+        let view = session.view();
+        let age = self.age(view);
+        let refresh = self.needs_refresh(view);
+        let held = self.refreshing(view);
         let active = self.shared.idp.is_active(&actor.email());
         let expected_on = |replica: usize| match (refresh, held, self.idp_down_for(replica), active)
         {
@@ -2188,7 +2200,7 @@ impl World {
             .into_iter()
             .flatten()
             .enumerate()
-            .filter(|(_, session)| self.usable(actor, session))
+            .filter(|(_, session)| self.usable(actor, session.view()))
             .map(|(position, _)| position)
             .collect();
         if usable.len() < 2 {

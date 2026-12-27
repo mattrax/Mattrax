@@ -13,8 +13,8 @@ impl World {
         let mut probes = Vec::new();
         for (actor, sessions) in &self.actors {
             for (position, session) in sessions.iter().enumerate() {
-                if !self.usable(*actor, session) {
-                    probes.push((*actor, position, self.age(session)));
+                if !self.usable(*actor, session.view()) {
+                    probes.push((*actor, position, self.age(session.view())));
                 }
             }
         }
@@ -49,7 +49,7 @@ impl World {
                 }
                 self.coverage.insert("session-too-old");
                 ending.push((actor, position));
-            } else if self.refreshing(session) {
+            } else if self.refreshing(session.view()) {
                 if reply.status != 503 || code != Some("session-refreshing") {
                     return Err(Failure::new(
                         "sessions-follow-idp",
