@@ -688,6 +688,76 @@ impl<'de> Deserialize<'de> for Email {
     }
 }
 
+/// A DNS domain, normalised by `parse`: lowercase, without a scheme, path, port or trailing dot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Domain(String);
+
+impl Type for Domain {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
+}
+
+impl Domain {
+    /// Parses a host name or an `http://` or `https://` URL to its host name, such as `Acme.example.` to `acme.example`.
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, ParseError> {
+        let input = value.as_ref().trim();
+        let lower = input.to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+            .unwrap_or(&lower);
+        let host = rest.split(['/', ':']).next().unwrap_or_default();
+        normalise_hostname(host)
+            .map(Self)
+            .ok_or_else(|| ParseError::new(format!("invalid domain '{input}'")))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Domain {
+    type Error = ParseError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl From<Domain> for String {
+    fn from(domain: Domain) -> Self {
+        domain.0
+    }
+}
+
+/// Normalises a hostname: lowercase, without one trailing dot. `None` unless it is
+/// dot-separated labels of ASCII letters, digits and hyphens, none starting or ending
+/// with a hyphen, within the length limits of DNS.
+pub fn normalise_hostname(value: &str) -> Option<String> {
+    let value = value.trim();
+    let host = value
+        .strip_suffix('.')
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    host.split('.')
+        .all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        .then_some(host)
+}
+
 /// A source of the current wall-clock time.
 ///
 /// Services take a `Clock` so tests and simulations can advance time without
@@ -986,6 +1056,18 @@ mod tests {
             epoch.add_seconds(i64::MIN).add_seconds(-1),
             epoch.add_seconds(i64::MIN)
         );
+    }
+
+    #[tear_pbt::test]
+    fn domain_parse_is_idempotent_and_ignores_case(input: String) {
+        if let Ok(domain) = Domain::parse(&input) {
+            assert_eq!(Domain::parse(domain.as_str()), Ok(domain.clone()));
+            assert_eq!(
+                Domain::parse(input.to_ascii_lowercase()),
+                Ok(domain.clone())
+            );
+            assert_eq!(Domain::parse(input.to_ascii_uppercase()), Ok(domain));
+        }
     }
 
     #[test]

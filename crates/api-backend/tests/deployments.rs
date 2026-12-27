@@ -112,12 +112,15 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let icon = server.upload_file(&tenant, b"icon bytes").await;
-    let domain = server
-        .create_secret_version(&tenant, "domain", "acme.example")
+    let email = server
+        .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
     let mut config = base_config(&tenant);
     config["tenant"]["icon"] = file_ref(&icon);
-    config["tenant"]["domain"] = secret_ref(&domain.name, domain.version);
+    config["tenant"]["support"] = json!({
+        "name": "Help",
+        "email": secret_ref(&email.name, email.version),
+    });
 
     let created: Deployment = try_create(&server, &tenant, &config)
         .await
@@ -130,7 +133,7 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     assert_eq!(created.message.as_deref(), Some("change"));
     assert_eq!(created.created_by.email.as_ref(), Some(&tenant.owner));
     let detail = get_detail(&server, &tenant, 2).await;
-    assert_eq!(detail.secrets, [domain.reference()]);
+    assert_eq!(detail.secrets, [email.reference()]);
     assert_eq!(detail.files, [icon]);
     assert_eq!(active_deployment(&server, &tenant).await, Some(1));
 
@@ -144,7 +147,7 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(stored["tenant"]["icon"], config["tenant"]["icon"]);
-    assert_eq!(stored["tenant"]["domain"], config["tenant"]["domain"]);
+    assert_eq!(stored["tenant"]["support"], config["tenant"]["support"]);
 }
 
 #[tokio::test]

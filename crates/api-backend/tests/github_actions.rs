@@ -217,27 +217,6 @@ async fn a_token_provider_on_the_services_issuer_with_a_trailing_slash_is_refuse
 }
 
 #[tokio::test]
-async fn a_token_provider_with_a_secret_audience_on_the_services_issuer_is_refused() {
-    let server = TestServer::builder()
-        .services_url("https://idp.test")
-        .build()
-        .await;
-    let tenant = new_id::<TenantId>();
-    let owner = unique_email("owner").to_string();
-    let config = ci_config(
-        &tenant,
-        &owner,
-        json!([{ "id": "github", "name": "GitHub", "oidc": { "issuer": "https://idp.test", "audience": { "$secret": "audience", "version": 1 } } }]),
-        json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
-    );
-    let issues = compile_codes(&server, &config).expect_err("audience could be the server");
-    assert!(
-        issues.contains(&"token-provider-overlaps-sign-in"),
-        "{issues:?}"
-    );
-}
-
-#[tokio::test]
 async fn a_creation_grant_is_never_a_bearer_credential() {
     let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.tenant().await;

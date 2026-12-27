@@ -117,7 +117,7 @@ Never write passwords, keys or other sensitive values into this repository.
 1. Ask the person to run `mttx secret create <name>`, or pipe the value in with `printf '%s' "$VALUE" | mttx secret create <name>`.
 2. Reference the printed version in configuration, for example `!Secret wifi-password@2`.
 
-A deployment can only reference the latest version of each secret. Secrets work in text fields of `mattrax.yaml`, such as `tenant.support.email` or a provider's `client_secret`. They can't be used inside policy files.
+A deployment can only reference the latest version of each secret. Secrets work in text fields of `mattrax.yaml`, such as `tenant.support.email` or a provider's `client_secret`. `tenant.domain`, a provider's `issuer`, `client_id` and `audience` are plain text. Secrets can't be used inside policy files.
 
 ## Useful commands
 

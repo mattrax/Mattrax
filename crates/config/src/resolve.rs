@@ -147,9 +147,11 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
                     let message = error.to_string();
                     let span = find_error_span(&resolved_node, &path, &inner_message)
                         .unwrap_or_else(|| resolved_node.span.clone());
-                    resolver
-                        .diagnostics
-                        .push(Diagnostic::new("schema", message, span));
+                    let mut diagnostic = Diagnostic::new("schema", message, span);
+                    if let Some(help) = plain_only_help(&path, &inner_message) {
+                        diagnostic = diagnostic.with_help(help);
+                    }
+                    resolver.diagnostics.push(diagnostic);
                 }
             }
         } else {
@@ -181,6 +183,16 @@ fn deserialize_config(
 ) -> Result<ResolvedConfig, serde_path_to_error::Error<serde_json::Error>> {
     let deserializer = value.into_deserializer();
     serde_path_to_error::deserialize(deserializer)
+}
+
+/// The help for a `!Secret` written where only plain text is accepted.
+fn plain_only_help(path: &serde_path_to_error::Path, inner_message: &str) -> Option<String> {
+    let Some(serde_path_to_error::Segment::Map { key }) = path.iter().next_back() else {
+        return None;
+    };
+    let plain_only = matches!(key.as_str(), "issuer" | "client_id" | "audience" | "domain");
+    (plain_only && inner_message.starts_with("invalid type: map"))
+        .then(|| format!("`{key}` is plain text; only `client_secret` takes a secret reference"))
 }
 
 fn find_error_span(

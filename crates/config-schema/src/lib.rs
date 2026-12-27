@@ -6,8 +6,10 @@
 
 use std::collections::BTreeMap;
 
+pub use mttx_domain::normalise_hostname;
 use mttx_domain::{
-    Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef, Sha256, TenantId,
+    Domain, Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef, Sha256,
+    TenantId,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -91,13 +93,6 @@ pub fn oidc_token_identity(issuer: &str, audience: &str) -> String {
     format!("oidc-token:{}#{audience}", normalise_issuer(issuer))
 }
 
-fn could_be_equal(left: Option<&str>, right: Option<&str>) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) => normalise_issuer(left) == normalise_issuer(right),
-        _ => true,
-    }
-}
-
 /// Parses `max_session_age`, such as `12h`, into seconds. Accepts `s`, `m`, `h` and `d`.
 pub fn parse_max_session_age(value: &str) -> Option<u64> {
     let (digits, unit) = value.split_at(value.len().checked_sub(1)?);
@@ -126,15 +121,11 @@ impl Provider {
     /// SAML keys with the certificate fingerprint, so they're computed on the server.
     pub fn identity_key(&self, public_url: Option<&str>) -> Option<String> {
         if let Some(oidc) = &self.oidc {
-            let issuer = oidc.issuer.as_plain()?;
             return match &oidc.client_id {
-                Some(client_id) => Some(oidc_identity(issuer, client_id.as_plain()?)),
+                Some(client_id) => Some(oidc_identity(&oidc.issuer, client_id)),
                 None => {
-                    let audience = match &oidc.audience {
-                        Some(audience) => audience.as_plain()?.to_owned(),
-                        None => public_url?.to_owned(),
-                    };
-                    Some(oidc_token_identity(issuer, &audience))
+                    let audience = oidc.audience.as_deref().or(public_url)?;
+                    Some(oidc_token_identity(&oidc.issuer, audience))
                 }
             };
         }
@@ -168,12 +159,7 @@ impl ResolvedConfig {
 
         if let Some(management_host) = &self.tenant.management_host {
             let pointer = "/tenant/management_host".to_owned();
-            let domain = self
-                .tenant
-                .domain
-                .as_ref()
-                .and_then(Text::as_plain)
-                .and_then(normalise_hostname);
+            let domain = self.tenant.domain.as_ref().map(Domain::as_str);
             match (
                 management_host.as_plain().and_then(normalise_hostname),
                 domain,
@@ -255,11 +241,7 @@ impl ResolvedConfig {
                     }
                 }
                 (None, Some(oidc)) => {
-                    if oidc
-                        .issuer
-                        .as_plain()
-                        .is_some_and(|issuer| issuer.trim().is_empty())
-                    {
+                    if oidc.issuer.trim().is_empty() {
                         issue(
                             "provider-missing-settings",
                             format!("{pointer}/oidc/issuer"),
@@ -313,38 +295,33 @@ impl ResolvedConfig {
             } => Some(sso),
             _ => None,
         };
-        let sign_in_audiences: Vec<(Option<&str>, Option<&str>)> = providers
+        let sign_in: Vec<(&str, &str)> = providers
             .iter()
-            .filter(|provider| !provider.is_token_provider())
             .filter_map(|provider| provider.oidc.as_ref())
-            .map(|oidc| {
-                (
-                    oidc.issuer.as_plain(),
-                    oidc.client_id.as_ref().and_then(Text::as_plain),
-                )
-            })
+            .filter_map(|oidc| Some((oidc.issuer.as_str(), oidc.client_id.as_deref()?)))
             .collect();
         for (index, provider) in providers.iter().enumerate() {
             let pointer = format!("/tenant/providers/{index}");
-            if provider.is_token_provider() {
-                let Some(oidc) = &provider.oidc else { continue };
-                let issuer = oidc.issuer.as_plain();
-                let audience = match &oidc.audience {
-                    Some(audience) => Some(audience.as_plain()),
-                    None => public_url.map(Some),
+            if let Some(oidc) = provider
+                .oidc
+                .as_ref()
+                .filter(|oidc| oidc.client_id.is_none())
+            {
+                let Some(audience) = oidc.audience.as_deref().or(public_url) else {
+                    continue;
                 };
-                let Some(audience) = audience else { continue };
+                let issuer = normalise_issuer(&oidc.issuer);
                 if let Some(sso) = mattrax
-                    && could_be_equal(issuer, Some(&sso.services_url))
-                    && could_be_equal(audience, Some(&sso.key_id))
+                    && issuer == normalise_issuer(&sso.services_url)
+                    && audience == sso.key_id
                 {
                     issue(
                         "token-provider-overlaps-sign-in",
                         pointer,
                         "this token provider could have Mattrax SSO's issuer and audience, so ID tokens issued for sign-in would be accepted as bearer tokens".to_owned(),
                     );
-                } else if sign_in_audiences.iter().any(|(sign_in_issuer, client_id)| {
-                    could_be_equal(issuer, *sign_in_issuer) && could_be_equal(audience, *client_id)
+                } else if sign_in.iter().any(|&(sign_in_issuer, client_id)| {
+                    issuer == normalise_issuer(sign_in_issuer) && audience == client_id
                 }) {
                     issue(
                         "token-provider-overlaps-sign-in",
@@ -657,7 +634,7 @@ pub struct TenantConfig {
     #[serde(default)]
     pub icon: Option<Asset>,
     #[serde(default)]
-    pub domain: Option<Text>,
+    pub domain: Option<Domain>,
     /// Custom hostname for device management traffic, a subdomain of `domain` (or `domain` itself). Changing it strands Apple devices enrolled with the old one.
     #[serde(default)]
     pub management_host: Option<Text>,
@@ -719,16 +696,16 @@ pub struct SamlConfig {
 #[serde(deny_unknown_fields)]
 pub struct OidcConfig {
     /// The provider's issuer URL, used for discovery.
-    pub issuer: Text,
+    pub issuer: String,
     /// Client ID registered with the provider. Sign-in providers only.
     #[serde(default)]
-    pub client_id: Option<Text>,
+    pub client_id: Option<String>,
     /// Client secret registered with the provider. Usually a secret reference.
     #[serde(default)]
     pub client_secret: Option<Text>,
     /// Token providers only: the `aud` bearer tokens must carry. Defaults to the server's public URL.
     #[serde(default)]
-    pub audience: Option<Text>,
+    pub audience: Option<String>,
     /// Extra query parameters for the authorization request, such as `access_type`. They can't change `scope`, `state`, `nonce` or PKCE.
     #[serde(default)]
     pub authorization_params: BTreeMap<String, String>,
@@ -784,31 +761,6 @@ pub struct Support {
     pub name: Text,
     /// Address users can write to.
     pub email: Text,
-}
-
-/// Normalises a hostname: lowercase, without one trailing dot. `None` unless it is
-/// dot-separated labels of ASCII letters, digits and hyphens, none starting or ending
-/// with a hyphen, within the length limits of DNS.
-pub fn normalise_hostname(value: &str) -> Option<String> {
-    let value = value.trim();
-    let host = value
-        .strip_suffix('.')
-        .unwrap_or(value)
-        .to_ascii_lowercase();
-    if host.is_empty() || host.len() > 253 {
-        return None;
-    }
-    host.split('.')
-        .all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
-        .then_some(host)
 }
 
 /// A string field, which may be written inline or reference a secret version.

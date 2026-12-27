@@ -233,8 +233,10 @@ pub fn tenant_runtime(
             }
             _ => return Err("SAML needs exactly one of metadata and metadata_url".to_owned()),
         }
-    } else if let Some(oidc_config) = &provider.oidc {
-        let runtime = oidc_runtime(oidc_config, secrets)?;
+    } else if let Some(oidc_config) = &provider.oidc
+        && let Some(client_id) = &oidc_config.client_id
+    {
+        let runtime = oidc_runtime(oidc_config, client_id, secrets)?;
         let identity = oidc_identity(&runtime.issuer, &runtime.client_id);
         (Protocol::Oidc(runtime), identity, None)
     } else {
@@ -252,17 +254,12 @@ pub fn tenant_runtime(
 }
 fn oidc_runtime(
     config: &OidcConfig,
+    client_id: &str,
     secrets: &BTreeMap<SecretRef, String>,
 ) -> Result<OidcRuntime, String> {
-    let incomplete = || "the provider's settings are incomplete".to_owned();
     Ok(OidcRuntime {
-        issuer: config.issuer.as_plain().ok_or_else(incomplete)?.to_owned(),
-        client_id: config
-            .client_id
-            .as_ref()
-            .and_then(Text::as_plain)
-            .ok_or_else(incomplete)?
-            .to_owned(),
+        issuer: config.issuer.clone(),
+        client_id: client_id.to_owned(),
         client_secret: resolve_opt(&config.client_secret, secrets)?,
         authorization_params: config.authorization_params.clone().into_iter().collect(),
     })

@@ -103,8 +103,8 @@ async fn stale_and_missing_secret_references_are_reported_by_pointer() {
 async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let domain = server
-        .create_secret_version(&tenant, "domain", "acme.example")
+    let email = server
+        .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
     let file_bytes = b"icon-bytes".to_vec();
     let file = FileInfo {
@@ -112,7 +112,10 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
         size: file_bytes.len() as u64,
     };
     let mut config = base_config(&tenant);
-    config["tenant"]["domain"] = secret_ref(&domain.name, domain.version);
+    config["tenant"]["support"] = json!({
+        "name": "Help",
+        "email": secret_ref(&email.name, email.version),
+    });
     config["tenant"]["icon"] = file_ref(&file);
 
     let problem = try_create(&server, &tenant, &config)
@@ -146,7 +149,7 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
         .await
         .assert_status(StatusCode::OK)
         .json();
-    assert_eq!(detail.secrets, [domain.reference()]);
+    assert_eq!(detail.secrets, [email.reference()]);
     assert_eq!(detail.files, [file]);
 
     let stored: ResolvedConfig = server

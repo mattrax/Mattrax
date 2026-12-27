@@ -8,6 +8,7 @@ use mttx_api::{
     DnsRecordPurpose, DnsRecordState, DnsRecordStatus, DnsRecordType, DomainStatus, DomainsView,
 };
 use mttx_config::Resolved;
+use mttx_domain::Domain;
 
 use super::{Action, Command, print_action_help, selected_config, with_tenant};
 use crate::error::{Error, Reported, Usage};
@@ -90,9 +91,13 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         return Ok(());
     };
     let (_, resolved) = selected_config()?;
-    let explicit = target.domain.as_deref().map(normalise);
+    let explicit = target.domain.as_deref().map(parse_domain).transpose()?;
     let domain = explicit.clone().or_else(|| configured_domain(&resolved));
-    let management_host = target.management_host.as_deref().map(normalise);
+    let management_host = target
+        .management_host
+        .as_deref()
+        .map(parse_domain)
+        .transpose()?;
     if domain.is_none() && management_host.is_some() {
         return Err(crate::error::msg(
             "--management-host needs a domain: pass <domain> or set tenant.domain in the configuration".to_owned(),
@@ -299,8 +304,10 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
-fn normalise(domain: &str) -> String {
-    domain.trim().trim_end_matches('.').to_ascii_lowercase()
+fn parse_domain(domain: &str) -> Result<String, Error> {
+    Domain::parse(domain)
+        .map(String::from)
+        .map_err(|error| crate::error::msg(error.to_string()))
 }
 
 fn configured_domain(resolved: &Resolved) -> Option<String> {
@@ -309,13 +316,12 @@ fn configured_domain(resolved: &Resolved) -> Option<String> {
         .tenant
         .domain
         .as_ref()
-        .and_then(|text| text.as_plain())
-        .map(normalise)
+        .map(|domain| domain.as_str().to_owned())
 }
 
 fn domain_to_check(explicit: Option<&str>, resolved: &Resolved) -> Result<String, Error> {
     match explicit {
-        Some(domain) => Ok(normalise(domain)),
+        Some(domain) => parse_domain(domain),
         None => configured_domain(resolved).ok_or_else(|| {
             crate::error::msg(
                 "no domain to check: pass <domain> or set tenant.domain in the configuration"
@@ -333,7 +339,9 @@ fn domain_to_check(explicit: Option<&str>, resolved: &Resolved) -> Result<String
 mod tests {
     use mttx_api::{DnsRecordPurpose, DnsRecordState, DnsRecordStatus, DnsRecordType};
 
-    use super::{normalise, unresolved};
+    use mttx_domain::Domain;
+
+    use super::unresolved;
 
     fn record(status: DnsRecordState) -> DnsRecordStatus {
         DnsRecordStatus {
@@ -362,6 +370,9 @@ mod tests {
 
     #[test]
     fn domains_are_compared_without_case_or_trailing_dot() {
-        assert_eq!(normalise(" Example.COM. "), "example.com");
+        assert_eq!(
+            Domain::parse(" Example.COM. ").map(String::from),
+            Ok("example.com".to_owned())
+        );
     }
 }

@@ -169,34 +169,3 @@ pub async fn deployment_manifest_token(
         .ok_or_else(|| format!("deployment {version} is missing"))?;
     Ok(android)
 }
-
-/// Normalise a configured domain or URL to a lowercase host name.
-pub fn normalize_domain(input: &str) -> Option<String> {
-    let input = input.trim();
-    if input.is_empty() {
-        return None;
-    }
-    let host = if let Some(rest) = input.strip_prefix("https://") {
-        rest.split('/').next().unwrap_or(rest)
-    } else if let Some(rest) = input.strip_prefix("http://") {
-        rest.split('/').next().unwrap_or(rest)
-    } else {
-        input.split('/').next().unwrap_or(input)
-    };
-    let host = host.split(':').next().unwrap_or(host).trim_end_matches('.');
-    let host = host.to_ascii_lowercase();
-    if host.is_empty()
-        || host.len() > 253
-        || !host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-    {
-        return None;
-    }
-    Some(host)
-}
-
-/// Validate and normalise a discovery domain request parameter.
-pub fn valid_discovery_domain(input: &str) -> Option<String> {
-    normalize_domain(input)
-}

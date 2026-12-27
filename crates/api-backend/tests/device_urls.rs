@@ -59,7 +59,7 @@ async fn enrollment_hands_devices_the_tenants_management_origin() {
 
     let apple = server
         .apple_tenant_with(|config| {
-            config.tenant.domain = Some(Text::Plain("acme.example".to_owned()));
+            config.tenant.domain = Some(mttx_domain::Domain::parse("acme.example").unwrap());
             config.tenant.management_host = Some(Text::Plain("mdm.acme.example".to_owned()));
         })
         .await;

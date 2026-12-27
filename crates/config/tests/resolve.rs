@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mttx_config::{Asset, AssetFile, DiskFiles, Text, resolve};
+use mttx_config::{Asset, AssetFile, DiskFiles, resolve};
 use mttx_domain::{SecretInfo, SecretName, Sha256, TenantId, Timestamp};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -72,7 +72,7 @@ fn yaml_tags_and_files_resolve() {
       role: administrator
   name: Acme
   icon: !File ./logo.bin
-  domain: !Secret acme-domain@1
+  domain: Acme.example.
   support:
     name: !File ./support-name.txt
     email: !Secret support-email@1"#,
@@ -99,8 +99,8 @@ fn yaml_tags_and_files_resolve() {
             .tenant
             .domain
             .as_ref()
-            .and_then(Text::secret_name),
-        Some(&secret("acme-domain"))
+            .map(|domain| domain.as_str()),
+        Some("acme.example")
     );
     let support = resolved
         .config
@@ -116,24 +116,16 @@ fn yaml_tags_and_files_resolve() {
         .iter()
         .map(|site| site.name().clone())
         .collect();
-    assert_eq!(names, vec![secret("acme-domain"), secret("support-email")]);
+    assert_eq!(names, vec![secret("support-email")]);
     assert!(resolved.secret_refs.iter().all(|site| site.version() == 1));
     assert_eq!(resolved.sources.len(), 1);
 
-    let now = Timestamp::now();
-    let known = vec![SecretInfo {
-        name: secret("support-email"),
-        latest_version: 1,
-        created_at: now,
-        updated_at: now,
-        deleted_at: None,
-    }];
-    let missing = resolved.check_secrets(&known);
+    let missing = resolved.check_secrets(&[]);
     assert_eq!(missing.len(), 1);
     assert!(missing.iter().all(|d| d.code == "missing-secret"));
     let rendered = missing.render();
     assert!(rendered.contains("missing-secret"));
-    assert!(rendered.contains("mttx secret create acme-domain"));
+    assert!(rendered.contains("mttx secret create support-email"));
 }
 
 #[test]
@@ -172,7 +164,7 @@ tenant:
             .tenant
             .domain
             .as_ref()
-            .and_then(Text::as_plain),
+            .map(|domain| domain.as_str()),
         Some("example.com")
     );
     assert_eq!(resolved.sources.len(), 2);
@@ -258,7 +250,7 @@ tenant:
             .tenant
             .domain
             .as_ref()
-            .and_then(Text::as_plain),
+            .map(|domain| domain.as_str()),
         Some("example.com")
     );
     assert_eq!(resolved.sources.len(), 4);
@@ -290,7 +282,7 @@ fn json_tags_resolve() {
     "access": [{ "provider": "mattrax", "email": "admin@example.com", "role": "administrator" }],
     "name": "Acme",
     "icon": { "$file": "./logo.bin" },
-    "domain": { "$secret": "acme-domain", "version": 1 },
+    "domain": "acme.example",
     "support": {
       "name": { "$file": "./support.txt" },
       "email": { "$secret": "support-email", "version": 1 }
@@ -310,18 +302,17 @@ fn json_tags_resolve() {
             .tenant
             .domain
             .as_ref()
-            .and_then(Text::secret_name),
-        Some(&secret("acme-domain"))
+            .map(|domain| domain.as_str()),
+        Some("acme.example")
     );
     let support = resolved.config.tenant.support.as_ref().expect("support");
     assert_eq!(support.name.as_plain(), Some("Support team"));
     assert_eq!(support.email.secret_name(), Some(&secret("support-email")));
-    assert_eq!(resolved.secret_refs.len(), 2);
+    assert_eq!(resolved.secret_refs.len(), 1);
 
     let value = serde_json::to_value(&resolved.config).expect("serialize config");
     assert_eq!(value["tenant"]["icon"]["$file"]["name"], "logo.bin");
-    assert_eq!(value["tenant"]["domain"]["$secret"], "acme-domain");
-    assert_eq!(value["tenant"]["domain"]["version"], 1);
+    assert_eq!(value["tenant"]["domain"], "acme.example");
     let asset: Asset =
         serde_json::from_value(value["tenant"]["icon"].clone()).expect("asset roundtrip");
     assert_eq!(
@@ -878,7 +869,7 @@ tenant:
       email: admin@example.com
       role: administrator
   name: Acme
-  domain: {"$secret": "domain", "version": 2}
+  domain: acme.example
   providers:
       - id: okta
         oidc:
@@ -892,7 +883,7 @@ tenant:
         .iter()
         .map(|site| format!("{}@{}", site.name(), site.version()))
         .collect();
-    assert_eq!(refs, ["domain@2", "okta-secret@1", "support@3"]);
+    assert_eq!(refs, ["okta-secret@1", "support@3"]);
     let support = resolved.secret_refs.last().expect("support ref");
     assert!(support.span.file.ends_with("base.yaml"));
     assert_eq!(support.span.start.line, 4);
@@ -1011,7 +1002,7 @@ fn check_secrets_requires_the_latest_version_of_a_live_secret() {
     - provider: mattrax
       email: admin@example.com
       role: administrator
-  domain: !Secret current@2
+  domain: acme.example
   support:
     name: !Secret stale@1
     email: !Secret deleted@1"#,
@@ -1084,6 +1075,37 @@ fn providers_need_settings_for_their_protocol() {
         providers_config("      - id: adfs\n        saml:\n          metadata_url: https://adfs.example.com/metadata\n"),
     );
     assert!(resolve(&metadata, &DiskFiles).is_ok());
+}
+
+#[test]
+fn identity_settings_are_plain_text() {
+    let dir = TempDir::new();
+    let issuer = dir.write(
+        "issuer.yaml",
+        providers_config("      - id: okta\n        oidc:\n          issuer: !Secret okta-issuer@1\n          client_id: mattrax\n"),
+    );
+    let diagnostics = resolve(&issuer, &DiskFiles).expect_err("secret issuer");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+    assert!(
+        diagnostics
+            .render()
+            .contains("`issuer` is plain text; only `client_secret` takes a secret reference")
+    );
+
+    let audience = dir.write(
+        "audience.yaml",
+        providers_config("      - id: github\n        oidc:\n          issuer: https://token.example.com\n          audience: !Secret github-audience@1\n"),
+    );
+    let diagnostics = resolve(&audience, &DiskFiles).expect_err("secret audience");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+
+    let domain = dir.write(
+        "domain.yaml",
+        "tenant:\n  name: Acme\n  domain: !Secret acme-domain@1\n",
+    );
+    let diagnostics = resolve(&domain, &DiskFiles).expect_err("secret domain");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+    assert!(diagnostics.render().contains("`domain` is plain text"));
 }
 
 #[test]

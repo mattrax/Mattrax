@@ -16,7 +16,6 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
-use crate::android_deploy::normalize_domain;
 use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
 use crate::deployment_prepare::{Stage, invalid_secrets, persist, prepare};
 use crate::handlers_files::missing_in_storage;
@@ -177,7 +176,7 @@ pub(crate) fn management_host_of(config: &ResolvedConfig) -> Option<String> {
         .management_host
         .as_ref()
         .and_then(|text| text.as_plain())
-        .and_then(normalize_domain)
+        .and_then(mttx_config_schema::normalise_hostname)
 }
 
 fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
@@ -450,8 +449,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .tenant
                 .domain
                 .as_ref()
-                .and_then(|text| text.as_plain())
-                .and_then(normalize_domain);
+                .map(|domain| domain.as_str().to_owned());
             let management_host = management_host_of(&target.config);
             if let Some(domain) = &domain
                 && !state.hosts().is_trusted(domain)

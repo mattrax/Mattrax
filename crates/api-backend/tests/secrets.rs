@@ -48,10 +48,10 @@ async fn delete_secret(server: &TestServer, tenant: &TestTenant, name: &str) -> 
         .await
 }
 
-/// A configuration that references `reference` as the tenant domain.
+/// A configuration that references `reference` as the support email.
 fn config_with_secret(tenant: &TestTenant, reference: Value) -> Value {
     let mut config = base_config(tenant);
-    config["tenant"]["domain"] = reference;
+    config["tenant"]["support"] = json!({ "name": "Help", "email": reference });
     config
 }
 
@@ -243,10 +243,10 @@ async fn deployments_must_reference_the_latest_live_version() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     server
-        .create_secret_version(&tenant, "domain", "old.example")
+        .create_secret_version(&tenant, "support-email", "old@acme.example")
         .await;
     let latest = server
-        .create_secret_version(&tenant, "domain", "acme.example")
+        .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
 
     for stale in [1, 3] {
@@ -261,7 +261,7 @@ async fn deployments_must_reference_the_latest_live_version() {
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets")
             .json_value();
         assert_eq!(problem["issues"][0]["code"], "stale-secret");
-        assert_eq!(problem["issues"][0]["pointer"], "/tenant/domain");
+        assert_eq!(problem["issues"][0]["pointer"], "/tenant/support/email");
     }
 
     let deployment = server
@@ -279,25 +279,25 @@ async fn secret_detail_lists_each_version_with_the_deployments_that_use_it() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let first = server
-        .create_secret_version(&tenant, "domain", "old.example")
+        .create_secret_version(&tenant, "support-email", "old@acme.example")
         .await;
     let deployment = server
         .create_deployment(
             &tenant,
-            &config_with_secret(&tenant, secret_ref(&name("domain"), first.version)),
+            &config_with_secret(&tenant, secret_ref(&name("support-email"), first.version)),
         )
         .await;
     let second = server
-        .create_secret_version(&tenant, "domain", "acme.example")
+        .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
 
     let detail = server
-        .get_as(secret_path(&tenant, "domain"), &tenant.token)
+        .get_as(secret_path(&tenant, "support-email"), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(detail["name"], "domain");
+    assert_eq!(detail["name"], "support-email");
     assert_eq!(detail["latest_version"], second.version);
     assert_eq!(detail["versions"][0]["version"], first.version);
     assert_eq!(
@@ -319,7 +319,7 @@ async fn secret_version_zero_is_invalid() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     server
-        .create_secret_version(&tenant, "domain", "acme.example")
+        .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
 
     let problem = server
@@ -327,12 +327,17 @@ async fn secret_version_zero_is_invalid() {
             format!("/api/v1/tenants/{}/deployments", tenant.id),
             &tenant.token,
         )
-        .json(json!({ "config": config_with_secret(&tenant, secret_ref(&name("domain"), 0)) }))
+        .json(
+            json!({ "config": config_with_secret(&tenant, secret_ref(&name("support-email"), 0)) }),
+        )
         .send()
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
         .json_value();
-    assert_eq!(problem["issues"][0]["pointer"], "/tenant/domain/version");
+    assert_eq!(
+        problem["issues"][0]["pointer"],
+        "/tenant/support/email/version"
+    );
 }
 
 #[tokio::test]
@@ -340,9 +345,9 @@ async fn deleted_secret_cannot_be_referenced_by_new_deployments() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let secret = server
-        .create_secret_version(&tenant, "domain", "acme.example")
+        .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
-    delete_secret(&server, &tenant, "domain")
+    delete_secret(&server, &tenant, "support-email")
         .await
         .assert_status(StatusCode::NO_CONTENT);
 
@@ -364,7 +369,7 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let used = server
-        .create_secret_version(&tenant, "domain", "acme.example")
+        .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
     let deployment = server
         .deploy(
@@ -373,7 +378,7 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
         )
         .await;
 
-    delete_secret(&server, &tenant, "domain")
+    delete_secret(&server, &tenant, "support-email")
         .await
         .assert_status(StatusCode::NO_CONTENT);
 
@@ -385,16 +390,16 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
     assert_eq!(
         values
             .get(&SecretRef {
-                name: name("domain"),
+                name: name("support-email"),
                 version: 1
             })
             .map(String::as_str),
-        Some("acme.example")
+        Some("help@acme.example")
     );
 
     assert_eq!(
         server
-            .create_secret_version(&tenant, "domain", "new.example")
+            .create_secret_version(&tenant, "support-email", "new.example")
             .await
             .version,
         2
@@ -409,21 +414,21 @@ async fn deployment_secrets_decrypt_to_the_referenced_version() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     server
-        .create_secret_version(&tenant, "domain", "first.example")
+        .create_secret_version(&tenant, "support-email", "first.example")
         .await;
     let first = server
         .deploy(
             &tenant,
-            &config_with_secret(&tenant, secret_ref(&name("domain"), 1)),
+            &config_with_secret(&tenant, secret_ref(&name("support-email"), 1)),
         )
         .await;
     server
-        .create_secret_version(&tenant, "domain", "second.example")
+        .create_secret_version(&tenant, "support-email", "second.example")
         .await;
     let second = server
         .deploy(
             &tenant,
-            &config_with_secret(&tenant, secret_ref(&name("domain"), 2)),
+            &config_with_secret(&tenant, secret_ref(&name("support-email"), 2)),
         )
         .await;
 
@@ -436,7 +441,7 @@ async fn deployment_secrets_decrypt_to_the_referenced_version() {
         assert_eq!(
             values
                 .get(&SecretRef {
-                    name: name("domain"),
+                    name: name("support-email"),
                     version
                 })
                 .map(String::as_str),
@@ -450,17 +455,17 @@ async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     server
-        .create_secret_version(&tenant, "domain", "one.example")
+        .create_secret_version(&tenant, "support-email", "one.example")
         .await;
     server
-        .create_secret_version(&tenant, "domain", "two.example")
+        .create_secret_version(&tenant, "support-email", "two.example")
         .await;
-    delete_secret(&server, &tenant, "domain")
+    delete_secret(&server, &tenant, "support-email")
         .await
         .assert_status(StatusCode::NO_CONTENT);
 
     let recreated = server
-        .create_secret_version(&tenant, "domain", "three.example")
+        .create_secret_version(&tenant, "support-email", "three.example")
         .await;
     assert_eq!(recreated.version, 3);
 
@@ -469,14 +474,16 @@ async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
             format!("/api/v1/tenants/{}/deployments", tenant.id),
             &tenant.token,
         )
-        .json(json!({ "config": config_with_secret(&tenant, secret_ref(&name("domain"), 2)) }))
+        .json(
+            json!({ "config": config_with_secret(&tenant, secret_ref(&name("support-email"), 2)) }),
+        )
         .send()
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets");
     let deployment = server
         .deploy(
             &tenant,
-            &config_with_secret(&tenant, secret_ref(&name("domain"), 3)),
+            &config_with_secret(&tenant, secret_ref(&name("support-email"), 3)),
         )
         .await;
     let values = load_secret_map(&server.state, &tenant.id, deployment.version)
@@ -485,7 +492,7 @@ async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
     assert_eq!(
         values
             .get(&SecretRef {
-                name: name("domain"),
+                name: name("support-email"),
                 version: 3
             })
             .map(String::as_str),

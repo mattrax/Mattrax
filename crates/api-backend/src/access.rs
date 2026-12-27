@@ -12,8 +12,8 @@ use std::time::SystemTime;
 
 use mttx_api::access::{Caller, Identity};
 use mttx_config_schema::{
-    AccessEntry, ClaimValue, ConfigIssue, MATTRAX_PROVIDER, OidcConfig, Provider, ResolvedConfig,
-    ServerContext, oidc_token_identity, parse_max_session_age,
+    AccessEntry, ClaimValue, ConfigIssue, MATTRAX_PROVIDER, MattraxSso, OidcConfig, Provider,
+    ResolvedConfig, ServerContext, oidc_token_identity, parse_max_session_age,
 };
 use mttx_domain::{Permission, PermissionSet, Timestamp, is_administrator};
 use mttx_domain::{SecretRef, Tenant, TenantId};
@@ -145,24 +145,18 @@ impl CompiledProvider {
 
 /// A token provider compiled: its audience is `oidc.audience`, or the server's
 /// origin, and its identity is derived from the issuer and that audience.
-fn token_provider(
-    provider: &Provider,
-    oidc: &OidcConfig,
-    public_url: Option<&str>,
-    secrets: &BTreeMap<SecretRef, String>,
-) -> Result<CompiledProvider, String> {
-    let incomplete = || "the provider's settings are incomplete".to_owned();
-    let issuer = oidc.issuer.as_plain().ok_or_else(incomplete)?.to_owned();
-    let audience = match &oidc.audience {
-        Some(text) => sso::resolve_text(text, secrets)?,
-        None => public_url.ok_or_else(incomplete)?.to_owned(),
-    };
-    Ok(CompiledProvider::Token {
+fn token_provider(provider: &Provider, oidc: &OidcConfig, public_url: &str) -> CompiledProvider {
+    let issuer = oidc.issuer.clone();
+    let audience = oidc
+        .audience
+        .clone()
+        .unwrap_or_else(|| public_url.to_owned());
+    CompiledProvider::Token {
         id: provider.id.clone(),
         identity: oidc_token_identity(&issuer, &audience),
         issuer,
         audience,
-    })
+    }
 }
 
 /// One access entry, compiled.
@@ -194,12 +188,17 @@ impl CompiledAccess {
     /// entries. Inline SAML metadata is parsed against `now`.
     pub fn compile(
         config: &ResolvedConfig,
-        server: &ServerContext,
+        public_url: &str,
+        mattrax: Option<&MattraxSso>,
         secrets: &BTreeMap<SecretRef, String>,
         now: SystemTime,
     ) -> Result<Self, Vec<ConfigIssue>> {
+        let server = ServerContext::Known {
+            public_url: public_url.to_owned(),
+            mattrax: mattrax.cloned(),
+        };
         let issues: Vec<ConfigIssue> = config
-            .validate(server)
+            .validate(&server)
             .into_iter()
             .filter(|issue| !issue.warning)
             .collect();
@@ -207,10 +206,6 @@ impl CompiledAccess {
             return Err(issues);
         }
 
-        let public_url = match server {
-            ServerContext::Known { public_url, .. } => Some(public_url.as_str()),
-            ServerContext::Unknown => None,
-        };
         let mut providers = Vec::new();
         let mut valid_until: Option<Timestamp> = None;
         for provider in &config.tenant.providers {
@@ -224,7 +219,7 @@ impl CompiledAccess {
             };
             let compiled = match &provider.oidc {
                 Some(oidc) if oidc.client_id.is_none() => {
-                    token_provider(provider, oidc, public_url, secrets).map_err(settings_issue)?
+                    token_provider(provider, oidc, public_url)
                 }
                 _ => {
                     let (runtime, until) =
@@ -242,11 +237,7 @@ impl CompiledAccess {
             .iter()
             .any(|entry| entry.provider == MATTRAX_PROVIDER)
         {
-            let ServerContext::Known {
-                mattrax: Some(mattrax),
-                ..
-            } = server
-            else {
+            let Some(mattrax) = mattrax else {
                 return Err(vec![ConfigIssue {
                     code: "mattrax-unavailable",
                     pointer: "/tenant/access".to_owned(),

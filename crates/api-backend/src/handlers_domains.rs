@@ -162,8 +162,7 @@ fn declared(config: &ResolvedConfig) -> (Option<String>, Option<String>) {
         .tenant
         .domain
         .as_ref()
-        .and_then(Text::as_plain)
-        .and_then(normalise_hostname);
+        .map(|domain| domain.as_str().to_owned());
     let management_host = config
         .tenant
         .management_host

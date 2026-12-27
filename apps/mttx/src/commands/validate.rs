@@ -128,20 +128,16 @@ fn is_not_signed_in(error: &Error) -> bool {
 /// CI identities it trusts.
 fn print_hints(resolved: &Resolved) {
     let config: &ResolvedConfig = &resolved.config;
-    if let Some(domain) = config
-        .tenant
-        .domain
-        .as_ref()
-        .and_then(|text| text.as_plain())
-    {
-        let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        println!("hint: DNS: run `mttx domains` to see and check the records for {domain}");
+    if let Some(domain) = &config.tenant.domain {
+        println!(
+            "hint: DNS: run `mttx domains` to see and check the records for {}",
+            domain.as_str()
+        );
     }
     for provider in &config.tenant.providers {
         let Some(oidc) = &provider.oidc else { continue };
         if provider.is_token_provider() {
-            let issuer = oidc.issuer.as_plain().unwrap_or_default();
-            match ci_issuer(issuer) {
+            match ci_issuer(&oidc.issuer) {
                 Some(CiIssuer::GithubActions) => println!(
                     "hint: provider `{}`: GitHub Actions tokens name the repository in `sub`; pin `repository_id` in its access claims so a renamed repository can't inherit access",
                     provider.id

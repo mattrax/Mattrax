@@ -234,7 +234,8 @@ impl ApiState {
     ) -> Result<CompiledAccess, Vec<ConfigIssue>> {
         CompiledAccess::compile(
             config,
-            &self.server_context(),
+            self.base_url(),
+            self.mattrax_sso().as_ref(),
             secrets,
             sso::system_time(self.now()),
         )
@@ -258,15 +259,19 @@ impl ApiState {
     pub fn server_context(&self) -> mttx_config_schema::ServerContext {
         mttx_config_schema::ServerContext::Known {
             public_url: self.public_url.clone(),
-            mattrax: self
-                .mattrax
-                .as_ref()
-                .and_then(|runtime| runtime.protocol.oidc())
-                .map(|oidc| mttx_config_schema::MattraxSso {
-                    services_url: oidc.issuer.clone(),
-                    key_id: oidc.client_id.clone(),
-                }),
+            mattrax: self.mattrax_sso(),
         }
+    }
+
+    /// Mattrax SSO as this server signs in with it, when Cloud Services is on.
+    fn mattrax_sso(&self) -> Option<mttx_config_schema::MattraxSso> {
+        self.mattrax
+            .as_ref()
+            .and_then(|runtime| runtime.protocol.oidc())
+            .map(|oidc| mttx_config_schema::MattraxSso {
+                services_url: oidc.issuer.clone(),
+                key_id: oidc.client_id.clone(),
+            })
     }
 
     /// The identity key of the `mattrax` provider, when Cloud Services is on.
