@@ -1,8 +1,6 @@
 //! `mttx domains`: the DNS records a tenant's domain needs and whether they are in place.
 //! `mttx domains connect` sets them up through the DNS provider when it supports Domain Connect.
 
-use std::ffi::OsString;
-
 use lexopt::prelude::*;
 use mttx_api::{
     DnsRecordPurpose, DnsRecordState, DnsRecordStatus, DnsRecordType, DomainPath, DomainStatus,
@@ -10,43 +8,33 @@ use mttx_api::{
 };
 use mttx_config::Resolved;
 
-use super::{Action, Command, print_action_help, selected_config, with_tenant};
+use super::{Kind, Node, print_help, selected_config, with_tenant};
 use crate::error::{Error, Reported, Usage};
 use crate::{prompt, signin};
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "domains",
     about: "Check and set up the DNS records a domain needs",
-    actions: &[STATUS, CONNECT],
-    run: Some(run),
+    usage: "mttx domains [status|connect] [<domain>]",
+    kind: Kind::Group {
+        children: &[STATUS, CONNECT],
+        default: Some(&STATUS),
+    },
 };
 
-const STATUS: Action = Action {
+const STATUS: Node = Node {
     name: "status",
     about: "Check a domain's DNS records (the default)",
     usage: "mttx domains [status] [<domain>] [--management-host <host>]",
-    run: status,
+    kind: Kind::Leaf(status),
 };
 
-const CONNECT: Action = Action {
+const CONNECT: Node = Node {
     name: "connect",
     about: "Set up a domain's DNS records with your DNS provider",
     usage: "mttx domains connect [<domain>]",
-    run: connect,
+    kind: Kind::Leaf(connect),
 };
-
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    let rest: Vec<OsString> = parser.raw_args()?.collect();
-    let (action, rest) = match rest.first().and_then(|word| word.to_str()) {
-        Some("connect") => (&CONNECT, &rest[1..]),
-        Some("status") => (&STATUS, &rest[1..]),
-        _ => (&STATUS, &rest[..]),
-    };
-    let mut parser = lexopt::Parser::from_iter(
-        std::iter::once(OsString::from(COMMAND.name)).chain(rest.iter().cloned()),
-    );
-    (action.run)(&mut parser, action)
-}
 
 /// The domain and management host an action names. Returns None after
 /// printing `--help`.
@@ -57,7 +45,7 @@ struct Target {
 
 fn parse_target(
     parser: &mut lexopt::Parser,
-    action: &'static Action,
+    action: &'static Node,
     management_host_allowed: bool,
 ) -> Result<Option<Target>, Error> {
     let mut domain = None;
@@ -65,7 +53,7 @@ fn parse_target(
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(None);
             }
             Long("management-host") if management_host_allowed => {
@@ -86,7 +74,7 @@ fn parse_target(
     }))
 }
 
-fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn status(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(target) = parse_target(parser, action, true)? else {
         return Ok(());
     };
@@ -134,7 +122,7 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     })
 }
 
-fn connect(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn connect(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(target) = parse_target(parser, action, false)? else {
         return Ok(());
     };

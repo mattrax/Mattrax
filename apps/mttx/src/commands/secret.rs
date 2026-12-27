@@ -5,61 +5,64 @@ use mttx_api::ListState;
 use mttx_api::{CreateSecretVersionRequest, ListSecretsQuery, SecretPath, TenantPath};
 use mttx_domain::SecretName;
 
-use super::{Action, Command, print_action_help, with_tenant};
+use super::{Kind, Node, print_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use mttx_client::secret;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "secret",
     about: "Create, list and delete tenant secrets",
-    actions: &[LIST, LS, CREATE, DELETE, REMOVE, RM],
-    run: None,
+    usage: "mttx secret <action>",
+    kind: Kind::Group {
+        children: &[LIST, LS, CREATE, DELETE, REMOVE, RM],
+        default: None,
+    },
 };
 
-const LIST: Action = Action {
+const LIST: Node = Node {
     name: "list",
     about: "List secrets",
     usage: "mttx secret list [--deleted | --all]",
-    run: list,
+    kind: Kind::Leaf(list),
 };
-const LS: Action = Action {
+const LS: Node = Node {
     name: "ls",
     about: "List secrets",
     usage: "mttx secret ls [--deleted | --all]",
-    run: list,
+    kind: Kind::Leaf(list),
 };
-const CREATE: Action = Action {
+const CREATE: Node = Node {
     name: "create",
     about: "Add a new version of a secret",
     usage: "mttx secret create [name]",
-    run: create,
+    kind: Kind::Leaf(create),
 };
-const DELETE: Action = Action {
+const DELETE: Node = Node {
     name: "delete",
     about: "Delete a secret",
     usage: "mttx secret delete [name]",
-    run: delete,
+    kind: Kind::Leaf(delete),
 };
-const REMOVE: Action = Action {
+const REMOVE: Node = Node {
     name: "remove",
     about: "Delete a secret",
     usage: "mttx secret remove [name]",
-    run: delete,
+    kind: Kind::Leaf(delete),
 };
-const RM: Action = Action {
+const RM: Node = Node {
     name: "rm",
     about: "Delete a secret",
     usage: "mttx secret rm [name]",
-    run: delete,
+    kind: Kind::Leaf(delete),
 };
 
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn list(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut state = ListState::Active;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Long("deleted") => state = ListState::Deleted,
@@ -101,12 +104,12 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     })
 }
 
-fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut name_arg = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Value(value) => {
@@ -160,12 +163,12 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     })
 }
 
-fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn delete(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut name_arg = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Value(value) => {

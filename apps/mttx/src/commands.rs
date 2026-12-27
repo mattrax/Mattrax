@@ -1,13 +1,16 @@
 //! The command tree.
 //!
-//! Each top-level command lives in its own module and exports a [`Command`]
-//! describing its name, summary, nested actions and the function that runs it.
-//! Dispatch and help output are generated from those descriptions, so adding a
-//! command is a new file plus one entry in `COMMANDS`.
+//! Every command, group and action is a [`Node`]. A [`Kind::Group`] hands its
+//! first argument to the child it names, and a [`Kind::Leaf`] parses its own
+//! arguments. Dispatch, `--help` and the errors for a missing or unknown child
+//! all come from [`run`] and [`print_help`], so adding a command is a new file
+//! plus one entry in `COMMANDS`.
 //!
-//! Leaf actions take the parser plus their own [`Action`] (for `--help`), which
-//! keeps every command's arguments local to its file.
+//! Leaves take the parser plus their own [`Node`] (for `--help`), which keeps
+//! every command's arguments local to its file.
 
+use std::ffi::OsString;
+use std::iter::once;
 use std::path::Path;
 
 use lexopt::prelude::*;
@@ -34,28 +37,32 @@ mod version;
 
 pub use version::print_version;
 
-/// A nested action, e.g. `mttx auth login`.
-pub struct Action {
+/// An entry in the command tree: a top-level command, a group of subcommands,
+/// or an action.
+pub struct Node {
     pub name: &'static str,
     pub about: &'static str,
     /// Full invocation including flags, shown by `--help`.
     pub usage: &'static str,
-    pub run: ActionFn,
+    pub kind: Kind,
 }
 
-pub type ActionFn = fn(&mut lexopt::Parser, &'static Action) -> Result<(), Error>;
-pub type RunFn = fn(&mut lexopt::Parser) -> Result<(), Error>;
-
-/// A top-level command: either it dispatches to actions, or it runs itself.
-pub struct Command {
-    pub name: &'static str,
-    pub about: &'static str,
-    pub actions: &'static [Action],
-    pub run: Option<RunFn>,
+pub enum Kind {
+    /// Parses its own arguments.
+    Leaf(RunFn),
+    /// Hands its first argument to the child with that name. `default` runs
+    /// with every argument when no argument names a child.
+    Group {
+        children: &'static [Node],
+        default: Option<&'static Node>,
+    },
 }
+
+/// Parses a leaf's arguments. `node` is the leaf's own entry, for `--help`.
+pub type RunFn = fn(&mut lexopt::Parser, &'static Node) -> Result<(), Error>;
 
 /// Every top-level command, in help order.
-const COMMANDS: &[Command] = &[
+const COMMANDS: &[Node] = &[
     apple::COMMAND,
     auth::COMMAND,
     setup_secret::COMMAND,
@@ -72,53 +79,62 @@ const COMMANDS: &[Command] = &[
     version::COMMAND,
 ];
 
-pub fn find(name: &str) -> Option<&'static Command> {
-    COMMANDS.iter().find(|command| command.name == name)
+/// The root of the tree. Every command line is dispatched through it.
+pub const ROOT: Node = Node {
+    name: "mttx",
+    about: "Manage Mattrax Cloud or a self-hosted Mattrax deployment from the terminal.",
+    usage: "mttx <command> [options]",
+    kind: Kind::Group {
+        children: COMMANDS,
+        default: None,
+    },
+};
+
+/// Runs `node`. `parser` is positioned after the node's own name.
+pub fn run(node: &'static Node, parser: &mut lexopt::Parser) -> Result<(), Error> {
+    let (children, default) = match node.kind {
+        Kind::Leaf(function) => return function(parser, node),
+        Kind::Group { children, default } => (children, default),
+    };
+    let rest: Vec<OsString> = parser.raw_args()?.collect();
+    let named = rest.first().and_then(|word| {
+        children
+            .iter()
+            .find(|child| word.as_os_str() == child.name)
+            .map(|child| (child, &rest[1..]))
+    });
+    let Some((child, args)) = named.or_else(|| default.map(|child| (child, &rest[..]))) else {
+        return match rest.first() {
+            Some(word) if word == "-h" || word == "--help" => {
+                print_help(node);
+                Ok(())
+            }
+            Some(word) => Err(Usage::new(format!(
+                "unknown subcommand '{}' for '{}'; expected one of: {}",
+                word.to_string_lossy(),
+                node.name,
+                names(children)
+            ))
+            .into()),
+            None => Err(Usage::new(format!(
+                "'{}' requires a subcommand; expected one of: {}",
+                node.name,
+                names(children)
+            ))
+            .into()),
+        };
+    };
+    let mut parser =
+        lexopt::Parser::from_iter(once(OsString::from(child.name)).chain(args.iter().cloned()));
+    run(child, &mut parser)
 }
 
-pub fn command_names() -> String {
-    COMMANDS
+fn names(children: &[Node]) -> String {
+    children
         .iter()
-        .map(|command| command.name)
+        .map(|child| child.name)
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-pub fn run(command: &'static Command, parser: &mut lexopt::Parser) -> Result<(), Error> {
-    if let Some(run) = command.run {
-        return run(parser);
-    }
-
-    match parser.next()? {
-        Some(Short('h') | Long("help")) => {
-            print_command_help(command);
-            Ok(())
-        }
-        Some(Value(name)) => {
-            let name = name.to_string_lossy();
-            let Some(action) = command
-                .actions
-                .iter()
-                .find(|action| action.name == name.as_ref())
-            else {
-                return Err(Usage::new(format!(
-                    "unknown subcommand '{name}' for '{}'; expected one of: {}",
-                    command.name,
-                    action_names(command)
-                ))
-                .into());
-            };
-
-            (action.run)(parser, action)
-        }
-        Some(arg) => Err(Usage::unexpected(arg).into()),
-        None => Err(Usage::new(format!(
-            "'{}' requires a subcommand; expected one of: {}",
-            command.name,
-            action_names(command)
-        ))
-        .into()),
-    }
 }
 
 /// Run a future to completion on a fresh single-threaded runtime.
@@ -265,10 +281,10 @@ pub fn parse_u32(parser: &mut lexopt::Parser, option: &str) -> Result<u32, Error
 
 /// Parse an action that takes no arguments. Returns false after printing
 /// `--help`.
-pub fn no_args(parser: &mut lexopt::Parser, action: &'static Action) -> Result<bool, Error> {
+pub fn no_args(parser: &mut lexopt::Parser, action: &'static Node) -> Result<bool, Error> {
     match parser.next()? {
         Some(Short('h') | Long("help")) => {
-            print_action_help(action);
+            print_help(action);
             Ok(false)
         }
         Some(arg) => Err(Usage::unexpected(arg).into()),
@@ -280,14 +296,14 @@ pub fn no_args(parser: &mut lexopt::Parser, action: &'static Action) -> Result<b
 /// Returns None after printing `--help`.
 pub fn positionals(
     parser: &mut lexopt::Parser,
-    action: &'static Action,
+    action: &'static Node,
     max: usize,
 ) -> Result<Option<Vec<String>>, Error> {
     let mut values = Vec::new();
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(None);
             }
             Value(value) => {
@@ -323,45 +339,22 @@ pub fn print_root_help() {
     println!("Run 'mttx <command> --help' for more information on a command.");
 }
 
-pub fn print_command_help(command: &'static Command) {
-    if command.actions.is_empty() {
-        println!("Usage: mttx {}", command.name);
-    } else {
-        println!("Usage: mttx {} <action>", command.name);
-    }
+/// Prints a node's usage and summary. A group also lists the children it
+/// dispatches to.
+pub fn print_help(node: &Node) {
+    println!("Usage: {}", node.usage);
     println!();
-    println!("{}", command.about);
-
-    if !command.actions.is_empty() {
+    println!("{}", node.about);
+    if let Kind::Group { children, .. } = node.kind {
         println!();
         println!("Actions:");
-        print_rows(
-            command
-                .actions
-                .iter()
-                .map(|action| (action.name, action.about)),
-        );
+        print_rows(children.iter().map(|child| (child.name, child.about)));
         println!();
         println!(
-            "Run 'mttx {} <action> --help' for more information on an action.",
-            command.name
+            "Run '{} --help' for more information on an action.",
+            node.usage
         );
     }
-}
-
-pub fn print_action_help(action: &Action) {
-    println!("Usage: {}", action.usage);
-    println!();
-    println!("{}", action.about);
-}
-
-fn action_names(command: &Command) -> String {
-    command
-        .actions
-        .iter()
-        .map(|action| action.name)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn print_rows<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) {
@@ -374,5 +367,70 @@ fn print_rows<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) {
 
     for (name, about) in rows {
         println!("  {name:width$}  {about}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::iter::once;
+
+    use super::{Kind, Node, run};
+    use crate::error::{Error, is_usage};
+
+    fn drain(parser: &mut lexopt::Parser, _: &'static Node) -> Result<(), Error> {
+        while parser.next()?.is_some() {}
+        Ok(())
+    }
+
+    const LEAF: Node = Node {
+        name: "leaf",
+        about: "",
+        usage: "",
+        kind: Kind::Leaf(drain),
+    };
+
+    const DEEP: Node = Node {
+        name: "deep",
+        about: "",
+        usage: "",
+        kind: Kind::Group {
+            children: &[LEAF],
+            default: None,
+        },
+    };
+
+    const DEFAULTED: Node = Node {
+        name: "defaulted",
+        about: "",
+        usage: "",
+        kind: Kind::Group {
+            children: &[LEAF],
+            default: Some(&LEAF),
+        },
+    };
+
+    const TREE: Node = Node {
+        name: "tree",
+        about: "",
+        usage: "",
+        kind: Kind::Group {
+            children: &[DEEP, LEAF, DEFAULTED],
+            default: None,
+        },
+    };
+
+    #[tear_pbt::test]
+    fn dispatch_never_panics_and_rejections_name_the_accepted_children(arguments: Vec<String>) {
+        let mut parser =
+            lexopt::Parser::from_iter(once("tree").chain(arguments.iter().map(String::as_str)));
+        if let Err(error) = run(&TREE, &mut parser) {
+            let message = error.to_string();
+            assert!(is_usage(&error), "{message}");
+            assert!(
+                message.ends_with("expected one of: deep, leaf, defaulted")
+                    || message.ends_with("expected one of: leaf"),
+                "{message}"
+            );
+        }
     }
 }

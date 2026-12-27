@@ -1,30 +1,33 @@
 //! `mttx policies ...`: validate portable policy documents.
 
-use super::{Action, Command};
+use super::{Kind, Node};
 use crate::error::{Error, Reported, Usage};
 use lexopt::prelude::*;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "policies",
     about: "Validate portable policy documents",
-    actions: &[VALIDATE],
-    run: None,
+    usage: "mttx policies <action>",
+    kind: Kind::Group {
+        children: &[VALIDATE],
+        default: None,
+    },
 };
 
-const VALIDATE: Action = Action {
+const VALIDATE: Node = Node {
     name: "validate",
     about: "Validate a portable policy document",
     usage: "mttx policies validate [--kind profile|declaration|certificate] <file>",
-    run: validate,
+    kind: Kind::Leaf(validate),
 };
 
-fn validate(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn validate(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut file = None;
     let mut kind = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                super::print_action_help(action);
+                super::print_help(action);
                 return Ok(());
             }
             Long("kind") => {

@@ -10,38 +10,39 @@ use mttx_api::TenantPath;
 use mttx_client::{Credentials, ProviderIdentity, StoredCredential, auth, normalise_server};
 use mttx_domain::TenantId;
 
-use super::{
-    Action, Command, block_on, print_action_help, selected_config, target_server, tenant_client,
-};
+use super::{Kind, Node, block_on, print_help, selected_config, target_server, tenant_client};
 use crate::error::{Error, Usage};
 use crate::signin;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "auth",
     about: "Sign in to your Mattrax account or a server, sign out, and show sign-ins",
-    actions: &[LOGIN, LOGOUT, STATUS],
-    run: None,
+    usage: "mttx auth <action>",
+    kind: Kind::Group {
+        children: &[LOGIN, LOGOUT, STATUS],
+        default: None,
+    },
 };
 
-const LOGIN: Action = Action {
+const LOGIN: Node = Node {
     name: "login",
     about: "Sign in to your Mattrax account, or with --server to a server through a tenant's sign-in",
     usage: "mttx auth login [--server <url>] [--tenant <id>]",
-    run: login,
+    kind: Kind::Leaf(login),
 };
 
-const LOGOUT: Action = Action {
+const LOGOUT: Node = Node {
     name: "logout",
     about: "Sign out of your Mattrax account, or with --server out of that server's sessions",
     usage: "mttx auth logout [--server <url> [--provider <identity>]]",
-    run: logout,
+    kind: Kind::Leaf(logout),
 };
 
-const STATUS: Action = Action {
+const STATUS: Node = Node {
     name: "status",
     about: "Show your Mattrax account, every server session, and your permissions in the configuration's tenant",
     usage: "mttx auth status [--server <url>] [--config <path>]",
-    run: status,
+    kind: Kind::Leaf(status),
 };
 
 #[derive(Default)]
@@ -54,14 +55,14 @@ struct Options {
 /// Parses the options `action` accepts. `None` after `--help`.
 fn parse(
     parser: &mut lexopt::Parser,
-    action: &'static Action,
+    action: &'static Node,
     accepts: &[&str],
 ) -> Result<Option<Options>, Error> {
     let mut options = Options::default();
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(None);
             }
             Long(name) if accepts.contains(&name) => {
@@ -87,7 +88,7 @@ fn parse(
     Ok(Some(options))
 }
 
-fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn login(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(options) = parse(parser, action, &["server", "tenant"])? else {
         return Ok(());
     };
@@ -98,7 +99,7 @@ fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
     block_on(signin::sign_in_and_store(&server, options.tenant.as_ref()))
 }
 
-fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn logout(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(options) = parse(parser, action, &["server", "provider"])? else {
         return Ok(());
     };
@@ -151,7 +152,7 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     })
 }
 
-fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn status(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(options) = parse(parser, action, &["server"])? else {
         return Ok(());
     };

@@ -1934,6 +1934,7 @@ dependencies = [
  "rpassword",
  "rustls",
  "serde_json",
+ "tear-pbt",
  "tokio",
 ]
 

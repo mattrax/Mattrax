@@ -19,7 +19,7 @@ use mttx_client::{CLOUD_URL, Client, Context, Credentials, normalise_server};
 use mttx_domain::{DeploymentVersion, TenantId};
 use mttx_machine::{Cx, run as run_machine};
 
-use super::{Action, Command, print_action_help, tenant_client};
+use super::{Kind, Node, print_help, tenant_client};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use crate::signin;
@@ -27,32 +27,21 @@ use crate::signin;
 /// Guidance for coding agents working in a tenant's configuration repository.
 const AGENTS_MD: &str = include_str!("../../templates/AGENTS.md");
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "init",
     about: "Create a tenant and write its configuration",
-    actions: &[],
-    run: Some(run),
-};
-
-pub const ACTION: Action = Action {
-    name: "init",
-    about: "Create a tenant and write its configuration at --config (default ./mattrax.yaml)",
     usage: "mttx init [--config <path>] [--server <url>] [--name <name>] [--secret <setup secret>]",
-    run: run_action,
+    kind: Kind::Leaf(run),
 };
 
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    run_action(parser, &ACTION)
-}
-
-fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut server = None;
     let mut name = None;
     let mut secret = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Long("server") => server = Some(parser.value()?.string()?),

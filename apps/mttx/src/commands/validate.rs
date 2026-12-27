@@ -9,33 +9,22 @@ use mttx_api::TenantPath;
 use mttx_client::deployment;
 use mttx_config::{Resolved, ResolvedConfig};
 
-use super::{Action, Command, block_on, print_config_warnings, selected_config, server_url};
+use super::{Kind, Node, block_on, print_config_warnings, selected_config, server_url};
 use crate::error::{Error, Reported, Usage};
 
-pub const COMMAND: Command = Command {
-    name: "validate",
-    about: "Resolve and validate the configuration",
-    actions: &[],
-    run: Some(run),
-};
-
-pub const ACTION: Action = Action {
+pub const COMMAND: Node = Node {
     name: "validate",
     about: "Resolve and validate the configuration",
     usage: "mttx validate [--offline] [--config <path>]",
-    run: run_action,
+    kind: Kind::Leaf(run),
 };
 
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    run_action(parser, &ACTION)
-}
-
-fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut offline = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                super::print_action_help(action);
+                super::print_help(action);
                 return Ok(());
             }
             Long("offline") => offline = true,

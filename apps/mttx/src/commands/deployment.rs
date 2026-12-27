@@ -8,8 +8,8 @@ use lexopt::prelude::*;
 use mttx_domain::{DeploymentDetail, DeploymentState, DeploymentVersion};
 
 use super::{
-    Action, Command, block_on, print_action_help, print_config_warnings, selected_config,
-    server_url, with_tenant,
+    Kind, Node, block_on, print_config_warnings, print_help, selected_config, server_url,
+    with_tenant,
 };
 use crate::error::{Error, Usage};
 use crate::prompt;
@@ -17,48 +17,51 @@ use mttx_api::EndpointError;
 use mttx_client::CallError;
 use mttx_client::deployment;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "deployment",
     about: "Stage, inspect, approve and export deployments",
-    actions: &[CREATE, LIST, LS, GET, APPROVE, EXPORT],
-    run: None,
+    usage: "mttx deployment <action>",
+    kind: Kind::Group {
+        children: &[CREATE, LIST, LS, GET, APPROVE, EXPORT],
+        default: None,
+    },
 };
 
-const CREATE: Action = Action {
+const CREATE: Node = Node {
     name: "create",
     about: "Resolve, validate and stage a new deployment",
     usage: "mttx deployment create [-m <message>] [--jobs <n>]",
-    run: create,
+    kind: Kind::Leaf(create),
 };
-const LIST: Action = Action {
+const LIST: Node = Node {
     name: "list",
     about: "List deployments",
     usage: "mttx deployment list",
-    run: list,
+    kind: Kind::Leaf(list),
 };
-const LS: Action = Action {
+const LS: Node = Node {
     name: "ls",
     about: "List deployments",
     usage: "mttx deployment ls",
-    run: list,
+    kind: Kind::Leaf(list),
 };
-const GET: Action = Action {
+const GET: Node = Node {
     name: "get",
     about: "Show one deployment",
     usage: "mttx deployment get <version>",
-    run: get,
+    kind: Kind::Leaf(get),
 };
-const APPROVE: Action = Action {
+const APPROVE: Node = Node {
     name: "approve",
     about: "Approve a pending deployment and make it active",
     usage: "mttx deployment approve [version] [--force] [--yes]",
-    run: approve,
+    kind: Kind::Leaf(approve),
 };
-const EXPORT: Action = Action {
+const EXPORT: Node = Node {
     name: "export",
     about: "Download a deployment's configuration to a directory",
     usage: "mttx deployment export <version> <dir> [--jobs <n>]",
-    run: export,
+    kind: Kind::Leaf(export),
 };
 
 fn default_jobs(value: Option<usize>) -> Result<usize, Error> {
@@ -75,13 +78,13 @@ fn print_warnings(warnings: &[mttx_domain::Issue]) {
     }
 }
 
-fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut message = None;
     let mut jobs = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Short('m') | Long("message") => message = Some(parser.value()?.string()?),
@@ -135,7 +138,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     }))
 }
 
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn list(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     if !super::no_args(parser, action)? {
         return Ok(());
     }
@@ -171,12 +174,12 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     })
 }
 
-fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn get(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut version_arg = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Value(value) => version_arg = Some(value.string()?),
@@ -244,14 +247,14 @@ fn print_detail(detail: &DeploymentDetail) {
     }
 }
 
-fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn approve(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut version_arg = None;
     let mut force = false;
     let mut yes = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Long("force") => force = true,
@@ -314,13 +317,13 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
     })
 }
 
-fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn export(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut jobs = None;
     let mut positionals: Vec<String> = Vec::new();
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Long("jobs") => {
