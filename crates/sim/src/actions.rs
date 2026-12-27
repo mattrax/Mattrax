@@ -2,6 +2,7 @@
 //! format: a recorded trace is a seed and a list of these, and it replays
 //! exactly under `cargo test`.
 
+use mttx_domain::DeviceActionKind;
 use serde::{Deserialize, Serialize};
 
 /// The people in the world. Each one signs in through the world's people
@@ -257,16 +258,6 @@ impl Extras {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
-}
-
-/// A device action an administrator can queue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceActionKind {
-    Sync,
-    Restart,
-    Lock,
-    Unenroll,
 }
 
 /// A periodic job the server runs under a lease.

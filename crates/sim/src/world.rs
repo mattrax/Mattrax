@@ -13,8 +13,8 @@ use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{apple_device, install_tls_provider, sessions};
-use mttx_depot::Depot;
-use mttx_domain::{Clock, Email, Entropy, TenantId};
+use mttx_depot::{CommandState, Depot};
+use mttx_domain::{Clock, DeviceActionKind, DevicePlatform, DeviceState, Email, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey, TestRequest};
 use serde::{Deserialize, Serialize};
@@ -163,6 +163,27 @@ impl TenantModel {
     pub fn live(&self) -> bool {
         self.deleted_at.is_none() && !self.purged
     }
+
+    /// How many of the tenant's devices run on `platform`.
+    pub fn platform_count(&self, platform: DevicePlatform) -> usize {
+        self.devices
+            .iter()
+            .filter(|device| device.kind() == platform)
+            .count()
+    }
+
+    /// The index in `devices` of the `device`th device on `platform`, counting
+    /// modulo how many there are, or `None` when there are none.
+    pub fn device_index(&self, platform: DevicePlatform, device: usize) -> Option<usize> {
+        let indices: Vec<usize> = self
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(_, model)| model.kind() == platform)
+            .map(|(index, _)| index)
+            .collect();
+        (!indices.is_empty()).then(|| indices[device % indices.len()])
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -175,56 +196,147 @@ pub(crate) struct DeploymentModel {
     pub extras: Extras,
 }
 
-/// A device the server should hold as enrolled.
+/// A device as the server holds it, and as the simulated client lives it.
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceModel {
+    /// The server's row. A device holding only the certificate its maker built
+    /// in has none.
+    pub server: Option<ServerDevice>,
+    /// The client's own facts, which differ by platform.
+    pub platform: Platform,
+    /// Actions queued for it, by the server's ID, and where each is.
+    pub actions: Vec<ActionModel>,
+}
+
+/// The server's row for a device.
+#[derive(Clone, Debug)]
+pub(crate) struct ServerDevice {
     pub id: String,
+    pub state: DeviceState,
     /// The approver it's recorded against, or `None` for a shared device.
     pub user: Option<Actor>,
+    /// Whether the server holds a last check-in time for it.
+    pub checked_in: bool,
+}
+
+/// What the simulated client holds, by platform.
+#[derive(Clone, Debug)]
+pub(crate) enum Platform {
+    Android(AndroidDevice),
+    Apple(crate::apple::AppleDevice),
+}
+
+/// An Android device's client-side state.
+#[derive(Clone, Debug)]
+pub(crate) struct AndroidDevice {
     pub key: DeviceKey,
     pub enrolled: EnrollmentCompleteResponse,
     /// The last envelope sequence number the device used.
     pub sequence: u64,
-    pub checked_in: bool,
-    /// Actions queued for it, by the server's ID, and where each is.
-    pub actions: Vec<ActionModel>,
     /// Acknowledgements the device sends with its next sync.
     pub acks: Vec<android_dm_protocol::CommandAck>,
     /// How many times the device executed each command, by ID.
     pub executed: BTreeMap<String, u32>,
-    /// The device ran an unenroll command and left management.
-    pub unenrolled: bool,
     /// The agent crashed after its completion committed and abandoned the
     /// enrollment, deleting its key: the server keeps a device nobody drives.
     pub abandoned: bool,
-}
-
-impl DeviceModel {
-    /// Whether the device left management, or received an unenroll command.
-    pub fn leaving(&self) -> bool {
-        self.unenrolled
-            || self.actions.iter().any(|action| {
-                action.kind == crate::actions::DeviceActionKind::Unenroll
-                    && matches!(action.state, ActionState::Delivered | ActionState::Done)
-            })
-    }
 }
 
 /// An action queued on a device.
 #[derive(Clone, Debug)]
 pub(crate) struct ActionModel {
     pub id: String,
-    pub kind: crate::actions::DeviceActionKind,
-    pub state: ActionState,
+    pub kind: DeviceActionKind,
+    pub state: CommandState,
 }
 
-/// Where a queued action is, as the world knows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ActionState {
-    Queued,
-    Delivered,
-    Done,
-    Cancelled,
+impl ActionModel {
+    /// Neither completed, failed nor cancelled.
+    pub(crate) fn pending(&self) -> bool {
+        !self.state.is_terminal()
+    }
+}
+
+impl DeviceModel {
+    /// The platform this device runs on.
+    pub(crate) fn kind(&self) -> DevicePlatform {
+        match self.platform {
+            Platform::Android(_) => DevicePlatform::Android,
+            Platform::Apple(_) => DevicePlatform::Apple,
+        }
+    }
+
+    /// The server's lifecycle state, or `None` without a row.
+    pub(crate) fn state(&self) -> Option<DeviceState> {
+        self.server.as_ref().map(|server| server.state)
+    }
+
+    /// The server's row, if it has one.
+    pub(crate) fn server(&self) -> Option<&ServerDevice> {
+        self.server.as_ref()
+    }
+
+    /// The server's row, if it has one, for changing.
+    pub(crate) fn server_mut(&mut self) -> Option<&mut ServerDevice> {
+        self.server.as_mut()
+    }
+
+    /// Whether the server holds the device as unenrolled: it left management.
+    pub(crate) fn unenrolled(&self) -> bool {
+        self.state() == Some(DeviceState::Unenrolled)
+    }
+
+    /// Whether the device counts toward its tenant's device limit. Android
+    /// devices count while enrolled or unenrolling, as the depot counts them.
+    pub(crate) fn counted(&self) -> bool {
+        match (self.kind(), self.state()) {
+            (_, None) => false,
+            (DevicePlatform::Android, Some(state)) => {
+                matches!(state, DeviceState::Enrolled | DeviceState::Unenrolling)
+            }
+            (DevicePlatform::Apple, Some(state)) => state.is_active(),
+        }
+    }
+
+    /// The device's Android client state. Panics on an Apple device.
+    pub(crate) fn android(&self) -> &AndroidDevice {
+        match &self.platform {
+            Platform::Android(android) => android,
+            Platform::Apple(_) => panic!("an Apple device was read as Android"),
+        }
+    }
+
+    /// The device's Android client state, for changing. Panics on an Apple device.
+    pub(crate) fn android_mut(&mut self) -> &mut AndroidDevice {
+        match &mut self.platform {
+            Platform::Android(android) => android,
+            Platform::Apple(_) => panic!("an Apple device was changed as Android"),
+        }
+    }
+
+    /// The device's Apple client state. Panics on an Android device.
+    pub(crate) fn apple(&self) -> &crate::apple::AppleDevice {
+        match &self.platform {
+            Platform::Apple(apple) => apple,
+            Platform::Android(_) => panic!("an Android device was read as Apple"),
+        }
+    }
+
+    /// The device's Apple client state, for changing. Panics on an Android device.
+    pub(crate) fn apple_mut(&mut self) -> &mut crate::apple::AppleDevice {
+        match &mut self.platform {
+            Platform::Apple(apple) => apple,
+            Platform::Android(_) => panic!("an Android device was changed as Apple"),
+        }
+    }
+
+    /// How many times the device carried out each command, by command ID.
+    pub(crate) fn executions(&self) -> &BTreeMap<String, u32> {
+        match &self.platform {
+            Platform::Android(android) => &android.executed,
+            Platform::Apple(apple) => &apple.executions,
+        }
+    }
 }
 
 impl TenantModel {
@@ -2837,9 +2949,8 @@ impl World {
         let enrolled = model
             .devices
             .iter()
-            .filter(|device| !device.unenrolled)
-            .count()
-            + self.apple_counted(tenant);
+            .filter(|device| device.counted())
+            .count();
         let live = model.live();
         let email = Email::parse(actor.email())
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
@@ -3138,17 +3249,21 @@ impl World {
                 )
             })?;
         self.tenants[tenant].devices.push(DeviceModel {
-            id: device,
-            user: (!shared).then_some(actor),
-            key: start.key,
-            enrolled,
-            sequence: 0,
-            checked_in: false,
+            server: Some(ServerDevice {
+                id: device,
+                state: DeviceState::Enrolled,
+                user: (!shared).then_some(actor),
+                checked_in: false,
+            }),
+            platform: Platform::Android(AndroidDevice {
+                key: start.key,
+                enrolled,
+                sequence: 0,
+                acks: Vec::new(),
+                executed: BTreeMap::new(),
+                abandoned,
+            }),
             actions: Vec::new(),
-            acks: Vec::new(),
-            executed: BTreeMap::new(),
-            unenrolled: false,
-            abandoned,
         });
         self.coverage.insert(if shared {
             "enrolled-shared"
@@ -3220,17 +3335,16 @@ impl World {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(Outcome::Skipped);
         };
-        let count = self.tenants[tenant].devices.len();
-        if count == 0 {
+        let Some(index) = self.tenants[tenant].device_index(DevicePlatform::Android, device) else {
             return Ok(Outcome::Skipped);
-        }
-        let index = device % count;
+        };
         let model = self.tenants[tenant].devices[index].clone();
-        if model.unenrolled || model.abandoned {
+        if model.unenrolled() || model.android().abandoned {
             return Ok(Outcome::Skipped);
         }
+        let android = model.android();
         let live = self.tenants[tenant].live();
-        let sequence = model.sequence + 1;
+        let sequence = android.sequence + 1;
         let path = format!("{MDM_PREFIX}/sync");
         let request = SyncRequest {
             manifest_token: None,
@@ -3242,17 +3356,17 @@ impl World {
                 management_mode: Some(ManagementMode::DeviceOwner),
                 capabilities: Default::default(),
             },
-            command_acks: model.acks.clone(),
+            command_acks: android.acks.clone(),
         };
         let plaintext = serde_json::to_vec(&request)
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         let mut rng = EntropyRng::new(&*self.shared.entropy);
         let mut prepared = envelope::prepare_device_request(
             &mut rng,
-            &model.enrolled.server_public_key_spki_b64,
-            &model.enrolled.tenant_id,
-            &model.enrolled.device_id,
-            &model.enrolled.server_key_id,
+            &android.enrolled.server_public_key_spki_b64,
+            &android.enrolled.tenant_id,
+            &android.enrolled.device_id,
+            &android.enrolled.server_key_id,
             "POST",
             &path,
             self.shared.clock.now(),
@@ -3260,7 +3374,7 @@ impl World {
             &plaintext,
         )
         .map_err(|error| Failure::new("envelope", format!("{error:?}")))?;
-        let signature = model.key.sign(&prepared.signature_message);
+        let signature = android.key.sign(&prepared.signature_message);
         envelope::finish_device_request(&mut prepared, &signature);
         let body = bytes::Bytes::from(
             serde_json::to_vec(&prepared.request)
@@ -3278,7 +3392,7 @@ impl World {
                     ),
                 ));
             }
-            self.tenants[tenant].devices[index].sequence = sequence;
+            self.tenants[tenant].devices[index].android_mut().sequence = sequence;
             self.coverage.insert("deleted-device-refused");
             return Ok(Outcome::Applied);
         }
@@ -3312,21 +3426,26 @@ impl World {
             self.judge_command(tenant, index, command.id().as_str())?;
         }
         let stored = &mut self.tenants[tenant].devices[index];
-        stored.sequence = sequence;
-        stored.checked_in = true;
-        for ack in std::mem::take(&mut stored.acks) {
+        stored.android_mut().sequence = sequence;
+        stored
+            .server_mut()
+            .expect("an enrolled device has a server row")
+            .checked_in = true;
+        let acks = std::mem::take(&mut stored.android_mut().acks);
+        for ack in acks {
             if let Some(action) = stored
                 .actions
                 .iter_mut()
                 .find(|action| action.id == ack.id.as_str())
             {
-                action.state = ActionState::Done;
+                action.state = CommandState::Completed;
             }
         }
         let mut unenroll = false;
         for command in &response.commands {
             let id = command.id().as_str().to_owned();
-            let count = stored.executed.entry(id.clone()).or_insert(0);
+            let android = stored.android_mut();
+            let count = android.executed.entry(id.clone()).or_insert(0);
             if *count == 0 {
                 *count = 1;
                 let ack = if matches!(command, android_dm_protocol::Command::Unenroll { .. }) {
@@ -3338,14 +3457,20 @@ impl World {
                 } else {
                     crate::lifecycle::completed(command.id())
                 };
-                stored.acks.push(ack);
+                android.acks.push(ack);
             } else {
                 self.coverage.insert("command-redelivered");
             }
             if let Some(action) = stored.actions.iter_mut().find(|action| action.id == id)
-                && action.state == ActionState::Queued
+                && action.state == CommandState::Queued
             {
-                action.state = ActionState::Delivered;
+                action.state = CommandState::Delivered;
+                if action.kind == DeviceActionKind::Unenroll
+                    && let Some(server) = stored.server_mut()
+                    && server.state == DeviceState::Enrolled
+                {
+                    server.state = DeviceState::Unenrolling;
+                }
             }
             if matches!(command, android_dm_protocol::Command::Unenroll { .. }) {
                 unenroll = true;

@@ -12,12 +12,11 @@ use http::Method;
 use mttx_testkit::Credential;
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Actor, DeviceActionKind, Role};
+use crate::actions::{Action, Actor, Role};
 use crate::creators::CreatedBy;
 use crate::faults::Task;
-use crate::world::{
-    ActionState, Auth, DeploymentModel, Failure, Reply, TenantModel, World, deploy_access,
-};
+use crate::world::{Auth, DeploymentModel, Failure, Reply, TenantModel, World, deploy_access};
+use mttx_domain::{DeviceActionKind, DevicePlatform};
 
 /// One action's request, built before the race from the model as it stood.
 struct Prepared {
@@ -65,8 +64,9 @@ impl World {
             } => {
                 *kind != DeviceActionKind::Unenroll
                     || self.tenant(*tenant).is_none_or(|tenant| {
-                        let devices = &self.tenants[tenant].devices;
-                        devices.is_empty() || !devices[device % devices.len()].unenrolled
+                        self.tenants[tenant]
+                            .device_index(DevicePlatform::Android, *device)
+                            .is_none_or(|index| !self.tenants[tenant].devices[index].unenrolled())
                     })
             }
             Action::CreateTenant { .. }
@@ -200,32 +200,35 @@ impl World {
             }
             Action::RestoreTenant { .. } => prepared.path = format!("{base}/restore"),
             Action::QueueDeviceAction { device, kind, .. } => {
-                let devices = &self.tenants[tenant].devices;
-                if !self.tenants[tenant].live() || devices.is_empty() {
-                    return Ok(None);
-                }
-                let model = &devices[device % devices.len()];
-                prepared.path = format!("{base}/devices/{}/actions", model.id);
-                prepared.body = Some(json!({ "type": match kind {
-                    DeviceActionKind::Sync => "sync",
-                    DeviceActionKind::Restart => "restart",
-                    DeviceActionKind::Lock => "lock",
-                    DeviceActionKind::Unenroll => "unenroll",
-                } }));
-            }
-            Action::CancelDeviceAction { device, .. } => {
-                let devices = &self.tenants[tenant].devices;
-                if !self.tenants[tenant].live() || devices.is_empty() {
-                    return Ok(None);
-                }
-                let model = &devices[device % devices.len()];
-                let Some(pending) = model.actions.iter().find(|action| {
-                    matches!(action.state, ActionState::Queued | ActionState::Delivered)
-                }) else {
+                let Some(index) =
+                    self.tenants[tenant].device_index(DevicePlatform::Android, *device)
+                else {
                     return Ok(None);
                 };
+                if !self.tenants[tenant].live() {
+                    return Ok(None);
+                }
+                let model = &self.tenants[tenant].devices[index];
+                let server = model.server().expect("an enrolled device has a server row");
+                prepared.path = format!("{base}/devices/{}/actions", server.id);
+                prepared.body = Some(json!({ "type": kind.as_str() }));
+            }
+            Action::CancelDeviceAction { device, .. } => {
+                let Some(index) =
+                    self.tenants[tenant].device_index(DevicePlatform::Android, *device)
+                else {
+                    return Ok(None);
+                };
+                if !self.tenants[tenant].live() {
+                    return Ok(None);
+                }
+                let model = &self.tenants[tenant].devices[index];
+                let Some(pending) = model.actions.iter().find(|action| action.pending()) else {
+                    return Ok(None);
+                };
+                let server = model.server().expect("an enrolled device has a server row");
                 prepared.method = Method::DELETE;
-                prepared.path = format!("{base}/devices/{}/actions/{}", model.id, pending.id);
+                prepared.path = format!("{base}/devices/{}/actions/{}", server.id, pending.id);
             }
             _ => return Ok(None),
         }
@@ -469,17 +472,16 @@ impl World {
         for tenant in &self.tenants {
             for device in &tenant.devices {
                 let mut pending = BTreeMap::new();
-                for action in device.actions.iter().filter(|action| {
-                    matches!(action.state, ActionState::Queued | ActionState::Delivered)
-                }) {
+                for action in device.actions.iter().filter(|action| action.pending()) {
                     let count = pending.entry(format!("{:?}", action.kind)).or_insert(0);
                     *count += 1;
                     if *count > 1 {
                         return Err(Failure::new(
                             "one-pending-action",
                             format!(
-                                "device {} holds two pending {:?} actions after a race",
-                                device.id, action.kind
+                                "device {:?} holds two pending {:?} actions after a race",
+                                device.server().map(|server| &server.id),
+                                action.kind
                             ),
                         ));
                     }

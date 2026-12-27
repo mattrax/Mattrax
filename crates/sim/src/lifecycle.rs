@@ -14,15 +14,16 @@ use android_dm_protocol::{
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use mttx_api_backend::sso::BINDING_COOKIE;
-use mttx_domain::{EntropyRng, TenantId};
+use mttx_depot::CommandState;
+use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, EntropyRng, TenantId};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Actor, CsrfTarget, DeviceActionKind, EnrollTwist, Job, Role};
+use crate::actions::{Action, Actor, CsrfTarget, EnrollTwist, Job, Role};
 use crate::trial::Prng;
 use crate::world::{
-    ActionModel, ActionState, Auth, EVIL_ORIGIN, Failure, Outcome, PUBLIC_URL, Replica, Reply,
-    SESSION_COOKIE, ServicesMode, World, expect, expect_denied,
+    ActionModel, Auth, EVIL_ORIGIN, Failure, Outcome, PUBLIC_URL, Replica, Reply, SESSION_COOKIE,
+    ServicesMode, World, expect, expect_denied,
 };
 
 /// The resolver's host.
@@ -116,7 +117,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         }
     };
     let with_devices: Vec<usize> = (0..tenants)
-        .filter(|&index| !world.tenants[index].devices.is_empty())
+        .filter(|&index| world.tenants[index].platform_count(DevicePlatform::Android) > 0)
         .collect();
     Some(match prng.below(100) {
         0..=7 => Action::DeleteTenant {
@@ -397,8 +398,7 @@ impl World {
     }
 
     fn device_index(&self, tenant: usize, device: usize) -> Option<usize> {
-        let devices = &self.tenants[tenant].devices;
-        (!devices.is_empty()).then(|| device % devices.len())
+        self.tenants[tenant].device_index(DevicePlatform::Android, device)
     }
 
     pub(crate) async fn queue_device_action(
@@ -423,8 +423,13 @@ impl World {
         };
         let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
         let model = self.tenants[tenant].devices[index].clone();
-        let device_path = format!("{}/devices/{}", self.tenant_path(tenant), model.id);
-        if kind == DeviceActionKind::Unenroll && model.unenrolled {
+        let device_id = model
+            .server()
+            .expect("an enrolled device has a server row")
+            .id
+            .clone();
+        let device_path = format!("{}/devices/{}", self.tenant_path(tenant), device_id);
+        if kind == DeviceActionKind::Unenroll && model.unenrolled() {
             let reply = self
                 .call(
                     replica,
@@ -445,12 +450,7 @@ impl World {
             self.coverage.insert("device-removed");
             return Ok(Outcome::Applied);
         }
-        let body = match kind {
-            DeviceActionKind::Sync => json!({ "type": "sync" }),
-            DeviceActionKind::Restart => json!({ "type": "restart" }),
-            DeviceActionKind::Lock => json!({ "type": "lock" }),
-            DeviceActionKind::Unenroll => json!({ "type": "unenroll" }),
-        };
+        let body = json!({ "type": kind.as_str() });
         let reply = self
             .call(
                 replica,
@@ -464,18 +464,15 @@ impl World {
             expect_denied(&reply, "effective-access")?;
             return Ok(Outcome::Applied);
         }
-        let pending = model.actions.iter().any(|action| {
-            action.kind == kind
-                && matches!(action.state, ActionState::Queued | ActionState::Delivered)
-        });
+        let pending = model
+            .actions
+            .iter()
+            .any(|action| action.kind == kind && action.pending());
         if ok(&reply) {
             if pending {
                 return Err(Failure::new(
                     "one-pending-action",
-                    format!(
-                        "a second pending {kind:?} action was queued on {}",
-                        model.id
-                    ),
+                    format!("a second pending {kind:?} action was queued on {device_id}"),
                 ));
             }
             let id = reply
@@ -489,7 +486,7 @@ impl World {
                 .push(ActionModel {
                     id,
                     kind,
-                    state: ActionState::Queued,
+                    state: CommandState::Queued,
                 });
             self.coverage.insert("action-queued");
         } else if reply.status == 409 && code(&reply) == Some("action-pending") {
@@ -497,8 +494,8 @@ impl World {
                 return Err(Failure::new(
                     "one-pending-action",
                     format!(
-                        "queueing {kind:?} on {} was refused as pending, the model has none: {}",
-                        model.id, reply.body
+                        "queueing {kind:?} on {device_id} was refused as pending, the model has none: {}",
+                        reply.body
                     ),
                 ));
             }
@@ -555,9 +552,7 @@ impl World {
             return Ok(Outcome::Skipped);
         };
         let model = &self.tenants[tenant].devices[index];
-        let Some(position) = model.actions.iter().position(|action| {
-            matches!(action.state, ActionState::Queued | ActionState::Delivered)
-        }) else {
+        let Some(position) = model.actions.iter().position(ActionModel::pending) else {
             return Ok(Outcome::Skipped);
         };
         let action = model.actions[position].clone();
@@ -565,7 +560,10 @@ impl World {
         let path = format!(
             "{}/devices/{}/actions/{}",
             self.tenant_path(tenant),
-            model.id,
+            model
+                .server()
+                .expect("an enrolled device has a server row")
+                .id,
             action.id
         );
         let reply = self
@@ -582,10 +580,10 @@ impl World {
             return Ok(Outcome::Applied);
         }
         match action.state {
-            ActionState::Queued => {
+            CommandState::Queued => {
                 expect(&reply, "action-cancel", |status| status == 200)?;
                 self.tenants[tenant].devices[index].actions[position].state =
-                    ActionState::Cancelled;
+                    CommandState::Cancelled;
                 self.coverage.insert("action-cancelled");
             }
             _ => {
@@ -615,16 +613,17 @@ impl World {
         payload: &Value,
     ) -> Result<Reply, Failure> {
         let model = self.tenants[tenant].devices[index].clone();
-        let sequence = model.sequence + 1;
+        let android = model.android();
+        let sequence = android.sequence + 1;
         let plaintext = serde_json::to_vec(payload)
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         let mut rng = EntropyRng::new(&*self.shared.entropy);
         let mut prepared = envelope::prepare_device_request(
             &mut rng,
-            &model.enrolled.server_public_key_spki_b64,
-            &model.enrolled.tenant_id,
-            &model.enrolled.device_id,
-            &model.enrolled.server_key_id,
+            &android.enrolled.server_public_key_spki_b64,
+            &android.enrolled.tenant_id,
+            &android.enrolled.device_id,
+            &android.enrolled.server_key_id,
             "POST",
             path,
             self.shared.clock.now(),
@@ -632,7 +631,7 @@ impl World {
             &plaintext,
         )
         .map_err(|error| Failure::new("envelope", format!("{error:?}")))?;
-        let signature = model.key.sign(&prepared.signature_message);
+        let signature = android.key.sign(&prepared.signature_message);
         envelope::finish_device_request(&mut prepared, &signature);
         let body = Bytes::from(
             serde_json::to_vec(&prepared.request)
@@ -640,7 +639,7 @@ impl World {
         );
         let opener = Some((&prepared.response_key, &prepared.context_hash));
         let reply = self.mdm_bytes(replica, path, body, opener).await?;
-        self.tenants[tenant].devices[index].sequence = sequence;
+        self.tenants[tenant].devices[index].android_mut().sequence = sequence;
         Ok(reply)
     }
 
@@ -652,7 +651,8 @@ impl World {
         tenant: usize,
         index: usize,
     ) -> Result<(), Failure> {
-        let acks: Vec<CommandAck> = std::mem::take(&mut self.tenants[tenant].devices[index].acks);
+        let acks: Vec<CommandAck> =
+            std::mem::take(&mut self.tenants[tenant].devices[index].android_mut().acks);
         let sync = SyncRequest {
             manifest_token: None,
             status_token: None,
@@ -684,7 +684,7 @@ impl World {
                     .iter_mut()
                     .find(|action| action.id == ack.id.as_str())
                 {
-                    action.state = ActionState::Done;
+                    action.state = CommandState::Completed;
                 }
             }
         }
@@ -709,10 +709,13 @@ impl World {
             ));
         }
         let device = &mut self.tenants[tenant].devices[index];
-        device.unenrolled = true;
+        device
+            .server_mut()
+            .expect("an enrolled device has a server row")
+            .state = DeviceState::Unenrolled;
         for action in &mut device.actions {
-            if action.state == ActionState::Delivered {
-                action.state = ActionState::Done;
+            if action.state == CommandState::Delivered {
+                action.state = CommandState::Completed;
             }
         }
         self.coverage.insert("device-unenrolled");
@@ -728,17 +731,18 @@ impl World {
         id: &str,
     ) -> Result<(), Failure> {
         let device = &self.tenants[tenant].devices[index];
+        let device_id = &device
+            .server()
+            .expect("an enrolled device has a server row")
+            .id;
         match device.actions.iter().find(|action| action.id == id) {
-            Some(action) if action.state == ActionState::Cancelled => Err(Failure::new(
+            Some(action) if action.state == CommandState::Cancelled => Err(Failure::new(
                 "cancelled-never-delivered",
-                format!("device {} received cancelled action {id}", device.id),
+                format!("device {device_id} received cancelled action {id}"),
             )),
-            Some(action) if action.state == ActionState::Done => Err(Failure::new(
+            Some(action) if action.state == CommandState::Completed => Err(Failure::new(
                 "acknowledged-never-redelivered",
-                format!(
-                    "device {} received acknowledged action {id} again",
-                    device.id
-                ),
+                format!("device {device_id} received acknowledged action {id} again"),
             )),
             _ => Ok(()),
         }

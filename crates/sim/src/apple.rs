@@ -8,6 +8,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use apple_certs::{Certificate, PrivateKey};
@@ -15,8 +16,8 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
 use mttx_api_backend::state::ApiState;
-use mttx_depot::{DeviceListFilter, DevicePlatform};
-use mttx_domain::{Clock, EntropyRng, TenantId, Timestamp};
+use mttx_depot::{CommandState, DeviceListFilter, DevicePlatform};
+use mttx_domain::{Clock, DeviceActionKind, DeviceState, EntropyRng, TenantId, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::{Credential, TestRequest};
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,10 @@ use crate::actions::{Action, Actor, Extras, Role};
 use crate::properties::judge_unrecorded_checkin;
 use crate::seams::SimEntropy;
 use crate::trial::Prng;
-use crate::world::{Auth, Ctx, DeploymentModel, Failure, Outcome, PUBLIC_URL, World, expect};
+use crate::world::{
+    ActionModel, Auth, Ctx, DeploymentModel, DeviceModel, Failure, Outcome, PUBLIC_URL, Platform,
+    ServerDevice, World, expect,
+};
 
 /// The topic in the APNs certificate every tenant gets.
 const APPLE_TOPIC: &str = "com.apple.mgmt.sim";
@@ -143,45 +147,8 @@ impl Egress for Apns {
     }
 }
 
-/// Where a simulated device is in its life, as the server should hold it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeviceState {
-    /// Holds an identity certificate but hasn't authenticated: no server row.
-    Certified,
-    Enrolling,
-    Enrolled,
-    Unenrolling,
-    Unenrolled,
-}
-
-impl DeviceState {
-    /// The state's name in the devices API, or `None` without a server row.
-    pub(crate) fn wire(self) -> Option<&'static str> {
-        match self {
-            Self::Certified => None,
-            Self::Enrolling => Some("enrolling"),
-            Self::Enrolled => Some("enrolled"),
-            Self::Unenrolling => Some("unenrolling"),
-            Self::Unenrolled => Some("unenrolled"),
-        }
-    }
-
-    /// Whether the device counts toward `max_devices`.
-    fn counted(self) -> bool {
-        matches!(self, Self::Enrolling | Self::Enrolled)
-    }
-}
-
-/// A device action the model expects the server to hold.
-#[derive(Clone, Debug)]
-pub(crate) struct ActionModel {
-    pub(crate) id: String,
-    pub(crate) kind: AppleActionKind,
-    /// Neither completed, failed nor cancelled.
-    pub(crate) pending: bool,
-}
-
-/// One simulated Apple device and the model of its server row.
+/// One simulated Apple device's client facts: what the device holds and
+/// carries out. The server's row is on the device model.
 #[derive(Clone)]
 pub(crate) struct AppleDevice {
     pub(crate) udid: String,
@@ -194,76 +161,22 @@ pub(crate) struct AppleDevice {
     pub(crate) scep_key: PrivateKey,
     /// The certificate SCEP issued, which signs every MDM request.
     pub(crate) certificate: Certificate,
-    /// The server's device ID, once it authenticated.
-    pub(crate) id: Option<String>,
-    pub(crate) state: DeviceState,
     /// Whether the server holds the device's push token: a TokenUpdate since
     /// it last authenticated.
     pub(crate) registered_push: bool,
-    /// The person it's recorded against, or `None` for a shared device.
-    pub(crate) user: Option<Actor>,
     /// The supervision the server learned from DeviceInformation.
     pub(crate) supervised: Option<bool>,
-    pub(crate) actions: Vec<ActionModel>,
     /// How many times the device carried out each command, by command UUID.
     pub(crate) executions: BTreeMap<String, u32>,
-    /// The MDM profile is gone: the device acknowledged an unenroll or wipe,
-    /// or checked out. It executes nothing more.
-    pub(crate) removed: bool,
     /// It sent CheckOut, so the server revoked its certificate.
     pub(crate) checked_out: bool,
 }
 
-impl AppleDevice {
-    /// Whether the certificate SCEP issued has expired. Nothing renews it, so
-    /// the server refuses the device from then on.
-    pub(crate) fn expired(&self, now: i64) -> bool {
-        self.id.is_some() && self.certificate.not_after() <= now
-    }
-
-    fn pending(&self, kind: AppleActionKind) -> bool {
-        self.actions
-            .iter()
-            .any(|action| action.kind == kind && action.pending)
-    }
-
-    /// Whether the server should be pushing it: a push token, and a pending
-    /// action or an unenroll in flight.
-    pub(crate) fn due(&self) -> bool {
-        self.registered_push
-            && matches!(
-                self.state,
-                DeviceState::Enrolling | DeviceState::Enrolled | DeviceState::Unenrolling
-            )
-            && (self.state == DeviceState::Unenrolling
-                || self.actions.iter().any(|action| action.pending))
-    }
-
-    /// The actions the server should accept for it now. The device reports
-    /// itself as an iPhone.
-    fn available(&self, kind: AppleActionKind) -> bool {
-        match self.state {
-            DeviceState::Enrolling => kind == AppleActionKind::Unenroll,
-            DeviceState::Enrolled => match kind {
-                AppleActionKind::Sync
-                | AppleActionKind::Lock
-                | AppleActionKind::Wipe
-                | AppleActionKind::Unenroll => true,
-                AppleActionKind::Restart | AppleActionKind::Shutdown => {
-                    self.supervised == Some(true)
-                }
-            },
-            DeviceState::Certified | DeviceState::Unenrolling | DeviceState::Unenrolled => false,
-        }
-    }
-
-    /// The state an unenroll that errored or was cancelled returns to.
-    fn before_unenroll(&self) -> DeviceState {
-        if self.registered_push {
-            DeviceState::Enrolled
-        } else {
-            DeviceState::Enrolling
-        }
+impl fmt::Debug for AppleDevice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppleDevice")
+            .field("udid", &self.udid)
+            .finish_non_exhaustive()
     }
 }
 
@@ -272,8 +185,6 @@ pub(crate) struct AppleWorld {
     pub(crate) apns: Arc<Apns>,
     /// Tenants, by index, holding an APNs certificate.
     certified: BTreeSet<usize>,
-    /// Each tenant's simulated devices, by tenant index.
-    pub(crate) devices: BTreeMap<usize, Vec<AppleDevice>>,
 }
 
 impl AppleWorld {
@@ -287,79 +198,111 @@ impl AppleWorld {
         Self {
             apns,
             certified: BTreeSet::new(),
-            devices: BTreeMap::new(),
+        }
+    }
+}
+
+/// The device actions the simulated Apple devices are sent, in the order a
+/// generated action picks them.
+const SIMULATED: [DeviceActionKind; 6] = [
+    DeviceActionKind::Sync,
+    DeviceActionKind::Lock,
+    DeviceActionKind::Restart,
+    DeviceActionKind::Shutdown,
+    DeviceActionKind::Wipe,
+    DeviceActionKind::Unenroll,
+];
+
+/// The MDM `RequestType` a device action is sent as, or `None` for a sync,
+/// which is only a push, and for actions these devices are never asked for.
+fn request_type(kind: DeviceActionKind) -> Option<&'static str> {
+    match kind {
+        DeviceActionKind::Lock => Some("DeviceLock"),
+        DeviceActionKind::Restart => Some("RestartDevice"),
+        DeviceActionKind::Shutdown => Some("ShutDownDevice"),
+        DeviceActionKind::Wipe => Some("EraseDevice"),
+        DeviceActionKind::Unenroll => Some("RemoveProfile"),
+        _ => None,
+    }
+}
+
+/// Whether acknowledging it removes the device from management.
+fn terminating(kind: DeviceActionKind) -> bool {
+    matches!(kind, DeviceActionKind::Wipe | DeviceActionKind::Unenroll)
+}
+
+impl DeviceModel {
+    /// Moves the server's row to `state`, if the server holds one.
+    fn set_state(&mut self, state: DeviceState) {
+        if let Some(server) = self.server.as_mut() {
+            server.state = state;
         }
     }
 
-    fn devices(&self, tenant: usize) -> &[AppleDevice] {
-        self.devices.get(&tenant).map(Vec::as_slice).unwrap_or(&[])
-    }
-
-    /// The tenant's Apple devices that count toward `max_devices`.
-    fn counted(&self, tenant: usize) -> usize {
-        self.devices(tenant)
+    /// Whether the device has a pending action of `kind`.
+    fn pending(&self, kind: DeviceActionKind) -> bool {
+        self.actions
             .iter()
-            .filter(|device| device.state.counted())
-            .count()
+            .any(|action| action.kind == kind && action.pending())
     }
-}
 
-impl World {
-    /// The tenant's Apple devices that count toward `max_devices`.
-    pub(crate) fn apple_counted(&self, tenant: usize) -> usize {
-        self.apple.counted(tenant)
+    /// Whether the server should be pushing it: a push token, and a pending
+    /// action or an unenroll in flight.
+    pub(crate) fn due(&self) -> bool {
+        let Platform::Apple(apple) = &self.platform else {
+            return false;
+        };
+        apple.registered_push
+            && matches!(
+                self.state(),
+                Some(DeviceState::Enrolling | DeviceState::Enrolled | DeviceState::Unenrolling)
+            )
+            && (self.state() == Some(DeviceState::Unenrolling)
+                || self.actions.iter().any(ActionModel::pending))
     }
-}
 
-/// A device action an administrator queues for an Apple device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AppleActionKind {
-    Sync,
-    Lock,
-    Restart,
-    Shutdown,
-    Wipe,
-    Unenroll,
-}
+    /// Whether the certificate SCEP issued has expired. Nothing renews it, so
+    /// the server refuses the device from then on.
+    pub(crate) fn expired(&self, now: i64) -> bool {
+        self.server.is_some()
+            && matches!(&self.platform, Platform::Apple(apple) if apple.certificate.not_after() <= now)
+    }
 
-impl AppleActionKind {
-    const ALL: [AppleActionKind; 6] = [
-        Self::Sync,
-        Self::Lock,
-        Self::Restart,
-        Self::Shutdown,
-        Self::Wipe,
-        Self::Unenroll,
-    ];
+    /// Whether the server can still reach the device: it has a row, it hasn't
+    /// left management, and its agent still works.
+    pub(crate) fn reachable(&self, now: i64) -> bool {
+        self.server.is_some()
+            && !self.unenrolled()
+            && !self.expired(now)
+            && !matches!(&self.platform, Platform::Android(android) if android.abandoned)
+    }
 
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Sync => "sync",
-            Self::Lock => "lock",
-            Self::Restart => "restart",
-            Self::Shutdown => "shutdown",
-            Self::Wipe => "wipe",
-            Self::Unenroll => "unenroll",
+    /// The actions the server should accept for it now. The device reports
+    /// itself as an iPhone.
+    fn available(&self, kind: DeviceActionKind) -> bool {
+        match self.state() {
+            Some(DeviceState::Enrolling) => kind == DeviceActionKind::Unenroll,
+            Some(DeviceState::Enrolled) => match kind {
+                DeviceActionKind::Sync
+                | DeviceActionKind::Lock
+                | DeviceActionKind::Wipe
+                | DeviceActionKind::Unenroll => true,
+                DeviceActionKind::Restart | DeviceActionKind::Shutdown => {
+                    self.apple().supervised == Some(true)
+                }
+                _ => false,
+            },
+            _ => false,
         }
     }
 
-    /// The MDM `RequestType` the device receives, or `None` for a sync, which
-    /// is only a push.
-    fn request_type(self) -> Option<&'static str> {
-        match self {
-            Self::Sync => None,
-            Self::Lock => Some("DeviceLock"),
-            Self::Restart => Some("RestartDevice"),
-            Self::Shutdown => Some("ShutDownDevice"),
-            Self::Wipe => Some("EraseDevice"),
-            Self::Unenroll => Some("RemoveProfile"),
+    /// The state an unenroll that errored or was cancelled returns to.
+    fn before_unenroll(&self) -> DeviceState {
+        if self.apple().registered_push {
+            DeviceState::Enrolled
+        } else {
+            DeviceState::Enrolling
         }
-    }
-
-    /// Whether acknowledging it removes the device from management.
-    fn terminating(self) -> bool {
-        matches!(self, Self::Wipe | Self::Unenroll)
     }
 }
 
@@ -456,7 +399,7 @@ pub enum AppleAction {
         replica: usize,
         tenant: usize,
         device: usize,
-        action: AppleActionKind,
+        action: DeviceActionKind,
     },
     /// `actor` cancels the device's oldest pending action.
     CancelAction {
@@ -543,7 +486,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
     } else if !apple_on && prng.chance(70) {
         AppleAction::EnableApple { replica, tenant }
     } else {
-        let devices = world.apple.devices(tenant).len();
+        let devices = world.tenants[tenant].platform_count(DevicePlatform::Apple);
         let device = prng.below(devices.max(1));
         match prng.below(100) {
             _ if devices == 0 => enroll(prng, actor, replica, tenant, None),
@@ -566,7 +509,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
                 replica,
                 tenant,
                 device,
-                action: prng.pick(&AppleActionKind::ALL),
+                action: prng.pick(&SIMULATED),
             },
             85..=89 => AppleAction::CancelAction {
                 actor: if prng.chance(80) { creator } else { actor },
@@ -671,7 +614,7 @@ fn der_content(value: &[u8]) -> Option<&[u8]> {
     value.get(2..2 + len)
 }
 
-pub(crate) fn failure(property: &'static str, detail: impl std::fmt::Display) -> Failure {
+pub(crate) fn failure(property: &'static str, detail: impl fmt::Display) -> Failure {
     Failure::new(property, detail.to_string())
 }
 
@@ -864,14 +807,15 @@ impl World {
     async fn apple_mdm(
         &self,
         replica: usize,
-        device: &AppleDevice,
+        device: &DeviceModel,
         content_type: &str,
         body: Vec<u8>,
     ) -> Result<Raw, Failure> {
+        let apple = device.apple();
         let signature = apple_certs::cms_sign_with_attributes(
             &body,
-            &device.certificate,
-            &device.scep_key,
+            &apple.certificate,
+            &apple.scep_key,
             &[],
             false,
         )
@@ -896,13 +840,13 @@ impl World {
     async fn apple_checkin(
         &self,
         replica: usize,
-        device: &AppleDevice,
+        device: &DeviceModel,
         message_type: &str,
         fields: Vec<(&str, plist::Value)>,
     ) -> Result<Raw, Failure> {
         let mut entries = vec![
             ("MessageType", text(message_type)),
-            ("UDID", text(&device.udid)),
+            ("UDID", text(&device.apple().udid)),
         ];
         entries.extend(fields);
         let reply = self
@@ -1009,18 +953,9 @@ impl World {
             .cloned()
     }
 
-    /// The device at `device` modulo the tenant's count, if it has any.
+    /// The Apple device at `device` modulo the tenant's count, if it has any.
     fn apple_device(&self, tenant: usize, device: usize) -> Option<usize> {
-        let count = self.apple.devices(tenant).len();
-        (count > 0).then(|| device % count)
-    }
-
-    pub(crate) fn apple_device_mut(&mut self, tenant: usize, index: usize) -> &mut AppleDevice {
-        &mut self
-            .apple
-            .devices
-            .get_mut(&tenant)
-            .expect("the device index was checked")[index]
+        self.tenants[tenant].device_index(DevicePlatform::Apple, device)
     }
 
     pub(crate) async fn act_apple(&mut self, action: &AppleAction) -> Result<Outcome, Failure> {
@@ -1058,7 +993,7 @@ impl World {
                 let Some(index) = self.apple_device(tenant, device) else {
                     return Ok(Outcome::Skipped);
                 };
-                if self.apple.devices(tenant)[index].id.is_none() {
+                if self.tenants[tenant].devices[index].server().is_none() {
                     return Ok(Outcome::Skipped);
                 }
                 self.apple_session(replica, tenant, index, answer).await?;
@@ -1233,7 +1168,7 @@ impl World {
     }
 
     /// A new simulated device: its UDID, push token and built-in identity.
-    fn apple_new_device(&self) -> Result<AppleDevice, Failure> {
+    fn apple_new_device(&self) -> Result<DeviceModel, Failure> {
         let udid = format!("UDID-{:016X}", self.apple_random());
         let maker = maker();
         let csr = apple_certs::generate_csr(&maker.identity_key, Some(&udid), Some("iPhone"))
@@ -1252,23 +1187,22 @@ impl World {
         let scep_key = PrivateKey::generate_rsa_2048(&mut self.apple_rng())
             .map_err(|error| failure("setup", format!("SCEP key: {error}")))?;
         let token = self.apple_random().to_be_bytes().to_vec();
-        Ok(AppleDevice {
-            serial: format!("SER-{udid}"),
-            udid,
-            push_token: token,
-            hardware_supervised: self.apple_random().is_multiple_of(2),
-            identity,
-            certificate: maker.ca.clone(),
-            scep_key,
-            id: None,
-            state: DeviceState::Certified,
-            registered_push: false,
-            user: None,
-            supervised: None,
+        Ok(DeviceModel {
+            server: None,
+            platform: Platform::Apple(AppleDevice {
+                serial: format!("SER-{udid}"),
+                udid,
+                push_token: token,
+                hardware_supervised: self.apple_random().is_multiple_of(2),
+                identity,
+                certificate: maker.ca.clone(),
+                scep_key,
+                registered_push: false,
+                supervised: None,
+                executions: BTreeMap::new(),
+                checked_out: false,
+            }),
             actions: Vec::new(),
-            executions: BTreeMap::new(),
-            removed: false,
-            checked_out: false,
         })
     }
 
@@ -1356,19 +1290,20 @@ impl World {
         }
         let (service, challenge) = profile_service(&downloaded.body)?;
         let mut fake = match existing {
-            Some(index) => self.apple.devices(tenant)[index].clone(),
+            Some(index) => self.tenants[tenant].devices[index].clone(),
             None => self.apple_new_device()?,
         };
+        let scep_key = fake.apple().scep_key.clone();
         let attributes = plist_xml(vec![
-            ("UDID", text(&fake.udid)),
-            ("SERIAL", text(&fake.serial)),
+            ("UDID", text(&fake.apple().udid)),
+            ("SERIAL", text(&fake.apple().serial)),
             ("PRODUCT", text("iPhone17,1")),
             ("VERSION", text("22A3354")),
             ("CHALLENGE", text(&challenge)),
         ]);
         let signed = apple_certs::cms_sign_with_attributes(
             &attributes,
-            &fake.identity,
+            &fake.apple().identity,
             &maker().identity_key,
             &[],
             true,
@@ -1396,7 +1331,7 @@ impl World {
         let now = unix(self.shared.clock.now());
         let temporary = Certificate::self_signed_ca(
             &mut self.apple_rng(),
-            &fake.scep_key,
+            &scep_key,
             "scep-device",
             now - 60,
             now + 3600,
@@ -1406,7 +1341,7 @@ impl World {
         if twist == ScepTwist::WrongChallenge {
             let wrong = format!("wrong-{:016x}", self.apple_random());
             let issued = self
-                .apple_scep(replica, &profile, &fake.scep_key, &temporary, &wrong)
+                .apple_scep(replica, &profile, &scep_key, &temporary, &wrong)
                 .await?;
             if issued.is_some() {
                 return Err(failure(
@@ -1418,20 +1353,8 @@ impl World {
         }
         let certificate = if twist == ScepTwist::Concurrent {
             let (one, two) = tokio::join!(
-                self.apple_scep(
-                    replica,
-                    &profile,
-                    &fake.scep_key,
-                    &temporary,
-                    &profile.challenge
-                ),
-                self.apple_scep(
-                    other,
-                    &profile,
-                    &fake.scep_key,
-                    &temporary,
-                    &profile.challenge
-                ),
+                self.apple_scep(replica, &profile, &scep_key, &temporary, &profile.challenge),
+                self.apple_scep(other, &profile, &scep_key, &temporary, &profile.challenge),
             );
             let issued: Vec<Certificate> = [one?, two?].into_iter().flatten().collect();
             if issued.len() != 1 {
@@ -1446,14 +1369,8 @@ impl World {
             self.coverage.insert("scep-concurrent");
             issued.into_iter().next()
         } else {
-            self.apple_scep(
-                replica,
-                &profile,
-                &fake.scep_key,
-                &temporary,
-                &profile.challenge,
-            )
-            .await?
+            self.apple_scep(replica, &profile, &scep_key, &temporary, &profile.challenge)
+                .await?
         };
         let Some(certificate) = certificate else {
             return Err(failure(
@@ -1463,13 +1380,7 @@ impl World {
         };
         if twist == ScepTwist::Replay {
             let again = self
-                .apple_scep(
-                    other,
-                    &profile,
-                    &fake.scep_key,
-                    &temporary,
-                    &profile.challenge,
-                )
+                .apple_scep(other, &profile, &scep_key, &temporary, &profile.challenge)
                 .await?;
             if again.is_some() {
                 return Err(failure(
@@ -1479,17 +1390,16 @@ impl World {
             }
             self.coverage.insert("scep-challenge-reused-refused");
         }
-        fake.certificate = certificate;
+        fake.apple_mut().certificate = certificate;
         let index = match existing {
             Some(index) => {
-                self.apple.devices.entry(tenant).or_default()[index].certificate =
-                    fake.certificate.clone();
+                self.tenants[tenant].devices[index].apple_mut().certificate =
+                    fake.apple().certificate.clone();
                 index
             }
             None => {
-                let devices = self.apple.devices.entry(tenant).or_default();
-                devices.push(fake);
-                devices.len() - 1
+                self.tenants[tenant].devices.push(fake);
+                self.tenants[tenant].devices.len() - 1
             }
         };
         if stage == Stage::Certificate && existing.is_none() {
@@ -1527,29 +1437,28 @@ impl World {
         user: Option<Actor>,
         max_devices: Option<u32>,
     ) -> Result<bool, Failure> {
-        let device = self.apple.devices(tenant)[index].clone();
+        let device = self.tenants[tenant].devices[index].clone();
         let before = self.tenants[tenant]
             .devices
             .iter()
-            .filter(|device| !device.unenrolled)
-            .count()
-            + self.apple.counted(tenant);
-        let full = !device.state.counted() && max_devices.is_some_and(|max| before >= max as usize);
+            .filter(|device| device.counted())
+            .count();
+        let full = !device.counted() && max_devices.is_some_and(|max| before >= max as usize);
         let limited =
-            !device.state.counted() && !full && self.refused_by_allowance(tenant, replica).await?;
+            !device.counted() && !full && self.refused_by_allowance(tenant, replica).await?;
         let reply = self
             .apple_checkin(
                 replica,
                 &device,
                 "Authenticate",
                 vec![
-                    ("DeviceName", text(&device.udid)),
+                    ("DeviceName", text(&device.apple().udid)),
                     ("Model", text("iPhone17,1")),
                     ("ModelName", text("iPhone")),
                     ("OSVersion", text("18.0")),
                     ("BuildVersion", text("22A3354")),
                     ("ProductName", text("iPhone")),
-                    ("SerialNumber", text(&device.serial)),
+                    ("SerialNumber", text(&device.apple().serial)),
                     ("Topic", text(APPLE_TOPIC)),
                 ],
             )
@@ -1600,7 +1509,7 @@ impl World {
                     platform: Some(DevicePlatform::Apple),
                     mode: None,
                     state: None,
-                    search: Some(device.udid.clone()),
+                    search: Some(device.apple().udid.clone()),
                     limit: 100,
                     cursor: None,
                 },
@@ -1612,29 +1521,33 @@ impl World {
             .find(|stored| {
                 stored
                     .apple()
-                    .is_some_and(|apple| apple.udid == device.udid)
+                    .is_some_and(|apple| apple.udid == device.apple().udid)
             })
             .ok_or_else(|| failure("apple-enrollment", "an authenticated device has no row"))?;
-        if let Some(previous) = &device.id {
-            if *previous != record.id.to_string() {
+        if let Some(previous) = device.server().map(|server| server.id.clone()) {
+            if previous != record.id.to_string() {
                 return Err(failure(
                     "one-device-per-udid",
                     format!(
                         "UDID {} was {previous} and is now {}",
-                        device.udid, record.id
+                        device.apple().udid,
+                        record.id
                     ),
                 ));
             }
             self.coverage.insert("apple-reenrolled");
         }
-        let stored = self.apple_device_mut(tenant, index);
-        stored.id = Some(record.id.to_string());
-        stored.state = DeviceState::Enrolling;
-        stored.registered_push = false;
-        stored.supervised = None;
-        stored.user = user;
-        stored.removed = false;
-        stored.checked_out = false;
+        let stored = &mut self.tenants[tenant].devices[index];
+        stored.server = Some(ServerDevice {
+            id: record.id.to_string(),
+            state: DeviceState::Enrolling,
+            user,
+            checked_in: true,
+        });
+        let apple = stored.apple_mut();
+        apple.registered_push = false;
+        apple.supervised = None;
+        apple.checked_out = false;
         self.coverage.insert("apple-authenticated");
         Ok(true)
     }
@@ -1663,7 +1576,7 @@ impl World {
         tenant: usize,
         index: usize,
     ) -> Result<(), Failure> {
-        let device = self.apple.devices(tenant)[index].clone();
+        let device = self.tenants[tenant].devices[index].clone();
         let reply = self
             .apple_checkin(
                 replica,
@@ -1671,15 +1584,18 @@ impl World {
                 "TokenUpdate",
                 vec![
                     ("Topic", text(APPLE_TOPIC)),
-                    ("Token", plist::Value::Data(device.push_token.clone())),
-                    ("PushMagic", text(&format!("magic-{}", device.udid))),
+                    (
+                        "Token",
+                        plist::Value::Data(device.apple().push_token.clone()),
+                    ),
+                    ("PushMagic", text(&format!("magic-{}", device.apple().udid))),
                 ],
             )
             .await?;
-        let accepted = !device.checked_out
+        let accepted = !device.apple().checked_out
             && matches!(
-                device.state,
-                DeviceState::Enrolling | DeviceState::Enrolled | DeviceState::Unenrolling
+                device.state(),
+                Some(DeviceState::Enrolling | DeviceState::Enrolled | DeviceState::Unenrolling)
             );
         if !accepted {
             if (200..300).contains(&reply.status) {
@@ -1687,8 +1603,8 @@ impl World {
                     "retired-device",
                     format!(
                         "a {:?} device (checked out: {}) registered a push token: {}",
-                        device.state,
-                        device.checked_out,
+                        device.state(),
+                        device.apple().checked_out,
                         reply.describe()
                     ),
                 ));
@@ -1701,15 +1617,18 @@ impl World {
                 "apple-check-in",
                 format!(
                     "TokenUpdate from a {:?} device returned {}",
-                    device.state,
+                    device.state(),
                     reply.describe()
                 ),
             ));
         }
-        let stored = self.apple_device_mut(tenant, index);
-        stored.registered_push = true;
-        if stored.state == DeviceState::Enrolling {
-            stored.state = DeviceState::Enrolled;
+        let stored = &mut self.tenants[tenant].devices[index];
+        stored.apple_mut().registered_push = true;
+        if let Some(server) = stored.server_mut() {
+            server.checked_in = true;
+            if server.state == DeviceState::Enrolling {
+                server.state = DeviceState::Enrolled;
+            }
         }
         complete_syncs(stored);
         Ok(())
@@ -1725,13 +1644,16 @@ impl World {
         index: usize,
         answer: Answer,
     ) -> Result<(), Failure> {
-        let device = self.apple.devices(tenant)[index].clone();
-        let idle = plist_xml(vec![("Status", text("Idle")), ("UDID", text(&device.udid))]);
-        if device.removed {
+        let device = self.tenants[tenant].devices[index].clone();
+        let idle = plist_xml(vec![
+            ("Status", text("Idle")),
+            ("UDID", text(&device.apple().udid)),
+        ]);
+        if device.unenrolled() {
             let reply = self
                 .apple_mdm(replica, &device, RESULT_CONTENT_TYPE, idle)
                 .await?;
-            if device.checked_out {
+            if device.apple().checked_out {
                 if (200..300).contains(&reply.status) {
                     return Err(failure(
                         "retired-device",
@@ -1783,7 +1705,7 @@ impl World {
         let mut answered_first = false;
         let mut first_reply = true;
         for _ in 0..SESSION_LIMIT {
-            let device = self.apple.devices(tenant)[index].clone();
+            let device = self.tenants[tenant].devices[index].clone();
             let reply = self
                 .apple_mdm(replica, &device, RESULT_CONTENT_TYPE, message)
                 .await?;
@@ -1792,14 +1714,14 @@ impl World {
                     "apple-check-in",
                     format!(
                         "a {:?} device's check-in returned {}",
-                        device.state,
+                        device.state(),
                         reply.describe()
                     ),
                 ));
             }
             if first_reply {
                 first_reply = false;
-                complete_syncs(self.apple_device_mut(tenant, index));
+                complete_syncs(&mut self.tenants[tenant].devices[index]);
                 self.coverage.insert("apple-check-in");
             }
             if reply.body.is_empty() {
@@ -1823,14 +1745,14 @@ impl World {
                 .find(|action| action.id == command.uuid)
                 .cloned();
             if let Some(action) = &action
-                && action.kind.request_type() != Some(command.request_type.as_str())
+                && request_type(action.kind) != Some(command.request_type.as_str())
             {
                 return Err(failure(
                     "apple-commands",
                     format!(
                         "action {} ({}) reached the device as {}",
                         action.id,
-                        action.kind.name(),
+                        action.kind.as_str(),
                         command.request_type
                     ),
                 ));
@@ -1845,7 +1767,7 @@ impl World {
                 ));
             }
             let mut fields = vec![
-                ("UDID", text(&device.udid)),
+                ("UDID", text(&device.apple().udid)),
                 ("CommandUUID", text(&command.uuid)),
                 ("Status", text(status.status())),
             ];
@@ -1853,7 +1775,7 @@ impl World {
                 let mut queries = plist::Dictionary::new();
                 queries.insert(
                     "IsSupervised".to_owned(),
-                    plist::Value::Boolean(device.hardware_supervised),
+                    plist::Value::Boolean(device.apple().hardware_supervised),
                 );
                 fields.push(("QueryResponses", plist::Value::Dictionary(queries)));
             }
@@ -1867,10 +1789,14 @@ impl World {
                 ));
             }
             message = plist_xml(fields);
-            let stored = self.apple_device_mut(tenant, index);
+            let stored = &mut self.tenants[tenant].devices[index];
             match status {
                 Answer::Acknowledged => {
-                    let executed = stored.executions.entry(command.uuid.clone()).or_default();
+                    let executed = stored
+                        .apple_mut()
+                        .executions
+                        .entry(command.uuid.clone())
+                        .or_default();
                     *executed += 1;
                     if *executed > 1 && !synthetic {
                         return Err(failure(
@@ -1882,7 +1808,7 @@ impl World {
                         ));
                     }
                     if command.request_type == "DeviceInformation" {
-                        stored.supervised = Some(stored.hardware_supervised);
+                        stored.apple_mut().supervised = Some(device.apple().hardware_supervised);
                     }
                     if !synthetic {
                         self.coverage.insert("apple-command-acknowledged");
@@ -1896,7 +1822,7 @@ impl World {
                 }
                 Answer::Lost => {}
             }
-            let stored = self.apple_device_mut(tenant, index);
+            let stored = &mut self.tenants[tenant].devices[index];
             if let Some(action) = &action
                 && status != Answer::NotNow
             {
@@ -1904,19 +1830,24 @@ impl World {
                     .actions
                     .iter_mut()
                     .find(|model| model.id == action.id)
+                    && model.pending()
                 {
-                    model.pending = false;
+                    model.state = if status == Answer::Acknowledged {
+                        CommandState::Completed
+                    } else {
+                        CommandState::Failed
+                    };
                 }
-                if action.kind.terminating() {
+                if terminating(action.kind) {
                     if status == Answer::Acknowledged {
-                        stored.state = DeviceState::Unenrolled;
-                        stored.removed = true;
-                    } else if stored.state == DeviceState::Unenrolling {
-                        stored.state = stored.before_unenroll();
+                        stored.set_state(DeviceState::Unenrolled);
+                    } else if stored.state() == Some(DeviceState::Unenrolling) {
+                        let resume = stored.before_unenroll();
+                        stored.set_state(resume);
                     }
                 }
             }
-            if stored.removed {
+            if stored.unenrolled() {
                 let device = stored.clone();
                 let reply = self
                     .apple_mdm(replica, &device, RESULT_CONTENT_TYPE, message)
@@ -1938,7 +1869,7 @@ impl World {
         replica: usize,
         tenant: usize,
         device: usize,
-        kind: AppleActionKind,
+        kind: DeviceActionKind,
     ) -> Result<Outcome, Failure> {
         let Some(tenant) = self.apple_tenant(tenant) else {
             return Ok(Outcome::Skipped);
@@ -1946,8 +1877,8 @@ impl World {
         let Some(index) = self.apple_device(tenant, device) else {
             return Ok(Outcome::Skipped);
         };
-        let model = self.apple.devices(tenant)[index].clone();
-        let Some(device_id) = model.id.clone() else {
+        let model = self.tenants[tenant].devices[index].clone();
+        let Some(device_id) = model.server().map(|server| server.id.clone()) else {
             return Ok(Outcome::Skipped);
         };
         let Some(credential) = self.first_credential(actor).cloned() else {
@@ -1961,7 +1892,7 @@ impl World {
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/devices/{device_id}/actions"),
                 Auth::Bearer(&credential),
-                Some(json!({ "type": kind.name() })),
+                Some(json!({ "type": kind.as_str() })),
             )
             .await?;
         if !allowed {
@@ -1982,9 +1913,9 @@ impl World {
                     "apple-actions",
                     format!(
                         "queueing {} on a {:?} device (supervised {:?}) expected 409 {expected}, got {} {}",
-                        kind.name(),
-                        model.state,
-                        model.supervised,
+                        kind.as_str(),
+                        model.state(),
+                        model.apple().supervised,
                         reply.status,
                         reply.body
                     ),
@@ -1998,9 +1929,9 @@ impl World {
                 "apple-actions",
                 format!(
                     "queueing {} on a {:?} device (supervised {:?}) returned {} {}",
-                    kind.name(),
-                    model.state,
-                    model.supervised,
+                    kind.as_str(),
+                    model.state(),
+                    model.apple().supervised,
                     reply.status,
                     reply.body
                 ),
@@ -2012,14 +1943,14 @@ impl World {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| failure("apple-actions", format!("no action ID in {}", reply.body)))?;
-        let stored = self.apple_device_mut(tenant, index);
+        let stored = &mut self.tenants[tenant].devices[index];
         stored.actions.push(ActionModel {
             id: action_id,
             kind,
-            pending: true,
+            state: CommandState::Queued,
         });
-        if kind == AppleActionKind::Unenroll {
-            stored.state = DeviceState::Unenrolling;
+        if kind == DeviceActionKind::Unenroll {
+            stored.set_state(DeviceState::Unenrolling);
         }
         self.coverage.insert("apple-action-queued");
         Ok(Outcome::Applied)
@@ -2041,10 +1972,14 @@ impl World {
         let Some(index) = self.apple_device(tenant, device) else {
             return Ok(Outcome::Skipped);
         };
-        let model = self.apple.devices(tenant)[index].clone();
+        let model = self.tenants[tenant].devices[index].clone();
         let (Some(device_id), Some(action)) = (
-            model.id.clone(),
-            model.actions.iter().find(|action| action.pending).cloned(),
+            model.server().map(|server| server.id.clone()),
+            model
+                .actions
+                .iter()
+                .find(|action| action.pending())
+                .cloned(),
         ) else {
             return Ok(Outcome::Skipped);
         };
@@ -2089,7 +2024,7 @@ impl World {
                     "apple-actions",
                     format!(
                         "a finished {} action was cancelled: {}",
-                        action.kind.name(),
+                        action.kind.as_str(),
                         reply.body
                     ),
                 ));
@@ -2102,22 +2037,23 @@ impl World {
                 "apple-actions",
                 format!(
                     "cancelling an unfinished {} action returned {} {}",
-                    action.kind.name(),
+                    action.kind.as_str(),
                     reply.status,
                     reply.body
                 ),
             ));
         }
-        let stored = self.apple_device_mut(tenant, index);
+        let stored = &mut self.tenants[tenant].devices[index];
         if let Some(model) = stored
             .actions
             .iter_mut()
             .find(|model| model.id == action.id)
         {
-            model.pending = false;
+            model.state = CommandState::Cancelled;
         }
-        if action.kind.terminating() && stored.state == DeviceState::Unenrolling {
-            stored.state = stored.before_unenroll();
+        if terminating(action.kind) && stored.state() == Some(DeviceState::Unenrolling) {
+            let resume = stored.before_unenroll();
+            stored.set_state(resume);
         }
         self.coverage.insert("apple-action-cancelled");
         if delivered {
@@ -2140,8 +2076,8 @@ impl World {
         let Some(index) = self.apple_device(tenant, device) else {
             return Ok(Outcome::Skipped);
         };
-        let device = self.apple.devices(tenant)[index].clone();
-        if device.id.is_none() {
+        let device = self.tenants[tenant].devices[index].clone();
+        if device.server().is_none() {
             return Ok(Outcome::Skipped);
         }
         let reply = self
@@ -2152,7 +2088,7 @@ impl World {
                 vec![("Topic", text(APPLE_TOPIC))],
             )
             .await?;
-        if device.checked_out {
+        if device.apple().checked_out {
             if (200..300).contains(&reply.status) {
                 return Err(failure(
                     "retired-device",
@@ -2166,21 +2102,20 @@ impl World {
             return Ok(Outcome::Applied);
         }
         expect_raw(&reply, "apple-check-in")?;
-        let stored = self.apple_device_mut(tenant, index);
+        let stored = &mut self.tenants[tenant].devices[index];
         complete_syncs(stored);
-        stored.state = DeviceState::Unenrolled;
-        stored.removed = true;
-        stored.checked_out = true;
+        stored.set_state(DeviceState::Unenrolled);
+        stored.apple_mut().checked_out = true;
         self.coverage.insert("apple-checked-out");
         Ok(Outcome::Applied)
     }
 }
 
 /// Any message from a device the server holds completes its pending syncs.
-fn complete_syncs(device: &mut AppleDevice) {
+fn complete_syncs(device: &mut DeviceModel) {
     for action in &mut device.actions {
-        if action.kind == AppleActionKind::Sync {
-            action.pending = false;
+        if action.kind == DeviceActionKind::Sync && action.pending() {
+            action.state = CommandState::Completed;
         }
     }
 }
@@ -2206,16 +2141,19 @@ impl World {
     /// it receives, as a real device does when it's woken or on its own timer.
     pub(crate) async fn apple_tick(&mut self) -> Result<(), Failure> {
         let mut due = Vec::new();
-        for (&tenant, devices) in &self.apple.devices {
-            if !self.tenants[tenant].live() {
+        for (tenant, model) in self.tenants.iter().enumerate() {
+            if !model.live() {
                 continue;
             }
-            for (index, device) in devices.iter().enumerate() {
-                if device.id.is_some()
-                    && !device.removed
+            for (index, device) in model.devices.iter().enumerate() {
+                if device.kind() == DevicePlatform::Apple
                     && matches!(
-                        device.state,
-                        DeviceState::Enrolling | DeviceState::Enrolled | DeviceState::Unenrolling
+                        device.state(),
+                        Some(
+                            DeviceState::Enrolling
+                                | DeviceState::Enrolled
+                                | DeviceState::Unenrolling
+                        )
                     )
                 {
                     due.push((tenant, index));

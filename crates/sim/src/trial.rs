@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::Duration;
 
+use mttx_domain::DevicePlatform;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::{Action, Actor, EnrollTwist, Grant, Role};
@@ -167,7 +168,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         };
     }
     let enrolled: Vec<usize> = (0..tenants)
-        .filter(|&tenant| !world.tenants[tenant].devices.is_empty())
+        .filter(|&tenant| world.tenants[tenant].platform_count(DevicePlatform::Android) > 0)
         .collect();
     if !enrolled.is_empty() && prng.chance(10) {
         return Action::CheckIn {

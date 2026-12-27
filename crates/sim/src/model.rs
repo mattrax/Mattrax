@@ -20,9 +20,11 @@ use mttx_machine::sim::{
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
-use crate::actions::{Action, DeviceActionKind, Job};
+use crate::actions::{Action, Job};
 use crate::trial::{Prng, REPLICAS};
-use crate::world::{ActionModel, ActionState, Failure, TenantModel, World};
+use crate::world::{ActionModel, Failure, TenantModel, World};
+use mttx_depot::CommandState;
+use mttx_domain::{DeviceActionKind, DevicePlatform};
 
 /// How long healing runs.
 pub const HEAL_HORIZON_HOURS: i64 = 97;
@@ -364,31 +366,28 @@ impl World {
                 let Some(device) = tenant
                     .devices
                     .iter_mut()
-                    .find(|device| device.id == device_id)
+                    .find(|device| device.server().is_some_and(|server| server.id == device_id))
                 else {
                     continue;
                 };
-                let kind = match kind.as_str() {
-                    "sync" => DeviceActionKind::Sync,
-                    "restart" => DeviceActionKind::Restart,
-                    "lock" => DeviceActionKind::Lock,
-                    "unenroll" => DeviceActionKind::Unenroll,
-                    _ => continue,
+                let kind = match DeviceActionKind::parse(&kind) {
+                    Some(kind) => kind,
+                    None => continue,
+                };
+                let state = match CommandState::parse(&state) {
+                    Some(state) => state,
+                    None => continue,
                 };
                 match device
                     .actions
                     .iter_mut()
                     .find(|known| known.id == action_id)
                 {
-                    Some(known) if state == "cancelled" => known.state = ActionState::Cancelled,
-                    Some(_) => {}
+                    Some(known) => known.state = state,
                     None => device.actions.push(ActionModel {
                         id: action_id,
                         kind,
-                        state: match state.as_str() {
-                            "cancelled" => ActionState::Cancelled,
-                            _ => ActionState::Queued,
-                        },
+                        state,
                     }),
                 }
             }
@@ -410,9 +409,14 @@ impl World {
             }
             Tick::AndroidCheckIn => {
                 for tenant in 0..self.tenants.len() {
-                    for device in 0..self.tenants[tenant].devices.len() {
-                        let model = &self.tenants[tenant].devices[device];
-                        if model.unenrolled || model.abandoned {
+                    for device in 0..self.tenants[tenant].platform_count(DevicePlatform::Android) {
+                        let Some(index) =
+                            self.tenants[tenant].device_index(DevicePlatform::Android, device)
+                        else {
+                            continue;
+                        };
+                        let model = &self.tenants[tenant].devices[index];
+                        if model.unenrolled() || model.android().abandoned {
                             continue;
                         }
                         self.check_in(0, tenant, device, false).await?;

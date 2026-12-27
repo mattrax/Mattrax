@@ -1084,15 +1084,13 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    /// The tenant's devices that count: Android devices not unenrolled and Apple
-    /// devices enrolling or enrolled.
+    /// The tenant's devices that count toward its device limit.
     pub(crate) fn counted(&self, tenant: usize) -> u32 {
         let count = self.tenants[tenant]
             .devices
             .iter()
-            .filter(|device| !device.unenrolled)
-            .count()
-            + self.apple_counted(tenant);
+            .filter(|device| device.counted())
+            .count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 
