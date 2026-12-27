@@ -29,7 +29,7 @@ use crate::faults::{CrashGate, Sched};
 use crate::idp::{self, SimIdp};
 use crate::net::Net;
 use crate::race::{Prepared, version_of};
-use crate::seams::{Background, MemStorage, SimEntropy, VirtualClock};
+use crate::seams::{Background, SimEntropy, VirtualClock};
 use android_dm_policy::DeviceFacts;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
@@ -758,7 +758,7 @@ impl World {
         let saml = crate::saml::SamlWorld::new(&ctx);
         let shared = Shared {
             settings,
-            storage: Arc::new(MemStorage::default()),
+            storage: Arc::new(mttx_storage::MemoryStorage::default()),
             depot,
             clock,
             entropy,

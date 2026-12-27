@@ -9,15 +9,13 @@ use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_
 use mttx_depot::Depot;
 use mttx_domain::{Clock, Email, SystemClock, TenantId};
 use mttx_egress::{Egress, ReqwestEgress};
-use mttx_storage::Storage;
-use mttx_storage_fs::FsStorage;
+use mttx_storage::{MemoryStorage, Storage};
 use ruse::test::TestRequest;
 use sha2::Digest as _;
 
 use crate::auth::Credential;
 use crate::oidc::OidcIssuer;
-use crate::storage::RefusingPuts;
-use crate::util::{TestDir, minimal_config};
+use crate::util::minimal_config;
 use crate::web::{DNS_URL, FakeWeb, WebEgress};
 
 pub const PUBLIC_URL: &str = "http://mattrax.test";
@@ -128,7 +126,6 @@ impl TestServerBuilder {
         } else {
             None
         };
-        let dir = TestDir::new("server");
         let listener = if self.listen {
             Some(
                 tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -143,17 +140,12 @@ impl TestServerBuilder {
             None => PUBLIC_URL.to_owned(),
         };
         let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
-        let fs: Arc<dyn Storage> = Arc::new(
-            FsStorage::from_url(&format!("fs://{}", dir.join("storage").display()))
-                .expect("fs storage"),
-        );
-        let refusing_puts = self
-            .refused_puts
-            .map(|fragment| Arc::new(RefusingPuts::new(Arc::clone(&fs), fragment)));
-        let storage: Arc<dyn Storage> = match &refusing_puts {
-            Some(refusing) => refusing.clone(),
-            None => fs,
-        };
+        let memory = Arc::new(match self.refused_puts {
+            Some(fragment) => MemoryStorage::refusing(fragment),
+            None => MemoryStorage::default(),
+        });
+        let refusing_puts = self.refused_puts.map(|_| Arc::clone(&memory));
+        let storage: Arc<dyn Storage> = memory;
         let depot: Arc<Depot> = Arc::new(
             Depot::connect("sqlite::memory:", Arc::clone(&clock))
                 .await
@@ -232,7 +224,6 @@ impl TestServerBuilder {
             oidc,
             web: self.web,
             _connection: connection,
-            _dir: dir,
         }
     }
 }
@@ -245,13 +236,13 @@ impl Drop for Background {
     }
 }
 
-/// An in-process Mattrax server backed by in-memory SQLite and a temporary
-/// file store.
+/// An in-process Mattrax server backed by in-memory SQLite and in-memory
+/// file storage.
 pub struct TestServer {
     pub state: Arc<ApiState>,
     pub router: ruse::Router,
     /// The storage gate, if the server was built with [`TestServerBuilder::refuse_puts_to`].
-    pub refusing_puts: Option<Arc<RefusingPuts>>,
+    pub refusing_puts: Option<Arc<MemoryStorage>>,
     public_url: String,
     listening: Option<Listening>,
     /// The fake OIDC issuer, if the server was built with [`TestServerBuilder::fake_oidc`].
@@ -259,7 +250,6 @@ pub struct TestServer {
     /// The DNS answers and web pages the server reaches, which a test can change at any time.
     pub web: Arc<FakeWeb>,
     _connection: Option<Background>,
-    _dir: TestDir,
 }
 
 struct Listening {

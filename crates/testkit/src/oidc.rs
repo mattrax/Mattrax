@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
-use p256::elliptic_curve::Generate as _;
 use pkcs1::der::Decode as _;
 use serde_json::{Value, json};
 
@@ -79,8 +78,7 @@ struct Responses {
 /// [`OidcIssuer::issuer`] and its JWKS at [`OidcIssuer::jwks_url`].
 pub struct OidcIssuer {
     http: FakeHttp,
-    key: Arc<apple_certs::PrivateKey>,
-    ec_key: p256::ecdsa::SigningKey,
+    keys: Arc<IssuerKeys>,
     responses: Arc<Mutex<Responses>>,
     clock: Arc<dyn Clock>,
 }
@@ -91,24 +89,7 @@ impl OidcIssuer {
     }
 
     pub async fn start_with_clock(clock: Arc<dyn Clock>) -> Self {
-        let key =
-            Arc::new(apple_certs::PrivateKey::from_pem(SIGNING_KEY_PEM).expect("signing key"));
-        let ec_key = p256::ecdsa::SigningKey::generate_from_rng(&mut mttx_domain::EntropyRng::new(
-            &mttx_domain::SystemEntropy,
-        ));
-        let mut jwks = jwks(&key);
-        let point = ec_key.verifying_key().to_sec1_point(false);
-        if let Some(keys) = jwks["keys"].as_array_mut() {
-            keys.push(json!({
-                "kty": "EC",
-                "use": "sig",
-                "alg": "ES256",
-                "crv": "P-256",
-                "kid": EC_KID,
-                "x": URL_SAFE_NO_PAD.encode(point.x().expect("uncompressed point")),
-                "y": URL_SAFE_NO_PAD.encode(point.y().expect("uncompressed point")),
-            }));
-        }
+        let keys = Arc::new(IssuerKeys::fixed());
         let http = FakeHttp::start().await;
         let base = http.url().to_owned();
         let responses = Arc::new(Mutex::new(Responses {
@@ -131,7 +112,7 @@ impl OidcIssuer {
             userinfo_status: 200,
         }));
         let shared = Arc::clone(&responses);
-        let signer = Arc::clone(&key);
+        let served = Arc::clone(&keys);
         let issued = Arc::clone(&clock);
         http.route(move |request: &RecordedRequest| {
             let mut responses = shared.lock().expect("issuer lock");
@@ -143,22 +124,9 @@ impl OidcIssuer {
                             &json!({ "error": "unavailable" }),
                         );
                     }
-                    json_response(
-                        200,
-                        &json!({
-                            "issuer": base,
-                            "authorization_endpoint": format!("{base}/authorize"),
-                            "token_endpoint": format!("{base}/token"),
-                            "jwks_uri": format!("{base}/.well-known/jwks"),
-                            "userinfo_endpoint": format!("{base}/userinfo"),
-                            "response_types_supported": ["code"],
-                            "subject_types_supported": ["public"],
-                            "scopes_supported": responses.scopes_supported,
-                            "id_token_signing_alg_values_supported": ["RS256"]
-                        }),
-                    )
+                    json_response(200, &discovery(&base, &responses.scopes_supported))
                 }
-                ("GET", "/.well-known/jwks") => json_response(200, &jwks),
+                ("GET", "/.well-known/jwks") => json_response(200, &served.jwks()),
                 ("GET", "/userinfo") => {
                     if request.header("authorization") != Some("Bearer access-token") {
                         return json_response(401, &json!({ "error": "invalid_token" }));
@@ -192,7 +160,7 @@ impl OidcIssuer {
                         "access_token": "access-token",
                         "token_type": "Bearer",
                         "expires_in": 3600,
-                        "id_token": sign(&signer, &claims),
+                        "id_token": served.sign_rs256(&claims),
                     });
                     if let Some(refresh_token) = &responses.refresh_token {
                         body["refresh_token"] = json!(refresh_token);
@@ -209,8 +177,7 @@ impl OidcIssuer {
         });
         Self {
             http,
-            key,
-            ec_key,
+            keys,
             responses,
             clock,
         }
@@ -219,11 +186,7 @@ impl OidcIssuer {
     /// Signs `claims` as an ES256 JWT with `typ`, exactly as given, as Cloud
     /// Services signs ID tokens and creation grants.
     pub fn sign_es256(&self, typ: &str, claims: &Value) -> String {
-        crate::creator::sign_es256(
-            &self.ec_key,
-            &json!({ "alg": "ES256", "typ": typ, "kid": EC_KID }),
-            claims,
-        )
+        self.keys.sign_es256(typ, claims)
     }
 
     /// A services grant for `tenant` on the server whose key ID is `server_key`,
@@ -281,7 +244,7 @@ impl OidcIssuer {
 
     /// Sign `claims` as an RS256 JWT, exactly as given.
     pub fn sign(&self, claims: &Value) -> String {
-        sign(&self.key, claims)
+        self.keys.sign_rs256(claims)
     }
 
     /// The ID token claims issued from the token endpoint. `iss`, `iat` and
@@ -374,38 +337,97 @@ impl OidcIssuer {
     }
 }
 
-/// The JWKS that verifies [`sign_test_token`], for in-process issuers that
-/// serve it without a socket.
+/// The keys every fake issuer signs with, and the JWKS that verifies them. The
+/// RS256 key signs ID tokens; the ES256 key signs Cloud Services' tokens and
+/// creation grants.
+pub struct IssuerKeys {
+    rsa: apple_certs::PrivateKey,
+    ec: p256::ecdsa::SigningKey,
+    jwks: Value,
+}
+
+impl IssuerKeys {
+    /// The fixed test keys, so every issuer and in-process verifier agrees.
+    pub fn fixed() -> Self {
+        let rsa = apple_certs::PrivateKey::from_pem(SIGNING_KEY_PEM).expect("signing key");
+        let ec = p256::ecdsa::SigningKey::from_slice(&[0x5A; 32]).expect("a valid P-256 scalar");
+        let point = ec.verifying_key().to_sec1_point(false);
+        let ec_jwk = json!({
+            "kty": "EC",
+            "use": "sig",
+            "alg": "ES256",
+            "crv": "P-256",
+            "kid": EC_KID,
+            "x": URL_SAFE_NO_PAD.encode(point.x().expect("uncompressed point")),
+            "y": URL_SAFE_NO_PAD.encode(point.y().expect("uncompressed point")),
+        });
+        let jwks = json!({ "keys": [rsa_jwk(&rsa), ec_jwk] });
+        Self { rsa, ec, jwks }
+    }
+
+    /// The JWKS that verifies every token these keys sign.
+    pub fn jwks(&self) -> Value {
+        self.jwks.clone()
+    }
+
+    /// Signs `claims` as an RS256 JWT, exactly as given.
+    pub fn sign_rs256(&self, claims: &Value) -> String {
+        sign(&self.rsa, claims)
+    }
+
+    /// Signs `claims` as an ES256 JWT with `typ`, exactly as given.
+    pub fn sign_es256(&self, typ: &str, claims: &Value) -> String {
+        crate::creator::sign_es256(
+            &self.ec,
+            &json!({ "alg": "ES256", "typ": typ, "kid": EC_KID }),
+            claims,
+        )
+    }
+}
+
+/// The discovery document of an issuer whose base URL is `issuer`.
+pub fn discovery(issuer: &str, scopes_supported: &[String]) -> Value {
+    json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "jwks_uri": format!("{issuer}/.well-known/jwks"),
+        "userinfo_endpoint": format!("{issuer}/userinfo"),
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["public"],
+        "scopes_supported": scopes_supported,
+        "id_token_signing_alg_values_supported": ["RS256", "ES256"],
+    })
+}
+
+/// The JWKS that verifies [`sign_test_token`] and the other fixed test keys, for
+/// in-process issuers that serve it without a socket.
 pub fn test_jwks() -> Value {
-    jwks(&test_key())
+    IssuerKeys::fixed().jwks()
 }
 
 /// Sign `claims` as an RS256 JWT with the fixed test key, exactly as given.
 pub fn sign_test_token(claims: &Value) -> String {
-    sign(&test_key(), claims)
-}
-
-fn test_key() -> apple_certs::PrivateKey {
-    apple_certs::PrivateKey::from_pem(SIGNING_KEY_PEM).expect("signing key")
+    IssuerKeys::fixed().sign_rs256(claims)
 }
 
 fn json_response(status: u16, body: &Value) -> FakeResponse {
     FakeResponse::json(StatusCode::from_u16(status).expect("status"), body)
 }
 
-fn jwks(key: &apple_certs::PrivateKey) -> Value {
+fn rsa_jwk(key: &apple_certs::PrivateKey) -> Value {
     let spki_der = key.public_key_spki_der().expect("public key");
     let spki = spki::SubjectPublicKeyInfoRef::from_der(&spki_der).expect("parse SPKI");
     let rsa = pkcs1::RsaPublicKeyRef::from_der(spki.subject_public_key.raw_bytes())
         .expect("parse RSA public key");
-    json!({ "keys": [{
+    json!({
         "kty": "RSA",
         "use": "sig",
         "alg": "RS256",
         "kid": KID,
         "n": URL_SAFE_NO_PAD.encode(rsa.modulus.as_bytes()),
         "e": URL_SAFE_NO_PAD.encode(rsa.public_exponent.as_bytes()),
-    }] })
+    })
 }
 
 fn sign(key: &apple_certs::PrivateKey, claims: &Value) -> String {
@@ -476,5 +498,50 @@ impl GithubActions {
             "run_id": "1",
             "sha": "0000000000000000000000000000000000000000",
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jsonwebtoken::jwk::JwkSet;
+    use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+
+    use super::*;
+
+    /// Every token the issuer signs verifies, by its `kid`, against the JWKS it serves.
+    #[tear_pbt::test]
+    fn every_signed_token_verifies_against_the_served_jwks(
+        subject: String,
+        email: String,
+        es256: bool,
+    ) {
+        let keys = IssuerKeys::fixed();
+        let claims = json!({ "sub": subject, "email": email });
+        let token = if es256 {
+            keys.sign_es256("JWT", &claims)
+        } else {
+            keys.sign_rs256(&claims)
+        };
+        let header = jsonwebtoken::decode_header(&token).expect("a JWT header");
+        let jwks: JwkSet = serde_json::from_value(keys.jwks()).expect("a JWKS");
+        let jwk = jwks
+            .find(&header.kid.expect("a kid"))
+            .expect("the JWKS serves the token's key");
+        let key = DecodingKey::from_jwk(jwk).expect("a usable key");
+        let mut validation = Validation::new(header.alg);
+        validation.required_spec_claims.clear();
+        validation.validate_exp = false;
+        validation.validate_aud = false;
+        let decoded = jsonwebtoken::decode::<Value>(&token, &key, &validation)
+            .expect("the token verifies against the served key");
+        assert_eq!(decoded.claims, claims);
+        assert_eq!(
+            header.alg,
+            if es256 {
+                Algorithm::ES256
+            } else {
+                Algorithm::RS256
+            }
+        );
     }
 }
