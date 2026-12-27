@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use apple_certs::{Certificate, PrivateKey};
 use base64::Engine as _;
@@ -27,9 +27,10 @@ use crate::actions::{Action, Actor, Extras, Role};
 use crate::properties::judge_unrecorded_checkin;
 use crate::seams::SimEntropy;
 use crate::trial::Prng;
+use crate::util::lock;
 use crate::world::{
     ActionModel, Auth, Ctx, DeploymentModel, DeviceModel, Failure, Outcome, PUBLIC_URL, Platform,
-    ServerDevice, World, expect,
+    ServerDevice, World, expect, expect_code,
 };
 
 /// The topic in the APNs certificate every tenant gets.
@@ -48,10 +49,6 @@ const LONG_LIFETIME: i64 = 20 * 365 * 86_400;
 pub(crate) const REPUSH_SECONDS: i64 = 16 * 60;
 /// The most commands one check-in answers before the device stops.
 const SESSION_LIMIT: usize = 12;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 fn unix(at: Timestamp) -> i64 {
     at.to_offset_date_time().unix_timestamp()
@@ -614,24 +611,20 @@ fn der_content(value: &[u8]) -> Option<&[u8]> {
     value.get(2..2 + len)
 }
 
-pub(crate) fn failure(property: &'static str, detail: impl fmt::Display) -> Failure {
-    Failure::new(property, detail.to_string())
-}
-
 /// A signed profile's plist and the certificate that signed it.
 fn open_profile(signed: &[u8]) -> Result<(plist::Dictionary, Certificate), Failure> {
     let parsed = apple_certs::cms_parse_signed_data(signed)
-        .map_err(|error| failure("apple-enrollment", format!("profile signature: {error}")))?;
+        .map_err(|error| Failure::new("apple-enrollment", format!("profile signature: {error}")))?;
     let content = parsed
         .content
-        .ok_or_else(|| failure("apple-enrollment", "the profile has no content"))?;
+        .ok_or_else(|| Failure::new("apple-enrollment", "the profile has no content"))?;
     let signer = parsed
         .signer_certificate
-        .ok_or_else(|| failure("apple-enrollment", "the profile has no signer"))?;
+        .ok_or_else(|| Failure::new("apple-enrollment", "the profile has no signer"))?;
     let dict = plist::from_bytes::<plist::Value>(&content)
         .ok()
         .and_then(plist::Value::into_dictionary)
-        .ok_or_else(|| failure("apple-enrollment", "the profile is not a plist dictionary"))?;
+        .ok_or_else(|| Failure::new("apple-enrollment", "the profile is not a plist dictionary"))?;
     Ok((dict, signer))
 }
 
@@ -639,7 +632,7 @@ fn string_in(dict: &plist::Dictionary, key: &str) -> Result<String, Failure> {
     dict.get(key)
         .and_then(plist::Value::as_string)
         .map(str::to_owned)
-        .ok_or_else(|| failure("apple-enrollment", format!("the profile has no {key}")))
+        .ok_or_else(|| Failure::new("apple-enrollment", format!("the profile has no {key}")))
 }
 
 /// The Profile Service URL (without the origin) and its challenge.
@@ -648,7 +641,7 @@ fn profile_service(signed: &[u8]) -> Result<(String, String), Failure> {
     let content = dict
         .get("PayloadContent")
         .and_then(plist::Value::as_dictionary)
-        .ok_or_else(|| failure("apple-enrollment", "the profile service has no content"))?;
+        .ok_or_else(|| Failure::new("apple-enrollment", "the profile service has no content"))?;
     let url = string_in(content, "URL")?;
     let path = url.strip_prefix(PUBLIC_URL).unwrap_or(&url).to_owned();
     Ok((path, string_in(content, "Challenge")?))
@@ -674,7 +667,7 @@ fn enrollment_profile(signed: &[u8]) -> Result<EnrollmentProfile, Failure> {
             payload.get("PayloadType").and_then(plist::Value::as_string)
                 == Some("com.apple.security.scep")
         })
-        .ok_or_else(|| failure("apple-enrollment", "the profile has no SCEP payload"))?;
+        .ok_or_else(|| Failure::new("apple-enrollment", "the profile has no SCEP payload"))?;
     let url = string_in(scep, "URL")?;
     Ok(EnrollmentProfile {
         scep_path: url.strip_prefix(PUBLIC_URL).unwrap_or(&url).to_owned(),
@@ -694,7 +687,7 @@ fn parse_command(body: &[u8]) -> Result<Command, Failure> {
         .ok()
         .and_then(plist::Value::into_dictionary)
         .ok_or_else(|| {
-            failure(
+            Failure::new(
                 "apple-check-in",
                 format!(
                     "a check-in reply isn't a command: {}",
@@ -714,7 +707,7 @@ fn parse_command(body: &[u8]) -> Result<Command, Failure> {
         .map(str::to_owned);
     match (uuid, request_type) {
         (Some(uuid), Some(request_type)) => Ok(Command { uuid, request_type }),
-        _ => Err(failure(
+        _ => Err(Failure::new(
             "apple-check-in",
             "a command has no CommandUUID or RequestType",
         )),
@@ -819,7 +812,7 @@ impl World {
             &[],
             false,
         )
-        .map_err(|error| failure("setup", format!("signing an MDM request: {error}")))?;
+        .map_err(|error| Failure::new("setup", format!("signing an MDM request: {error}")))?;
         self.apple_send(
             replica,
             Method::POST,
@@ -872,10 +865,10 @@ impl World {
             Some("Device"),
             Some(challenge),
         )
-        .map_err(|error| failure("setup", format!("building a CSR: {error}")))?;
+        .map_err(|error| Failure::new("setup", format!("building a CSR: {error}")))?;
         let encrypted =
             apple_certs::cms_enveloped_encrypt(&mut self.apple_rng(), &csr, &profile.ca)
-                .map_err(|error| failure("setup", format!("encrypting a CSR: {error}")))?;
+                .map_err(|error| Failure::new("setup", format!("encrypting a CSR: {error}")))?;
         let mut nonce = [0_u8; 16];
         self.shared.entropy.fill_bytes(&mut nonce);
         let transaction = format!("tx-{:016x}", self.apple_random());
@@ -889,7 +882,9 @@ impl World {
         ];
         let message =
             apple_certs::cms_sign_with_attributes(&encrypted, temporary, key, &attributes, true)
-                .map_err(|error| failure("setup", format!("signing a SCEP request: {error}")))?;
+                .map_err(|error| {
+                    Failure::new("setup", format!("signing a SCEP request: {error}"))
+                })?;
         let reply = self
             .apple_send(
                 replica,
@@ -900,13 +895,13 @@ impl World {
             )
             .await?;
         if reply.status != 200 {
-            return Err(failure(
+            return Err(Failure::new(
                 "apple-scep",
                 format!("a PKIOperation returned {}", reply.describe()),
             ));
         }
         let parsed = apple_certs::cms_parse_signed_data(&reply.body)
-            .map_err(|error| failure("apple-scep", format!("CertRep: {error}")))?;
+            .map_err(|error| Failure::new("apple-scep", format!("CertRep: {error}")))?;
         let status = parsed
             .attributes
             .iter()
@@ -915,23 +910,23 @@ impl World {
             .map(|content| String::from_utf8_lossy(content).into_owned());
         match status.as_deref() {
             Some("0") => {
-                let content = parsed
-                    .content
-                    .ok_or_else(|| failure("apple-scep", "a successful CertRep has no content"))?;
+                let content = parsed.content.ok_or_else(|| {
+                    Failure::new("apple-scep", "a successful CertRep has no content")
+                })?;
                 let inner = apple_certs::cms_enveloped_decrypt(&content, temporary, key)
-                    .map_err(|error| failure("apple-scep", format!("CertRep: {error}")))?;
+                    .map_err(|error| Failure::new("apple-scep", format!("CertRep: {error}")))?;
                 let certificate = apple_certs::cms_parse_signed_data(&inner)
-                    .map_err(|error| failure("apple-scep", format!("CertRep: {error}")))?
+                    .map_err(|error| Failure::new("apple-scep", format!("CertRep: {error}")))?
                     .certificates
                     .first()
                     .cloned()
                     .ok_or_else(|| {
-                        failure("apple-scep", "a successful CertRep has no certificate")
+                        Failure::new("apple-scep", "a successful CertRep has no certificate")
                     })?;
                 Ok(Some(certificate))
             }
             Some("2") => Ok(None),
-            other => Err(failure(
+            other => Err(Failure::new(
                 "apple-scep",
                 format!("a CertRep has pkiStatus {other:?}"),
             )),
@@ -1060,17 +1055,7 @@ impl World {
             )
             .await?;
         if !self.apple.certified.contains(&tenant) {
-            if reply.status != 422
-                || reply.body.get("code").and_then(Value::as_str) != Some("missing-apns")
-            {
-                return Err(failure(
-                    "apple-enrollment",
-                    format!(
-                        "turning Apple on without an APNs certificate returned {} {}",
-                        reply.status, reply.body
-                    ),
-                ));
-            }
+            expect_code(&reply, 422, "missing-apns", "apple-enrollment")?;
             self.coverage.insert("apple-missing-apns");
             return Ok(Outcome::Applied);
         }
@@ -1080,7 +1065,7 @@ impl World {
             .get("version")
             .and_then(Value::as_u64)
             .and_then(|version| u32::try_from(version).ok())
-            .ok_or_else(|| failure("deploy", format!("no version in {}", reply.body)))?;
+            .ok_or_else(|| Failure::new("deploy", format!("no version in {}", reply.body)))?;
         self.tenants[tenant].deployments.push(DeploymentModel {
             version,
             access: active.access.clone(),
@@ -1114,10 +1099,10 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let model = &self.tenants[tenant];
-        let tenant_id =
-            TenantId::parse(&model.id).map_err(|error| failure("setup", format!("{error:?}")))?;
+        let tenant_id = TenantId::parse(&model.id)
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         let owner = mttx_domain::Email::parse(model.creator.email())
-            .map_err(|error| failure("setup", format!("{error:?}")))?;
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         let now = self.shared.clock.now();
         let certificate = Certificate::self_signed_with_uid(
             &mut self.apple_rng(),
@@ -1127,11 +1112,11 @@ impl World {
             unix(now) - 60,
             unix(now) + LONG_LIFETIME,
         )
-        .map_err(|error| failure("setup", format!("APNs certificate: {error}")))?;
+        .map_err(|error| Failure::new("setup", format!("APNs certificate: {error}")))?;
         let key_pem = maker()
             .apns_key
             .to_pkcs8_pem()
-            .map_err(|error| failure("setup", format!("APNs key: {error}")))?;
+            .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;
         let id = format!("aar_{}", self.jti());
         let actor = mttx_domain::Actor {
             provider: self.people_identity(),
@@ -1145,7 +1130,7 @@ impl World {
                 &mttx_api_backend::apple_push::key_purpose(&tenant_id, &id),
                 key_pem.as_bytes(),
             )
-            .map_err(|error| failure("setup", format!("APNs key: {error}")))?;
+            .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;
         self.shared
             .depot
             .apple_apns_import(
@@ -1168,7 +1153,7 @@ impl World {
                 },
             )
             .await
-            .map_err(|error| failure("setup", error.to_string()))?;
+            .map_err(|error| Failure::new("setup", error.to_string()))?;
         self.apple.certified.insert(tenant);
         Ok(Outcome::Applied)
     }
@@ -1178,7 +1163,7 @@ impl World {
         let udid = format!("UDID-{:016X}", self.apple_random());
         let maker = maker();
         let csr = apple_certs::generate_csr(&maker.identity_key, Some(&udid), Some("iPhone"))
-            .map_err(|error| failure("setup", format!("identity CSR: {error}")))?;
+            .map_err(|error| Failure::new("setup", format!("identity CSR: {error}")))?;
         let identity = Certificate::sign_csr(
             &mut self.apple_rng(),
             &csr,
@@ -1189,9 +1174,9 @@ impl World {
             MAKER_VALID_FROM,
             MAKER_VALID_FROM + LONG_LIFETIME,
         )
-        .map_err(|error| failure("setup", format!("identity certificate: {error}")))?;
+        .map_err(|error| Failure::new("setup", format!("identity certificate: {error}")))?;
         let scep_key = PrivateKey::generate_rsa_2048(&mut self.apple_rng())
-            .map_err(|error| failure("setup", format!("SCEP key: {error}")))?;
+            .map_err(|error| Failure::new("setup", format!("SCEP key: {error}")))?;
         let token = self.apple_random().to_be_bytes().to_vec();
         Ok(DeviceModel {
             server: None,
@@ -1241,13 +1226,13 @@ impl World {
         };
         let id = self.tenants[tenant].id.clone();
         let tenant_id =
-            TenantId::parse(&id).map_err(|error| failure("setup", format!("{error:?}")))?;
+            TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         if self
             .shared
             .depot
             .tenant_record(&tenant_id)
             .await
-            .map_err(|error| failure("setup", error.to_string()))?
+            .map_err(|error| Failure::new("setup", error.to_string()))?
             .map(|record| record.tenant)
             .is_none()
         {
@@ -1274,7 +1259,7 @@ impl World {
         };
         if let Some((status, code, label)) = refused {
             if downloaded.status != status || downloaded.code().as_deref() != Some(code) {
-                return Err(failure(
+                return Err(Failure::new(
                     "apple-enrollment",
                     format!(
                         "{actor:?} ({role:?}) downloading a profile (shared: {shared}) expected {status} {code}, got {}",
@@ -1286,7 +1271,7 @@ impl World {
             return Ok(Outcome::Applied);
         }
         if downloaded.status != 200 {
-            return Err(failure(
+            return Err(Failure::new(
                 "apple-enrollment",
                 format!(
                     "{actor:?} ({role:?}) couldn't download a profile: {}",
@@ -1314,7 +1299,7 @@ impl World {
             &[],
             true,
         )
-        .map_err(|error| failure("setup", format!("signing attributes: {error}")))?;
+        .map_err(|error| Failure::new("setup", format!("signing attributes: {error}")))?;
         let answered = self
             .apple_send(
                 replica,
@@ -1325,7 +1310,7 @@ impl World {
             )
             .await?;
         if answered.status != 200 {
-            return Err(failure(
+            return Err(Failure::new(
                 "apple-enrollment",
                 format!(
                     "the Profile Service refused a device: {}",
@@ -1342,7 +1327,7 @@ impl World {
             now - 60,
             now + 3600,
         )
-        .map_err(|error| failure("setup", format!("SCEP certificate: {error}")))?;
+        .map_err(|error| Failure::new("setup", format!("SCEP certificate: {error}")))?;
         let other = (replica + 1) % self.replicas();
         if twist == ScepTwist::WrongChallenge {
             let wrong = format!("wrong-{:016x}", self.apple_random());
@@ -1350,7 +1335,7 @@ impl World {
                 .apple_scep(replica, &profile, &scep_key, &temporary, &wrong)
                 .await?;
             if issued.is_some() {
-                return Err(failure(
+                return Err(Failure::new(
                     "single-use",
                     "SCEP issued a certificate for a made-up challenge",
                 ));
@@ -1364,7 +1349,7 @@ impl World {
             );
             let issued: Vec<Certificate> = [one?, two?].into_iter().flatten().collect();
             if issued.len() != 1 {
-                return Err(failure(
+                return Err(Failure::new(
                     "single-use",
                     format!(
                         "two racing SCEP requests with one challenge got {} certificates",
@@ -1379,7 +1364,7 @@ impl World {
                 .await?
         };
         let Some(certificate) = certificate else {
-            return Err(failure(
+            return Err(Failure::new(
                 "apple-scep",
                 "SCEP refused the challenge the Profile Service just issued",
             ));
@@ -1389,7 +1374,7 @@ impl World {
                 .apple_scep(other, &profile, &scep_key, &temporary, &profile.challenge)
                 .await?;
             if again.is_some() {
-                return Err(failure(
+                return Err(Failure::new(
                     "single-use",
                     "SCEP accepted a challenge that was already used",
                 ));
@@ -1471,7 +1456,7 @@ impl World {
             .await?;
         if full {
             if reply.status != 403 || reply.code().as_deref() != Some("device-limit-reached") {
-                return Err(failure(
+                return Err(Failure::new(
                     "max-devices",
                     format!(
                         "an Apple device authenticated past max_devices ({before} counted, max {max_devices:?}): {}",
@@ -1484,7 +1469,7 @@ impl World {
         }
         if limited {
             if reply.status != 403 || reply.code().as_deref() != Some("device-limit-reached") {
-                return Err(failure(
+                return Err(Failure::new(
                     "free-devices",
                     format!(
                         "an Apple device authenticated past the Cloud Services allowance ({before} counted): {}",
@@ -1496,7 +1481,7 @@ impl World {
             return Ok(false);
         }
         if reply.status != 200 {
-            return Err(failure(
+            return Err(Failure::new(
                 "apple-enrollment",
                 format!(
                     "Authenticate returned {} ({before} counted, max {max_devices:?})",
@@ -1505,7 +1490,7 @@ impl World {
             ));
         }
         let tenant_id = TenantId::parse(&self.tenants[tenant].id)
-            .map_err(|error| failure("setup", format!("{error:?}")))?;
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         let record = self
             .shared
             .depot
@@ -1521,7 +1506,7 @@ impl World {
                 },
             )
             .await
-            .map_err(|error| failure("setup", error.to_string()))?
+            .map_err(|error| Failure::new("setup", error.to_string()))?
             .items
             .into_iter()
             .find(|stored| {
@@ -1529,10 +1514,12 @@ impl World {
                     .apple()
                     .is_some_and(|apple| apple.udid == device.apple().udid)
             })
-            .ok_or_else(|| failure("apple-enrollment", "an authenticated device has no row"))?;
+            .ok_or_else(|| {
+                Failure::new("apple-enrollment", "an authenticated device has no row")
+            })?;
         if let Some(previous) = device.server().map(|server| server.id.clone()) {
             if previous != record.id.to_string() {
-                return Err(failure(
+                return Err(Failure::new(
                     "one-device-per-udid",
                     format!(
                         "UDID {} was {previous} and is now {}",
@@ -1605,7 +1592,7 @@ impl World {
             );
         if !accepted {
             if (200..300).contains(&reply.status) {
-                return Err(failure(
+                return Err(Failure::new(
                     "retired-device",
                     format!(
                         "a {:?} device (checked out: {}) registered a push token: {}",
@@ -1619,7 +1606,7 @@ impl World {
             return Ok(());
         }
         if reply.status != 200 {
-            return Err(failure(
+            return Err(Failure::new(
                 "apple-check-in",
                 format!(
                     "TokenUpdate from a {:?} device returned {}",
@@ -1661,7 +1648,7 @@ impl World {
                 .await?;
             if device.apple().checked_out {
                 if (200..300).contains(&reply.status) {
-                    return Err(failure(
+                    return Err(Failure::new(
                         "retired-device",
                         format!(
                             "a checked-out device's certificate still works: {}",
@@ -1679,7 +1666,7 @@ impl World {
                     .iter()
                     .any(|action| action.id == command.uuid)
                 {
-                    return Err(failure(
+                    return Err(Failure::new(
                         "no-action-after-unenroll",
                         format!(
                             "a device that left management was sent {} ({})",
@@ -1696,7 +1683,7 @@ impl World {
                 .apple_mdm(replica, &device, RESULT_CONTENT_TYPE, idle)
                 .await?;
             if reply.status == 200 {
-                return Err(failure(
+                return Err(Failure::new(
                     "apple-certificate-expired",
                     format!(
                         "a device whose certificate expired checked in: {}",
@@ -1716,7 +1703,7 @@ impl World {
                 .apple_mdm(replica, &device, RESULT_CONTENT_TYPE, message)
                 .await?;
             if reply.status != 200 {
-                return Err(failure(
+                return Err(Failure::new(
                     "apple-check-in",
                     format!(
                         "a {:?} device's check-in returned {}",
@@ -1753,7 +1740,7 @@ impl World {
             if let Some(action) = &action
                 && request_type(action.kind) != Some(command.request_type.as_str())
             {
-                return Err(failure(
+                return Err(Failure::new(
                     "apple-commands",
                     format!(
                         "action {} ({}) reached the device as {}",
@@ -1764,7 +1751,7 @@ impl World {
                 ));
             }
             if action.is_none() && !synthetic && command.request_type != "DeviceInformation" {
-                return Err(failure(
+                return Err(Failure::new(
                     "apple-commands",
                     format!(
                         "the device got {} ({}), which nobody asked for",
@@ -1805,7 +1792,7 @@ impl World {
                         .or_default();
                     *executed += 1;
                     if *executed > 1 && !synthetic {
-                        return Err(failure(
+                        return Err(Failure::new(
                             "one-action-one-execution",
                             format!(
                                 "the device was sent {} ({}) again after carrying it out",
@@ -1905,7 +1892,7 @@ impl World {
             crate::world::expect_denied(&reply, "effective-access")?;
             return Ok(Outcome::Applied);
         }
-        let code = reply.body.get("code").and_then(Value::as_str);
+        let code = reply.code();
         let expected = if model.pending(kind) {
             Some("action-pending")
         } else if !model.available(kind) {
@@ -1915,7 +1902,7 @@ impl World {
         };
         if let Some(expected) = expected {
             if reply.status != 409 || code != Some(expected) {
-                return Err(failure(
+                return Err(Failure::new(
                     "apple-actions",
                     format!(
                         "queueing {} on a {:?} device (supervised {:?}) expected 409 {expected}, got {} {}",
@@ -1931,7 +1918,7 @@ impl World {
             return Ok(Outcome::Applied);
         }
         if !(200..300).contains(&reply.status) {
-            return Err(failure(
+            return Err(Failure::new(
                 "apple-actions",
                 format!(
                     "queueing {} on a {:?} device (supervised {:?}) returned {} {}",
@@ -1948,7 +1935,9 @@ impl World {
             .get("id")
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .ok_or_else(|| failure("apple-actions", format!("no action ID in {}", reply.body)))?;
+            .ok_or_else(|| {
+                Failure::new("apple-actions", format!("no action ID in {}", reply.body))
+            })?;
         let stored = &mut self.tenants[tenant].devices[index];
         stored.actions.push(ActionModel {
             id: action_id,
@@ -2026,7 +2015,7 @@ impl World {
         let delivered = before.get("delivered_at").is_some_and(|at| !at.is_null());
         if finished {
             if (200..300).contains(&reply.status) {
-                return Err(failure(
+                return Err(Failure::new(
                     "apple-actions",
                     format!(
                         "a finished {} action was cancelled: {}",
@@ -2039,7 +2028,7 @@ impl World {
             return Ok(Outcome::Applied);
         }
         if !(200..300).contains(&reply.status) {
-            return Err(failure(
+            return Err(Failure::new(
                 "apple-actions",
                 format!(
                     "cancelling an unfinished {} action returned {} {}",
@@ -2096,7 +2085,7 @@ impl World {
             .await?;
         if device.apple().checked_out {
             if (200..300).contains(&reply.status) {
-                return Err(failure(
+                return Err(Failure::new(
                     "retired-device",
                     format!(
                         "a checked-out device checked out again: {}",
@@ -2130,7 +2119,10 @@ fn expect_raw(reply: &Raw, property: &'static str) -> Result<(), Failure> {
     if reply.status == 200 {
         Ok(())
     } else {
-        Err(failure(property, format!("status {}", reply.describe())))
+        Err(Failure::new(
+            property,
+            format!("status {}", reply.describe()),
+        ))
     }
 }
 

@@ -24,7 +24,7 @@ use crate::race::Prepared;
 use crate::trial::Prng;
 use crate::world::{
     ActionModel, Auth, EVIL_ORIGIN, Failure, Outcome, PUBLIC_URL, Replica, Reply, SESSION_COOKIE,
-    ServicesMode, World, expect, expect_denied,
+    ServicesMode, World, expect, expect_code, expect_denied,
 };
 
 /// The resolver's host.
@@ -190,10 +190,6 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
     })
 }
 
-fn code(reply: &Reply) -> Option<&str> {
-    reply.body.get("code").and_then(Value::as_str)
-}
-
 fn ok(reply: &Reply) -> bool {
     (200..300).contains(&reply.status)
 }
@@ -248,15 +244,7 @@ impl World {
             return Ok(());
         }
         let Some(deleted_at) = self.tenants[tenant].deleted_at else {
-            if reply.status != 409 || code(reply) != Some("not-deleted") {
-                return Err(Failure::new(
-                    "tenant-restore",
-                    format!(
-                        "restoring a live tenant returned {} {}",
-                        reply.status, reply.body
-                    ),
-                ));
-            }
+            expect_code(reply, 409, "not-deleted", "tenant-restore")?;
             self.coverage.insert("restore-live-refused");
             return Ok(());
         };
@@ -270,7 +258,7 @@ impl World {
             }
             self.tenants[tenant].deleted_at = None;
             self.coverage.insert("tenant-restored");
-        } else if reply.status == 410 && code(reply) == Some("tenant-expired") {
+        } else if reply.status == 410 && reply.code() == Some("tenant-expired") {
             if age < RESTORE_WINDOW - 1 {
                 return Err(Failure::new(
                     "restore-window",
@@ -320,15 +308,7 @@ impl World {
     ) -> Result<Outcome, Failure> {
         let Some(holder) = self.domain_holder() else {
             let found = self.discover(replica, &format!("domain={DOMAIN}")).await?;
-            if found.status != 404 || code(&found) != Some("enrollment-not-found") {
-                return Err(Failure::new(
-                    "domains",
-                    format!(
-                        "no live tenant claims {DOMAIN}, yet discovery answered {} {}",
-                        found.status, found.body
-                    ),
-                ));
-            }
+            expect_code(&found, 404, "enrollment-not-found", "domains")?;
             self.coverage.insert("domain-unclaimed-refused");
             return Ok(Outcome::Applied);
         };
@@ -344,7 +324,7 @@ impl World {
         let answered = if android {
             found.status == 200 && found_id.as_deref() == Some(self.tenants[holder].id.as_str())
         } else {
-            found.status == 409 && code(&found) == Some("android-enrollment-disabled")
+            found.status == 409 && found.code() == Some("android-enrollment-disabled")
         };
         if !answered {
             return Err(Failure::new(
@@ -429,7 +409,7 @@ impl World {
                     state: CommandState::Queued,
                 });
             self.coverage.insert("action-queued");
-        } else if reply.status == 409 && code(reply) == Some("action-pending") {
+        } else if reply.status == 409 && reply.code() == Some("action-pending") {
             if !pending {
                 return Err(Failure::new(
                     "one-pending-action",
@@ -440,7 +420,7 @@ impl World {
                 ));
             }
             self.coverage.insert("action-pending");
-        } else if reply.status == 409 && code(reply) == Some("action-unsupported") {
+        } else if reply.status == 409 && reply.code() == Some("action-unsupported") {
             self.coverage.insert("action-unsupported");
         } else {
             return Err(Failure::new(
@@ -459,15 +439,7 @@ impl World {
                     None,
                 )
                 .await?;
-            if removed.status != 409 || code(&removed) != Some("device-still-managed") {
-                return Err(Failure::new(
-                    "device-remove",
-                    format!(
-                        "removing a managed device returned {} {}",
-                        removed.status, removed.body
-                    ),
-                ));
-            }
+            expect_code(&removed, 409, "device-still-managed", "device-remove")?;
             self.coverage.insert("remove-managed-refused");
         }
         Ok(())

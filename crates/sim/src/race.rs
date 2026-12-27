@@ -478,7 +478,7 @@ impl World {
                 }
                 _ => {
                     if matches!(part.action, Action::CreateTenant { .. }) {
-                        match reply.body.get("code").and_then(Value::as_str) {
+                        match reply.code() {
                             Some("tenant-id-taken") => {
                                 self.coverage.insert("tenant-id-taken");
                             }
@@ -529,7 +529,7 @@ impl World {
         let Action::Approve { version, .. } = part.action else {
             return Ok(());
         };
-        let code = reply.body.get("code").and_then(Value::as_str);
+        let code = reply.code();
         let keeps = self.tenants[tenant]
             .deployment(version)
             .and_then(|deployment| deployment.access.get(&part.actor))

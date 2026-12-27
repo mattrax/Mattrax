@@ -95,11 +95,11 @@ pub struct Failure {
 }
 
 impl Failure {
-    pub(crate) fn new(property: &'static str, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(property: &'static str, detail: impl fmt::Display) -> Self {
         Self {
             property,
             step: None,
-            detail: detail.into(),
+            detail: detail.to_string(),
         }
     }
 }
@@ -394,6 +394,11 @@ pub(crate) struct Reply {
 impl Reply {
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    /// The error code in the response's JSON body, when it has one.
+    pub(crate) fn code(&self) -> Option<&str> {
+        self.body.get("code").and_then(Value::as_str)
     }
 
     /// The value of the cookie `name` this response sets.
@@ -1140,13 +1145,26 @@ impl World {
     ) -> Result<Reply, Failure> {
         let response = request.send().await;
         let text = response.text();
-        let status = response.status.as_u16();
-        let code = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|body| body.get("code").and_then(Value::as_str).map(str::to_owned));
+        self.judge(label, response.status.as_u16(), response.headers, &text)
+    }
+
+    /// Judges a response: no 5xx without an injected outage, and no secret the
+    /// world issued echoed back.
+    pub(crate) fn judge(
+        &self,
+        label: &str,
+        status: u16,
+        headers: http::HeaderMap,
+        text: &str,
+    ) -> Result<Reply, Failure> {
+        let reply = Reply {
+            status,
+            headers,
+            body: serde_json::from_str(text).unwrap_or(Value::Null),
+        };
         let outage = (status == 502 || status == 503)
             && (self.outage
-                || (self.idp_down_anywhere() && code.as_deref() == Some("idp-unavailable")));
+                || (self.idp_down_anywhere() && reply.code() == Some("idp-unavailable")));
         let ungreeted = self.replicas.iter().any(|replica| {
             replica.state.services_enabled() && replica.state.services.client_secret().is_none()
         });
@@ -1154,7 +1172,7 @@ impl World {
             || ((self.services.unverifiable() || ungreeted)
                 && status == 503
                 && text.contains("\"services-unavailable\""))
-            || (status == 503 && code.as_deref() == Some("session-refreshing"));
+            || (status == 503 && reply.code() == Some("session-refreshing"));
         if status >= 500 && !outage {
             return Err(Failure::new(
                 "no-5xx",
@@ -1165,15 +1183,11 @@ impl World {
             if text.contains(secret.as_str()) {
                 return Err(Failure::new(
                     "no-secret-echo",
-                    format!("{label} echoed a session secret"),
+                    format!("{label} echoed a secret"),
                 ));
             }
         }
-        Ok(Reply {
-            status,
-            headers: response.headers.clone(),
-            body: serde_json::from_str(&text).unwrap_or(Value::Null),
-        })
+        Ok(reply)
     }
 
     /// A browser signs in through the people's provider, from `tenant`'s
@@ -2332,17 +2346,7 @@ impl World {
         }
         let Some(created_by) = created_by else {
             let (status, code) = self.refusal_of(creator, replica);
-            if reply.status != status
-                || reply.body.get("code").and_then(Value::as_str) != Some(code)
-            {
-                return Err(Failure::new(
-                    "tenant-creators",
-                    format!(
-                        "a creation grant the server doesn't trust returned {} {}, expected {status} {code}",
-                        reply.status, reply.body
-                    ),
-                ));
-            }
+            expect_code(reply, status, code, "tenant-creators")?;
             if existing.is_none() && self.tenant_exists(id).await? {
                 return Err(Failure::new(
                     "tenant-creators",
@@ -2384,7 +2388,7 @@ impl World {
                 self.coverage.insert("tenant-retry");
             }
             Some(_) => {
-                expect_error(reply, StatusCode::CONFLICT, "tenant-id-taken")?;
+                expect_code(reply, 409, "tenant-id-taken", "tenant-id-taken")?;
                 self.coverage.insert("tenant-id-taken");
             }
         }
@@ -2434,7 +2438,7 @@ impl World {
             expect(reply, "approve", |status| status == 404)?;
             return Ok(());
         }
-        let code = reply.body.get("code").and_then(Value::as_str);
+        let code = reply.code();
         let keeps_access = self.tenants[tenant]
             .deployment(version)
             .and_then(|deployment| deployment.access.get(&actor))
@@ -2570,7 +2574,7 @@ impl World {
             .any(|(index, other)| index != tenant && other.domain && !other.purged);
         let mut possible = Vec::new();
         for (reply, version) in [(&one, first), (&two, second)] {
-            let code = reply.body.get("code").and_then(Value::as_str);
+            let code = reply.code();
             let already = reply.status == 409
                 && active_before == Some(version)
                 && code == Some("already-active");
@@ -2753,7 +2757,7 @@ impl World {
         )
         .await;
         let status = response.status().as_u16();
-        let response_headers = response.headers().clone();
+        let headers = response.headers().clone();
         let bytes = response
             .into_body()
             .collect()
@@ -2767,25 +2771,7 @@ impl World {
                 .map_err(|error| Failure::new("envelope", format!("{label}: {error:?}")))?;
             text = String::from_utf8_lossy(&opened).into_owned();
         }
-        if status >= 500 {
-            return Err(Failure::new(
-                "no-5xx",
-                format!("{label} returned {status}: {text}"),
-            ));
-        }
-        for secret in &self.secrets {
-            if text.contains(secret.as_str()) {
-                return Err(Failure::new(
-                    "no-secret-echo",
-                    format!("{label} echoed a secret"),
-                ));
-            }
-        }
-        Ok(Reply {
-            status,
-            headers: response_headers,
-            body: serde_json::from_str(&text).unwrap_or(Value::Null),
-        })
+        self.judge(&label, status, headers, &text)
     }
 
     pub(crate) async fn complete(
@@ -2898,18 +2884,7 @@ impl World {
             ));
         }
         if !active.as_ref().is_some_and(|deployment| deployment.android) {
-            if started.status != 409
-                || started.body.get("code").and_then(Value::as_str)
-                    != Some("android-enrollment-disabled")
-            {
-                return Err(Failure::new(
-                    "enrollment",
-                    format!(
-                        "starting an enrollment where it's off returned {} {}",
-                        started.status, started.body
-                    ),
-                ));
-            }
+            expect_code(&started, 409, "android-enrollment-disabled", "enrollment")?;
             self.coverage.insert("enrollment-disabled");
             return Ok(Outcome::Applied);
         }
@@ -2933,17 +2908,7 @@ impl World {
         };
         if twist == EnrollTwist::CompleteEarly {
             let early = self.complete(replica, &id, &session, &start.key).await?;
-            if early.status != 409
-                || early.body.get("code").and_then(Value::as_str) != Some("approval-pending")
-            {
-                return Err(Failure::new(
-                    "single-use",
-                    format!(
-                        "completing before approval returned {} {}",
-                        early.status, early.body
-                    ),
-                ));
-            }
+            expect_code(&early, 409, "approval-pending", "single-use")?;
             self.coverage.insert("complete-before-approval");
         }
         let role = active
@@ -3064,45 +3029,21 @@ impl World {
         let abandoned = twist == EnrollTwist::AgentCrashAfterPersist;
         if full {
             for reply in &replies {
-                if reply.status != 409
-                    || reply.body.get("code").and_then(Value::as_str)
-                        != Some("device-limit-reached")
-                {
-                    return Err(Failure::new(
-                        "max-devices",
-                        format!(
-                            "completing past max_devices ({enrolled} enrolled) returned {} {}",
-                            reply.status, reply.body
-                        ),
-                    ));
-                }
+                expect_code(reply, 409, "device-limit-reached", "max-devices")?;
             }
             self.coverage.insert("max-devices-reached");
             return Ok(Outcome::Applied);
         }
         if limited {
             for reply in &replies {
-                if reply.status != 409
-                    || reply.body.get("code").and_then(Value::as_str)
-                        != Some("device-limit-reached")
-                {
-                    return Err(Failure::new(
-                        "free-devices",
-                        format!(
-                            "completing past the Cloud Services allowance ({enrolled} enrolled) returned {} {}",
-                            reply.status, reply.body
-                        ),
-                    ));
-                }
+                expect_code(reply, 409, "device-limit-reached", "free-devices")?;
             }
             self.coverage.insert("enrollment-limit-reached");
             return Ok(Outcome::Applied);
         }
         let replies: Vec<_> = if mixed {
             for reply in &replies {
-                let refused = reply.status == 409
-                    && reply.body.get("code").and_then(Value::as_str)
-                        == Some("device-limit-reached");
+                let refused = reply.status == 409 && reply.code() == Some("device-limit-reached");
                 if reply.status != 200 && !refused {
                     return Err(Failure::new(
                         "free-devices",
@@ -3400,13 +3341,12 @@ pub(crate) fn deploy_access(creator: Actor, grants: &[Grant]) -> BTreeMap<Actor,
     access
 }
 
-/// Whether an approval decision approved.
 /// Whether the server said another request is refreshing the session.
 pub(crate) fn refreshing(reply: &Reply) -> bool {
-    reply.status == 503
-        && reply.body.get("code").and_then(Value::as_str) == Some("session-refreshing")
+    reply.status == 503 && reply.code() == Some("session-refreshing")
 }
 
+/// Whether an approval decision approved.
 pub(crate) fn approved(reply: &Reply) -> bool {
     (200..300).contains(&reply.status) && reply.body == json!("approved")
 }
@@ -3430,16 +3370,20 @@ pub(crate) fn expect_denied(reply: &Reply, property: &'static str) -> Result<(),
     expect(reply, property, |status| status == 403 || status == 404)
 }
 
-fn expect_error(reply: &Reply, status: StatusCode, code: &str) -> Result<(), Failure> {
-    let actual = reply.body.get("code").and_then(Value::as_str);
-    if reply.status == status.as_u16() && actual == Some(code) {
+pub(crate) fn expect_code(
+    reply: &Reply,
+    status: u16,
+    code: &str,
+    property: &'static str,
+) -> Result<(), Failure> {
+    if reply.status == status && reply.code() == Some(code) {
         Ok(())
     } else {
         Err(Failure::new(
-            "tenant-id-taken",
+            property,
             format!(
-                "status {} code {actual:?}, expected {status} {code}",
-                reply.status
+                "status {} with body {}, expected {status} {code}",
+                reply.status, reply.body
             ),
         ))
     }
@@ -3460,7 +3404,6 @@ impl World {
         if extras.domain {
             config["tenant"]["domain"] = json!("example.test");
         }
-        crate::services::extend_config(self, tenant, extras, &mut config);
         crate::apple::extend_config(self, tenant, extras, &mut config);
         crate::ci::extend_config(self, tenant, extras, &mut config);
         crate::saml::extend_config(self, tenant, extras, &mut config);

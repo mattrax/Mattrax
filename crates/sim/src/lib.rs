@@ -27,6 +27,7 @@ mod seams;
 mod services;
 pub mod tear;
 pub mod trial;
+mod util;
 pub mod world;
 
 pub use actions::{Action, Actor, EnrollTwist, Grant, Role};

@@ -10,14 +10,11 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use crate::util::lock;
 use mttx_egress::{ConnectFuture, Egress, Policy, Request, SendFuture, WebSocketRequest};
 use mttx_machine::sim::CallFate;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The fates of the awaited calls in the step being run.
 #[derive(Debug, Default)]

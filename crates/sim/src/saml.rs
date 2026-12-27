@@ -15,7 +15,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use crate::actions::{Action, Actor, Extras, Role};
 use crate::seams::{SimEntropy, splitmix};
 use crate::trial::Prng;
+use crate::util::lock;
 use crate::world::{Ctx, Failure, Outcome, PUBLIC_URL, Reply, SESSION_COOKIE, World};
 
 /// The IdP's entity ID, which every assertion's `Issuer` names.
@@ -51,10 +52,6 @@ const MAX_GENERATION: u32 = 2;
 const MAX_SESSIONS: usize = 4;
 /// The server provider's default `max_session_age`.
 const DEFAULT_MAX_AGE: i64 = 12 * 3600;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 fn system_time(unix: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(u64::try_from(unix).unwrap_or(0))
@@ -490,7 +487,7 @@ pub(crate) enum Expected {
 
 impl Expected {
     pub(crate) fn matches(self, reply: &Reply) -> bool {
-        let code = reply.body.get("code").and_then(Value::as_str);
+        let code = reply.code();
         match self {
             Self::NotFound => reply.status == 404,
             Self::Expired => reply.status == 401,
@@ -722,8 +719,7 @@ impl World {
         let reply = self
             .post_acs(replica, &response, &relay_state, &binding)
             .await?;
-        let rejected = reply.status == 401
-            && reply.body.get("code").and_then(Value::as_str) == Some("saml-rejected");
+        let rejected = reply.status == 401 && reply.code() == Some("saml-rejected");
         let refusal = match twist {
             SamlTwist::Transient => Some("saml-transient-refused"),
             SamlTwist::Tampered => Some("saml-tampered-refused"),
@@ -744,9 +740,7 @@ impl World {
         }
         let groups = self.saml.groups.get(&actor).cloned().unwrap_or_default();
         if granted_roles(&grant, actor, &groups).is_empty() {
-            if reply.status != 403
-                || reply.body.get("code").and_then(Value::as_str) != Some("not-granted")
-            {
+            if reply.status != 403 || reply.code() != Some("not-granted") {
                 return fail("effective-access", &reply, "no entry grants this person");
             }
             self.coverage.insert("saml-not-granted");
@@ -761,9 +755,7 @@ impl World {
             let again = self
                 .post_acs(replica + 1, &response, &relay_state, &binding)
                 .await?;
-            if again.status != 400
-                || again.body.get("code").and_then(Value::as_str) != Some("invalid-state")
-            {
+            if again.status != 400 || again.code() != Some("invalid-state") {
                 return fail(
                     "single-use",
                     &again,

@@ -30,7 +30,7 @@ use mttx_services_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Actor, Extras, Role};
+use crate::actions::{Action, Actor, Role};
 use crate::cloud::BILLING_PERMISSION;
 use crate::idp::SimIdp;
 use crate::trial::Prng;
@@ -1138,13 +1138,9 @@ impl World {
             .await;
         self.outage = outage;
         let reply = reply?;
-        let code = reply
-            .body
-            .get("code")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let code = reply.code();
         let refused = |expected: &str| -> Result<(), Failure> {
-            if reply.status == 503 && code.as_deref() == Some(expected) {
+            if reply.status == 503 && code == Some(expected) {
                 Ok(())
             } else {
                 Err(Failure::new(
@@ -1245,6 +1241,3 @@ async fn send_request(
         )),
     }
 }
-
-/// Adds this module's part of a generated configuration.
-pub(crate) fn extend_config(_world: &World, _tenant: &str, _extras: &Extras, _config: &mut Value) {}

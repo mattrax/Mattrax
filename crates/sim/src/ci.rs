@@ -712,10 +712,6 @@ fn refusal_label(grants: &[CiGrant], token: &CiToken) -> &'static str {
     }
 }
 
-fn code(reply: &Reply) -> Option<&str> {
-    reply.body.get("code").and_then(Value::as_str)
-}
-
 impl World {
     /// Signs a token as its issuer would, then breaks it as the token asks.
     fn mint(&self, token: &CiToken) -> String {
@@ -904,7 +900,7 @@ impl World {
             return Ok(Outcome::Applied);
         };
         if permissions.is_empty() {
-            if reply.status != 403 || code(&reply) != Some("not-allowed") {
+            if reply.status != 403 || reply.code() != Some("not-allowed") {
                 return fail("no entry matches this token".to_owned());
             }
             self.coverage.insert("ci-denied");
@@ -921,7 +917,7 @@ impl World {
             CiRoute::Approve { .. } => Permission::DeploymentsApprove,
         };
         if !permissions.contains(&needed) {
-            if reply.status != 403 || code(&reply) != Some("insufficient-permission") {
+            if reply.status != 403 || reply.code() != Some("insufficient-permission") {
                 return fail(format!("the token holds {permissions:?}, not {needed:?}"));
             }
             self.coverage.insert("ci-denied");
@@ -967,7 +963,7 @@ impl World {
             }
             CiRoute::Approve { version, force } => {
                 let Some(target) = model.deployment(*version) else {
-                    if reply.status != 404 || code(&reply) != Some("deployment-not-found") {
+                    if reply.status != 404 || reply.code() != Some("deployment-not-found") {
                         return fail("the version doesn't exist".to_owned());
                     }
                     self.coverage.insert("ci-allowed");
@@ -976,13 +972,13 @@ impl World {
                 let keeps = token_permissions(&target.extras.ci, token)
                     .is_some_and(|after| after.contains(&Permission::DeploymentsApprove));
                 if !keeps {
-                    if reply.status != 409 || code(&reply) != Some("approver-locked-out") {
+                    if reply.status != 409 || reply.code() != Some("approver-locked-out") {
                         return fail("the token would lose deployments:approve".to_owned());
                     }
                     self.coverage.insert("ci-approver-locked-out");
                     return Ok(Outcome::Applied);
                 }
-                let explained = match code(&reply) {
+                let explained = match reply.code() {
                     _ if (200..300).contains(&reply.status) => {
                         self.tenants[tenant].active = Some(*version);
                         self.coverage.insert("ci-approved");

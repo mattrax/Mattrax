@@ -2,7 +2,6 @@
 
 use crate::world::{Auth, Failure, MAX_SESSION_AGE, World};
 use http::Method;
-use serde_json::Value;
 
 impl World {
     /// Sessions the server shouldn't accept as they stand: each is probed once,
@@ -37,7 +36,7 @@ impl World {
                     None,
                 )
                 .await?;
-            let code = reply.body.get("code").and_then(Value::as_str);
+            let code = reply.code();
             if age > MAX_SESSION_AGE {
                 if reply.status != 401 {
                     return Err(Failure::new(

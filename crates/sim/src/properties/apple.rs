@@ -1,7 +1,7 @@
 //! Apple enrollment (05): single-use enrollment, and a device the server holds
 //! no record for answers only Authenticate.
 
-use crate::apple::{Raw, failure};
+use crate::apple::Raw;
 use crate::world::{DeviceModel, Failure};
 
 /// A check-in from a device the server holds no record for is answered only
@@ -15,7 +15,7 @@ pub(crate) fn judge_unrecorded_checkin(
         return Ok(());
     }
     if reply.status != 400 || reply.code().as_deref() != Some("unknown-device") {
-        return Err(failure(
+        return Err(Failure::new(
             "unknown-device",
             format!(
                 "a device with no record sent {message_type}, answered {}",
