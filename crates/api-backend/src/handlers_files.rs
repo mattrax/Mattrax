@@ -303,7 +303,7 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                     })?;
                     let multipart = state
                         .storage
-                        .multipart_create(&key, expected)
+                        .multipart_create(&key, expected, now)
                         .await
                         .map_err(|error| internal(format!("start multipart upload: {error}")))?;
                     let upload_expires = now.add_days(1);
