@@ -106,6 +106,21 @@ pub struct NewDeployment {
     pub policies: Vec<(String, PolicyId)>,
 }
 
+impl NewDeployment {
+    /// A deployment of `config` with nothing else: no message, secrets, warnings or platform artifacts.
+    pub fn of(config: Sha256) -> Self {
+        Self {
+            config,
+            message: None,
+            secrets: Vec::new(),
+            android_manifest: None,
+            warnings: Vec::new(),
+            apple_bundle: None,
+            policies: Vec::new(),
+        }
+    }
+}
+
 /// A page request for deployments, newest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {

@@ -3,28 +3,16 @@ mod common;
 use std::sync::Arc;
 
 use mttx_depot::machines::tenant::Event;
-use mttx_depot::{Depot, NewDeployment, NewTenant};
-use mttx_domain::{Actor, Clock, Email, Sha256, TenantId, Timestamp};
+use mttx_depot::{Depot, NewTenant};
+use mttx_domain::{Actor, Clock, Email, TenantId, Timestamp};
 
-use common::{new_id, remove_database, system_clock, temp_database_path};
+use common::{genesis, new_id, remove_database, system_clock, temp_database_path};
 
 struct FixedClock(Timestamp);
 
 impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
         self.0
-    }
-}
-
-fn genesis_for_test() -> NewDeployment {
-    NewDeployment {
-        config: Sha256::from_bytes(b"clock-genesis"),
-        message: None,
-        secrets: Vec::new(),
-        android_manifest: None,
-        warnings: Vec::new(),
-        apple_bundle: None,
-        policies: Vec::new(),
     }
 }
 
@@ -43,7 +31,7 @@ async fn time_dependent_operations_use_the_injected_clock() {
                 name: "Clock".to_owned(),
                 created_at: now,
             },
-            genesis_for_test(),
+            genesis("clock-genesis"),
             &Actor {
                 provider: "oidc:https://idp.example.test#clock".to_owned(),
                 subject: owner.as_str().to_owned(),

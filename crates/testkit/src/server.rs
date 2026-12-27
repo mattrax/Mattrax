@@ -397,13 +397,8 @@ impl TestServer {
                     created_at: crate::now(),
                 },
                 mttx_depot::NewDeployment {
-                    config: sha,
                     message: Some("genesis".to_owned()),
-                    secrets: Vec::new(),
-                    android_manifest: None,
-                    warnings: Vec::new(),
-                    apple_bundle: None,
-                    policies: Vec::new(),
+                    ..mttx_depot::NewDeployment::of(sha)
                 },
                 &genesis_actor(),
             )
@@ -443,13 +438,8 @@ impl TestServer {
             .deployment_create(
                 tenant,
                 mttx_depot::NewDeployment {
-                    config: sha,
                     message: Some("test deployment".to_owned()),
-                    secrets: Vec::new(),
-                    android_manifest: None,
-                    warnings: Vec::new(),
-                    apple_bundle: None,
-                    policies: Vec::new(),
+                    ..mttx_depot::NewDeployment::of(sha)
                 },
                 &genesis_actor(),
             )

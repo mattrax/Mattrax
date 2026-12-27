@@ -238,15 +238,8 @@ async fn concurrent_deployments_get_distinct_versions(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Race deployments").await;
     let actor = actor_for(email("race-deployer"));
     let results = race(|i| {
-        let deployment = NewDeployment {
-            config: Sha256::from_bytes(format!("race-config-{i}").as_bytes()),
-            message: None,
-            secrets: Vec::new(),
-            android_manifest: None,
-            warnings: Vec::new(),
-            apple_bundle: None,
-            policies: Vec::new(),
-        };
+        let deployment =
+            NewDeployment::of(Sha256::from_bytes(format!("race-config-{i}").as_bytes()));
         depot.deployment_create(&tenant, deployment, &actor)
     })
     .await;
