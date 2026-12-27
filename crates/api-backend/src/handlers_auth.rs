@@ -24,6 +24,7 @@ use crate::auth::{
     PublicLayer, SESSION_COOKIE, SessionLayer, bad_request, cookie, forbidden, internal, problem,
     unauthorized_code,
 };
+use crate::branding::tenant_branding;
 use crate::dpop;
 use crate::http_util::build;
 use crate::sessions;
@@ -121,12 +122,18 @@ fn get_providers(state: Arc<ApiState>) -> Handled<Auth> {
         let state = Arc::clone(&state);
         async move {
             let query: SignInProvidersQuery = req.query;
-            let response: SignInProvidersResponse = match query.tenant {
+            let response = match query.tenant {
                 Some(tenant) => {
                     let context = state.tenant_context(&tenant, false).await?;
-                    sso::sign_in_providers(&state, Some(&context))
+                    SignInProvidersResponse {
+                        providers: sso::sign_in_providers(&state, Some(&context)),
+                        tenant: Some(tenant_branding(&state, &context.tenant).await?),
+                    }
                 }
-                None => sso::sign_in_providers(&state, None),
+                None => SignInProvidersResponse {
+                    providers: sso::sign_in_providers(&state, None),
+                    tenant: None,
+                },
             };
             Ok(Responses::new(response))
         }

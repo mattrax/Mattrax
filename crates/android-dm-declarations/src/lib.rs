@@ -688,7 +688,7 @@ pub fn evaluate_declarations(declarations: &[Declaration], facts: &DeviceFacts) 
 /// Parse a policy document with a stable source key into a validated policy.
 pub fn validate_document(
     document: &PolicyDocument,
-) -> Result<ValidatedPolicy, Vec<android_dm_policy::PolicyIssue>> {
+) -> Result<ValidatedPolicy, Vec<mttx_domain::Issue>> {
     document.validate()
 }
 

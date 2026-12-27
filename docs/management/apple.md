@@ -206,7 +206,7 @@ To show a profile as verified, sign it yourself with a certificate devices alrea
 
 It doesn't yet check the settings inside each payload. A profile with a misspelled key passes validation, and the device either ignores the key or refuses the profile. Try new profiles on a test device first, and use [conditions](../policies/index.md#conditions) to limit a profile to the OS versions that support it.
 
-A planned `validate: false` option will skip these checks for one policy. See [Skipping validation](../policies/index.md#skipping-validation).
+Set `validate: false` on a policy to skip these checks for that one file, and Mattrax sends the profile as written. See [Skipping validation](../policies/index.md#skipping-validation).
 
 ### Secrets in profiles
 

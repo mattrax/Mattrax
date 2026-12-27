@@ -34,7 +34,10 @@ export default function EnrollPage() {
   });
 
   return (
-    <AuthCard title={page() ? `Enroll a device in ${page()?.tenant.name}` : "Enroll a device"}>
+    <AuthCard
+      title={page() ? `Enroll a device in ${page()?.tenant.name}` : "Enroll a device"}
+      branding={page()?.tenant}
+    >
       <ErrorText error={loadError()} />
       <Show
         when={page() !== null}
@@ -137,7 +140,7 @@ export default function EnrollPage() {
                                 onClick={() =>
                                   signInForm({
                                     provider: provider.id,
-                                    tenant: current().tenant.id,
+                                    tenant: params.tenant,
                                     return_to: `/enroll/${params.tenant}?platform=apple`,
                                   })
                                 }

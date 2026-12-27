@@ -5,8 +5,8 @@
 use mttx_sql::{Encode, Error, FromValue, Value};
 
 use crate::{
-    DeploymentVersion, DevicePlatform, DeviceState, Email, ParseError, SecretName, Sha256,
-    TenantId, Timestamp,
+    DeploymentVersion, DevicePlatform, DeviceState, Email, ParseError, SecretName, SecretVersion,
+    Sha256, TenantId, Timestamp,
 };
 
 fn decode_error(error: ParseError) -> Error {
@@ -100,6 +100,21 @@ impl FromValue for Timestamp {
 impl Encode for DeploymentVersion {
     fn encode(self) -> Result<Value, Error> {
         Ok(Value::Int(i64::from(self.get())))
+    }
+}
+
+impl Encode for SecretVersion {
+    fn encode(self) -> Result<Value, Error> {
+        Ok(Value::Int(i64::from(self.get())))
+    }
+}
+
+impl FromValue for SecretVersion {
+    fn from_value(value: Value) -> Result<Self, Error> {
+        let number = i64::from_value(value)?;
+        let version = u32::try_from(number)
+            .map_err(|_| Error::decode(format!("invalid secret version {number}")))?;
+        SecretVersion::new(version).map_err(decode_error)
     }
 }
 

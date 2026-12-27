@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use lexopt::prelude::*;
 use mttx_api::{AppleApnsCertificateSummary, ImportAppleApnsRequest};
-use mttx_config::{PolicyEntry, ResolvedConfig};
+use mttx_config::{PolicyPlatform, ResolvedConfig};
 
 use super::{Action, Command, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
@@ -29,10 +29,7 @@ const APNS: Action = Action {
 
 /// Whether the configuration manages Apple devices and so needs an APNs certificate.
 pub fn uses_apple(config: &ResolvedConfig) -> bool {
-    config
-        .policies
-        .iter()
-        .any(|entry| matches!(entry, PolicyEntry::Apple(_)))
+    config.has_policies(PolicyPlatform::Apple)
         || config
             .tenant
             .apple

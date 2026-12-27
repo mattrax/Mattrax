@@ -106,7 +106,7 @@ async fn a_setup_secret_creates_the_tenant_its_genesis_configuration_describes()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(enrollment["tenant"]["id"], json!(tenant_id));
+    assert_eq!(enrollment["tenant"]["name"], json!("Acme"));
 }
 
 #[tokio::test]

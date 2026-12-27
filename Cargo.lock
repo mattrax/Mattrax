@@ -209,6 +209,8 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "specta",
+ "tear-pbt",
 ]
 
 [[package]]
@@ -2000,6 +2002,7 @@ dependencies = [
  "scep",
  "serde",
  "serde_json",
+ "serde_norway",
  "sha2 0.11.3",
  "specta",
  "spki 0.8.1",
@@ -2063,7 +2066,6 @@ dependencies = [
  "android-dm-policy",
  "annotate-snippets",
  "apple-dm-policy",
- "base64 0.23.1",
  "mttx-config-schema",
  "mttx-domain",
  "saphyr",
@@ -2081,7 +2083,9 @@ dependencies = [
  "base64 0.23.1",
  "mttx-domain",
  "serde",
+ "serde_json",
  "specta",
+ "tear-pbt",
 ]
 
 [[package]]

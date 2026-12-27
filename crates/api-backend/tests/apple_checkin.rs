@@ -9,8 +9,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-use apple_dm_policy::{ApplePolicyKind, PolicyConditions};
-use mttx_config_schema::{ApplePolicy, ApplePolicyContent, PolicyEntry};
+use apple_dm_policy::{ApplePolicyKind, PolicyConditions, VersionConstraint};
+use mttx_config_schema::{ApplePolicy, ApplePolicyContent, PolicyEntry, PolicySource};
 use mttx_depot::{DeviceListFilter, DevicePlatform, DeviceState};
 use mttx_testkit::{
     APPLE_TOPIC, AppleDevice, CHECKIN_CONTENT_TYPE, FakeHttp, FakeResponse, MDM_PATH, StatusCode,
@@ -37,14 +37,16 @@ fn wifi_profile() -> Vec<u8> {
 /// A profile policy for macOS 17 and later.
 fn macos_wifi_policy() -> PolicyEntry {
     PolicyEntry::Apple(ApplePolicy {
-        source: "policies/apple/wifi.mobileconfig".to_owned(),
+        source: PolicySource::try_from("policies/apple/wifi.mobileconfig".to_owned())
+            .expect("valid source"),
         kind: ApplePolicyKind::Profile,
         raw: false,
         conditions: Some(PolicyConditions {
             os: Some(apple_dm_policy::Os::Macos),
-            os_version: Some(">= 17".to_owned()),
+            os_version: Some(VersionConstraint::parse(">= 17").expect("valid")),
         }),
         content: ApplePolicyContent::from_bytes(wifi_profile()),
+        validate: true,
     })
 }
 
@@ -618,6 +620,56 @@ async fn policy_assets_are_served_only_to_signed_requests_from_enrolled_devices(
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "not-found");
+}
+
+#[tokio::test]
+async fn unvalidated_profiles_are_served_exactly_as_written() {
+    let profile = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.mdm</string>
+  </dict></array>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadIdentifier</key><string>com.acme.unchecked</string>
+  <key>PayloadUUID</key><string>12345678-1234-1234-1234-123456789ABE</string>
+  <key>PayloadVersion</key><integer>1</integer>
+</dict></plist>"#
+        .to_vec();
+    let server = TestServer::builder().build().await;
+    let apple = server
+        .apple_tenant_with(|config| {
+            config.policies.push(PolicyEntry::Apple(ApplePolicy {
+                source: PolicySource::try_from("policies/apple/unchecked.mobileconfig".to_owned())
+                    .expect("valid source"),
+                kind: ApplePolicyKind::Profile,
+                raw: false,
+                conditions: None,
+                content: ApplePolicyContent::from_bytes(profile.clone()),
+                validate: false,
+            }))
+        })
+        .await;
+    let device = server
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
+        .await;
+    report_os_version(&device, "18.0").await;
+    let mut asset_path = None;
+    for id in configuration_ids(&ddm(&device, "declaration-items").await) {
+        let declaration = ddm(&device, &format!("declaration/configuration/{id}")).await;
+        if let Some(url) = declaration["Payload"]["ProfileURL"].as_str() {
+            asset_path = Some(url.strip_prefix("http://mattrax.test").unwrap().to_owned());
+        }
+    }
+    let asset_path = asset_path.expect("a profile asset");
+
+    let signature = mdm_signature(&[], &device.certificate, &device.key);
+    let asset = server
+        .get(&asset_path)
+        .header("mdm-signature", &signature)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(asset.body, profile);
 }
 
 #[tokio::test]

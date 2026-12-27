@@ -31,3 +31,24 @@ async fn internal_endpoints_are_excluded_from_openapi() {
         .collect();
     assert_eq!(internal, Vec::<&String>::new(), "internal paths in OpenAPI");
 }
+
+#[tokio::test]
+async fn policies_are_described_as_objects() {
+    let server = TestServer::new().await;
+    let spec =
+        ruse_openapi::generate(&server.router, ruse_openapi::Info::new("Mattrax", "test")).unwrap();
+    let schemas = &spec.as_value()["components"]["schemas"];
+
+    assert_eq!(
+        schemas["PolicyEntry_Serialize"]["anyOf"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(schemas["ApplePolicy_Serialize"]["type"], "object");
+    assert_eq!(schemas["AndroidPolicy_Serialize"]["type"], "object");
+    assert_eq!(
+        schemas["AndroidPolicy_Serialize"]["properties"]["document"]["type"],
+        "object"
+    );
+}

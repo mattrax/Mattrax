@@ -555,7 +555,7 @@ fn unknown_codes_decode_as_unrecognised() {
     ));
 
     let error: mttx_api::ApproveDeploymentError = serde_json::from_str(
-        r#"{"type":"about:blank#unacknowledged-warnings","title":"Conflict","status":409,"detail":"warnings","code":"unacknowledged-warnings","issues":[{"code":"stale-base","pointer":"","message":"old"}]}"#,
+        r#"{"type":"about:blank#unacknowledged-warnings","title":"Conflict","status":409,"detail":"warnings","code":"unacknowledged-warnings","issues":[{"code":"stale-base","pointer":"","message":"old","severity":"warning"}]}"#,
     )
     .expect("typed warning decodes");
     assert_eq!(error.issues().len(), 1);
@@ -581,7 +581,7 @@ fn unknown_codes_decode_as_unrecognised() {
         "invalid-config",
     ] {
         let error: mttx_api::CreateDeploymentError = serde_json::from_str(&format!(
-            r#"{{"type":"about:blank#{code}","title":"Unprocessable","status":422,"detail":"bad","code":"{code}","issues":[{{"code":"{code}","pointer":"","message":"m"}}]}}"#
+            r#"{{"type":"about:blank#{code}","title":"Unprocessable","status":422,"detail":"bad","code":"{code}","issues":[{{"code":"{code}","pointer":"","message":"m","severity":"error"}}]}}"#
         ))
         .expect("issue error decodes");
         assert_eq!(error.issues().len(), 1, "{code}");

@@ -9,7 +9,8 @@
 use http::StatusCode;
 use mttx_api_backend::access::Origin;
 use mttx_api_backend::sessions;
-use mttx_config_schema::{ConfigIssue, ResolvedConfig};
+use mttx_config_schema::ResolvedConfig;
+use mttx_domain::Issue;
 use mttx_domain::TenantId;
 use mttx_testkit::{
     Credential, DpopKey, PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email,
@@ -57,12 +58,12 @@ async fn session_through(
     Credential { secret, key }
 }
 
-fn compile(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec<&'static str>> {
+fn compile(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec<String>> {
     server
         .state
         .compile_access(config, &Default::default())
         .map(|_| ())
-        .map_err(|issues: Vec<ConfigIssue>| issues.iter().map(|issue| issue.code).collect())
+        .map_err(|issues: Vec<Issue>| issues.iter().map(|issue| issue.code.to_string()).collect())
 }
 
 #[tokio::test]
@@ -210,7 +211,7 @@ async fn required_narrowing_is_checked_when_access_compiles() {
     for (name, providers, roles, access, code) in cases {
         let config = config(&tenant, providers, roles, access);
         let issues = compile(&server, &config).expect_err(name);
-        assert!(issues.contains(&code), "{name}: {issues:?}");
+        assert!(issues.contains(&code.to_owned()), "{name}: {issues:?}");
     }
 
     let valid = config(

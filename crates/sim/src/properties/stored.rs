@@ -4,7 +4,7 @@
 use crate::actions::Actor;
 use crate::world::{Auth, Failure, World};
 use http::Method;
-use mttx_config_schema::{PolicyEntry, ResolvedConfig};
+use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
 use mttx_depot::{Depot, Device, DeviceActionRecord, DeviceListFilter, Page, Platform};
 use mttx_domain::{CommandKind, DeploymentVersion, DeviceActionKind, TenantId};
 
@@ -137,14 +137,8 @@ impl World {
                     })?;
                 let config: ResolvedConfig =
                     serde_json::from_slice(&bytes).map_err(|error| fail(error.to_string()))?;
-                let has_android = config
-                    .policies
-                    .iter()
-                    .any(|entry| matches!(entry, PolicyEntry::Android(_)));
-                let has_apple = config
-                    .policies
-                    .iter()
-                    .any(|entry| matches!(entry, PolicyEntry::Apple(_)));
+                let has_android = config.has_policies(PolicyPlatform::Android);
+                let has_apple = config.has_policies(PolicyPlatform::Apple);
                 let manifest = artefacts.android_manifest.is_some();
                 let bundle = artefacts.apple_bundle.is_some();
                 if has_android != manifest || has_apple != bundle {

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use mttx_api::{SignInProtocol, SignInProvider, SignInProvidersResponse};
+use mttx_api::{SignInProtocol, SignInProvider};
 use mttx_config_schema::{
     MATTRAX_PROVIDER, OidcConfig, Provider, Text, mattrax_identity, oidc_identity,
 };
@@ -184,10 +184,7 @@ pub fn resolve_text(text: &Text, secrets: &BTreeMap<SecretRef, String>) -> Resul
     match text {
         Text::Plain(value) => Ok(value.clone()),
         Text::Secret { name, version } => {
-            let reference = SecretRef {
-                name: name.clone(),
-                version: *version,
-            };
+            let reference = SecretRef::new(name.clone(), *version);
             secrets
                 .get(&reference)
                 .cloned()
@@ -233,8 +230,10 @@ pub fn tenant_runtime(
             }
             _ => return Err("SAML needs exactly one of metadata and metadata_url".to_owned()),
         }
-    } else if let Some(oidc_config) = &provider.oidc {
-        let runtime = oidc_runtime(oidc_config, secrets)?;
+    } else if let Some(oidc_config) = &provider.oidc
+        && let Some(client_id) = &oidc_config.client_id
+    {
+        let runtime = oidc_runtime(oidc_config, client_id, secrets)?;
         let identity = oidc_identity(&runtime.issuer, &runtime.client_id);
         (Protocol::Oidc(runtime), identity, None)
     } else {
@@ -252,17 +251,12 @@ pub fn tenant_runtime(
 }
 fn oidc_runtime(
     config: &OidcConfig,
+    client_id: &str,
     secrets: &BTreeMap<SecretRef, String>,
 ) -> Result<OidcRuntime, String> {
-    let incomplete = || "the provider's settings are incomplete".to_owned();
     Ok(OidcRuntime {
-        issuer: config.issuer.as_plain().ok_or_else(incomplete)?.to_owned(),
-        client_id: config
-            .client_id
-            .as_ref()
-            .and_then(Text::as_plain)
-            .ok_or_else(incomplete)?
-            .to_owned(),
+        issuer: config.issuer.clone(),
+        client_id: client_id.to_owned(),
         client_secret: resolve_opt(&config.client_secret, secrets)?,
         authorization_params: config.authorization_params.clone().into_iter().collect(),
     })
@@ -281,11 +275,8 @@ pub fn tenant_provider(context: &TenantContext, id: &str) -> Option<ProviderRunt
 
 /// The sign-in options without a tenant (`mattrax`, when Cloud Services is
 /// on) or for one tenant.
-pub fn sign_in_providers(
-    state: &ApiState,
-    tenant: Option<&TenantContext>,
-) -> SignInProvidersResponse {
-    let providers = match tenant {
+pub fn sign_in_providers(state: &ApiState, tenant: Option<&TenantContext>) -> Vec<SignInProvider> {
+    match tenant {
         None => state.mattrax.iter().map(sign_in_option).collect(),
         Some(context) => context
             .access
@@ -294,8 +285,7 @@ pub fn sign_in_providers(
             .filter_map(CompiledProvider::sign_in)
             .map(sign_in_option)
             .collect(),
-    };
-    SignInProvidersResponse { providers }
+    }
 }
 fn sign_in_option(runtime: &ProviderRuntime) -> SignInProvider {
     SignInProvider {

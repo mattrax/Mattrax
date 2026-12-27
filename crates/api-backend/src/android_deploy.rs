@@ -1,10 +1,8 @@
 //! Android policy compilation during deployment creation.
 
-use std::collections::BTreeMap;
-
 use android_dm_declarations::{PolicyId, compile_policy_set};
 use mttx_api::Issue;
-use mttx_config_schema::{AndroidPolicy, PolicyEntry, ResolvedConfig};
+use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_domain::{Sha256, TenantId};
 
 use crate::state::ApiState;
@@ -30,56 +28,34 @@ pub async fn prepare_android_compilation(
 ) -> Result<PreparedCompilation, Vec<Issue>> {
     let mut issues = Vec::new();
     let mut validated = Vec::new();
-    let mut mappings: BTreeMap<String, PolicyId> = BTreeMap::new();
 
     for (index, entry) in config.policies.iter().enumerate() {
         let PolicyEntry::Android(policy) = entry else {
             continue;
         };
-        let policy_issues = validate_policy_entry(policy, index);
-        if !policy_issues.is_empty() {
-            issues.extend(policy_issues);
-            continue;
-        }
-        let document = policy.document.validate().map_err(|mut validation| {
-            for issue in &mut validation {
-                issue.pointer = format!("/policies/{index}/document{}", issue.pointer);
-            }
-            validation
-        });
-        let document = match document {
+        let document = match policy.document.validate() {
             Ok(document) => document,
-            Err(mut validation) => {
-                issues.extend(validation.drain(..).map(|issue| Issue {
-                    code: issue.code,
-                    pointer: issue.pointer,
-                    message: issue.message,
+            Err(validation) => {
+                issues.extend(validation.into_iter().map(|mut issue| {
+                    issue.pointer = format!("/policies/{index}/document{}", issue.pointer);
+                    issue
                 }));
                 continue;
             }
         };
-        let source_key = policy.source.clone();
-        if mappings.contains_key(&source_key) {
-            issues.push(Issue {
-                code: "duplicate-policy-source".to_owned(),
-                pointer: format!("/policies/{index}/source"),
-                message: format!("two policies use the same source key '{source_key}'"),
-            });
-            continue;
-        }
+        let source_key = policy.source.as_str().to_owned();
         let existing = state
             .depot
             .policy_mapping_get(tenant, &source_key)
             .await
             .map_err(|error| {
-                vec![Issue {
-                    code: "internal-error".to_owned(),
-                    pointer: String::new(),
-                    message: error.to_string(),
-                }]
+                vec![Issue::error(
+                    "internal-error",
+                    String::new(),
+                    error.to_string(),
+                )]
             })?;
         let policy_id = existing.unwrap_or_else(|| state.new_id::<PolicyId>());
-        mappings.insert(source_key.clone(), policy_id.clone());
         validated.push((policy_id, source_key, document));
     }
 
@@ -91,10 +67,12 @@ pub async fn prepare_android_compilation(
         error
             .conflicts
             .into_iter()
-            .map(|conflict| Issue {
-                code: "policy-conflict".to_owned(),
-                pointer: "/policies".to_owned(),
-                message: conflict.to_string(),
+            .map(|conflict| {
+                Issue::error(
+                    "policy-conflict",
+                    "/policies".to_owned(),
+                    conflict.to_string(),
+                )
             })
             .collect::<Vec<_>>()
     })?;
@@ -108,17 +86,6 @@ pub async fn prepare_android_compilation(
         policies,
         compilation,
     })
-}
-
-fn validate_policy_entry(policy: &AndroidPolicy, index: usize) -> Vec<Issue> {
-    if policy.source.trim().is_empty() {
-        return vec![Issue {
-            code: "invalid-policy".to_owned(),
-            pointer: format!("/policies/{index}/source"),
-            message: "policy source key must not be empty".to_owned(),
-        }];
-    }
-    Vec::new()
 }
 
 /// Write the compiled declarations and manifest to storage before the deployment
@@ -168,35 +135,4 @@ pub async fn deployment_manifest_token(
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("deployment {version} is missing"))?;
     Ok(artefacts.android_manifest)
-}
-
-/// Normalise a configured domain or URL to a lowercase host name.
-pub fn normalize_domain(input: &str) -> Option<String> {
-    let input = input.trim();
-    if input.is_empty() {
-        return None;
-    }
-    let host = if let Some(rest) = input.strip_prefix("https://") {
-        rest.split('/').next().unwrap_or(rest)
-    } else if let Some(rest) = input.strip_prefix("http://") {
-        rest.split('/').next().unwrap_or(rest)
-    } else {
-        input.split('/').next().unwrap_or(input)
-    };
-    let host = host.split(':').next().unwrap_or(host).trim_end_matches('.');
-    let host = host.to_ascii_lowercase();
-    if host.is_empty()
-        || host.len() > 253
-        || !host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-    {
-        return None;
-    }
-    Some(host)
-}
-
-/// Validate and normalise a discovery domain request parameter.
-pub fn valid_discovery_domain(input: &str) -> Option<String> {
-    normalize_domain(input)
 }

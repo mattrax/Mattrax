@@ -191,8 +191,12 @@ mod tests {
         };
         let errors: Vec<_> = config
             .validate(&server)
+            .map_or_else(
+                |issues| issues,
+                mttx_config_schema::Validated::into_warnings,
+            )
             .into_iter()
-            .filter(|issue| !issue.warning)
+            .filter(mttx_domain::Issue::is_error)
             .collect();
         assert!(errors.is_empty(), "{errors:?}");
         let [entry] = config.tenant.access.as_slice() else {

@@ -4,11 +4,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use mttx_config_schema::{ConfigIssue, ResolvedConfig};
+use mttx_config_schema::ResolvedConfig;
 use mttx_depot::Depot;
 use mttx_domain::{
-    Clock, DeploymentVersion, Entropy, Identifier, SecretRef, Sha256, SystemClock, SystemEntropy,
-    Tenant, TenantId, Timestamp,
+    Clock, DeploymentVersion, Entropy, Identifier, Issue, SecretRef, Sha256, SystemClock,
+    SystemEntropy, Tenant, TenantId, Timestamp,
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
@@ -231,10 +231,16 @@ impl ApiState {
         &self,
         config: &ResolvedConfig,
         secrets: &BTreeMap<SecretRef, String>,
-    ) -> Result<CompiledAccess, Vec<ConfigIssue>> {
+    ) -> Result<CompiledAccess, Vec<Issue>> {
+        let validated = config.validate(&self.server_context()).map_err(|issues| {
+            issues
+                .into_iter()
+                .filter(Issue::is_error)
+                .collect::<Vec<_>>()
+        })?;
         CompiledAccess::compile(
-            config,
-            &self.server_context(),
+            &validated,
+            self.base_url(),
             secrets,
             sso::system_time(self.now()),
         )
@@ -245,7 +251,7 @@ impl ApiState {
     pub async fn cached_access(
         &self,
         cached: &CachedConfig,
-    ) -> Result<Arc<CompiledAccess>, Vec<ConfigIssue>> {
+    ) -> Result<Arc<CompiledAccess>, Vec<Issue>> {
         let now = self.now();
         cached
             .access(&self.mattrax_identity().unwrap_or_default(), now, || {
@@ -258,15 +264,19 @@ impl ApiState {
     pub fn server_context(&self) -> mttx_config_schema::ServerContext {
         mttx_config_schema::ServerContext::Known {
             public_url: self.public_url.clone(),
-            mattrax: self
-                .mattrax
-                .as_ref()
-                .and_then(|runtime| runtime.protocol.oidc())
-                .map(|oidc| mttx_config_schema::MattraxSso {
-                    services_url: oidc.issuer.clone(),
-                    key_id: oidc.client_id.clone(),
-                }),
+            mattrax: self.mattrax_sso(),
         }
+    }
+
+    /// Mattrax SSO as this server signs in with it, when Cloud Services is on.
+    fn mattrax_sso(&self) -> Option<mttx_config_schema::MattraxSso> {
+        self.mattrax
+            .as_ref()
+            .and_then(|runtime| runtime.protocol.oidc())
+            .map(|oidc| mttx_config_schema::MattraxSso {
+                services_url: oidc.issuer.clone(),
+                key_id: oidc.client_id.clone(),
+            })
     }
 
     /// The identity key of the `mattrax` provider, when Cloud Services is on.

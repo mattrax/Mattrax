@@ -18,7 +18,10 @@ pub(crate) async fn test_deployments(depot: &Depot) {
             &actor_for(email("secret-author")),
         )
         .await);
-    assert_eq!((info1.name.clone(), info1.version), (secret1.clone(), 1));
+    assert_eq!(
+        (info1.name.clone(), info1.version.get()),
+        (secret1.clone(), 1)
+    );
     ok(depot
         .secret_create(
             &tenant_id,
@@ -29,11 +32,11 @@ pub(crate) async fn test_deployments(depot: &Depot) {
         .await);
     let ref1 = SecretRef {
         name: secret1.clone(),
-        version: 1,
+        version: SecretVersion::new(1).expect("version"),
     };
     let missing_ref = SecretRef {
         name: secret("missing-secret"),
-        version: 1,
+        version: SecretVersion::new(1).expect("version"),
     };
     assert_eq!(
         ok(depot
@@ -173,11 +176,7 @@ pub(crate) async fn test_deployments(depot: &Depot) {
         ]
     );
 
-    let warned = Issue {
-        code: "risky-change".to_owned(),
-        pointer: "/tenant/access".to_owned(),
-        message: "stored warning".to_owned(),
-    };
+    let warned = Issue::warning("unused-role", "/tenant/access", "stored warning");
     let dep5 = expect!(depot
         .deployment_create(
             &tenant_id,
@@ -370,7 +369,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
             NewDeployment {
                 secrets: vec![SecretRef {
                     name: secret("android-policy-missing-secret"),
-                    version: 1,
+                    version: SecretVersion::new(1).expect("version"),
                 }],
                 policies: vec![(source_key.clone(), rejected)],
                 ..NewDeployment::of(sha("android-policy-config-3"))
@@ -458,11 +457,11 @@ pub(crate) async fn test_management_hosts(depot: &Depot) {
 
     let second = create_deployment(depot, &tenant, &owner, "management-host-2").await;
     let mut changed = plan(false, Some(domain.as_str()));
-    changed.warnings = vec![Issue {
-        code: "management-host-changed".to_owned(),
-        pointer: "/tenant/management_host".to_owned(),
-        message: "devices enrolled with the old host".to_owned(),
-    }];
+    changed.warnings = vec![Issue::warning(
+        "management-host-changed",
+        "/tenant/management_host",
+        "devices enrolled with the old host",
+    )];
     match ok(depot
         .deployment_approve(&tenant, second, &account(&owner), changed.clone())
         .await)

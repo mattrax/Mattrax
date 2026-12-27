@@ -115,8 +115,9 @@ pub(super) async fn discovery(state: &ApiState, query: &str) -> ApiResult {
     }
     let domain = domain
         .map(|domain| {
-            crate::android_deploy::valid_discovery_domain(&domain)
-                .ok_or_else(|| bad_request("invalid-domain", "domain must be a valid host name"))
+            mttx_domain::Domain::parse(&domain)
+                .map(String::from)
+                .map_err(|_| bad_request("invalid-domain", "domain must be a valid host name"))
         })
         .transpose()?;
     let tenant = token

@@ -8,15 +8,12 @@ use mttx_api::{
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
-use mttx_domain::{
-    DeploymentDetail, FileInfo, Permission, SecretName, SecretRef, Sha256, TenantId,
-};
+use mttx_domain::{DeploymentDetail, FileInfo, Permission, TenantId};
 use ruse::one_of::Two;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
-use crate::android_deploy::normalize_domain;
 use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
 use crate::deployment_prepare::{Stage, invalid_secrets, persist, prepare};
 use crate::handlers_files::missing_in_storage;
@@ -35,139 +32,20 @@ pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
         .with(approve_deployment(state))
 }
 
-pub(crate) struct Collected {
-    pub(crate) secrets: Vec<(SecretRef, String)>,
-    pub(crate) files: Vec<FileInfo>,
-    pub(crate) issues: Vec<Issue>,
-}
-
-pub(crate) fn collect_config(config: &ResolvedConfig) -> Collected {
-    let mut collected = Collected {
-        secrets: Vec::new(),
-        files: Vec::new(),
-        issues: Vec::new(),
-    };
-    let Ok(value) = serde_json::to_value(config) else {
-        collected.issues.push(Issue {
-            code: "invalid-config".to_owned(),
-            pointer: String::new(),
-            message: "configuration could not be serialized".to_owned(),
-        });
-        return collected;
-    };
-
-    walk_value(&value, String::new(), &mut collected);
-    collected
-}
-
-fn escape_pointer(segment: &str) -> String {
-    segment.replace('~', "~0").replace('/', "~1")
-}
-
-fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
-    match value {
-        Value::Object(map) => {
-            if let Some(secret_name) = map.get("$secret") {
-                let Some(name) = secret_name.as_str() else {
-                    collected.issues.push(Issue {
-                        code: "invalid-secret".to_owned(),
-                        pointer: format!("{pointer}/$secret"),
-                        message: "$secret must be a string".to_owned(),
-                    });
-                    return;
-                };
-                let name = match SecretName::parse(name) {
-                    Ok(name) => name,
-                    Err(error) => {
-                        collected.issues.push(Issue {
-                            code: "invalid-secret".to_owned(),
-                            pointer: format!("{pointer}/$secret"),
-                            message: error.to_string(),
-                        });
-                        return;
-                    }
-                };
-                let version = match map.get("version").and_then(Value::as_u64) {
-                    Some(version) if version >= 1 && version <= u64::from(u32::MAX) => {
-                        version as u32
-                    }
-                    Some(_) => {
-                        collected.issues.push(Issue {
-                            code: "invalid-secret".to_owned(),
-                            pointer: format!("{pointer}/version"),
-                            message: "secret version must be a positive integer".to_owned(),
-                        });
-                        return;
-                    }
-                    None => {
-                        collected.issues.push(Issue {
-                            code: "secret-version-required".to_owned(),
-                            pointer: pointer.clone(),
-                            message: format!("secret '{name}' must name a version"),
-                        });
-                        return;
-                    }
-                };
-                let reference = SecretRef { name, version };
-                if !collected
-                    .secrets
-                    .iter()
-                    .any(|(existing, _)| existing == &reference)
-                {
-                    collected.secrets.push((reference, pointer));
-                }
-                return;
-            }
-            if map.len() == 1
-                && let Some(Value::Object(file)) = map.get("$file")
-            {
-                let sha = file
-                    .get("sha256")
-                    .and_then(Value::as_str)
-                    .and_then(|value| Sha256::from_hex(value).ok());
-                let size = file.get("size").and_then(Value::as_u64);
-                match (sha, size) {
-                    (Some(sha256), Some(size)) => {
-                        if !collected.files.iter().any(|f| f.sha256 == sha256) {
-                            collected.files.push(FileInfo { sha256, size });
-                        }
-                    }
-                    _ => collected.issues.push(Issue {
-                        code: "invalid-file".to_owned(),
-                        pointer: format!("{pointer}/$file"),
-                        message: "file reference is missing a valid sha256 or size".to_owned(),
-                    }),
-                }
-                return;
-            }
-            for (key, child) in map {
-                let child_pointer = format!("{pointer}/{}", escape_pointer(key));
-                walk_value(child, child_pointer, collected);
-            }
-        }
-        Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                walk_value(item, format!("{pointer}/{index}"), collected);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Splits the configuration's validation results into errors, which refuse
 /// the deployment, and warnings, which the deployment records for approval.
 pub(crate) fn split_validation(
     config: &ResolvedConfig,
     server: &mttx_config_schema::ServerContext,
 ) -> (Vec<Issue>, Vec<Issue>) {
-    let (warnings, errors): (Vec<_>, Vec<_>) = config
+    config
         .validate(server)
+        .map_or_else(
+            |issues| issues,
+            mttx_config_schema::Validated::into_warnings,
+        )
         .into_iter()
-        .partition(|issue| issue.warning);
-    (
-        errors.into_iter().map(Issue::from).collect(),
-        warnings.into_iter().map(Issue::from).collect(),
-    )
+        .partition(Issue::is_error)
 }
 
 /// The configuration's plain `tenant.management_host`, normalised.
@@ -177,7 +55,7 @@ pub(crate) fn management_host_of(config: &ResolvedConfig) -> Option<String> {
         .management_host
         .as_ref()
         .and_then(|text| text.as_plain())
-        .and_then(normalize_domain)
+        .and_then(mttx_config_schema::normalise_hostname)
 }
 
 fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
@@ -197,13 +75,15 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             if !unresolved.is_empty() {
                 let issues = unresolved
                     .iter()
-                    .map(|file| Issue {
-                        code: "missing-file".to_owned(),
-                        pointer: String::new(),
-                        message: format!(
-                            "file {} ({} bytes) has not been uploaded",
-                            file.sha256, file.size
-                        ),
+                    .map(|file| {
+                        Issue::error(
+                            "missing-file",
+                            String::new(),
+                            format!(
+                                "file {} ({} bytes) has not been uploaded",
+                                file.sha256, file.size
+                            ),
+                        )
                     })
                     .collect();
                 let list = unresolved
@@ -305,7 +185,16 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             Ok(Responses::new(DeploymentDetail {
                 deployment: record.deployment,
                 secrets: record.secrets,
-                files: collect_config(&config.config).files,
+                files: config
+                    .config
+                    .references()
+                    .files
+                    .into_iter()
+                    .map(|(file, _)| FileInfo {
+                        sha256: file.sha256,
+                        size: file.size,
+                    })
+                    .collect(),
             }))
         }
     })
@@ -339,43 +228,16 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
-/// The deployment's configuration as the YAML a tenant repository holds: defaults and empty values
-/// left out, and `tenant.id` and `tenant.server` removed, since the client writes those.
+/// The deployment's configuration as the YAML a tenant repository holds: `tenant.id` and
+/// `tenant.server` are removed, since the client writes those. Optional and empty values are left
+/// out by the serialisation itself.
 pub fn render_yaml(config: &ResolvedConfig) -> Result<Value, String> {
     let mut value = serde_json::to_value(config).map_err(|error| error.to_string())?;
     if let Some(tenant) = value.get_mut("tenant").and_then(Value::as_object_mut) {
         tenant.remove("id");
         tenant.remove("server");
     }
-    prune(&mut value);
     Ok(value)
-}
-
-fn prune(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for child in map.values_mut() {
-                prune(child);
-            }
-            map.retain(|_, child| !is_empty(child));
-        }
-        Value::Array(items) => {
-            for item in items.iter_mut() {
-                prune(item);
-            }
-            items.retain(|item| !is_empty(item));
-        }
-        _ => {}
-    }
-}
-
-fn is_empty(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::Array(items) => items.is_empty(),
-        Value::Object(map) => map.is_empty(),
-        _ => false,
-    }
 }
 
 /// Whether the tenant's domain has a `_mattrax.<domain>` TXT record naming the tenant.
@@ -410,13 +272,13 @@ async fn verify_domain(
 /// The warning for changing a tenant's management host while devices are enrolled: Apple
 /// devices keep the URL they enrolled with, so they stay on the old host.
 fn management_host_changed(enrolled: u32) -> Issue {
-    Issue {
-        code: "management-host-changed".to_owned(),
-        pointer: "/tenant/management_host".to_owned(),
-        message: format!(
+    Issue::warning(
+        "management-host-changed",
+        "/tenant/management_host",
+        format!(
             "{enrolled} enrolled devices would be left on the old management host: Apple devices keep the management URL they enrolled with and can't move without re-enrolling. Approve with force to continue."
         ),
-    }
+    )
 }
 
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
@@ -450,8 +312,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .tenant
                 .domain
                 .as_ref()
-                .and_then(|text| text.as_plain())
-                .and_then(normalize_domain);
+                .map(|domain| domain.as_str().to_owned());
             let management_host = management_host_of(&target.config);
             if let Some(domain) = &domain
                 && !state.hosts().is_trusted(domain)
@@ -531,4 +392,97 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::BTreeMap;
+
+    use mttx_config_schema::{
+        AccessEntry, AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AppleConfig,
+        AppleEnrollment, Provider, ResolvedConfig, SamlConfig, Support, Text,
+    };
+    use mttx_domain::{Email, TenantId};
+    use mttx_testkit::minimal_config;
+
+    use super::render_yaml;
+
+    fn configuration(on: &mut impl FnMut() -> bool) -> ResolvedConfig {
+        let tenant = TenantId::parse("tnt_01JH6Z3Q8YV7M2K4D9R5T0W000").unwrap();
+        let owner = Email::parse("owner@example.test").unwrap();
+        let mut config = minimal_config(&tenant, &owner);
+        config.tenant.id = Some(tenant);
+        config.tenant.server = Some("https://mdm.example.test".to_owned());
+        if on() {
+            config.tenant.support = Some(Support {
+                name: Text::Plain("IT".to_owned()),
+                email: Text::Plain("it@example.test".to_owned()),
+            });
+        }
+        if on() {
+            config.tenant.max_devices = Some(25);
+        }
+        if on() {
+            config.tenant.management_host = Some(Text::Plain("mdm.example.test".to_owned()));
+        }
+        if on() {
+            config.tenant.apple = Some(AppleConfig {
+                enrollment: on().then_some(AppleEnrollment {}),
+            });
+        }
+        if on() {
+            let mode = if on() {
+                AndroidEnrollmentMode::WorkProfile
+            } else {
+                AndroidEnrollmentMode::DeviceOwner
+            };
+            config.tenant.android = Some(AndroidConfig {
+                enrollment: on().then_some(AndroidEnrollment { mode }),
+            });
+        }
+        if on() {
+            config
+                .tenant
+                .roles
+                .insert("auditor".to_owned(), vec!["devices:manage".to_owned()]);
+        }
+        if on() {
+            config.tenant.providers.push(Provider {
+                id: "idp".to_owned(),
+                name: on().then(|| Text::Plain("Corp".to_owned())),
+                saml: Some(SamlConfig {
+                    metadata: None,
+                    metadata_url: Some(Text::Plain("https://idp.example.test/metadata".to_owned())),
+                }),
+                oidc: None,
+                max_session_age: on().then(|| "12h".to_owned()),
+            });
+        }
+        if on() {
+            config.tenant.access.push(AccessEntry {
+                role: None,
+                roles: vec!["auditor".to_owned()],
+                provider: "idp".to_owned(),
+                subject: on().then(|| "alice".to_owned()),
+                email: None,
+                email_domain: Some("example.test".to_owned()),
+                claims: BTreeMap::new(),
+            });
+        }
+        config
+    }
+
+    #[tear_pbt::test]
+    fn the_yaml_export_parses_back_to_the_same_configuration(bytes: Vec<u8>) {
+        let mut bits = bytes.into_iter();
+        let mut on = || bits.next().is_some_and(|byte| byte % 2 == 1);
+        let config = configuration(&mut on);
+        let yaml = serde_norway::to_string(&render_yaml(&config).unwrap()).unwrap();
+        let mut parsed: ResolvedConfig = serde_norway::from_str(&yaml).unwrap();
+        parsed.tenant.id = config.tenant.id.clone();
+        parsed.tenant.server = config.tenant.server.clone();
+        assert_eq!(parsed, config);
+    }
 }

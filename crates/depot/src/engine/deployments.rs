@@ -177,7 +177,7 @@ impl Depot {
                 for reference in &secret_refs {
                     query = query.bind(&reference.name);
                 }
-                let latest_versions: std::collections::BTreeMap<SecretName, Option<u32>> =
+                let latest_versions: std::collections::BTreeMap<SecretName, Option<SecretVersion>> =
                     query.fetch_all(&mut tx).await?.into_iter().collect();
                 let rejections: Vec<SecretRejection> = secret_refs
                     .iter()
@@ -306,7 +306,7 @@ impl Depot {
             let deployment =
                 deployment_from_row(row, active, logged.remove(&version).unwrap_or_default());
 
-            let secret_rows: Vec<(SecretName, u32)> = mttx_sql::query(
+            let secret_rows: Vec<(SecretName, SecretVersion)> = mttx_sql::query(
                 "SELECT name, version FROM deployment_secret_refs
          WHERE tenant_id = ? AND deployment = ? ORDER BY name",
             )
@@ -316,10 +316,8 @@ impl Depot {
             .await?;
             let secrets = secret_rows
                 .into_iter()
-                .map(|(name, version)| {
-                    SecretRef::new(name, version).map_err(|error| Error::data(error.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|(name, version)| SecretRef::new(name, version))
+                .collect();
 
             Ok(Some(DeploymentRecord {
                 deployment,

@@ -849,6 +849,90 @@ impl World {
         Ok(reply)
     }
 
+    /// The declarations a device is sent: every identifier is listed once, and
+    /// the declaration fetched under each listed identifier is that identifier,
+    /// with the server token the list gave.
+    pub(crate) async fn declarations_agree(
+        &self,
+        replica: usize,
+        device: &DeviceModel,
+    ) -> Result<(), Failure> {
+        let items = self
+            .apple_checkin(
+                replica,
+                device,
+                "DeclarativeManagement",
+                vec![("Endpoint", text("declaration-items"))],
+            )
+            .await?;
+        expect_raw(&items, "declarations-agree")?;
+        let items: Value = serde_json::from_slice(&items.body).map_err(|error| {
+            Failure::new(
+                "declarations-agree",
+                format!("declaration items are not JSON: {error}"),
+            )
+        })?;
+        let lists = [
+            ("Activations", "activation"),
+            ("Assets", "asset"),
+            ("Configurations", "configuration"),
+            ("Management", "management"),
+        ];
+        let mut listed = BTreeSet::new();
+        for (list, kind) in lists {
+            for entry in items["Declarations"][list].as_array().into_iter().flatten() {
+                let (Some(identifier), Some(token)) =
+                    (entry["Identifier"].as_str(), entry["ServerToken"].as_str())
+                else {
+                    return Err(Failure::new(
+                        "declarations-agree",
+                        format!(
+                            "a {kind} in the declaration items has no identifier or token: {entry}"
+                        ),
+                    ));
+                };
+                if !listed.insert(identifier.to_owned()) {
+                    return Err(Failure::new(
+                        "declarations-agree",
+                        format!(
+                            "the declaration items for {} list {identifier} twice",
+                            device.apple().udid
+                        ),
+                    ));
+                }
+                let reply = self
+                    .apple_checkin(
+                        replica,
+                        device,
+                        "DeclarativeManagement",
+                        vec![(
+                            "Endpoint",
+                            text(&format!("declaration/{kind}/{identifier}")),
+                        )],
+                    )
+                    .await?;
+                expect_raw(&reply, "declarations-agree")?;
+                let declaration: Value = serde_json::from_slice(&reply.body).map_err(|error| {
+                    Failure::new(
+                        "declarations-agree",
+                        format!("{identifier} is not JSON: {error}"),
+                    )
+                })?;
+                if declaration["Identifier"].as_str() != Some(identifier)
+                    || declaration["ServerToken"].as_str() != Some(token)
+                {
+                    return Err(Failure::new(
+                        "declarations-agree",
+                        format!(
+                            "{identifier} is listed with token {token} but fetched as {declaration}"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Sends a SCEP PKCSReq for a CSR carrying `challenge`, and returns the
     /// certificate it was issued, or `None` when the server refused it.
     async fn apple_scep(

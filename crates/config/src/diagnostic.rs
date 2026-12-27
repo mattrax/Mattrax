@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
+use mttx_domain::{Issue, Severity};
 
 /// A position in a source file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -102,22 +103,11 @@ impl SecondarySpan {
     }
 }
 
-/// Whether a diagnostic blocks the configuration or is advisory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Severity {
-    Error,
-    Warning,
-}
-
-/// One issue found while resolving or validating configuration.
+/// One issue found while resolving or validating configuration, located in the source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
-    /// Whether the issue is an error or a warning.
-    pub severity: Severity,
-    /// A stable machine-readable code such as `missing-secret`.
-    pub code: &'static str,
-    /// Human-readable explanation of the issue.
-    pub message: String,
+    /// The issue: its code, severity, message and pointer.
+    pub issue: Issue,
     /// The main location to highlight.
     pub primary: Span,
     /// Other locations that help explain the issue.
@@ -127,28 +117,21 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    fn with_severity(
-        severity: Severity,
-        code: &'static str,
-        message: impl Into<String>,
-        primary: Span,
-    ) -> Self {
+    pub fn new(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
+        Self::from_issue(Issue::error(code, "", message), primary)
+    }
+
+    pub fn warning(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
+        Self::from_issue(Issue::warning(code, "", message), primary)
+    }
+
+    pub fn from_issue(issue: Issue, primary: Span) -> Self {
         Self {
-            severity,
-            code,
-            message: message.into(),
+            issue,
             primary,
             secondary: Vec::new(),
             help: None,
         }
-    }
-
-    pub fn new(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
-        Self::with_severity(Severity::Error, code, message, primary)
-    }
-
-    pub fn warning(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
-        Self::with_severity(Severity::Warning, code, message, primary)
     }
 
     pub fn with_secondary(mut self, span: Span, label: impl Into<String>) -> Self {
@@ -229,13 +212,13 @@ impl Diagnostics {
     }
 
     fn render_one(&self, renderer: &Renderer, diagnostic: &Diagnostic) -> String {
-        let level = match diagnostic.severity {
+        let level = match diagnostic.issue.severity {
             Severity::Error => Level::ERROR,
             Severity::Warning => Level::WARNING,
         };
         let title = level
-            .primary_title(diagnostic.message.clone())
-            .id(diagnostic.code);
+            .primary_title(diagnostic.issue.message.clone())
+            .id(diagnostic.issue.code.as_ref());
 
         let mut files: Vec<&Path> = vec![diagnostic.primary.file.as_path()];
         for secondary in &diagnostic.secondary {

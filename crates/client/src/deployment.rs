@@ -93,8 +93,12 @@ pub async fn export(
     let config = client.get_deployment_config(tenant, version).await?;
     let value = serde_json::to_value(&config)
         .map_err(|error| Error::Other(format!("could not encode config: {error}")))?;
-    let mut assets: BTreeMap<Sha256, AssetFile> = BTreeMap::new();
-    collect_assets(&value, &mut assets);
+    let assets: BTreeMap<Sha256, AssetFile> = config
+        .references()
+        .files
+        .into_iter()
+        .map(|(file, _)| (file.sha256.clone(), file))
+        .collect();
 
     let hashes: Vec<Sha256> = assets.keys().cloned().collect();
     let downloads = if hashes.is_empty() {
@@ -142,29 +146,6 @@ pub async fn export(
             ))
         })?;
     Ok(config_path)
-}
-
-fn collect_assets(value: &serde_json::Value, assets: &mut BTreeMap<Sha256, AssetFile>) {
-    match value {
-        serde_json::Value::Object(map) => {
-            if let Some(serde_json::Value::Object(file)) = map.get("$file")
-                && let Ok(asset) =
-                    serde_json::from_value::<AssetFile>(serde_json::Value::Object(file.clone()))
-                && !assets.contains_key(&asset.sha256)
-            {
-                assets.insert(asset.sha256.clone(), asset);
-            }
-            for child in map.values() {
-                collect_assets(child, assets);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_assets(item, assets);
-            }
-        }
-        _ => {}
-    }
 }
 
 fn rewrite_asset_refs(

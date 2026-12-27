@@ -16,7 +16,9 @@ impl World {
     /// IDs in the same states, recorded against the approver or nobody, checked
     /// in when the model says so, with an unenroll in progress for every
     /// unenrolling device, at most one pending action of each kind per device,
-    /// and every completed action carried out exactly once.
+    /// and every completed action carried out exactly once. Each Apple device's
+    /// declaration items list every identifier once, and each one fetches back
+    /// under the listed token.
     pub(super) async fn check_devices(&mut self, replica: usize) -> Result<(), Failure> {
         if self.apple.apns.total() > 0 {
             self.coverage.insert("apple-pushed");
@@ -99,6 +101,9 @@ impl World {
                     }
                     continue;
                 };
+                if device.kind() == DevicePlatform::Apple && device.reachable(self.now_unix()) {
+                    self.declarations_agree(replica, device).await?;
+                }
                 let detail = self
                     .call(
                         replica,

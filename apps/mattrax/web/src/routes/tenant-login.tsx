@@ -4,20 +4,28 @@ import { useParams } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText, errorMessage } from "~/components/layout";
 import { api, signInForm } from "~/lib/api";
-import type { ProviderOption } from "~/lib/api";
+import type { ProviderOption, TenantBranding } from "~/lib/api";
 
 export default function TenantLoginPage() {
   const params = useParams<{ tenant: string }>();
   const [providers, setProviders] = createSignal<ProviderOption[] | undefined>(undefined);
+  const [branding, setBranding] = createSignal<TenantBranding | null>(null);
   const [error, setError] = createSignal<unknown>(null);
 
   onSettled(() => {
     document.title = "Sign in · Mattrax";
-    api.providers(params.tenant).then((response) => setProviders(response.providers), setError);
+    api.providers(params.tenant).then((response) => {
+      setProviders(response.providers);
+      setBranding(response.tenant);
+    }, setError);
   });
 
   return (
-    <AuthCard title="Sign in" subtitle="Choose how your organisation signs you in.">
+    <AuthCard
+      title="Sign in"
+      subtitle="Choose how your organisation signs you in."
+      branding={branding()}
+    >
       <div class="space-y-3">
         <ErrorText error={error()} />
         <Show when={error() === null && providers()?.length === 0}>

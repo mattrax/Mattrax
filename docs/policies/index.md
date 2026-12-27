@@ -30,7 +30,7 @@ Each entry is either a path or an object with these fields:
 | `kind` | The type of Apple policy: `profile`, `declaration` or `certificate`. Only needed when the file extension doesn't say. |
 | `conditions` | Which Apple devices the policy applies to. See [Conditions](#conditions). |
 | `raw` | Apple profiles only. Send the profile exactly as written, without Mattrax signing it. See [Apple](../management/apple.md#signing). |
-| `validate` | Planned. Set to `false` to skip Mattrax's checks on a policy file. See [Validation](#validation). |
+| `validate` | Apple policies only. Set to `false` to skip Mattrax's checks on the file. See [Skipping validation](#skipping-validation). |
 
 ## Policy types
 
@@ -78,17 +78,21 @@ What's checked depends on the type:
 
 ### Skipping validation
 
-:::warning Planned
-`validate: false` is accepted in configuration but doesn't do anything yet. `mttx validate` warns when it's set, and the policy is still checked.
-:::
-
-Some policies may be valid on a device even though Mattrax's checks reject them, such as a profile using a new payload. Setting `validate: false` on the entry will tell Mattrax to send the file without checking it:
+Some policies may be valid on a device even though Mattrax's checks reject them, such as a profile using a new payload. Setting `validate: false` on an Apple policy tells Mattrax to skip its checks on that file:
 
 ```yaml
 policies:
   - path: policies/apple/beta-feature.mobileconfig
     validate: false
 ```
+
+With `validate: false`:
+
+- **Profiles** are sent exactly as written, without any of the checks above. Mattrax doesn't sign them either, so they behave like `raw: true`: devices show an unsigned profile as unverified, or refuse it, unless you sign it yourself.
+- **Certificates** are sent without the PEM check.
+- **Declarations** still need a `Type` and a `Payload`, because Mattrax needs them to deliver the declaration.
+
+Skipping validation is only supported for Apple policies. Android policies are compiled from their settings, which needs the checks, so `validate: false` on an Android policy is an error in `mttx validate` and when a deployment is created.
 
 ## How policies are identified
 

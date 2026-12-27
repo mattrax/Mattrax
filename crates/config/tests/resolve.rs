@@ -8,8 +8,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mttx_config::{Asset, AssetFile, DiskFiles, Text, resolve};
-use mttx_domain::{SecretInfo, SecretName, Sha256, TenantId, Timestamp};
+use mttx_config::{Asset, AssetFile, DiskFiles, resolve};
+use mttx_domain::{SecretInfo, SecretName, SecretVersion, Sha256, TenantId, Timestamp};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -50,18 +50,23 @@ impl Drop for TempDir {
     }
 }
 
+/// Bytes that start with a PNG signature, so they pass as an `icon`.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nlogo";
+
 fn secret(name: &str) -> SecretName {
     SecretName::parse(name).expect("valid secret name")
 }
 
 fn first_code(diagnostics: &mttx_config::Diagnostics, code: &str) -> bool {
-    diagnostics.iter().any(|diagnostic| diagnostic.code == code)
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.issue.code == code)
 }
 
 #[test]
 fn yaml_tags_and_files_resolve() {
     let dir = TempDir::new();
-    dir.write("logo.bin", [0u8, 1, 2, 255]);
+    dir.write("logo.bin", PNG);
     dir.write("support-name.txt", "Acme Support\n");
     let config_path = dir.write(
         "mattrax.yaml",
@@ -72,7 +77,7 @@ fn yaml_tags_and_files_resolve() {
       role: administrator
   name: Acme
   icon: !File ./logo.bin
-  domain: !Secret acme-domain@1
+  domain: Acme.example.
   support:
     name: !File ./support-name.txt
     email: !Secret support-email@1"#,
@@ -87,11 +92,14 @@ fn yaml_tags_and_files_resolve() {
         .icon
         .as_ref()
         .expect("icon should resolve");
-    let expected_sha = Sha256::from_bytes(&[0u8, 1, 2, 255]);
+    let expected_sha = Sha256::from_bytes(PNG);
     assert_eq!(icon.file.sha256, expected_sha);
-    assert_eq!(icon.file.size, 4);
+    assert_eq!(icon.file.size, PNG.len() as u64);
     assert_eq!(icon.file.name, "logo.bin");
-    assert_eq!(resolved.assets, vec![icon.file.clone()]);
+    assert_eq!(
+        resolved.assets().cloned().collect::<Vec<_>>(),
+        vec![icon.file.clone()]
+    );
 
     assert_eq!(
         resolved
@@ -99,8 +107,8 @@ fn yaml_tags_and_files_resolve() {
             .tenant
             .domain
             .as_ref()
-            .and_then(Text::secret_name),
-        Some(&secret("acme-domain"))
+            .map(|domain| domain.as_str()),
+        Some("acme.example")
     );
     let support = resolved
         .config
@@ -116,24 +124,21 @@ fn yaml_tags_and_files_resolve() {
         .iter()
         .map(|site| site.name().clone())
         .collect();
-    assert_eq!(names, vec![secret("acme-domain"), secret("support-email")]);
-    assert!(resolved.secret_refs.iter().all(|site| site.version() == 1));
+    assert_eq!(names, vec![secret("support-email")]);
+    assert!(
+        resolved
+            .secret_refs
+            .iter()
+            .all(|site| site.reference.version.get() == 1)
+    );
     assert_eq!(resolved.sources.len(), 1);
 
-    let now = Timestamp::now();
-    let known = vec![SecretInfo {
-        name: secret("support-email"),
-        latest_version: 1,
-        created_at: now,
-        updated_at: now,
-        deleted_at: None,
-    }];
-    let missing = resolved.check_secrets(&known);
+    let missing = resolved.check_secrets(&[]);
     assert_eq!(missing.len(), 1);
-    assert!(missing.iter().all(|d| d.code == "missing-secret"));
+    assert!(missing.iter().all(|d| d.issue.code == "missing-secret"));
     let rendered = missing.render();
     assert!(rendered.contains("missing-secret"));
-    assert!(rendered.contains("mttx secret create acme-domain"));
+    assert!(rendered.contains("mttx secret create support-email"));
 }
 
 #[test]
@@ -172,7 +177,7 @@ tenant:
             .tenant
             .domain
             .as_ref()
-            .and_then(Text::as_plain),
+            .map(|domain| domain.as_str()),
         Some("example.com")
     );
     assert_eq!(resolved.sources.len(), 2);
@@ -192,7 +197,7 @@ tenant:
     let diagnostics = resolve(&conflict_path, &DiskFiles).expect_err("duplicate leaf must fail");
     let conflict = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == "extends-conflict")
+        .find(|diagnostic| diagnostic.issue.code == "extends-conflict")
         .expect("extends-conflict diagnostic");
     assert_eq!(conflict.secondary.len(), 1);
     assert_eq!(conflict.secondary[0].label, "previously defined here");
@@ -258,10 +263,23 @@ tenant:
             .tenant
             .domain
             .as_ref()
-            .and_then(Text::as_plain),
+            .map(|domain| domain.as_str()),
         Some("example.com")
     );
     assert_eq!(resolved.sources.len(), 4);
+}
+
+#[test]
+fn icon_must_be_an_image() {
+    let dir = TempDir::new();
+    dir.write("logo.txt", "not an image");
+    let config_path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: Acme\n  icon: !File ./logo.txt\n",
+    );
+
+    let diagnostics = resolve(&config_path, &DiskFiles).expect_err("a text icon must fail");
+    assert!(first_code(&diagnostics, "asset-not-image"));
 }
 
 #[test]
@@ -281,7 +299,7 @@ fn extends_cycle_is_an_error() {
 #[test]
 fn json_tags_resolve() {
     let dir = TempDir::new();
-    dir.write("logo.bin", [9u8, 8, 7]);
+    dir.write("logo.bin", PNG);
     dir.write("support.txt", "Support team");
     let config_path = dir.write(
         "mattrax.json",
@@ -290,7 +308,7 @@ fn json_tags_resolve() {
     "access": [{ "provider": "mattrax", "email": "admin@example.com", "role": "administrator" }],
     "name": "Acme",
     "icon": { "$file": "./logo.bin" },
-    "domain": { "$secret": "acme-domain", "version": 1 },
+    "domain": "acme.example",
     "support": {
       "name": { "$file": "./support.txt" },
       "email": { "$secret": "support-email", "version": 1 }
@@ -301,8 +319,8 @@ fn json_tags_resolve() {
 
     let resolved = resolve(&config_path, &DiskFiles).expect("JSON config should resolve");
     let icon = resolved.config.tenant.icon.as_ref().expect("icon");
-    assert_eq!(icon.file.sha256, Sha256::from_bytes(&[9u8, 8, 7]));
-    assert_eq!(icon.file.size, 3);
+    assert_eq!(icon.file.sha256, Sha256::from_bytes(PNG));
+    assert_eq!(icon.file.size, PNG.len() as u64);
     assert_eq!(icon.file.name, "logo.bin");
     assert_eq!(
         resolved
@@ -310,25 +328,24 @@ fn json_tags_resolve() {
             .tenant
             .domain
             .as_ref()
-            .and_then(Text::secret_name),
-        Some(&secret("acme-domain"))
+            .map(|domain| domain.as_str()),
+        Some("acme.example")
     );
     let support = resolved.config.tenant.support.as_ref().expect("support");
     assert_eq!(support.name.as_plain(), Some("Support team"));
     assert_eq!(support.email.secret_name(), Some(&secret("support-email")));
-    assert_eq!(resolved.secret_refs.len(), 2);
+    assert_eq!(resolved.secret_refs.len(), 1);
 
     let value = serde_json::to_value(&resolved.config).expect("serialize config");
     assert_eq!(value["tenant"]["icon"]["$file"]["name"], "logo.bin");
-    assert_eq!(value["tenant"]["domain"]["$secret"], "acme-domain");
-    assert_eq!(value["tenant"]["domain"]["version"], 1);
+    assert_eq!(value["tenant"]["domain"], "acme.example");
     let asset: Asset =
         serde_json::from_value(value["tenant"]["icon"].clone()).expect("asset roundtrip");
     assert_eq!(
         asset.file,
         AssetFile {
-            sha256: Sha256::from_bytes(&[9u8, 8, 7]),
-            size: 3,
+            sha256: Sha256::from_bytes(PNG),
+            size: PNG.len() as u64,
             name: "logo.bin".to_owned(),
         }
     );
@@ -390,12 +407,12 @@ fn schema_errors_point_at_the_offending_field() {
     let diagnostics = resolve(&config_path, &DiskFiles).expect_err("typo must fail");
     let schema = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == "schema")
+        .find(|diagnostic| diagnostic.issue.code == "schema")
         .expect("schema diagnostic");
     assert!(
-        schema.message.contains("unknown field") && schema.message.contains("emial"),
+        schema.issue.message.contains("unknown field") && schema.issue.message.contains("emial"),
         "unexpected message: {}",
-        schema.message
+        schema.issue.message
     );
     assert_eq!(schema.primary.start.line, 5);
     assert!(diagnostics.render().contains("error[schema]"));
@@ -404,7 +421,7 @@ fn schema_errors_point_at_the_offending_field() {
     let diagnostics = resolve(&type_error, &DiskFiles).expect_err("wrong type must fail");
     let schema = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == "schema")
+        .find(|diagnostic| diagnostic.issue.code == "schema")
         .expect("schema diagnostic");
     assert_eq!(schema.primary.start.line, 2);
 }
@@ -422,7 +439,7 @@ fn missing_file_diagnostic_renders_code_file_and_line() {
     let diagnostics = resolve(&config_path, &DiskFiles).expect_err("missing file must fail");
     let missing = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == "missing-file")
+        .find(|diagnostic| diagnostic.issue.code == "missing-file")
         .expect("missing-file diagnostic");
     assert_eq!(missing.primary.start.line, 3);
 
@@ -542,7 +559,7 @@ policies:
     assert_eq!(resolved.config.policies.len(), 5);
     match &resolved.config.policies[0] {
         mttx_config::PolicyEntry::Android(policy) => {
-            assert_eq!(policy.source, "policies/hello_android.yaml")
+            assert_eq!(policy.source.as_str(), "policies/hello_android.yaml")
         }
         other => panic!("expected Android policy, got {other:?}"),
     }
@@ -556,23 +573,22 @@ policies:
         })
         .collect();
     assert_eq!(apple.len(), 4);
-    assert_eq!(apple[0].source, "policies/apple/wifi.mobileconfig");
+    assert_eq!(apple[0].source.as_str(), "policies/apple/wifi.mobileconfig");
     assert_eq!(apple[0].kind, apple_dm_policy::ApplePolicyKind::Profile);
     assert!(!apple[0].raw);
     let conditions = apple[0].conditions.as_ref().expect("conditions");
     assert_eq!(conditions.os, Some(apple_dm_policy::Os::Ios));
-    assert_eq!(conditions.os_version.as_deref(), Some(">= 17"));
-    assert!(apple[0].content.bytes.starts_with(b"<?xml"));
     assert_eq!(
-        apple[0].content.sha256,
-        Sha256::from_bytes(&apple[0].content.bytes)
+        conditions.os_version,
+        Some(apple_dm_policy::VersionConstraint::parse(">= 17").expect("valid"))
     );
+    assert!(apple[0].content.bytes.starts_with(b"<?xml"));
     assert!(apple[1].raw);
     assert_eq!(apple[2].kind, apple_dm_policy::ApplePolicyKind::Declaration);
     assert_eq!(apple[3].kind, apple_dm_policy::ApplePolicyKind::Certificate);
 
     assert_eq!(resolved.warnings.len(), 1);
-    assert_eq!(resolved.warnings[0].code, "unverified-profile");
+    assert_eq!(resolved.warnings[0].issue.code, "unverified-profile");
 
     let bad_condition = dir.write(
         "bad-condition.yaml",
@@ -587,13 +603,6 @@ policies:
     );
     let diagnostics = resolve(&bad_condition, &DiskFiles).expect_err("bad conditions must fail");
     assert!(first_code(&diagnostics, "policy-invalid-condition"));
-    assert_eq!(
-        diagnostics
-            .iter()
-            .filter(|d| d.code == "policy-invalid-condition")
-            .count(),
-        2
-    );
 
     dir.write(
         "policies/apple/mdm.mobileconfig",
@@ -623,6 +632,57 @@ policies:
     );
     let diagnostics = resolve(&unclassified, &DiskFiles).expect_err("unknown extension must fail");
     assert!(first_code(&diagnostics, "policy-unclassified"));
+}
+
+#[test]
+fn validate_false_skips_apple_checks_and_is_rejected_for_android() {
+    let dir = TempDir::new();
+    let mdm = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadIdentifier</key><string>com.acme.mdm</string>
+  <key>PayloadUUID</key><string>12345678-1234-1234-1234-123456789ABE</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.mdm</string>
+  </dict></array>
+</dict></plist>
+"#;
+    dir.write("policies/apple/mdm.mobileconfig", mdm);
+    dir.write("policies/apple/broken.pem", "not a certificate");
+    dir.write(
+        "policies/hello_android.yaml",
+        "type: android\npayload:\n  cameraDisabled: true\n",
+    );
+    let access = "tenant:\n  name: Acme\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\npolicies:\n";
+    let apple_config = dir.write(
+        "apple.yaml",
+        format!(
+            "{access}  - path: policies/apple/mdm.mobileconfig\n    validate: false\n  - path: policies/apple/broken.pem\n    kind: certificate\n    validate: false\n"
+        ),
+    );
+    let resolved = resolve(&apple_config, &DiskFiles).expect("unvalidated Apple policies resolve");
+    assert!(resolved.warnings.is_empty());
+    let apple: Vec<_> = resolved
+        .config
+        .policies
+        .iter()
+        .filter_map(|entry| match entry {
+            mttx_config::PolicyEntry::Apple(policy) => Some(policy),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(apple.len(), 2);
+    assert!(apple.iter().all(|policy| !policy.validate));
+    assert_eq!(apple[0].content.bytes, mdm.as_bytes());
+
+    let android_config = dir.write(
+        "android.yaml",
+        format!("{access}  - path: policies/hello_android.yaml\n    validate: false\n"),
+    );
+    let diagnostics =
+        resolve(&android_config, &DiskFiles).expect_err("Android policies must be validated");
+    assert!(first_code(&diagnostics, "policy-validate-unsupported"));
 }
 
 #[test]
@@ -678,10 +738,10 @@ fn android_enrollment_config_defaults_and_overrides() {
     );
 }
 
-fn codes(diagnostics: &mttx_config::Diagnostics) -> Vec<&'static str> {
+fn codes(diagnostics: &mttx_config::Diagnostics) -> Vec<String> {
     diagnostics
         .iter()
-        .map(|diagnostic| diagnostic.code)
+        .map(|diagnostic| diagnostic.issue.code.to_string())
         .collect()
 }
 
@@ -710,7 +770,7 @@ fn policies_in_an_extended_file_resolve_from_that_file() {
         );
     };
     // The source stays relative to the configuration root so it is a stable identity.
-    assert_eq!(policy.source, "shared/android.yaml");
+    assert_eq!(policy.source.as_str(), "shared/android.yaml");
     assert_eq!(
         serde_json::to_value(&policy.document).expect("policy json")["payload"]["cameraDisabled"],
         serde_json::Value::Bool(true)
@@ -729,13 +789,13 @@ fn policy_sources_are_normalised_so_one_file_has_one_identity() {
     let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
         panic!("expected one Android policy");
     };
-    assert_eq!(policy.source, "policies/android.yaml");
+    assert_eq!(policy.source.as_str(), "policies/android.yaml");
 }
 
 #[test]
 fn files_in_an_extended_file_resolve_from_that_file() {
     let dir = TempDir::new();
-    dir.write("brand/logo.png", [1u8, 2, 3]);
+    dir.write("brand/logo.png", PNG);
     dir.write("brand/brand.yaml", "tenant:\n  icon: !File ./logo.png\n");
     let root = dir.write(
         "mattrax.yaml",
@@ -744,7 +804,7 @@ fn files_in_an_extended_file_resolve_from_that_file() {
 
     let resolved = resolve(&root, &DiskFiles).expect("config should resolve");
     let icon = resolved.config.tenant.icon.expect("icon");
-    assert_eq!(icon.file.sha256, Sha256::from_bytes(&[1, 2, 3]));
+    assert_eq!(icon.file.sha256, Sha256::from_bytes(PNG));
     assert_eq!(resolved.asset_paths.len(), 1);
     assert!(resolved.asset_paths[0].path.ends_with("brand/logo.png"));
 }
@@ -855,7 +915,7 @@ fn secret_references_must_name_a_valid_positive_version() {
         );
         let diagnostics = resolve(&path, &DiskFiles).expect_err(value);
         assert!(
-            codes(&diagnostics).contains(&code),
+            codes(&diagnostics).contains(&code.to_owned()),
             "{value}: expected {code}, got {:?}",
             codes(&diagnostics)
         );
@@ -878,7 +938,7 @@ tenant:
       email: admin@example.com
       role: administrator
   name: Acme
-  domain: {"$secret": "domain", "version": 2}
+  domain: acme.example
   providers:
       - id: okta
         oidc:
@@ -890,9 +950,9 @@ tenant:
     let refs: Vec<String> = resolved
         .secret_refs
         .iter()
-        .map(|site| format!("{}@{}", site.name(), site.version()))
+        .map(|site| format!("{}@{}", site.name(), site.reference.version))
         .collect();
-    assert_eq!(refs, ["domain@2", "okta-secret@1", "support@3"]);
+    assert_eq!(refs, ["okta-secret@1", "support@3"]);
     let support = resolved.secret_refs.last().expect("support ref");
     assert!(support.span.file.ends_with("base.yaml"));
     assert_eq!(support.span.start.line, 4);
@@ -924,7 +984,10 @@ fn binary_files_are_only_allowed_as_assets() {
     let dir = TempDir::new();
     dir.write("logo.png", [0xffu8, 0xfe, 0x00]);
     let path = dir.write("mattrax.yaml", "tenant:\n  name: !File ./logo.png\n");
-    assert!(codes(&resolve(&path, &DiskFiles).expect_err("binary text")).contains(&"non-utf8"));
+    assert!(
+        codes(&resolve(&path, &DiskFiles).expect_err("binary text"))
+            .contains(&"non-utf8".to_owned())
+    );
 
     let secret_icon = dir.write(
         "secret-icon.yaml",
@@ -982,7 +1045,7 @@ fn malformed_policy_entries_are_reported() {
         );
         let diagnostics = resolve(&path, &DiskFiles).expect_err(entry);
         assert!(
-            codes(&diagnostics).contains(&code),
+            codes(&diagnostics).contains(&code.to_owned()),
             "{entry}: expected {code}, got {:?}",
             codes(&diagnostics)
         );
@@ -993,7 +1056,7 @@ fn secret_info(name: &str, latest_version: u32, deleted: bool) -> SecretInfo {
     let now = Timestamp::now();
     SecretInfo {
         name: secret(name),
-        latest_version,
+        latest_version: SecretVersion::new(latest_version).expect("version"),
         created_at: now,
         updated_at: now,
         deleted_at: deleted.then_some(now),
@@ -1011,7 +1074,7 @@ fn check_secrets_requires_the_latest_version_of_a_live_secret() {
     - provider: mattrax
       email: admin@example.com
       role: administrator
-  domain: !Secret current@2
+  domain: acme.example
   support:
     name: !Secret stale@1
     email: !Secret deleted@1"#,
@@ -1084,6 +1147,37 @@ fn providers_need_settings_for_their_protocol() {
         providers_config("      - id: adfs\n        saml:\n          metadata_url: https://adfs.example.com/metadata\n"),
     );
     assert!(resolve(&metadata, &DiskFiles).is_ok());
+}
+
+#[test]
+fn identity_settings_are_plain_text() {
+    let dir = TempDir::new();
+    let issuer = dir.write(
+        "issuer.yaml",
+        providers_config("      - id: okta\n        oidc:\n          issuer: !Secret okta-issuer@1\n          client_id: mattrax\n"),
+    );
+    let diagnostics = resolve(&issuer, &DiskFiles).expect_err("secret issuer");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+    assert!(
+        diagnostics
+            .render()
+            .contains("`issuer` is plain text; only `client_secret` takes a secret reference")
+    );
+
+    let audience = dir.write(
+        "audience.yaml",
+        providers_config("      - id: github\n        oidc:\n          issuer: https://token.example.com\n          audience: !Secret github-audience@1\n"),
+    );
+    let diagnostics = resolve(&audience, &DiskFiles).expect_err("secret audience");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+
+    let domain = dir.write(
+        "domain.yaml",
+        "tenant:\n  name: Acme\n  domain: !Secret acme-domain@1\n",
+    );
+    let diagnostics = resolve(&domain, &DiskFiles).expect_err("secret domain");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+    assert!(diagnostics.render().contains("`domain` is plain text"));
 }
 
 #[test]

@@ -17,7 +17,7 @@ pub(crate) async fn test_secret_detail(depot: &Depot) {
             &tenant_id,
             NewDeployment { secrets: vec![SecretRef {
                     name: name.clone(),
-                    version: 1,
+                    version: SecretVersion::new(1).expect("version"),
                 }], ..NewDeployment::of(sha("config-secret-detail")) },
             &actor,
         ), DeploymentCreate::Created(deployment) => deployment);
@@ -30,13 +30,13 @@ pub(crate) async fn test_secret_detail(depot: &Depot) {
         ok(depot.secret_detail(&tenant_id, &name).await),
         "secret detail",
     );
-    assert_eq!(detail.secret.latest_version, 2);
+    assert_eq!(detail.secret.latest_version.get(), 2);
     assert_eq!(detail.versions.len(), 2);
-    assert_eq!(detail.versions[0].version, 1);
+    assert_eq!(detail.versions[0].version.get(), 1);
     assert_eq!(detail.versions[0].deployments, vec![created.version]);
     assert_eq!(detail.versions[0].deleted_at, None);
     assert_eq!(detail.versions[0].created_by, first_by);
-    assert_eq!(detail.versions[1].version, 2);
+    assert_eq!(detail.versions[1].version.get(), 2);
     assert!(detail.versions[1].deployments.is_empty());
     assert_eq!(detail.versions[1].created_by, second_by);
 
@@ -56,7 +56,7 @@ pub(crate) async fn test_secret_detail(depot: &Depot) {
         vec![(
             SecretRef {
                 name: name.clone(),
-                version: 1,
+                version: SecretVersion::new(1).expect("version"),
             },
             envelope("one"),
         )]
@@ -94,7 +94,7 @@ pub(crate) async fn test_secret_versions_are_never_reused(depot: &Depot) {
             &actor_for(email("secret-author")),
         )
         .await);
-    assert_eq!(recreated.version, 3);
+    assert_eq!(recreated.version.get(), 3);
     assert_eq!(
         ok(depot.secret_version_get(&tenant_id, &name, 2).await),
         None
@@ -113,10 +113,10 @@ pub(crate) async fn test_secret_versions_are_never_reused(depot: &Depot) {
             &actor_for(email("secret-author")),
         )
         .await);
-    assert_eq!(again.version, 4);
+    assert_eq!(again.version.get(), 4);
     let listed = ok(depot.secret_list(&tenant_id, false).await);
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].latest_version, 4);
+    assert_eq!(listed[0].latest_version.get(), 4);
 
     let other = ok(depot
         .secret_create(
@@ -126,7 +126,7 @@ pub(crate) async fn test_secret_versions_are_never_reused(depot: &Depot) {
             &actor_for(email("secret-author")),
         )
         .await);
-    assert_eq!(other.version, 1);
+    assert_eq!(other.version.get(), 1);
     let other_tenant = create_test_tenant(depot, "Other secret versions").await;
     let elsewhere = ok(depot
         .secret_create(
@@ -136,5 +136,5 @@ pub(crate) async fn test_secret_versions_are_never_reused(depot: &Depot) {
             &actor_for(email("secret-author")),
         )
         .await);
-    assert_eq!(elsewhere.version, 1);
+    assert_eq!(elsewhere.version.get(), 1);
 }

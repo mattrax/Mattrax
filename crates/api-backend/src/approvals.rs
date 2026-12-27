@@ -199,7 +199,7 @@ pub async fn context(
     let (tenant, providers) = match base.subject.tenant() {
         Some(tenant_id) => {
             let context = state.tenant_context(tenant_id, false).await?;
-            let providers = sso::sign_in_providers(state, Some(&context)).providers;
+            let providers = sso::sign_in_providers(state, Some(&context));
             (
                 Some(ApprovalTenant {
                     id: tenant_id.clone(),
@@ -208,7 +208,7 @@ pub async fn context(
                 providers,
             )
         }
-        None => (None, sso::sign_in_providers(state, None).providers),
+        None => (None, sso::sign_in_providers(state, None)),
     };
     let signed_in = match (&approval, binding) {
         (

@@ -162,8 +162,7 @@ fn declared(config: &ResolvedConfig) -> (Option<String>, Option<String>) {
         .tenant
         .domain
         .as_ref()
-        .and_then(Text::as_plain)
-        .and_then(normalise_hostname);
+        .map(|domain| domain.as_str().to_owned());
     let management_host = config
         .tenant
         .management_host
@@ -264,11 +263,11 @@ fn invalid_domain<L: ruse::ResponseSet>(pointer: &str, message: impl Into<String
             "invalid-domain",
             "the domain request is invalid",
         )
-        .with_issues(vec![Issue {
-            code: "invalid-domain".to_owned(),
-            pointer: pointer.to_owned(),
-            message: message.into(),
-        }]),
+        .with_issues(vec![Issue::error(
+            "invalid-domain",
+            pointer.to_owned(),
+            message.into(),
+        )]),
         &[],
     )
 }

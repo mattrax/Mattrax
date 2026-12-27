@@ -4,8 +4,8 @@ use super::*;
 /// version times, and the deletion time when nothing is live.
 type SecretListRow = (
     SecretName,
-    Option<u32>,
-    u32,
+    Option<SecretVersion>,
+    SecretVersion,
     Timestamp,
     Timestamp,
     Option<Timestamp>,
@@ -32,7 +32,7 @@ impl Depot {
             .bind(tenant)
             .fetch_optional::<(String,)>(&mut tx)
             .await?;
-            let (next,): (i64,) = mttx_sql::query(
+            let (version,): (SecretVersion,) = mttx_sql::query(
                 "SELECT COALESCE(MAX(version), 0) + 1 FROM secret_versions
          WHERE tenant_id = ? AND name = ?",
             )
@@ -40,15 +40,13 @@ impl Depot {
             .bind(name)
             .fetch_one(&mut tx)
             .await?;
-            let version = u32::try_from(next)
-                .map_err(|_| Error::data(format!("invalid secret version {next}")))?;
             mttx_sql::query(
                 "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, created_by, deleted_at)
          VALUES (?, ?, ?, ?, ?, ?, NULL)",
             )
             .bind(tenant)
             .bind(name)
-            .bind(next)
+            .bind(version)
             .bind(envelope_bytes)
             .bind(now)
             .bind(Json(created_by))
@@ -165,16 +163,17 @@ impl Depot {
             else {
                 return Ok(None);
             };
-            let rows: Vec<(u32, Timestamp, Json<Actor>, Option<Timestamp>)> = mttx_sql::query(
-                "SELECT version, created_at, created_by, deleted_at FROM secret_versions
+            let rows: Vec<(SecretVersion, Timestamp, Json<Actor>, Option<Timestamp>)> =
+                mttx_sql::query(
+                    "SELECT version, created_at, created_by, deleted_at FROM secret_versions
          WHERE tenant_id = ? AND name = ?
          ORDER BY version",
-            )
-            .bind(tenant)
-            .bind(name)
-            .fetch_all(&self.pool)
-            .await?;
-            let references: Vec<(u32, u32)> = mttx_sql::query(
+                )
+                .bind(tenant)
+                .bind(name)
+                .fetch_all(&self.pool)
+                .await?;
+            let references: Vec<(SecretVersion, u32)> = mttx_sql::query(
                 "SELECT version, deployment FROM deployment_secret_refs
          WHERE tenant_id = ? AND name = ?
          ORDER BY version, deployment",
@@ -237,7 +236,7 @@ impl Depot {
         version: DeploymentVersion,
     ) -> Result<Vec<(SecretRef, Envelope)>, Error> {
         op("list deployment secrets", async {
-            let rows: Vec<(SecretName, u32, Vec<u8>)> = mttx_sql::query(
+            let rows: Vec<(SecretName, SecretVersion, Vec<u8>)> = mttx_sql::query(
                 "SELECT r.name, r.version, sv.envelope
          FROM deployment_secret_refs r
          JOIN secret_versions sv
@@ -251,9 +250,10 @@ impl Depot {
             .await?;
             rows.into_iter()
                 .map(|(name, version, envelope)| {
-                    let reference = SecretRef::new(name, version)
-                        .map_err(|error| Error::data(error.to_string()))?;
-                    Ok((reference, serde_json::from_slice(&envelope)?))
+                    Ok((
+                        SecretRef::new(name, version),
+                        serde_json::from_slice(&envelope)?,
+                    ))
                 })
                 .collect()
         })

@@ -61,7 +61,12 @@ export type TenantSummary = {
 
 type TenantList = { items: (Tenant & { permissions: string[] })[] };
 
-export type Issue = { code: string; pointer: string; message: string };
+export type Issue = {
+  code: string;
+  pointer: string;
+  message: string;
+  severity: "error" | "warning";
+};
 
 export type DeviceAllowance = {
   allowed_devices: number | null;
@@ -133,8 +138,20 @@ export type ApprovalDecision = {
 
 export type ApprovalOutcome = "approved" | "denied";
 
+export type TenantSupport = {
+  name: string;
+  email: string;
+};
+
+/** A tenant as its sign-in and enrollment pages show it. */
+export type TenantBranding = {
+  name: string;
+  icon_url: string | null;
+  support: TenantSupport | null;
+};
+
 export type EnrollmentInfo = {
-  tenant: { id: string; name: string };
+  tenant: TenantBranding;
   providers: ProviderOption[];
   android: boolean;
   android_key_pin: string | null;
@@ -264,7 +281,7 @@ export const api = {
   session: () => request<Session>("/api/v1/auth/session"),
   endSession: () => request<void>("/api/v1/auth/session", { method: "DELETE", renew: false }),
   providers: (tenant?: string) =>
-    request<{ providers: ProviderOption[] }>(
+    request<{ providers: ProviderOption[]; tenant: TenantBranding | null }>(
       tenant ? `/api/v1/auth/providers?tenant=${encodeURIComponent(tenant)}` : "/api/v1/auth/providers",
     ),
   tenants: async (): Promise<TenantSummary[]> => {

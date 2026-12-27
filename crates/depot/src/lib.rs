@@ -8,7 +8,8 @@ use std::fmt;
 
 use android_dm_declarations::PolicyId;
 use mttx_domain::{
-    Actor, Deployment, DeploymentVersion, Issue, SecretRef, Sha256, Tenant, TenantId, Timestamp,
+    Actor, Deployment, DeploymentVersion, Issue, SecretRef, SecretVersion, Sha256, Tenant,
+    TenantId, Timestamp,
 };
 
 pub mod actions;
@@ -153,7 +154,10 @@ pub enum SecretRejection {
     /// No live secret has this name.
     Missing(SecretRef),
     /// The reference is not the latest live version of its secret.
-    Stale { reference: SecretRef, latest: u32 },
+    Stale {
+        reference: SecretRef,
+        latest: SecretVersion,
+    },
 }
 
 /// A deployment with the secret versions it references.

@@ -52,7 +52,8 @@ use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::{
     Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, Identifier,
-    Issue, SecretName, SecretRef, Sha256, SystemClock, SystemEntropy, TenantId, Timestamp,
+    Issue, SecretName, SecretRef, SecretVersion, Sha256, SystemClock, SystemEntropy, TenantId,
+    Timestamp,
 };
 
 use mttx_depot::android::DeviceWake;

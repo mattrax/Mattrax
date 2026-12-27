@@ -4,13 +4,112 @@
 //! them to produce source diagnostics, and the server validates the resolved
 //! JSON document before storing a deployment.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
+pub use mttx_domain::normalise_hostname;
 use mttx_domain::{
-    Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef, Sha256, TenantId,
+    Domain, Email, Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef,
+    SecretVersion, Sha256, TenantId,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
+
+/// The fields whose value is an `Asset`, as JSON pointer segments. A `$file` at one of
+/// these is a binary asset that must be an image; a `$file` anywhere else must be UTF-8 text.
+pub const ASSET_POINTERS: &[&[&str]] = &[&["tenant", "icon"]];
+
+/// Whether `bytes` start with the signature of a PNG, JPEG, GIF or WebP image.
+pub fn is_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+}
+
+/// The configuration as written in a source file. Policy entries are file paths that
+/// the resolver loads into `ResolvedConfig`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceConfig {
+    pub tenant: TenantConfig,
+    #[serde(default)]
+    pub policies: Vec<PolicySpec>,
+}
+
+/// One entry in a source file's `policies:` list: a file path, or an object with the path
+/// and its options. The two forms deserialise to the same spec.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PolicySpec {
+    /// The policy file, relative to the file that lists it.
+    pub path: String,
+    /// The Apple policy kind. Without it the kind comes from the file extension.
+    pub kind: Option<apple_dm_policy::ApplePolicyKind>,
+    /// When true, skip signing profiles and send bytes exactly as written.
+    pub raw: bool,
+    /// Conditions that decide whether the policy applies to a device.
+    pub conditions: Option<apple_dm_policy::PolicyConditions>,
+    /// Whether the policy is validated before it is deployed.
+    pub validate: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyOptions {
+    path: String,
+    #[serde(default)]
+    kind: Option<apple_dm_policy::ApplePolicyKind>,
+    #[serde(default)]
+    raw: bool,
+    #[serde(default)]
+    conditions: Option<apple_dm_policy::PolicyConditions>,
+    #[serde(default = "default_true")]
+    validate: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl<'de> Deserialize<'de> for PolicySpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PolicyVisitor;
+
+        impl<'de> Visitor<'de> for PolicyVisitor {
+            type Value = PolicySpec;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a policy file path or an object with a `path`")
+            }
+
+            fn visit_str<E: de::Error>(self, path: &str) -> Result<PolicySpec, E> {
+                Ok(PolicySpec {
+                    path: path.to_owned(),
+                    kind: None,
+                    raw: false,
+                    conditions: None,
+                    validate: true,
+                })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<PolicySpec, A::Error> {
+                let options =
+                    PolicyOptions::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(PolicySpec {
+                    path: options.path,
+                    kind: options.kind,
+                    raw: options.raw,
+                    conditions: options.conditions,
+                    validate: options.validate,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(PolicyVisitor)
+    }
+}
 
 /// The root of a resolved tenant configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -18,31 +117,8 @@ use specta::Type;
 pub struct ResolvedConfig {
     pub tenant: TenantConfig,
     /// Device management policies referenced by the configuration.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<PolicyEntry>,
-}
-
-/// A problem with a configuration that deserialised but cannot work as written.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConfigIssue {
-    /// Stable machine-readable code.
-    pub code: &'static str,
-    /// JSON pointer to the offending value.
-    pub pointer: String,
-    /// Human-readable explanation.
-    pub message: String,
-    /// A warning reports something risky that doesn't stop a deployment.
-    pub warning: bool,
-}
-
-impl From<ConfigIssue> for Issue {
-    fn from(issue: ConfigIssue) -> Self {
-        Issue {
-            code: issue.code.to_owned(),
-            pointer: issue.pointer,
-            message: issue.message,
-        }
-    }
 }
 
 /// The server a configuration is validated for.
@@ -91,13 +167,6 @@ pub fn oidc_token_identity(issuer: &str, audience: &str) -> String {
     format!("oidc-token:{}#{audience}", normalise_issuer(issuer))
 }
 
-fn could_be_equal(left: Option<&str>, right: Option<&str>) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) => normalise_issuer(left) == normalise_issuer(right),
-        _ => true,
-    }
-}
-
 /// Parses `max_session_age`, such as `12h`, into seconds. Accepts `s`, `m`, `h` and `d`.
 pub fn parse_max_session_age(value: &str) -> Option<u64> {
     let (digits, unit) = value.split_at(value.len().checked_sub(1)?);
@@ -126,15 +195,11 @@ impl Provider {
     /// SAML keys with the certificate fingerprint, so they're computed on the server.
     pub fn identity_key(&self, public_url: Option<&str>) -> Option<String> {
         if let Some(oidc) = &self.oidc {
-            let issuer = oidc.issuer.as_plain()?;
             return match &oidc.client_id {
-                Some(client_id) => Some(oidc_identity(issuer, client_id.as_plain()?)),
+                Some(client_id) => Some(oidc_identity(&oidc.issuer, client_id)),
                 None => {
-                    let audience = match &oidc.audience {
-                        Some(audience) => audience.as_plain()?.to_owned(),
-                        None => public_url?.to_owned(),
-                    };
-                    Some(oidc_token_identity(issuer, &audience))
+                    let audience = oidc.audience.as_deref().or(public_url)?;
+                    Some(oidc_token_identity(&oidc.issuer, audience))
                 }
             };
         }
@@ -143,19 +208,131 @@ impl Provider {
     }
 }
 
+/// The secrets and files a configuration references, each once, with the JSON pointer of
+/// the `{"$secret": ...}` or `{"$file": ...}` object that names it in the resolved document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigReferences {
+    /// Each secret version, first in document order.
+    pub secrets: Vec<(DomainSecretRef, String)>,
+    /// Each file, first in document order.
+    pub files: Vec<(AssetFile, String)>,
+}
+
+impl ConfigReferences {
+    fn text(&mut self, text: &Text, pointer: String) {
+        if let Some(reference) = text.secret_ref()
+            && !self
+                .secrets
+                .iter()
+                .any(|(existing, _)| existing == &reference)
+        {
+            self.secrets.push((reference, pointer));
+        }
+    }
+
+    fn file(&mut self, file: &AssetFile, pointer: String) {
+        if !self
+            .files
+            .iter()
+            .any(|(existing, _)| existing.sha256 == file.sha256)
+        {
+            self.files.push((file.clone(), pointer));
+        }
+    }
+}
+
 impl ResolvedConfig {
+    /// Whether any policy targets `platform`.
+    pub fn has_policies(&self, platform: PolicyPlatform) -> bool {
+        self.policies
+            .iter()
+            .any(|entry| entry.platform() == platform)
+    }
+
+    /// The secrets and files the configuration references. Every field is named here, so a new
+    /// field is a compile error until it is decided whether it can hold one. Policy payloads
+    /// are not walked: they are compiled by their own validators, which take no references.
+    pub fn references(&self) -> ConfigReferences {
+        let mut references = ConfigReferences::default();
+        let Self {
+            tenant,
+            policies: _,
+        } = self;
+        let TenantConfig {
+            id: _,
+            server: _,
+            name: _,
+            icon,
+            domain: _,
+            management_host,
+            max_devices: _,
+            support,
+            providers,
+            roles: _,
+            access: _,
+            android: _,
+            apple: _,
+        } = tenant;
+        if let Some(asset) = icon {
+            references.file(&asset.file, "/tenant/icon".to_owned());
+        }
+        if let Some(text) = management_host {
+            references.text(text, "/tenant/management_host".to_owned());
+        }
+        if let Some(support) = support {
+            let Support { name, email } = support;
+            references.text(name, "/tenant/support/name".to_owned());
+            references.text(email, "/tenant/support/email".to_owned());
+        }
+        for (index, provider) in providers.iter().enumerate() {
+            let Provider {
+                id: _,
+                name,
+                saml,
+                oidc,
+                max_session_age: _,
+            } = provider;
+            let base = format!("/tenant/providers/{index}");
+            if let Some(name) = name {
+                references.text(name, format!("{base}/name"));
+            }
+            if let Some(SamlConfig {
+                metadata,
+                metadata_url,
+            }) = saml
+            {
+                if let Some(metadata) = metadata {
+                    references.text(metadata, format!("{base}/saml/metadata"));
+                }
+                if let Some(metadata_url) = metadata_url {
+                    references.text(metadata_url, format!("{base}/saml/metadata_url"));
+                }
+            }
+            if let Some(OidcConfig {
+                issuer: _,
+                client_id: _,
+                client_secret,
+                audience: _,
+                authorization_params: _,
+            }) = oidc
+                && let Some(client_secret) = client_secret
+            {
+                references.text(client_secret, format!("{base}/oidc/client_secret"));
+            }
+        }
+        references
+    }
+
     /// Check rules the types alone cannot express. The CLI reports these
     /// against the source files and the server refuses deployments that have
-    /// any errors (warnings don't block).
-    pub fn validate(&self, server: &ServerContext) -> Vec<ConfigIssue> {
+    /// any errors (warnings don't block). A configuration without errors comes
+    /// back as `Validated`, which keeps what validation resolved so nothing
+    /// downstream checks the same rules again. Otherwise the `Err` lists every
+    /// issue, warnings included, for diagnostics.
+    pub fn validate(&self, server: &ServerContext) -> Result<Validated<'_>, Vec<Issue>> {
         let mut issues = Vec::new();
-        let mut issue = |code, pointer: String, message: String| {
-            issues.push(ConfigIssue {
-                code,
-                pointer,
-                message,
-                warning: false,
-            })
+        let mut issue = |code: &'static str, pointer: String, message: String| {
+            issues.push(Issue::error(code, pointer, message))
         };
 
         if self.tenant.name.trim().is_empty() {
@@ -168,12 +345,7 @@ impl ResolvedConfig {
 
         if let Some(management_host) = &self.tenant.management_host {
             let pointer = "/tenant/management_host".to_owned();
-            let domain = self
-                .tenant
-                .domain
-                .as_ref()
-                .and_then(Text::as_plain)
-                .and_then(normalise_hostname);
+            let domain = self.tenant.domain.as_ref().map(Domain::as_str);
             match (
                 management_host.as_plain().and_then(normalise_hostname),
                 domain,
@@ -206,6 +378,31 @@ impl ResolvedConfig {
                     )
                 }
                 (Some(_), Some(_)) => {}
+            }
+        }
+
+        if let Some(support) = &self.tenant.support {
+            if support
+                .name
+                .as_plain()
+                .is_some_and(|name| name.trim().is_empty())
+            {
+                issue(
+                    "support-invalid-name",
+                    "/tenant/support/name".to_owned(),
+                    "support name must not be empty".to_owned(),
+                );
+            }
+            if support
+                .email
+                .as_plain()
+                .is_some_and(|email| Email::parse(email).is_err())
+            {
+                issue(
+                    "support-invalid-email",
+                    "/tenant/support/email".to_owned(),
+                    "support email must be an email address".to_owned(),
+                );
             }
         }
 
@@ -255,11 +452,7 @@ impl ResolvedConfig {
                     }
                 }
                 (None, Some(oidc)) => {
-                    if oidc
-                        .issuer
-                        .as_plain()
-                        .is_some_and(|issuer| issuer.trim().is_empty())
-                    {
+                    if oidc.issuer.trim().is_empty() {
                         issue(
                             "provider-missing-settings",
                             format!("{pointer}/oidc/issuer"),
@@ -313,38 +506,33 @@ impl ResolvedConfig {
             } => Some(sso),
             _ => None,
         };
-        let sign_in_audiences: Vec<(Option<&str>, Option<&str>)> = providers
+        let sign_in: Vec<(&str, &str)> = providers
             .iter()
-            .filter(|provider| !provider.is_token_provider())
             .filter_map(|provider| provider.oidc.as_ref())
-            .map(|oidc| {
-                (
-                    oidc.issuer.as_plain(),
-                    oidc.client_id.as_ref().and_then(Text::as_plain),
-                )
-            })
+            .filter_map(|oidc| Some((oidc.issuer.as_str(), oidc.client_id.as_deref()?)))
             .collect();
         for (index, provider) in providers.iter().enumerate() {
             let pointer = format!("/tenant/providers/{index}");
-            if provider.is_token_provider() {
-                let Some(oidc) = &provider.oidc else { continue };
-                let issuer = oidc.issuer.as_plain();
-                let audience = match &oidc.audience {
-                    Some(audience) => Some(audience.as_plain()),
-                    None => public_url.map(Some),
+            if let Some(oidc) = provider
+                .oidc
+                .as_ref()
+                .filter(|oidc| oidc.client_id.is_none())
+            {
+                let Some(audience) = oidc.audience.as_deref().or(public_url) else {
+                    continue;
                 };
-                let Some(audience) = audience else { continue };
+                let issuer = normalise_issuer(&oidc.issuer);
                 if let Some(sso) = mattrax
-                    && could_be_equal(issuer, Some(&sso.services_url))
-                    && could_be_equal(audience, Some(&sso.key_id))
+                    && issuer == normalise_issuer(&sso.services_url)
+                    && audience == sso.key_id
                 {
                     issue(
                         "token-provider-overlaps-sign-in",
                         pointer,
                         "this token provider could have Mattrax SSO's issuer and audience, so ID tokens issued for sign-in would be accepted as bearer tokens".to_owned(),
                     );
-                } else if sign_in_audiences.iter().any(|(sign_in_issuer, client_id)| {
-                    could_be_equal(issuer, *sign_in_issuer) && could_be_equal(audience, *client_id)
+                } else if sign_in.iter().any(|&(sign_in_issuer, client_id)| {
+                    issuer == normalise_issuer(sign_in_issuer) && audience == client_id
                 }) {
                     issue(
                         "token-provider-overlaps-sign-in",
@@ -361,6 +549,27 @@ impl ResolvedConfig {
                     pointer,
                     "this is Mattrax SSO, which is built in; use `provider: mattrax` instead"
                         .to_owned(),
+                );
+            }
+        }
+
+        let mut policy_sources = BTreeSet::new();
+        for (index, entry) in self.policies.iter().enumerate() {
+            let source = entry.source();
+            if !policy_sources.insert(source) {
+                issue(
+                    "duplicate-policy-source",
+                    format!("/policies/{index}/source"),
+                    format!("two policies use the same source key '{source}'"),
+                );
+            }
+            if let PolicyEntry::Android(policy) = entry
+                && !policy.validate
+            {
+                issue(
+                    "policy-validate-unsupported",
+                    format!("/policies/{index}/validate"),
+                    "`validate: false` is only supported for Apple policies; Android policies are compiled from their settings, which needs validation".to_owned(),
                 );
             }
         }
@@ -402,6 +611,7 @@ impl ResolvedConfig {
             .map(|k| (k.as_str(), false))
             .collect();
         let mut sign_in_admin = false;
+        let mut validated_access = Vec::new();
 
         // Access.
         for (index, entry) in self.tenant.access.iter().enumerate() {
@@ -488,6 +698,11 @@ impl ResolvedConfig {
                         .to_owned(),
                 );
             }
+            validated_access.push(ValidatedEntry {
+                entry,
+                administrator: mttx_domain::is_administrator(&grants),
+                permissions: grants,
+            });
         }
 
         if !sign_in_admin {
@@ -499,17 +714,74 @@ impl ResolvedConfig {
         }
         for (name, used) in used_roles {
             if !used {
-                issues.push(ConfigIssue {
-                    code: "unused-role",
-                    pointer: format!("/tenant/roles/{name}"),
-                    message: format!("no access entry grants `{name}`"),
-                    warning: true,
-                });
+                issues.push(Issue::warning(
+                    "unused-role",
+                    format!("/tenant/roles/{name}"),
+                    format!("no access entry grants `{name}`"),
+                ));
             }
         }
 
-        issues
+        if issues.iter().any(Issue::is_error) {
+            return Err(issues);
+        }
+        let mut providers: Vec<ValidatedProvider<'_>> = self
+            .tenant
+            .providers
+            .iter()
+            .map(ValidatedProvider::Tenant)
+            .collect();
+        if let Some(sso) = mattrax.filter(|_| {
+            self.tenant
+                .access
+                .iter()
+                .any(|entry| entry.provider == MATTRAX_PROVIDER)
+        }) {
+            providers.push(ValidatedProvider::Mattrax(sso.clone()));
+        }
+        Ok(Validated {
+            providers,
+            access: validated_access,
+            warnings: issues,
+        })
     }
+}
+
+/// A configuration that passed validation against a server. Only
+/// `ResolvedConfig::validate` makes one.
+#[derive(Clone, Debug)]
+pub struct Validated<'a> {
+    /// The providers the configuration uses: the tenant's own, then `mattrax` when an access entry names it.
+    pub providers: Vec<ValidatedProvider<'a>>,
+    /// Every access entry, in document order.
+    pub access: Vec<ValidatedEntry<'a>>,
+    warnings: Vec<Issue>,
+}
+
+impl Validated<'_> {
+    /// The warnings: risky settings that don't block a deployment.
+    pub fn into_warnings(self) -> Vec<Issue> {
+        self.warnings
+    }
+}
+
+/// A provider a validated configuration uses.
+#[derive(Clone, Debug)]
+pub enum ValidatedProvider<'a> {
+    /// Mattrax SSO, with the Cloud Services it signs in through.
+    Mattrax(MattraxSso),
+    /// One of the tenant's own providers.
+    Tenant(&'a Provider),
+}
+
+/// An access entry with the permissions its roles grant.
+#[derive(Clone, Debug)]
+pub struct ValidatedEntry<'a> {
+    pub entry: &'a AccessEntry,
+    /// The permissions the entry's roles grant.
+    pub permissions: PermissionSet,
+    /// Whether those permissions make an administrator.
+    pub administrator: bool,
 }
 
 /// The `tenant.android:` block.
@@ -517,7 +789,7 @@ impl ResolvedConfig {
 #[serde(deny_unknown_fields)]
 pub struct AndroidConfig {
     /// Android enrollment settings. Enrollment is off when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<AndroidEnrollment>,
 }
 
@@ -546,7 +818,7 @@ pub enum AndroidEnrollmentMode {
 #[serde(deny_unknown_fields)]
 pub struct AppleConfig {
     /// Apple enrollment settings. Enrollment is off when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<AppleEnrollment>,
 }
 
@@ -561,63 +833,116 @@ pub struct AppleEnrollment {}
 pub struct ConfigSecretRef {
     #[serde(rename = "$secret")]
     pub name: SecretName,
-    pub version: u32,
+    pub version: SecretVersion,
 }
 
 impl ConfigSecretRef {
     pub fn to_domain(&self) -> DomainSecretRef {
-        DomainSecretRef {
-            name: self.name.clone(),
-            version: self.version,
-        }
+        DomainSecretRef::new(self.name.clone(), self.version)
     }
 }
 
 /// One entry in `policies:`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
 pub enum PolicyEntry {
     Android(AndroidPolicy),
     Apple(ApplePolicy),
 }
 
-impl Type for PolicyEntry {
-    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+/// The platform a policy targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyPlatform {
+    Android,
+    Apple,
+}
+
+impl PolicyEntry {
+    /// The entry's source key, which identifies it across deployments.
+    pub fn source(&self) -> &PolicySource {
+        match self {
+            Self::Android(policy) => &policy.source,
+            Self::Apple(policy) => &policy.source,
+        }
+    }
+
+    pub fn platform(&self) -> PolicyPlatform {
+        match self {
+            Self::Android(_) => PolicyPlatform::Android,
+            Self::Apple(_) => PolicyPlatform::Apple,
+        }
+    }
+}
+
+/// A policy's source key: its path relative to the configuration root, or the
+/// explicit `id` of an Android policy. Never empty.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type)]
+#[serde(try_from = "String", into = "String")]
+pub struct PolicySource(String);
+
+impl PolicySource {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for PolicySource {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        if value.trim().is_empty() {
+            return Err("policy source must not be empty".to_owned());
+        }
+        Ok(Self(value))
+    }
+}
+
+impl From<PolicySource> for String {
+    fn from(source: PolicySource) -> Self {
+        source.0
+    }
+}
+
+impl fmt::Display for PolicySource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
 /// One Apple policy loaded from a file and embedded in the resolved
 /// configuration.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct ApplePolicy {
     /// Path relative to the config root; stable identity.
-    pub source: String,
+    pub source: PolicySource,
     /// How the policy is compiled into a declaration.
     pub kind: apple_dm_policy::ApplePolicyKind,
     /// When true, skip signing profiles and send bytes exactly as written.
     #[serde(default)]
     pub raw: bool,
     /// Conditions that decide whether the policy applies to a device.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conditions: Option<apple_dm_policy::PolicyConditions>,
-    /// Validated content bytes and their hash.
+    /// Validated content bytes.
     pub content: ApplePolicyContent,
+    /// Whether Mattrax checks the file. When false, the profile and certificate
+    /// checks are skipped and a profile is sent as written.
+    #[serde(default = "default_true")]
+    pub validate: bool,
 }
 
-/// Validated Apple policy bytes and their SHA-256 hash.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Validated Apple policy bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ApplePolicyContent {
     /// The policy bytes, encoded as base64 in JSON.
     #[serde(with = "base64_bytes")]
+    #[specta(type = String)]
     pub bytes: Vec<u8>,
-    pub sha256: Sha256,
 }
 
 impl ApplePolicyContent {
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
-        let sha256 = Sha256::from_bytes(&bytes);
-        Self { bytes, sha256 }
+        Self { bytes }
     }
 }
 
@@ -636,49 +961,43 @@ mod base64_bytes {
     }
 }
 
-impl Type for ApplePolicy {
-    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
-    }
-}
-
 /// The `tenant:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct TenantConfig {
     /// The Mattrax tenant identifier. Optional while a repository is being set up.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<TenantId>,
     /// The Mattrax server URL. Omitted for Mattrax Cloud.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     pub name: String,
     /// Image used for branding.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Asset>,
-    #[serde(default)]
-    pub domain: Option<Text>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<Domain>,
     /// Custom hostname for device management traffic, a subdomain of `domain` (or `domain` itself). Changing it strands Apple devices enrolled with the old one.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management_host: Option<Text>,
     /// Maximum number of enrolled devices across platforms. Unlimited when absent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_devices: Option<u32>,
     /// Who users are told to contact.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support: Option<Support>,
     /// Identity providers, for people (SAML or OIDC with `client_id`) and for CI (OIDC without one).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<Provider>,
     /// Custom roles, by name, as lists of permissions. `administrator` and `self-enrollment` are built in.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<String, Vec<String>>,
     /// Who holds which roles. The first entry that matches a caller grants its roles.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub access: Vec<AccessEntry>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub android: Option<AndroidConfig>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple: Option<AppleConfig>,
 }
 
@@ -689,16 +1008,16 @@ pub struct Provider {
     /// Identifier for the provider, unique within the tenant. Access entries name it.
     pub id: String,
     /// Name shown on the sign-in screen. Defaults to `id`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Text>,
     /// SAML settings. Exactly one of `saml` and `oidc` is set.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saml: Option<SamlConfig>,
     /// OpenID Connect settings.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oidc: Option<OidcConfig>,
     /// How long a session through this provider lasts without a fresh check, such as `12h`. Defaults to `12h`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_session_age: Option<String>,
 }
 
@@ -707,10 +1026,10 @@ pub struct Provider {
 #[serde(deny_unknown_fields)]
 pub struct SamlConfig {
     /// The provider's SAML metadata XML, with exactly one `EntityDescriptor`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Text>,
     /// URL to fetch the provider's SAML metadata from.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_url: Option<Text>,
 }
 
@@ -719,18 +1038,18 @@ pub struct SamlConfig {
 #[serde(deny_unknown_fields)]
 pub struct OidcConfig {
     /// The provider's issuer URL, used for discovery.
-    pub issuer: Text,
+    pub issuer: String,
     /// Client ID registered with the provider. Sign-in providers only.
-    #[serde(default)]
-    pub client_id: Option<Text>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     /// Client secret registered with the provider. Usually a secret reference.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<Text>,
     /// Token providers only: the `aud` bearer tokens must carry. Defaults to the server's public URL.
-    #[serde(default)]
-    pub audience: Option<Text>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
     /// Extra query parameters for the authorization request, such as `access_type`. They can't change `scope`, `state`, `nonce` or PKCE.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub authorization_params: BTreeMap<String, String>,
 }
 
@@ -739,24 +1058,24 @@ pub struct OidcConfig {
 #[serde(deny_unknown_fields)]
 pub struct AccessEntry {
     /// A role to grant, by name.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     /// Roles to grant, by name. Combine with `role`, or use instead of it.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
     /// The tenant provider's `id`, or `mattrax` for Mattrax SSO.
     pub provider: String,
     /// The provider's subject: `sub` for OIDC, the NameID for SAML.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// Only people whose verified email address equals this (ignoring case).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     /// Only people whose verified email address is in this domain (ignoring case).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email_domain: Option<String>,
     /// Claims that must all match. Strings must be equal, arrays must contain the value, and nested objects match key by key.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claims: BTreeMap<String, ClaimValue>,
 }
 
@@ -786,31 +1105,6 @@ pub struct Support {
     pub email: Text,
 }
 
-/// Normalises a hostname: lowercase, without one trailing dot. `None` unless it is
-/// dot-separated labels of ASCII letters, digits and hyphens, none starting or ending
-/// with a hyphen, within the length limits of DNS.
-pub fn normalise_hostname(value: &str) -> Option<String> {
-    let value = value.trim();
-    let host = value
-        .strip_suffix('.')
-        .unwrap_or(value)
-        .to_ascii_lowercase();
-    if host.is_empty() || host.len() > 253 {
-        return None;
-    }
-    host.split('.')
-        .all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
-        .then_some(host)
-}
-
 /// A string field, which may be written inline or reference a secret version.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
@@ -821,7 +1115,7 @@ pub enum Text {
     Secret {
         #[serde(rename = "$secret")]
         name: SecretName,
-        version: u32,
+        version: SecretVersion,
     },
 }
 
@@ -843,10 +1137,7 @@ impl Text {
     pub fn secret_ref(&self) -> Option<DomainSecretRef> {
         match self {
             Self::Plain(_) => None,
-            Self::Secret { name, version } => Some(DomainSecretRef {
-                name: name.clone(),
-                version: *version,
-            }),
+            Self::Secret { name, version } => Some(DomainSecretRef::new(name.clone(), *version)),
         }
     }
 }
@@ -874,16 +1165,306 @@ pub struct AssetFile {
 /// One Android policy loaded from a file and embedded in the resolved
 /// configuration. The server compiles it into declarations when a deployment
 /// is created.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct AndroidPolicy {
     /// Source key: the policy's explicit `id` or its path relative to the
     /// configuration root.
-    pub source: String,
+    pub source: PolicySource,
+    /// Described as an object of arbitrary JSON values; its fields are checked
+    /// by `android-dm-policy` when the configuration is loaded.
+    #[specta(type = serde_json::Map<String, serde_json::Value>)]
     pub document: android_dm_policy::PolicyDocument,
+    #[serde(default = "default_true")]
+    pub validate: bool,
 }
 
-impl Type for AndroidPolicy {
-    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use mttx_domain::{SecretName, Sha256};
+    use serde_json::json;
+
+    use super::*;
+
+    const SECRETS: [&str; 3] = ["alpha", "beta-token", "gamma"];
+
+    struct Choices {
+        bytes: Vec<u8>,
+        next: usize,
+    }
+
+    impl Choices {
+        fn pick(&mut self, options: u8) -> u8 {
+            let byte = self.bytes.get(self.next).copied().unwrap_or(0);
+            self.next += 1;
+            byte % options
+        }
+
+        fn present(&mut self) -> bool {
+            self.pick(2) == 1
+        }
+
+        fn text(&mut self) -> Text {
+            if self.present() {
+                let name = SecretName::parse(SECRETS[usize::from(self.pick(3))]).expect("name");
+                Text::Secret {
+                    name,
+                    version: SecretVersion::new(u32::from(self.pick(2)) + 1).expect("version"),
+                }
+            } else {
+                Text::Plain("plain".to_owned())
+            }
+        }
+
+        fn optional_text(&mut self) -> Option<Text> {
+            self.present().then(|| self.text())
+        }
+
+        fn file(&mut self) -> AssetFile {
+            AssetFile {
+                sha256: Sha256::from_bytes(&[self.pick(3)]),
+                size: 1,
+                name: "logo.png".to_owned(),
+            }
+        }
+    }
+
+    fn generated_config(choices: &mut Choices) -> ResolvedConfig {
+        let icon = choices.present().then(|| Asset {
+            file: choices.file(),
+        });
+        let management_host = choices.optional_text();
+        let support = choices.present().then(|| Support {
+            name: choices.text(),
+            email: choices.text(),
+        });
+        let mut providers = Vec::new();
+        for index in 0..choices.pick(3) {
+            providers.push(Provider {
+                id: format!("provider-{index}"),
+                name: choices.optional_text(),
+                saml: choices.present().then(|| SamlConfig {
+                    metadata: choices.optional_text(),
+                    metadata_url: choices.optional_text(),
+                }),
+                oidc: choices.present().then(|| OidcConfig {
+                    issuer: "https://issuer.example".to_owned(),
+                    client_id: Some("client".to_owned()),
+                    client_secret: choices.optional_text(),
+                    audience: None,
+                    authorization_params: BTreeMap::new(),
+                }),
+                max_session_age: None,
+            });
+        }
+        let mut config = base();
+        config.tenant.icon = icon;
+        config.tenant.management_host = management_host;
+        config.tenant.support = support;
+        config.tenant.providers = providers;
+        config
+    }
+
+    fn base() -> ResolvedConfig {
+        ResolvedConfig {
+            tenant: TenantConfig {
+                id: None,
+                server: None,
+                name: "Tenant".to_owned(),
+                icon: None,
+                domain: None,
+                management_host: None,
+                max_devices: None,
+                support: None,
+                providers: Vec::new(),
+                roles: BTreeMap::new(),
+                access: Vec::new(),
+                android: None,
+                apple: None,
+            },
+            policies: Vec::new(),
+        }
+    }
+
+    /// A configuration with a sign-in provider, custom roles and access
+    /// entries that validation accepts unless the choices make it invalid.
+    fn generated_access_config(choices: &mut Choices) -> ResolvedConfig {
+        let mut config = base();
+        config.tenant.providers.push(Provider {
+            id: "sign-in".to_owned(),
+            name: None,
+            saml: None,
+            oidc: Some(OidcConfig {
+                issuer: "https://issuer.example".to_owned(),
+                client_id: Some("client".to_owned()),
+                client_secret: None,
+                audience: None,
+                authorization_params: BTreeMap::new(),
+            }),
+            max_session_age: None,
+        });
+        let permissions: Vec<&str> = Permission::ALL
+            .iter()
+            .map(|permission| permission.name())
+            .collect();
+        for index in 0..choices.pick(3) {
+            let granted = (0..choices.pick(4))
+                .map(|_| {
+                    let pick = choices.pick(u8::try_from(permissions.len()).expect("permissions"));
+                    permissions[usize::from(pick)].to_owned()
+                })
+                .collect();
+            config.tenant.roles.insert(format!("role-{index}"), granted);
+        }
+        let mut role_names = vec!["administrator".to_owned(), "self-enrollment".to_owned()];
+        role_names.extend(config.tenant.roles.keys().cloned());
+        let entry = |email: String, role: String| AccessEntry {
+            role: Some(role),
+            roles: Vec::new(),
+            provider: "sign-in".to_owned(),
+            subject: None,
+            email: Some(email),
+            email_domain: None,
+            claims: BTreeMap::new(),
+        };
+        config.tenant.access.push(entry(
+            "admin@example.com".to_owned(),
+            "administrator".to_owned(),
+        ));
+        for index in 0..choices.pick(4) {
+            let pick = choices.pick(u8::try_from(role_names.len()).expect("roles"));
+            let role = role_names[usize::from(pick)].clone();
+            config
+                .tenant
+                .access
+                .push(entry(format!("person{index}@example.com"), role));
+        }
+        config
+    }
+
+    #[tear_pbt::test]
+    fn validated_access_grants_the_union_of_its_roles(bytes: Vec<u8>) {
+        let config = generated_access_config(&mut Choices { bytes, next: 0 });
+        let Ok(validated) = config.validate(&ServerContext::Unknown) else {
+            return;
+        };
+        assert_eq!(validated.access.len(), config.tenant.access.len());
+        for (access, entry) in validated.access.iter().zip(&config.tenant.access) {
+            let mut expected = PermissionSet::new();
+            for role in entry.role.iter().chain(entry.roles.iter()) {
+                match mttx_domain::built_in_role(role) {
+                    Some(built_in) => expected.extend(built_in.iter().copied()),
+                    None => expected.extend(
+                        config
+                            .tenant
+                            .roles
+                            .get(role)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|name| Permission::parse(name)),
+                    ),
+                }
+            }
+            assert_eq!(access.entry, entry);
+            assert_eq!(access.permissions, expected);
+            assert_eq!(
+                access.administrator,
+                mttx_domain::is_administrator(&expected)
+            );
+        }
+    }
+
+    #[test]
+    fn support_needs_a_name_and_an_email_address() {
+        let mut config = base();
+        config.tenant.support = Some(Support {
+            name: Text::Plain("  ".to_owned()),
+            email: Text::Plain("it at example".to_owned()),
+        });
+        let issues = config
+            .validate(&ServerContext::Unknown)
+            .err()
+            .unwrap_or_default();
+        let codes: Vec<_> = issues.iter().map(|issue| issue.code.as_ref()).collect();
+        assert!(codes.contains(&"support-invalid-name"));
+        assert!(codes.contains(&"support-invalid-email"));
+    }
+
+    #[test]
+    fn every_asset_pointer_names_an_asset_field() {
+        let mut config = base();
+        config.tenant.icon = Some(Asset {
+            file: AssetFile {
+                sha256: Sha256::from_bytes(b"icon"),
+                size: 4,
+                name: "icon.png".to_owned(),
+            },
+        });
+        let document = serde_json::to_value(&config).expect("serialize");
+        for pointer in ASSET_POINTERS {
+            let value = document
+                .pointer(&format!("/{}", pointer.join("/")))
+                .expect("asset pointer names a field");
+            serde_json::from_value::<Asset>(value.clone()).expect("the field is an asset");
+        }
+    }
+
+    #[tear_pbt::test]
+    fn source_config_round_trips(bytes: Vec<u8>) {
+        let mut choices = Choices { bytes, next: 0 };
+        let tenant = generated_config(&mut choices).tenant;
+        let policies: Vec<PolicySpec> = (0..choices.pick(3))
+            .map(|index| PolicySpec {
+                path: format!("policies/{index}.mobileconfig"),
+                kind: choices
+                    .present()
+                    .then_some(apple_dm_policy::ApplePolicyKind::Declaration),
+                raw: choices.present(),
+                conditions: choices
+                    .present()
+                    .then(|| apple_dm_policy::PolicyConditions {
+                        os: None,
+                        os_version: Some(
+                            apple_dm_policy::VersionConstraint::parse(">= 17").expect("valid"),
+                        ),
+                    }),
+                validate: choices.present(),
+            })
+            .collect();
+        let source = SourceConfig { tenant, policies };
+        let json = serde_json::to_value(&source).expect("serialize");
+        let back: SourceConfig = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, source);
+    }
+
+    #[tear_pbt::test]
+    fn a_policy_path_and_its_object_form_resolve_to_the_same_spec(bytes: Vec<u8>) {
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        let bare: PolicySpec = serde_json::from_value(json!(path)).expect("path");
+        let object: PolicySpec = serde_json::from_value(json!({ "path": path })).expect("object");
+        assert_eq!(bare, object);
+        assert!(bare.validate);
+    }
+
+    #[tear_pbt::test]
+    fn every_reference_is_a_secret_or_file_object_at_its_pointer(bytes: Vec<u8>) {
+        let config = generated_config(&mut Choices { bytes, next: 0 });
+        let document = serde_json::to_value(&config).expect("serialize");
+        let references = config.references();
+        for (secret, pointer) in &references.secrets {
+            assert_eq!(
+                document.pointer(pointer),
+                Some(&json!({ "$secret": secret.name.as_str(), "version": secret.version })),
+                "{pointer}"
+            );
+        }
+        for (file, pointer) in &references.files {
+            assert_eq!(
+                document.pointer(pointer),
+                Some(&json!({ "$file": file })),
+                "{pointer}"
+            );
+        }
     }
 }

@@ -66,7 +66,7 @@ fn secret_names_enforce_charset_and_length() {
 fn secret_refs_require_a_positive_version() {
     let reference = SecretRef::parse("apns-key@12").unwrap();
     assert_eq!(reference.name.as_str(), "apns-key");
-    assert_eq!(reference.version, 12);
+    assert_eq!(reference.version.get(), 12);
     assert_eq!(reference.to_string(), "apns-key@12");
 
     for invalid in [

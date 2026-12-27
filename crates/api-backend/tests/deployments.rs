@@ -112,12 +112,15 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let icon = server.upload_file(&tenant, b"icon bytes").await;
-    let domain = server
-        .create_secret_version(&tenant, "domain", "acme.example")
+    let email = server
+        .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
     let mut config = base_config(&tenant);
     config["tenant"]["icon"] = file_ref(&icon);
-    config["tenant"]["domain"] = secret_ref(&domain.name, domain.version);
+    config["tenant"]["support"] = json!({
+        "name": "Help",
+        "email": secret_ref(&email.name, email.version.get()),
+    });
 
     let created: Deployment = try_create(&server, &tenant, &config)
         .await
@@ -130,7 +133,7 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     assert_eq!(created.message.as_deref(), Some("change"));
     assert_eq!(created.created_by.email.as_ref(), Some(&tenant.owner));
     let detail = get_detail(&server, &tenant, 2).await;
-    assert_eq!(detail.secrets, [domain.reference()]);
+    assert_eq!(detail.secrets, [email.reference()]);
     assert_eq!(detail.files, [icon]);
     assert_eq!(active_deployment(&server, &tenant).await, Some(1));
 
@@ -144,7 +147,7 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(stored["tenant"]["icon"], config["tenant"]["icon"]);
-    assert_eq!(stored["tenant"]["domain"], config["tenant"]["domain"]);
+    assert_eq!(stored["tenant"]["support"], config["tenant"]["support"]);
 }
 
 #[tokio::test]
@@ -307,7 +310,7 @@ async fn a_warning_is_recorded_and_approval_needs_force_to_acknowledge_it() {
         created
             .warnings
             .iter()
-            .map(|issue| issue.code.as_str())
+            .map(|issue| issue.code.as_ref())
             .collect::<Vec<_>>(),
         ["unused-role"]
     );
@@ -721,11 +724,12 @@ async fn deployment_config_is_json_unless_yaml_is_accepted() {
 #[tokio::test]
 async fn deployment_config_exports_as_yaml_without_tenant_identity_or_empty_values() {
     let server = TestServer::new().await;
-    let tenant = server.tenant().await;
+    let tenant = server.apple_tenant().await.tenant;
+    let version = active_deployment(&server, &tenant).await.unwrap();
 
     let response = server
         .get_as(
-            format!("{}/1/config", deployments_path(&tenant)),
+            format!("{}/{version}/config", deployments_path(&tenant)),
             &tenant.token,
         )
         .header("accept", "application/yaml")
@@ -736,6 +740,7 @@ async fn deployment_config_exports_as_yaml_without_tenant_identity_or_empty_valu
     let yaml = response.text();
 
     assert!(yaml.contains("name: Acme"), "{yaml}");
+    assert!(yaml.contains("  apple:\n    enrollment: {}"), "{yaml}");
     assert!(!yaml.contains(tenant.id.as_str()), "{yaml}");
     assert!(!yaml.contains("null"), "{yaml}");
 }

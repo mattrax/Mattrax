@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use mttx_api::{Issue, Problem};
-use mttx_config_schema::{PolicyEntry, ResolvedConfig};
+use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
 use mttx_depot::SecretRejection;
 use mttx_domain::{FileInfo, SecretRef, Sha256, TenantId};
 use ruse::{Errors, StatusCode};
@@ -14,7 +14,7 @@ use crate::android_deploy::{
 };
 use crate::apple_deploy::{PreparedApple, prepare_apple_compilation, store_apple_compilation};
 use crate::auth::{internal, invalid_config, problem_with};
-use crate::handlers_deployments::{collect_config, management_host_of, split_validation};
+use crate::handlers_deployments::{management_host_of, split_validation};
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, config_key};
 
@@ -54,39 +54,26 @@ pub(crate) async fn prepare(
     }
     let mut issues = Vec::new();
     if let Some(configured) = config.tenant.id.as_ref().filter(|id| *id != tenant) {
-        issues.push(Issue {
-            code: "tenant-mismatch".to_owned(),
-            pointer: "/tenant/id".to_owned(),
-            message: format!("configuration is for tenant {configured}, not {tenant}"),
-        });
+        issues.push(Issue::error(
+            "tenant-mismatch",
+            "/tenant/id".to_owned(),
+            format!("configuration is for tenant {configured}, not {tenant}"),
+        ));
     }
     let (errors, warnings) = split_validation(&config, &state.server_context());
     issues.extend(errors);
-    let collected = collect_config(&config);
-    issues.extend(collected.issues);
+    let references = config.references();
     if stage == Stage::Genesis {
-        issues.extend(collected.secrets.iter().map(|(reference, pointer)| Issue {
-            code: "genesis-secret".to_owned(),
-            pointer: pointer.clone(),
-            message: format!(
+        issues.extend(references.secrets.iter().map(|(reference, pointer)| Issue::error("genesis-secret", pointer.clone(), format!(
                 "the genesis configuration can't reference secret '{}'; deploy it after creating the tenant",
                 reference.name
-            ),
-        }));
-        issues.extend(collected.files.iter().map(|file| Issue {
-            code: "genesis-file".to_owned(),
-            pointer: String::new(),
-            message: format!(
+            ))));
+        issues.extend(references.files.iter().map(|(file, _)| Issue::error("genesis-file", String::new(), format!(
                 "the genesis configuration can't reference file {}; deploy it after creating the tenant",
                 file.sha256
-            ),
-        }));
+            ))));
         if needs_apns(&config) {
-            issues.push(Issue {
-                code: "missing-apns".to_owned(),
-                pointer: "/tenant/apple".to_owned(),
-                message: "Apple policies and enrollment need an APNs certificate, which a new tenant doesn't have; deploy them after `mttx apple apns setup`".to_owned(),
-            });
+            issues.push(Issue::error("missing-apns", "/tenant/apple".to_owned(), "Apple policies and enrollment need an APNs certificate, which a new tenant doesn't have; deploy them after `mttx apple apns setup`".to_owned()));
         }
     }
     if !issues.is_empty() {
@@ -106,21 +93,17 @@ pub(crate) async fn prepare(
                     "missing-apns",
                     message.clone(),
                 )
-                .with_issues(vec![Issue {
-                    code: "missing-apns".to_owned(),
-                    pointer: "/tenant/apple".to_owned(),
+                .with_issues(vec![Issue::error(
+                    "missing-apns",
+                    "/tenant/apple".to_owned(),
                     message,
-                }]),
+                )]),
                 &[],
             ));
         }
     }
 
-    let android = if config
-        .policies
-        .iter()
-        .any(|entry| matches!(entry, PolicyEntry::Android(_)))
-    {
+    let android = if config.has_policies(PolicyPlatform::Android) {
         Some(
             prepare_android_compilation(state, tenant, &config)
                 .await
@@ -151,8 +134,15 @@ pub(crate) async fn prepare(
         bytes,
         sha,
         warnings,
-        secrets: collected.secrets.into_iter().collect(),
-        files: collected.files,
+        secrets: references.secrets.into_iter().collect(),
+        files: references
+            .files
+            .into_iter()
+            .map(|(file, _)| FileInfo {
+                sha256: file.sha256,
+                size: file.size,
+            })
+            .collect(),
         android,
         apple,
     })
@@ -191,7 +181,7 @@ pub(crate) async fn persist(
 
 /// Apple policies and enrollment need an APNs certificate.
 fn needs_apns(config: &ResolvedConfig) -> bool {
-    crate::apple_deploy::has_apple_policies(config)
+    config.has_policies(PolicyPlatform::Apple)
         || config
             .tenant
             .apple
@@ -221,11 +211,7 @@ pub(crate) fn invalid_secrets<L: ruse::ResponseSet>(
                     (reference, "stale-secret", message)
                 }
             };
-            Issue {
-                code: code.to_owned(),
-                pointer: secrets.get(&reference).cloned().unwrap_or_default(),
-                message,
-            }
+            Issue::error(code, secrets.get(&reference).cloned().unwrap_or_default(), message)
         })
         .collect();
     problem_with(

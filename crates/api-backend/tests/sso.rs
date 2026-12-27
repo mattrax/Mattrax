@@ -12,12 +12,12 @@ use mttx_domain::TenantId;
 use mttx_testkit::{PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email};
 use serde_json::{Value, json};
 
-fn compile_codes(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec<&'static str>> {
+fn compile_codes(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec<String>> {
     server
         .state
         .compile_access(config, &Default::default())
         .map(|_| ())
-        .map_err(|issues| issues.iter().map(|issue| issue.code).collect())
+        .map_err(|issues| issues.iter().map(|issue| issue.code.to_string()).collect())
 }
 
 fn tenant_config(tenant: &TenantId, providers: Value, owner: &str) -> ResolvedConfig {
@@ -170,7 +170,10 @@ async fn provider_identities_must_be_distinct_and_not_mattrax_sso() {
         &owner,
     );
     let issues = compile_codes(&server, &copy).expect_err("Mattrax SSO");
-    assert!(issues.contains(&"provider-is-mattrax"), "{issues:?}");
+    assert!(
+        issues.contains(&"provider-is-mattrax".to_owned()),
+        "{issues:?}"
+    );
 
     let duplicated = tenant_config(
         &tenant,
@@ -247,5 +250,8 @@ async fn provider_mattrax_needs_cloud_services() {
     let owner = unique_email("owner").to_string();
     let issues = compile_codes(&server, &tenant_config(&tenant, json!([]), &owner))
         .expect_err("mattrax with services off");
-    assert!(issues.contains(&"mattrax-unavailable"), "{issues:?}");
+    assert!(
+        issues.contains(&"mattrax-unavailable".to_owned()),
+        "{issues:?}"
+    );
 }
