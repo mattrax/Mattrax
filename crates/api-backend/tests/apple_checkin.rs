@@ -351,7 +351,7 @@ async fn the_same_udid_in_two_tenants_is_two_devices() {
 }
 
 #[tokio::test]
-async fn bootstrap_token_round_trips() {
+async fn bootstrap_token_round_trips_without_a_udid() {
     let server = TestServer::builder().build().await;
     let apple = server.apple_tenant().await;
     let device = server
@@ -359,20 +359,29 @@ async fn bootstrap_token_round_trips() {
         .await;
 
     let empty = device
-        .checkin("GetBootstrapToken", Vec::new())
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![("MessageType", pstr("GetBootstrapToken"))]),
+        )
         .await
         .assert_status(StatusCode::OK);
     assert!(empty.body.is_empty());
 
     device
-        .checkin(
-            "SetBootstrapToken",
-            vec![("BootstrapToken", plist::Value::Data(vec![5, 6, 7]))],
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![
+                ("MessageType", pstr("SetBootstrapToken")),
+                ("BootstrapToken", plist::Value::Data(vec![5, 6, 7])),
+            ]),
         )
         .await
         .assert_status(StatusCode::OK);
     let response = device
-        .checkin("GetBootstrapToken", Vec::new())
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![("MessageType", pstr("GetBootstrapToken"))]),
+        )
         .await
         .assert_status(StatusCode::OK);
     let value: plist::Value = plist::from_bytes(&response.body).unwrap();
@@ -380,6 +389,66 @@ async fn bootstrap_token_round_trips() {
         value.as_dictionary().unwrap()["BootstrapToken"].as_data(),
         Some([5u8, 6, 7].as_slice())
     );
+}
+
+#[tokio::test]
+async fn check_ins_that_require_a_udid_are_rejected_without_one() {
+    let server = TestServer::builder().build().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
+        .await;
+
+    device
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![
+                ("MessageType", pstr("CheckOut")),
+                ("Topic", pstr(APPLE_TOPIC)),
+            ]),
+        )
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-checkin");
+    device
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![
+                ("MessageType", pstr("DeclarativeManagement")),
+                ("Endpoint", pstr("tokens")),
+            ]),
+        )
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-checkin");
+    assert_eq!(device.record().await.state, DeviceState::Enrolled);
+}
+
+#[tokio::test]
+async fn a_udid_that_is_not_the_certificates_device_is_refused() {
+    let server = TestServer::builder().build().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
+        .await;
+
+    device
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![
+                ("MessageType", pstr("CheckOut")),
+                ("UDID", pstr("UDID-2")),
+                ("Topic", pstr(APPLE_TOPIC)),
+            ]),
+        )
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "certificate-mismatch");
+    device
+        .send(
+            "application/xml",
+            plist_xml(vec![("Status", pstr("Idle")), ("UDID", pstr("UDID-2"))]),
+        )
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "certificate-mismatch");
+    assert_eq!(device.record().await.state, DeviceState::Enrolled);
 }
 
 #[tokio::test]

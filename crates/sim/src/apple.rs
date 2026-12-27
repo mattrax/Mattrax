@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::actions::{Action, Actor, Extras, Role};
+use crate::properties::judge_unrecorded_checkin;
 use crate::seams::SimEntropy;
 use crate::trial::Prng;
 use crate::world::{Auth, Ctx, DeploymentModel, Failure, Outcome, PUBLIC_URL, World, expect};
@@ -616,13 +617,13 @@ fn enroll(
 }
 
 /// A raw response from a device-facing route.
-struct Raw {
-    status: u16,
-    body: Bytes,
+pub(crate) struct Raw {
+    pub(crate) status: u16,
+    pub(crate) body: Bytes,
 }
 
 impl Raw {
-    fn code(&self) -> Option<String> {
+    pub(crate) fn code(&self) -> Option<String> {
         serde_json::from_slice::<Value>(&self.body)
             .ok()?
             .get("code")?
@@ -630,7 +631,7 @@ impl Raw {
             .map(str::to_owned)
     }
 
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         format!("{} {}", self.status, String::from_utf8_lossy(&self.body))
     }
 }
@@ -899,8 +900,11 @@ impl World {
             ("UDID", text(&device.udid)),
         ];
         entries.extend(fields);
-        self.apple_mdm(replica, device, CHECKIN_CONTENT_TYPE, plist_xml(entries))
-            .await
+        let reply = self
+            .apple_mdm(replica, device, CHECKIN_CONTENT_TYPE, plist_xml(entries))
+            .await?;
+        judge_unrecorded_checkin(device, message_type, &reply)?;
+        Ok(reply)
     }
 
     /// Sends a SCEP PKCSReq for a CSR carrying `challenge`, and returns the

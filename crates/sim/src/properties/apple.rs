@@ -2,11 +2,33 @@
 //! and check-out.
 
 use crate::actions::{Actor, Role};
-use crate::apple::{AppleActionKind, REPUSH_SECONDS, failure};
+use crate::apple::{AppleActionKind, AppleDevice, REPUSH_SECONDS, Raw, failure};
 use crate::world::{Auth, Failure, World, expect};
 use http::Method;
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+/// A check-in from a device the server holds no record for is answered only
+/// for Authenticate: any other message is refused as an unknown device.
+pub(crate) fn judge_unrecorded_checkin(
+    device: &AppleDevice,
+    message_type: &str,
+    reply: &Raw,
+) -> Result<(), Failure> {
+    if device.id.is_some() || message_type == "Authenticate" {
+        return Ok(());
+    }
+    if reply.status != 400 || reply.code().as_deref() != Some("unknown-device") {
+        return Err(failure(
+            "unknown-device",
+            format!(
+                "a device with no record sent {message_type}, answered {}",
+                reply.describe()
+            ),
+        ));
+    }
+    Ok(())
+}
 
 impl World {
     /// Properties after every step, for every tenant with Apple devices the

@@ -5,6 +5,18 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// Message types this server handles; any other is decoded as `Unknown`.
+const HANDLED_CHECKIN_TYPES: [&str; 8] = [
+    "Authenticate",
+    "UserAuthenticate",
+    "CheckOut",
+    "GetToken",
+    "TokenUpdate",
+    "DeclarativeManagement",
+    "GetBootstrapToken",
+    "SetBootstrapToken",
+];
+
 /// A check-in request sent by an Apple device.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "MessageType")]
@@ -26,11 +38,27 @@ pub enum CheckinRequest {
     GetBootstrapToken(CheckinRequestGetBootstrapToken),
     #[serde(rename = "SetBootstrapToken")]
     SetBootstrapToken(CheckinRequestSetBootstrapToken),
-    #[serde(untagged)]
-    Unknown(serde_json::Value),
+    #[serde(skip_deserializing)]
+    Unknown(plist::Value),
 }
 
 impl CheckinRequest {
+    /// Decodes a check-in plist. A handled message type whose fields do not
+    /// decode is an error; only an unhandled type becomes `Unknown`.
+    pub fn from_plist(bytes: &[u8]) -> Result<Self, plist::Error> {
+        let value: plist::Value = plist::from_bytes(bytes)?;
+        let message_type = value
+            .as_dictionary()
+            .and_then(|dict| dict.get("MessageType"))
+            .and_then(plist::Value::as_string);
+        match message_type {
+            Some(message_type) if HANDLED_CHECKIN_TYPES.contains(&message_type) => {
+                plist::from_value(&value)
+            }
+            _ => Ok(Self::Unknown(value)),
+        }
+    }
+
     /// The UDID the device claims, if the message type carries one.
     pub fn udid(&self) -> Option<&str> {
         match self {
@@ -40,9 +68,11 @@ impl CheckinRequest {
             Self::GetToken(message) => Some(&message.udid),
             Self::TokenUpdate(message) => Some(&message.udid),
             Self::DeclarativeManagement(message) => Some(&message.udid),
-            Self::GetBootstrapToken(message) => Some(&message.udid),
-            Self::SetBootstrapToken(message) => Some(&message.udid),
-            Self::Unknown(message) => message.get("UDID").and_then(serde_json::Value::as_str),
+            Self::GetBootstrapToken(_) | Self::SetBootstrapToken(_) => None,
+            Self::Unknown(message) => message
+                .as_dictionary()
+                .and_then(|dict| dict.get("UDID"))
+                .and_then(plist::Value::as_string),
         }
     }
 }
@@ -77,7 +107,7 @@ pub struct CheckinRequestAuthenticate {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CheckinRequestUserAuthenticate {
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "UserID", default)]
     pub user_id: String,
@@ -89,7 +119,7 @@ pub struct CheckinRequestUserAuthenticate {
 pub struct CheckinRequestCheckOut {
     #[serde(rename = "Topic", default)]
     pub topic: String,
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "EnrollmentID", default)]
     pub enrollment_id: Option<String>,
@@ -101,7 +131,7 @@ pub struct CheckinRequestGetToken {
     pub token_service_type: String,
     #[serde(rename = "TokenParameters", default)]
     pub token_parameters: Option<serde_json::Value>,
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "EnrollmentID", default)]
     pub enrollment_id: Option<String>,
@@ -121,7 +151,7 @@ pub struct CheckinRequestTokenUpdate {
     pub not_on_console: Option<bool>,
     #[serde(rename = "Topic", default)]
     pub topic: String,
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "EnrollmentID", default)]
     pub enrollment_id: Option<String>,
@@ -149,7 +179,7 @@ pub struct CheckinRequestDeclarativeManagement {
     pub endpoint: String,
     #[serde(rename = "Data", default)]
     pub data: Option<plist::Data>,
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "EnrollmentID", default)]
     pub enrollment_id: Option<String>,
@@ -165,16 +195,12 @@ pub struct CheckinRequestDeclarativeManagement {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CheckinRequestGetBootstrapToken {
-    #[serde(rename = "UDID", default)]
-    pub udid: String,
     #[serde(rename = "AwaitingConfiguration", default)]
     pub awaiting_configuration: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CheckinRequestSetBootstrapToken {
-    #[serde(rename = "UDID", default)]
-    pub udid: String,
     #[serde(rename = "BootstrapToken", default)]
     pub bootstrap_token: Option<plist::Data>,
     #[serde(rename = "AwaitingConfiguration", default)]

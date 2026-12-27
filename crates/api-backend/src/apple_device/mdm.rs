@@ -1,8 +1,10 @@
 //! Apple MDM check-in, declarative management and command results.
 
+use apple_dm_protocol::CheckinRequestAuthenticate;
 use mttx_depot::{Apple, AppleStatus, Device, DeviceActionRecord, DeviceChange, DeviceState};
 
 use super::*;
+use crate::apple_deploy::BuiltManifest;
 use crate::device_actions::{CommandKind, action_from_record, pin_purpose};
 
 enum MdmMessage {
@@ -10,10 +12,13 @@ enum MdmMessage {
     Results(CommandResults),
 }
 
-fn apple_device(device: &Device) -> Result<&Apple, String> {
-    device
-        .apple()
-        .ok_or_else(|| "device is not an Apple device".to_owned())
+impl MdmMessage {
+    fn claimed_udid(&self) -> Option<&str> {
+        match self {
+            Self::Checkin(request) => request.udid(),
+            Self::Results(report) => report.udid.as_deref(),
+        }
+    }
 }
 
 pub(super) async fn mdm_response(
@@ -21,8 +26,8 @@ pub(super) async fn mdm_response(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Response<Body> {
-    let verified = match verify_mdm(&state, headers, body).await {
-        Ok(verified) => verified,
+    let caller = match verify_mdm(&state, headers, body).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
     let is_checkin = headers
@@ -30,7 +35,7 @@ pub(super) async fn mdm_response(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("application/x-apple-aspen-mdm-checkin"));
     let message = if is_checkin {
-        match plist::from_bytes::<CheckinRequest>(body) {
+        match CheckinRequest::from_plist(body) {
             Ok(request) => MdmMessage::Checkin(request),
             Err(error) => {
                 return problem(
@@ -52,139 +57,146 @@ pub(super) async fn mdm_response(
             }
         }
     };
-    if let Some(device) = &verified.device {
-        let apple = match apple_device(device) {
-            Ok(apple) => apple,
+    let caller = match caller.claiming(message.claimed_udid()) {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    if let MdmCaller::Enrolled {
+        tenant,
+        device,
+        apple,
+        ..
+    } = &caller
+    {
+        let now = state.now();
+        let _ = state
+            .depot
+            .device_action_complete_pending(tenant, device.id.as_str(), "sync", now)
+            .await;
+        if device.state == DeviceState::Enrolled && apple.facts.supervised.is_none() {
+            let _ = ensure_device_information_queued(&state, tenant, device.id.as_str(), now).await;
+        }
+    }
+    match message {
+        MdmMessage::Checkin(request) => handle_checkin(state, caller, request).await,
+        MdmMessage::Results(report) => handle_command_results(state, caller, report).await,
+    }
+}
+
+async fn handle_authenticate(
+    state: Arc<ApiState>,
+    caller: &MdmCaller,
+    message: CheckinRequestAuthenticate,
+) -> Response<Body> {
+    let tenant = caller.tenant().clone();
+    let certificate = caller.certificate();
+    let now = state.now();
+    let Some(udid) = message.udid.clone() else {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "missing-udid",
+            "Authenticate is missing UDID",
+        );
+    };
+    let binding = &certificate.binding;
+    if udid != binding.udid
+        || message.serial_number.as_deref() != Some(binding.serial_number.as_str())
+    {
+        return problem(
+            StatusCode::FORBIDDEN,
+            "certificate-mismatch",
+            "the certificate was issued to a different device",
+        );
+    }
+    let config = match enrollment_config(&state, &tenant).await {
+        Ok(config) => config,
+        Err(response) => return response,
+    };
+    let device_limit =
+        match crate::services::device_limit(&state, &tenant, tenant_max_devices(&config.config))
+            .await
+        {
+            Ok(limit) => limit,
             Err(error) => return internal_error(error),
         };
-        let claimed = match &message {
-            MdmMessage::Checkin(request) => request.udid(),
-            MdmMessage::Results(report) => report.udid.as_deref(),
-        };
-        if claimed != Some(apple.udid.as_str()) {
+    let new_device_id = format!(
+        "apd_{}",
+        mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+    );
+    match state
+        .depot
+        .apple_device_authenticate(AppleAuthenticateInput {
+            tenant_id: tenant.clone(),
+            new_device_id,
+            udid: udid.clone(),
+            certificate_id: certificate.id.clone(),
+            tenant_max_devices: device_limit,
+            device_name: message.device_name.clone(),
+            model: message.model.clone().or(message.model_name.clone()),
+            model_identifier: message.model.clone(),
+            product_name: message.product_name.clone(),
+            os_version: message.os_version.clone(),
+            build_version: message.build_version.clone(),
+            serial_number: message.serial_number.clone(),
+            now,
+        })
+        .await
+    {
+        Ok(AppleAuthenticateOutcome::Authenticated(_)) => {
+            crate::services::enrolled(&state, &tenant).await;
+        }
+        Ok(AppleAuthenticateOutcome::CertificateBoundToAnotherDevice) => {
             return problem(
                 StatusCode::FORBIDDEN,
                 "certificate-mismatch",
                 "the certificate belongs to a different device",
             );
         }
-        let now = state.now();
-        let _ = state
-            .depot
-            .device_action_complete_pending(&verified.tenant, device.id.as_str(), "sync", now)
-            .await;
-        if device.state == DeviceState::Enrolled && apple.facts.supervised.is_none() {
-            let _ =
-                ensure_device_information_queued(&state, &verified.tenant, device.id.as_str(), now)
-                    .await;
+        Ok(AppleAuthenticateOutcome::SerialNumberMismatch) => {
+            return problem(
+                StatusCode::FORBIDDEN,
+                "serial-number-mismatch",
+                "the device is enrolled with a different serial number",
+            );
         }
-    }
-    match message {
-        MdmMessage::Checkin(request) => handle_checkin(state, verified, request).await,
-        MdmMessage::Results(report) => handle_command_results(state, verified, report).await,
-    }
+        Ok(AppleAuthenticateOutcome::DeviceLimitReached) => {
+            return problem(
+                StatusCode::FORBIDDEN,
+                "device-limit-reached",
+                "the tenant has reached its device limit",
+            );
+        }
+        Err(error) => return internal_error(error),
+    };
+
+    ok()
 }
 
-pub(super) async fn handle_checkin(
+async fn handle_checkin(
     state: Arc<ApiState>,
-    verified: VerifiedMdm,
+    caller: MdmCaller,
     request: CheckinRequest,
 ) -> Response<Body> {
-    let tenant = verified.tenant.clone();
+    let (tenant, device, apple) = match &caller {
+        MdmCaller::Enrolled {
+            tenant,
+            device,
+            apple,
+            ..
+        } => (tenant, device, apple),
+        MdmCaller::Enrolling { .. } => {
+            return match request {
+                CheckinRequest::Authenticate(message) => {
+                    handle_authenticate(state, &caller, message).await
+                }
+                _ => unknown_device(),
+            };
+        }
+    };
     let now = state.now();
     match request {
-        CheckinRequest::Authenticate(message) => {
-            let Some(udid) = message.udid.clone() else {
-                return problem(
-                    StatusCode::BAD_REQUEST,
-                    "missing-udid",
-                    "Authenticate is missing UDID",
-                );
-            };
-            let binding = &verified.certificate.binding;
-            if udid != binding.udid
-                || message.serial_number.as_deref() != Some(binding.serial_number.as_str())
-            {
-                return problem(
-                    StatusCode::FORBIDDEN,
-                    "certificate-mismatch",
-                    "the certificate was issued to a different device",
-                );
-            }
-            let config = match enrollment_config(&state, &tenant).await {
-                Ok(config) => config,
-                Err(response) => return response,
-            };
-            let device_limit = match crate::services::device_limit(
-                &state,
-                &tenant,
-                tenant_max_devices(&config.config),
-            )
-            .await
-            {
-                Ok(limit) => limit,
-                Err(error) => return internal_error(error),
-            };
-            let new_device_id = format!(
-                "apd_{}",
-                mttx_domain::new_ulid(&*state.clock, &*state.entropy)
-            );
-            match state
-                .depot
-                .apple_device_authenticate(AppleAuthenticateInput {
-                    tenant_id: tenant.clone(),
-                    new_device_id,
-                    udid: udid.clone(),
-                    certificate_id: verified.certificate.id.clone(),
-                    tenant_max_devices: device_limit,
-                    device_name: message.device_name.clone(),
-                    model: message.model.clone().or(message.model_name.clone()),
-                    model_identifier: message.model.clone(),
-                    product_name: message.product_name.clone(),
-                    os_version: message.os_version.clone(),
-                    build_version: message.build_version.clone(),
-                    serial_number: message.serial_number.clone(),
-                    now,
-                })
-                .await
-            {
-                Ok(AppleAuthenticateOutcome::Authenticated(_)) => {
-                    crate::services::enrolled(&state, &tenant).await;
-                }
-                Ok(AppleAuthenticateOutcome::CertificateBoundToAnotherDevice) => {
-                    return problem(
-                        StatusCode::FORBIDDEN,
-                        "certificate-mismatch",
-                        "the certificate belongs to a different device",
-                    );
-                }
-                Ok(AppleAuthenticateOutcome::SerialNumberMismatch) => {
-                    return problem(
-                        StatusCode::FORBIDDEN,
-                        "serial-number-mismatch",
-                        "the device is enrolled with a different serial number",
-                    );
-                }
-                Ok(AppleAuthenticateOutcome::DeviceLimitReached) => {
-                    return problem(
-                        StatusCode::FORBIDDEN,
-                        "device-limit-reached",
-                        "the tenant has reached its device limit",
-                    );
-                }
-                Err(error) => return internal_error(error),
-            };
-
-            ok()
-        }
+        CheckinRequest::Authenticate(message) => handle_authenticate(state, &caller, message).await,
         CheckinRequest::UserAuthenticate(message) => {
-            if verified.device.is_none() {
-                return problem(
-                    StatusCode::BAD_REQUEST,
-                    "unknown-device",
-                    "device is not enrolled",
-                );
-            }
             if message.digest_response.is_empty() {
                 response(
                     StatusCode::OK,
@@ -196,25 +208,13 @@ pub(super) async fn handle_checkin(
             }
         }
         CheckinRequest::CheckOut(_) => {
-            if let Some(device) = verified.device {
-                match state
-                    .depot
-                    .apple_device_checkout(&tenant, &device.id, now)
-                    .await
-                {
-                    Ok(_) => ok(),
-                    Err(error) => problem(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "internal-error",
-                        error.to_string(),
-                    ),
-                }
-            } else {
-                problem(
-                    StatusCode::BAD_REQUEST,
-                    "unknown-device",
-                    "device is not enrolled",
-                )
+            match state
+                .depot
+                .apple_device_checkout(tenant, &device.id, now)
+                .await
+            {
+                Ok(_) => ok(),
+                Err(error) => internal_error(error),
             }
         }
         CheckinRequest::GetToken(_) => problem(
@@ -223,13 +223,6 @@ pub(super) async fn handle_checkin(
             "GetToken is not supported by this MDM server",
         ),
         CheckinRequest::TokenUpdate(message) => {
-            let Some(device) = verified.device else {
-                return problem(
-                    StatusCode::BAD_REQUEST,
-                    "unknown-device",
-                    "device is not enrolled",
-                );
-            };
             let token = message.token.as_ref().to_vec();
             if let Some(user_id) = message.user_id.clone() {
                 match state
@@ -267,17 +260,13 @@ pub(super) async fn handle_checkin(
                         });
                         ok()
                     }
-                    Err(error) => problem(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "internal-error",
-                        error.to_string(),
-                    ),
+                    Err(error) => internal_error(error),
                 }
             } else {
                 match state
                     .depot
                     .apple_device_token_update(
-                        &tenant,
+                        tenant,
                         &device.id,
                         AppleTokenUpdateInput {
                             topic: message.topic.clone(),
@@ -296,7 +285,7 @@ pub(super) async fn handle_checkin(
                     Ok(Some(updated)) => {
                         if let Err(error) = ensure_device_information_queued(
                             &state,
-                            &tenant,
+                            tenant,
                             updated.id.as_str(),
                             now,
                         )
@@ -311,86 +300,39 @@ pub(super) async fn handle_checkin(
                         });
                         ok()
                     }
-                    Ok(None) => problem(
-                        StatusCode::BAD_REQUEST,
-                        "unknown-device",
-                        "device is not enrolled",
-                    ),
-                    Err(error) => problem(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "internal-error",
-                        error.to_string(),
-                    ),
+                    Ok(None) => unknown_device(),
+                    Err(error) => internal_error(error),
                 }
             }
         }
         CheckinRequest::DeclarativeManagement(message) => {
-            let Some(device) = verified.device else {
-                return problem(
-                    StatusCode::BAD_REQUEST,
-                    "unknown-device",
-                    "device is not enrolled",
-                );
-            };
-            declarative_management(&state, &tenant, &device, message, now).await
+            declarative_management(&state, tenant, device, apple, message, now).await
         }
-        CheckinRequest::GetBootstrapToken(_) => {
-            let Some(device) = verified.device else {
-                return problem(
-                    StatusCode::BAD_REQUEST,
-                    "unknown-device",
-                    "device is not enrolled",
-                );
-            };
-            match device
-                .apple()
-                .and_then(|apple| apple.bootstrap_token.clone())
-            {
-                Some(bytes) => {
-                    let token = BootstrapToken {
-                        bootstrap_token: plist::Data::new(bytes),
-                    };
-                    let mut out = Vec::new();
-                    match plist::to_writer_xml(&mut out, &token) {
-                        Ok(()) => response(StatusCode::OK, "application/xml", out),
-                        Err(error) => problem(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "internal-error",
-                            error.to_string(),
-                        ),
-                    }
+        CheckinRequest::GetBootstrapToken(_) => match apple.bootstrap_token.clone() {
+            Some(bytes) => {
+                let token = BootstrapToken {
+                    bootstrap_token: plist::Data::new(bytes),
+                };
+                let mut out = Vec::new();
+                match plist::to_writer_xml(&mut out, &token) {
+                    Ok(()) => response(StatusCode::OK, "application/xml", out),
+                    Err(error) => internal_error(error),
                 }
-                None => ok(),
             }
-        }
+            None => ok(),
+        },
         CheckinRequest::SetBootstrapToken(message) => {
-            let Some(device) = verified.device else {
-                return problem(
-                    StatusCode::BAD_REQUEST,
-                    "unknown-device",
-                    "device is not enrolled",
-                );
-            };
             let token = message
                 .bootstrap_token
                 .as_ref()
                 .map(|data| data.as_ref().to_vec());
             match state
                 .depot
-                .device_change(
-                    &tenant,
-                    &device.id,
-                    DeviceChange::BootstrapToken(token),
-                    now,
-                )
+                .device_change(tenant, &device.id, DeviceChange::BootstrapToken(token), now)
                 .await
             {
                 Ok(_) => ok(),
-                Err(error) => problem(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal-error",
-                    error.to_string(),
-                ),
+                Err(error) => internal_error(error),
             }
         }
         CheckinRequest::Unknown(_) => problem(
@@ -401,10 +343,54 @@ pub(super) async fn handle_checkin(
     }
 }
 
-pub(super) async fn declarative_management(
+async fn manifest_or_empty(
+    state: &ApiState,
+    tenant: &TenantId,
+    apple: &Apple,
+) -> Result<BuiltManifest, String> {
+    if let Some(manifest) = active_manifest_for_device(state, tenant, apple).await? {
+        return Ok(manifest);
+    }
+    let tenant_name = state
+        .depot
+        .tenant_get(tenant)
+        .await
+        .ok()
+        .flatten()
+        .map(|tenant| tenant.name)
+        .unwrap_or_default();
+    let facts = crate::apple_deploy::policy_facts(apple);
+    let origin = state.base_url();
+    Ok(build_manifest(
+        &Default::default(),
+        &facts,
+        &tenant_name,
+        origin,
+    ))
+}
+
+async fn record_manifest_token(
     state: &ApiState,
     tenant: &TenantId,
     device: &Device,
+    manifest: &BuiltManifest,
+    now: Timestamp,
+) -> Result<(), String> {
+    let token =
+        mttx_domain::Sha256::from_hex(&manifest.token).map_err(|error| error.to_string())?;
+    state
+        .depot
+        .device_change(tenant, &device.id, DeviceChange::Manifest(token), now)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+async fn declarative_management(
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &Device,
+    apple: &Apple,
     message: apple_dm_protocol::CheckinRequestDeclarativeManagement,
     now: Timestamp,
 ) -> Response<Body> {
@@ -440,65 +426,27 @@ pub(super) async fn declarative_management(
             ),
         };
     }
-    let apple = match apple_device(device) {
-        Ok(apple) => apple,
-        Err(error) => return problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error),
-    };
-    let manifest = match active_manifest_for_device(state, tenant, apple).await {
-        Ok(Some(manifest)) => manifest,
-        Ok(None) => {
-            let tenant_name = state
-                .depot
-                .tenant_get(tenant)
-                .await
-                .ok()
-                .flatten()
-                .map(|tenant| tenant.name)
-                .unwrap_or_default();
-            let facts = crate::apple_deploy::policy_facts(apple);
-            let origin = state.base_url();
-            build_manifest(&Default::default(), &facts, &tenant_name, origin)
-        }
-        Err(error) => {
-            return problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error);
-        }
+    let manifest = match manifest_or_empty(state, tenant, apple).await {
+        Ok(manifest) => manifest,
+        Err(error) => return internal_error(error),
     };
     match endpoint {
-        "tokens" => {
-            let token = match mttx_domain::Sha256::from_hex(&manifest.token) {
-                Ok(token) => token,
-                Err(error) => return internal_error(error),
-            };
-            if let Err(error) = state
-                .depot
-                .device_change(tenant, &device.id, DeviceChange::Manifest(token), now)
-                .await
-            {
+        endpoint @ ("tokens" | "declaration-items") => {
+            if let Err(error) = record_manifest_token(state, tenant, device, &manifest, now).await {
                 return internal_error(error);
             }
-            json_response(
-                StatusCode::OK,
-                &TokensResponse {
-                    sync_tokens: SynchronizationTokens {
-                        declarations_token: manifest.token.clone(),
-                        timestamp: now.to_string(),
+            match endpoint {
+                "tokens" => json_response(
+                    StatusCode::OK,
+                    &TokensResponse {
+                        sync_tokens: SynchronizationTokens {
+                            declarations_token: manifest.token.clone(),
+                            timestamp: now.to_string(),
+                        },
                     },
-                },
-            )
-        }
-        "declaration-items" => {
-            let token = match mttx_domain::Sha256::from_hex(&manifest.token) {
-                Ok(token) => token,
-                Err(error) => return internal_error(error),
-            };
-            if let Err(error) = state
-                .depot
-                .device_change(tenant, &device.id, DeviceChange::Manifest(token), now)
-                .await
-            {
-                return internal_error(error);
+                ),
+                _ => json_response(StatusCode::OK, &manifest.declaration_items()),
             }
-            json_response(StatusCode::OK, &manifest.declaration_items())
         }
         "status" => {
             let Some(data) = message.data else {
@@ -550,22 +498,19 @@ pub(super) async fn declarative_management(
     }
 }
 
-pub(super) async fn handle_command_results(
+async fn handle_command_results(
     state: Arc<ApiState>,
-    verified: VerifiedMdm,
+    caller: MdmCaller,
     report: CommandResults,
 ) -> Response<Body> {
-    let tenant = verified.tenant.clone();
-    let Some(device) = verified.device else {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "unknown-device",
-            "device is not enrolled",
-        );
-    };
-    let apple = match apple_device(&device) {
-        Ok(apple) => apple,
-        Err(error) => return internal_error(error),
+    let MdmCaller::Enrolled {
+        tenant,
+        device,
+        apple,
+        ..
+    } = caller
+    else {
+        return unknown_device();
     };
     let now = state.now();
     if let Some(supervised) = report
@@ -620,7 +565,7 @@ pub(super) async fn handle_command_results(
         .await
     {
         Ok(Some(command)) => {
-            let (request_type, data, extra) = match build_apple_command(&state, &device, &command) {
+            let (request_type, data, extra) = match build_apple_command(&state, &apple, &command) {
                 Ok(parts) => parts,
                 Err(error) => return internal_error(error),
             };
@@ -643,21 +588,9 @@ pub(super) async fn handle_command_results(
         return ok();
     }
     // No queued command: prompt the device to sync declarations.
-    let manifest = match active_manifest_for_device(&state, &tenant, apple).await {
-        Ok(Some(manifest)) => manifest,
-        _ => {
-            let tenant_name = state
-                .depot
-                .tenant_get(&tenant)
-                .await
-                .ok()
-                .flatten()
-                .map(|tenant| tenant.name)
-                .unwrap_or_default();
-            let facts = crate::apple_deploy::policy_facts(apple);
-            let origin = state.base_url();
-            build_manifest(&Default::default(), &facts, &tenant_name, origin)
-        }
+    let manifest = match manifest_or_empty(&state, &tenant, &apple).await {
+        Ok(manifest) => manifest,
+        Err(error) => return internal_error(error),
     };
     let payload = serde_json::json!({
         "SyncTokens": {
@@ -681,6 +614,18 @@ pub(super) async fn handle_command_results(
     plist_response(&output)
 }
 
+pub(super) fn plist_response<T: serde::Serialize>(value: &T) -> Response<Body> {
+    let mut out = Vec::new();
+    match plist::to_writer_xml(&mut out, value) {
+        Ok(()) => response(StatusCode::OK, "application/xml", out),
+        Err(error) => problem(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal-error",
+            error.to_string(),
+        ),
+    }
+}
+
 type AppleCommandParts = (
     String,
     Option<plist::Data>,
@@ -700,10 +645,9 @@ fn command_pin(state: &ApiState, command: &DeviceActionRecord) -> Result<Option<
 
 fn build_apple_command(
     state: &ApiState,
-    device: &Device,
+    apple: &Apple,
     command: &DeviceActionRecord,
 ) -> Result<AppleCommandParts, String> {
-    let apple = apple_device(device)?;
     let mut extra = std::collections::BTreeMap::new();
     let kind = CommandKind::parse(&command.action_type)
         .ok_or_else(|| format!("device command {} has unknown type", command.id))?;
@@ -784,39 +728,19 @@ fn build_apple_command(
     })
 }
 
-pub(super) fn plist_response<T: serde::Serialize>(value: &T) -> Response<Body> {
-    let mut out = Vec::new();
-    match plist::to_writer_xml(&mut out, value) {
-        Ok(()) => response(StatusCode::OK, "application/xml", out),
-        Err(error) => problem(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal-error",
-            error.to_string(),
-        ),
-    }
-}
-
 pub(super) async fn asset_response(
     state: &ApiState,
     headers: &HeaderMap,
     policy: &str,
 ) -> Response<Body> {
-    let verified = match verify_mdm(state, headers, &[]).await {
-        Ok(verified) => verified,
+    let caller = match verify_mdm(state, headers, &[]).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
-    let Some(device) = verified.device else {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "unknown-device",
-            "device is not enrolled",
-        );
+    let MdmCaller::Enrolled { tenant, apple, .. } = caller else {
+        return unknown_device();
     };
-    let apple = match apple_device(&device) {
-        Ok(apple) => apple,
-        Err(error) => return internal_error(error),
-    };
-    let manifest = match active_manifest_for_device(state, &verified.tenant, apple).await {
+    let manifest = match active_manifest_for_device(state, &tenant, &apple).await {
         Ok(Some(manifest)) => manifest,
         Ok(None) => {
             return problem(StatusCode::NOT_FOUND, "not-found", "asset not found");
@@ -828,11 +752,7 @@ pub(super) async fn asset_response(
     let Some(asset) = manifest.asset_by_identifier(policy) else {
         return problem(StatusCode::NOT_FOUND, "not-found", "asset not found");
     };
-    let bytes = match state
-        .storage
-        .get(&asset_key(&verified.tenant, &asset.sha256))
-        .await
-    {
+    let bytes = match state.storage.get(&asset_key(&tenant, &asset.sha256)).await {
         Ok(Some(bytes)) => bytes,
         Ok(None) => {
             return problem(

@@ -12,7 +12,7 @@ use base64::Engine as _;
 use http::{HeaderMap, Response, StatusCode};
 use mttx_api::DeviceActionType;
 use mttx_depot::{
-    AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
+    Apple, AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
     AppleIssuedCertificateRecord, AppleTokenUpdateInput, Device, DeviceActionCreateOutcome,
     NewAppleUserChannel, NewDeviceAction,
 };
@@ -116,18 +116,64 @@ pub(crate) async fn ensure_device_information_queued(
     Ok(matches!(outcome, DeviceActionCreateOutcome::Created(_)))
 }
 
-pub(super) struct VerifiedMdm {
-    tenant: TenantId,
-    certificate: AppleIssuedCertificateRecord,
-    /// The device this certificate authenticated, once it has.
-    device: Option<Device>,
+/// What the certificate on an Apple MDM request establishes about its caller.
+pub(super) enum MdmCaller {
+    /// A certificate with no device record yet; only Authenticate may come from it.
+    Enrolling {
+        tenant: TenantId,
+        certificate: AppleIssuedCertificateRecord,
+    },
+    /// A certificate bound to an enrolled device, whose UDID matches any UDID the request claims.
+    Enrolled {
+        tenant: TenantId,
+        certificate: AppleIssuedCertificateRecord,
+        device: Box<Device>,
+        apple: Box<Apple>,
+    },
+}
+
+impl MdmCaller {
+    pub(super) fn tenant(&self) -> &TenantId {
+        match self {
+            Self::Enrolling { tenant, .. } | Self::Enrolled { tenant, .. } => tenant,
+        }
+    }
+
+    pub(super) fn certificate(&self) -> &AppleIssuedCertificateRecord {
+        match self {
+            Self::Enrolling { certificate, .. } | Self::Enrolled { certificate, .. } => certificate,
+        }
+    }
+}
+
+impl MdmCaller {
+    pub(super) fn claiming(self, claimed_udid: Option<&str>) -> Result<Self, Response<Body>> {
+        if let Self::Enrolled { apple, .. } = &self
+            && claimed_udid.is_some_and(|claimed| claimed != apple.udid.as_str())
+        {
+            return Err(problem(
+                StatusCode::FORBIDDEN,
+                "certificate-mismatch",
+                "the certificate belongs to a different device",
+            ));
+        }
+        Ok(self)
+    }
+}
+
+pub(super) fn unknown_device() -> Response<Body> {
+    problem(
+        StatusCode::BAD_REQUEST,
+        "unknown-device",
+        "device is not enrolled",
+    )
 }
 
 pub(super) async fn verify_mdm(
     state: &ApiState,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<VerifiedMdm, Response<Body>> {
+) -> Result<MdmCaller, Response<Body>> {
     let Some(header) = headers.get("mdm-signature") else {
         return Err(problem(
             StatusCode::BAD_REQUEST,
@@ -199,10 +245,20 @@ pub(super) async fn verify_mdm(
                 error.to_string(),
             )
         })?;
-    Ok(VerifiedMdm {
+    let Some(device) = device else {
+        return Ok(MdmCaller::Enrolling {
+            tenant: issuance.tenant_id.clone(),
+            certificate: issuance,
+        });
+    };
+    let Some(apple) = device.apple().cloned() else {
+        return Err(internal_error("device is not an Apple device"));
+    };
+    Ok(MdmCaller::Enrolled {
         tenant: issuance.tenant_id.clone(),
         certificate: issuance,
-        device,
+        device: Box::new(device),
+        apple: Box::new(apple),
     })
 }
 

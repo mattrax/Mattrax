@@ -5,6 +5,8 @@
 
 mod access;
 mod apple;
+
+pub(crate) use apple::judge_unrecorded_checkin;
 mod ci;
 mod creators;
 mod devices;
