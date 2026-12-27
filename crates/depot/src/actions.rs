@@ -1,5 +1,6 @@
 //! Platform-neutral device actions.
 
+use android_dm_protocol::{CommandId, DeviceId};
 use mttx_domain::{Actor, DeviceActionState, TenantId, Timestamp};
 
 use crate::lifecycle::CommandState;
@@ -46,9 +47,9 @@ impl AppleStatus {
 /// A stored device action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceActionRecord {
-    pub id: String,
+    pub id: CommandId,
     pub tenant_id: TenantId,
-    pub device_id: String,
+    pub device_id: DeviceId,
     pub action_type: String,
     pub parameters: String,
     pub encrypted_secret: Option<String>,
@@ -71,7 +72,7 @@ pub struct DeviceActionRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceActionCursor {
     pub requested_at: Timestamp,
-    pub id: String,
+    pub id: CommandId,
 }
 
 /// Filters and paging for one device's actions.
@@ -87,15 +88,15 @@ pub struct DeviceActionListFilter {
 pub struct DeviceActionPage {
     pub items: Vec<DeviceActionRecord>,
     /// Id of the last item, to pass back as the cursor. Absent on the last page.
-    pub next_cursor: Option<String>,
+    pub next_cursor: Option<CommandId>,
 }
 
 /// Details for creating a device action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewDeviceAction {
-    pub id: String,
+    pub id: CommandId,
     pub tenant_id: TenantId,
-    pub device_id: String,
+    pub device_id: DeviceId,
     pub action_type: String,
     pub parameters: String,
     pub encrypted_secret: Option<String>,

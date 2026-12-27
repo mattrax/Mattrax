@@ -10,7 +10,7 @@
 
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
-    Command, CommandAck, CommandId, CommandOutcome, MDM_PREFIX, SyncResponse,
+    Command, CommandAck, CommandId, CommandOutcome, DeviceId, MDM_PREFIX, SyncResponse,
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_testkit::{
@@ -190,7 +190,7 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
         .depot()
         .apple_device_authenticate(mttx_depot::AppleAuthenticateInput {
             tenant_id: tenant.id.clone(),
-            new_device_id: id.to_owned(),
+            new_device_id: DeviceId::new(id),
             udid: format!("UDID-{id}"),
             certificate_id: certificate.id,
             tenant_max_devices: None,

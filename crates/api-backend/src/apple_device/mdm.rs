@@ -1,5 +1,6 @@
 //! Apple MDM check-in, declarative management and command results.
 
+use android_dm_protocol::{CommandId, DeviceId};
 use apple_dm_protocol::CheckinRequestAuthenticate;
 use mttx_depot::{Apple, AppleStatus, Device, DeviceActionRecord, DeviceChange, DeviceState};
 
@@ -71,10 +72,10 @@ pub(super) async fn mdm_response(
         let now = state.now();
         let _ = state
             .depot
-            .device_action_complete_pending(tenant, device.id.as_str(), "sync", now)
+            .device_action_complete_pending(tenant, &device.id, "sync", now)
             .await;
         if device.state == DeviceState::Enrolled && apple.facts.supervised.is_none() {
-            let _ = ensure_device_information_queued(&state, tenant, device.id.as_str(), now).await;
+            let _ = ensure_device_information_queued(&state, tenant, &device.id, now).await;
         }
     }
     match message {
@@ -119,10 +120,7 @@ async fn handle_authenticate(
             Ok(limit) => limit,
             Err(error) => return internal_error(error),
         };
-    let new_device_id = format!(
-        "apd_{}",
-        mttx_domain::new_ulid(&*state.clock, &*state.entropy)
-    );
+    let new_device_id = state.new_id::<DeviceId>();
     match state
         .depot
         .apple_device_authenticate(AppleAuthenticateInput {
@@ -251,7 +249,7 @@ async fn handle_checkin(
                             apple_push::push_user_channel(
                                 &task_state,
                                 &tenant,
-                                &channel.device_id,
+                                &DeviceId::new(&channel.device_id),
                                 &channel.user_id,
                                 channel.push_token.as_deref(),
                                 channel.push_magic.as_deref(),
@@ -283,13 +281,8 @@ async fn handle_checkin(
                     .await
                 {
                     Ok(Some(updated)) => {
-                        if let Err(error) = ensure_device_information_queued(
-                            &state,
-                            tenant,
-                            updated.id.as_str(),
-                            now,
-                        )
-                        .await
+                        if let Err(error) =
+                            ensure_device_information_queued(&state, tenant, &updated.id, now).await
                         {
                             tracing::error!(%error, "apple device information queue failed");
                         }
@@ -543,8 +536,8 @@ async fn handle_command_results(
             .depot
             .command_result(
                 &tenant,
-                device.id.as_str(),
-                command_uuid,
+                &device.id,
+                &CommandId::new(command_uuid),
                 status,
                 result,
                 now,
@@ -559,18 +552,14 @@ async fn handle_command_results(
     if status == AppleStatus::NotNow {
         return ok();
     }
-    match state
-        .depot
-        .command_next(&tenant, device.id.as_str(), now)
-        .await
-    {
+    match state.depot.command_next(&tenant, &device.id, now).await {
         Ok(Some(command)) => {
             let (request_type, data, extra) = match build_apple_command(&state, &apple, &command) {
                 Ok(parts) => parts,
                 Err(error) => return internal_error(error),
             };
             let output = Command {
-                command_uuid: command.id,
+                command_uuid: command.id.to_string(),
                 command: CommandCommand {
                     request_type,
                     data,
@@ -599,10 +588,7 @@ async fn handle_command_results(
         }
     });
     let output = Command {
-        command_uuid: format!(
-            "cmd_{}",
-            mttx_domain::new_ulid(&*state.clock, &*state.entropy)
-        ),
+        command_uuid: state.new_id::<CommandId>().to_string(),
         command: CommandCommand {
             request_type: "DeclarativeManagement".to_owned(),
             data: Some(plist::Data::new(

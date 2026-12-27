@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use android_dm_protocol::DeviceId;
 use apple_dm_protocol::{
     BootstrapToken, CheckinRequest, Command, CommandCommand, CommandResults,
     DeclarationItemsResponse, EMPTY_DIGEST_CHALLENGE, EnrollmentProfileParams,
@@ -94,18 +95,15 @@ const DEVICE_INFORMATION_QUERIES: &[&str] = &[
 pub(crate) async fn ensure_device_information_queued(
     state: &ApiState,
     tenant: &TenantId,
-    device_id: &str,
+    device_id: &DeviceId,
     now: Timestamp,
 ) -> Result<bool, String> {
     let outcome = state
         .depot
         .device_action_create(NewDeviceAction {
-            id: format!(
-                "cmd_{}",
-                mttx_domain::new_ulid(&*state.clock, &*state.entropy)
-            ),
+            id: state.new_id(),
             tenant_id: tenant.clone(),
-            device_id: device_id.to_owned(),
+            device_id: device_id.clone(),
             action_type: CommandKind::DeviceInformation.as_str().to_owned(),
             parameters: "{}".to_owned(),
             encrypted_secret: None,

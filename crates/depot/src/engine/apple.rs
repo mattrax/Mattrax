@@ -279,7 +279,7 @@ impl Depot {
                             .map_err(|_| Error::data("Apple authentication was refused"))?;
                     Device {
                         tenant_id: input.tenant_id.clone(),
-                        id: DeviceId::new(input.new_device_id.clone()),
+                        id: input.new_device_id.clone(),
                         state,
                         unenroll_resume,
                         version: 0,
@@ -442,7 +442,7 @@ impl Depot {
     pub async fn apple_user_channel_list(
         &self,
         tenant: &TenantId,
-        device_id: &str,
+        device_id: &DeviceId,
     ) -> Result<Vec<AppleUserChannelRecord>, Error> {
         op("list Apple user channels", async {
             let sql = format!(
@@ -452,7 +452,7 @@ impl Depot {
             );
             let rows = mttx_sql::query(sql.as_str())
                 .bind(tenant)
-                .bind(device_id)
+                .bind(Text(device_id.clone()))
                 .fetch_all::<AppleUserChannelRecord>(&self.pool)
                 .await?;
             Ok(rows)
@@ -463,7 +463,7 @@ impl Depot {
     pub async fn apple_user_channel_clear_push(
         &self,
         tenant: &TenantId,
-        device_id: &str,
+        device_id: &DeviceId,
         user_id: &str,
     ) -> Result<bool, Error> {
         op("clear Apple user channel push", async {
@@ -472,7 +472,7 @@ impl Depot {
          WHERE tenant_id = ? AND device_id = ? AND user_id = ?",
             )
             .bind(tenant)
-            .bind(device_id)
+            .bind(Text(device_id.clone()))
             .bind(user_id)
             .execute(&self.pool)
             .await?;

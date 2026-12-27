@@ -1,5 +1,6 @@
 //! Apple MDM depot records and operations.
 
+use android_dm_protocol::DeviceId;
 use mttx_domain::{Actor, TenantId, Timestamp};
 use mttx_sql::sql_row;
 
@@ -10,7 +11,7 @@ use crate::device::{Device, EnrolledUser};
 pub struct AppleAuthenticateInput {
     pub tenant_id: TenantId,
     /// Used as the device id when this UDID has not been seen before.
-    pub new_device_id: String,
+    pub new_device_id: DeviceId,
     pub udid: String,
     pub certificate_id: String,
     /// The tenant's device limit. A device that doesn't count yet (new,

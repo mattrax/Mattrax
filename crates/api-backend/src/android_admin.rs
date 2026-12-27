@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use android_dm_declarations::DeclarationState as EngineDeclarationState;
 use android_dm_policy::ManagementMode;
-use android_dm_protocol::{DeviceId, EnrollmentSessionId};
+use android_dm_protocol::{CommandId, DeviceId, EnrollmentSessionId};
 use mttx_api::{
     CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, Compliance, DELETE_DEVICE, DeclarationReport,
     DeclarationState, DeviceAction, DeviceActionKind, DeviceActionList, DeviceCertificateInfo,
@@ -96,7 +96,7 @@ fn action_views<L: ruse::ResponseSet>(
         .collect()
 }
 
-fn pending_of(counts: &BTreeMap<String, u32>, device_id: &str) -> u32 {
+fn pending_of(counts: &BTreeMap<DeviceId, u32>, device_id: &DeviceId) -> u32 {
     counts.get(device_id).copied().unwrap_or(0)
 }
 
@@ -249,10 +249,10 @@ async fn load_detail<L: ruse::ResponseSet>(
 ) -> Result<DeviceDetail, ruse::Errors<L>> {
     let counts = state
         .depot
-        .device_action_pending_counts(tenant, &[device.id.to_string()])
+        .device_action_pending_counts(tenant, std::slice::from_ref(&device.id))
         .await
         .or_internal()?;
-    let pending = pending_of(&counts, &device.id.to_string());
+    let pending = pending_of(&counts, &device.id);
     let (desired, certificate) = match &device.platform {
         Platform::Android(_) => (desired_manifest_token(state, tenant).await?, None),
         Platform::Apple(apple) => match &apple.certificate_id {
@@ -306,11 +306,8 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                 .await
                 .or_internal()?;
             let desired = desired_manifest_token(&state, &tenant).await?;
-            let device_ids: Vec<String> = page
-                .items
-                .iter()
-                .map(|device| device.id.to_string())
-                .collect();
+            let device_ids: Vec<DeviceId> =
+                page.items.iter().map(|device| device.id.clone()).collect();
             let counts = state
                 .depot
                 .device_action_pending_counts(&tenant, &device_ids)
@@ -323,7 +320,7 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                     device_view(
                         device,
                         desired.as_ref(),
-                        pending_of(&counts, &device.id.to_string()),
+                        pending_of(&counts, &device.id),
                         None,
                     )
                     .summary
@@ -343,7 +340,7 @@ fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let device_id = req.path.device.clone();
+            let device_id = DeviceId::new(&req.path.device);
             let query = req.query;
             if !device_exists(&state, &tenant, &device_id).await? {
                 return Err(device_not_found());
@@ -352,7 +349,7 @@ fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
                 Some(action_id) => {
                     let Some(record) = state
                         .depot
-                        .device_action_get(&tenant, &device_id, &action_id)
+                        .device_action_get(&tenant, &device_id, &CommandId::new(&action_id))
                         .await
                         .or_internal()?
                     else {
@@ -384,7 +381,7 @@ fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
                 .or_internal()?;
             Ok(Responses::new(DeviceActionList {
                 items: action_views(&page.items)?,
-                next_cursor: page.next_cursor,
+                next_cursor: page.next_cursor.map(|id| id.to_string()),
             }))
         }
     })
@@ -428,11 +425,11 @@ fn action_not_found<L: ruse::ResponseSet>() -> ruse::Errors<L> {
 async fn device_exists<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
-    device_id: &str,
+    device_id: &DeviceId,
 ) -> Result<bool, ruse::Errors<L>> {
     Ok(state
         .depot
-        .device_get(tenant, &DeviceId::new(device_id))
+        .device_get(tenant, device_id)
         .await
         .or_internal()?
         .is_some())
@@ -457,7 +454,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             let caller: &mttx_api::TenantCaller = req.provided.get();
             let actor = caller.actor().clone();
             let tenant = req.path.tenant.clone();
-            let device_id = req.path.device.clone();
+            let device_id = DeviceId::new(&req.path.device);
             let action_type = req.payload;
             let kind = action_type.kind();
             let now = state.now();
@@ -465,7 +462,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
 
             let Some(entry) = state
                 .depot
-                .device_get(&tenant, &DeviceId::new(&device_id))
+                .device_get(&tenant, &device_id)
                 .await
                 .or_internal()?
             else {
@@ -479,10 +476,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     check_action(&caps, &action_type).map_err(|why| {
                         problem(StatusCode::CONFLICT, "action-unsupported", why.to_string())
                     })?;
-                    let action_id = format!(
-                        "act_{}",
-                        mttx_domain::new_ulid(&*state.clock, &*state.entropy)
-                    );
+                    let action_id = state.new_id::<CommandId>();
                     let outcome = state
                         .depot
                         .device_action_create(NewDeviceAction {
@@ -515,14 +509,10 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             .apple()
                             .is_some_and(|apple| apple.facts.supervised.is_none())
                     {
-                        refresh_queued = ensure_device_information_queued(
-                            &state,
-                            &tenant,
-                            apple.id.as_str(),
-                            now,
-                        )
-                        .await
-                        .or_internal()?;
+                        refresh_queued =
+                            ensure_device_information_queued(&state, &tenant, &apple.id, now)
+                                .await
+                                .or_internal()?;
                     }
                     let caps = capabilities(&apple);
                     if let Err(why) = check_action(&caps, &action_type) {
@@ -549,10 +539,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         && caps.os == Some(apple_dm_policy::Os::Macos);
                     let pin =
                         needs_pin.then(|| crate::crypto::generate_login_code(&*state.entropy));
-                    let action_id = format!(
-                        "act_{}",
-                        mttx_domain::new_ulid(&*state.clock, &*state.entropy)
-                    );
+                    let action_id = state.new_id::<CommandId>();
                     let encrypted_secret = match &pin {
                         Some(pin) => Some(
                             state
@@ -567,7 +554,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         .device_action_create(NewDeviceAction {
                             id: action_id.clone(),
                             tenant_id: tenant.clone(),
-                            device_id: apple.id.to_string(),
+                            device_id: apple.id.clone(),
                             action_type: kind.as_str().to_owned(),
                             parameters: parameters.clone(),
                             encrypted_secret,
@@ -586,7 +573,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         }
                     };
                     if kind == DeviceActionKind::Sync {
-                        ensure_device_information_queued(&state, &tenant, apple.id.as_str(), now)
+                        ensure_device_information_queued(&state, &tenant, &apple.id, now)
                             .await
                             .or_internal()?;
                     }
@@ -627,13 +614,13 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let device_id = req.path.device.clone();
+            let device_id = DeviceId::new(&req.path.device);
             if !device_exists(&state, &tenant, &device_id).await? {
                 return Err(device_not_found());
             }
             let Some(record) = state
                 .depot
-                .device_action_get(&tenant, &device_id, &req.path.action)
+                .device_action_get(&tenant, &device_id, &CommandId::new(&req.path.action))
                 .await
                 .or_internal()?
             else {
@@ -667,8 +654,8 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let device_id = req.path.device.clone();
-            let action_id = req.path.action.clone();
+            let device_id = DeviceId::new(&req.path.device);
+            let action_id = CommandId::new(&req.path.action);
             let now = state.now();
             if !device_exists(&state, &tenant, &device_id).await? {
                 return Err(device_not_found());
@@ -715,7 +702,7 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let device_id = req.path.device.clone();
+            let device_id = DeviceId::new(&req.path.device);
             match state
                 .depot
                 .device_delete(&tenant, &device_id)

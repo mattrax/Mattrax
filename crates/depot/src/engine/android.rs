@@ -14,7 +14,7 @@ sql_row! {
 pub(super) async fn wake_device<E>(
     executor: E,
     tenant: &TenantId,
-    device: &str,
+    device: &DeviceId,
     reason: WakeReason,
     now: Timestamp,
 ) -> Result<(), Error>
@@ -28,7 +28,7 @@ where
     .bind(Text(reason))
     .bind(now)
     .bind(tenant)
-    .bind(device)
+    .bind(Text(device.clone()))
     .execute(executor)
     .await?;
     Ok(())

@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use android_dm_protocol::{CommandId, DeviceId};
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Method, StatusCode};
@@ -233,14 +234,19 @@ pub async fn push_device(
 
 /// Wake a device for an administrator sync: push the device channel and its
 /// user channels, then record whether the device-channel push was accepted.
-pub async fn push_sync(state: &ApiState, tenant: &TenantId, device: &Device, action_id: &str) {
+pub async fn push_sync(
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &Device,
+    action_id: &CommandId,
+) {
     let result = push_device(state, tenant, device).await;
     let now = state.now();
     let recorded = match &result {
         Ok(()) => {
             state
                 .depot
-                .device_action_mark_delivered(tenant, device.id.as_str(), action_id, now)
+                .device_action_mark_delivered(tenant, &device.id, action_id, now)
                 .await
         }
         Err(error) => {
@@ -248,7 +254,7 @@ pub async fn push_sync(state: &ApiState, tenant: &TenantId, device: &Device, act
                 .depot
                 .device_action_fail(
                     tenant,
-                    device.id.as_str(),
+                    &device.id,
                     action_id,
                     &format!("could not wake the device: {error}"),
                     now,
@@ -262,11 +268,11 @@ pub async fn push_sync(state: &ApiState, tenant: &TenantId, device: &Device, act
     if result.is_err() {
         return;
     }
-    push_user_channels(state, tenant, device.id.as_str()).await;
+    push_user_channels(state, tenant, &device.id).await;
 }
 
 /// Push every user channel on a device.
-async fn push_user_channels(state: &ApiState, tenant: &TenantId, device_id: &str) {
+async fn push_user_channels(state: &ApiState, tenant: &TenantId, device_id: &DeviceId) {
     let Ok(channels) = state.depot.apple_user_channel_list(tenant, device_id).await else {
         return;
     };
@@ -286,7 +292,7 @@ async fn push_user_channels(state: &ApiState, tenant: &TenantId, device_id: &str
 pub async fn push_user_channel(
     state: &ApiState,
     tenant: &TenantId,
-    device_id: &str,
+    device_id: &DeviceId,
     user_id: &str,
     token: Option<&[u8]>,
     push_magic: Option<&str>,
@@ -337,7 +343,7 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
                 continue;
             }
             let _ = push_device(&state, &tenant, device).await;
-            push_user_channels(&state, &tenant, device.id.as_str()).await;
+            push_user_channels(&state, &tenant, &device.id).await;
         }
         cursor = page.next_cursor;
         if cursor.is_none() {

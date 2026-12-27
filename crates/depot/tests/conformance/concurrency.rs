@@ -280,7 +280,7 @@ async fn concurrent_secret_creates_get_distinct_versions(depot: &Depot) {
 async fn concurrent_action_creates_queue_one_action(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Race actions").await;
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    let device_id = device.id.to_string();
+    let device_id = device.id.clone();
     let actor = actor_for(email("race-actions"));
     let now = test_now();
     let ids: Vec<String> = (0..RACERS)

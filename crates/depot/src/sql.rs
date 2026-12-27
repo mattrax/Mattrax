@@ -4,7 +4,7 @@ use std::future::Future;
 
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::ManagementMode;
-use android_dm_protocol::{DeviceId, WakeReason};
+use android_dm_protocol::{CommandId, DeviceId, WakeReason};
 use mttx_domain::{DeploymentVersion, Issue, Sha256, Timestamp};
 use mttx_sql::{Encode, FromValue, Value};
 
@@ -103,6 +103,16 @@ impl TextCode for WakeReason {
             "unenrolled" => Some(Self::Unenrolled),
             _ => None,
         }
+    }
+}
+
+impl TextCode for CommandId {
+    fn to_code(&self) -> String {
+        self.as_str().to_owned()
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        Some(CommandId::new(code))
     }
 }
 

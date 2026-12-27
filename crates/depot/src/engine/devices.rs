@@ -380,12 +380,12 @@ where
 pub(super) async fn move_for_action(
     tx: &mut Transaction,
     tenant: &TenantId,
-    device_id: &str,
+    device_id: &DeviceId,
     action_type: &str,
     point: machine::ActionPoint,
     now: Timestamp,
 ) -> Result<(), Error> {
-    let Some(mut device) = load_device(&mut *tx, tenant, &DeviceId::new(device_id)).await? else {
+    let Some(mut device) = load_device(&mut *tx, tenant, device_id).await? else {
         return Ok(());
     };
     if apply_action_point(&mut *tx, &mut device, action_type, point, now).await? {
@@ -542,13 +542,9 @@ impl Depot {
                 return Ok(None);
             };
             for ack in &update.command_acks {
-                let Some(record) = load_device_action(
-                    &mut tx,
-                    &update.tenant_id,
-                    update.device_id.as_str(),
-                    ack.id.as_str(),
-                )
-                .await?
+                let Some(record) =
+                    load_device_action(&mut tx, &update.tenant_id, &update.device_id, &ack.id)
+                        .await?
                 else {
                     continue;
                 };
@@ -602,7 +598,7 @@ impl Depot {
                         write_device_action_state(&mut tx, &mut next).await?;
                     }
                 }
-                let id = CommandId::new(record.id.clone());
+                let id = record.id.clone();
                 let command = match record.action_type.as_str() {
                     "sync" => Command::Sync { id },
                     "unenroll" => Command::Unenroll { id },
@@ -632,7 +628,7 @@ impl Depot {
     pub async fn device_delete(
         &self,
         tenant: &TenantId,
-        device_id: &str,
+        device_id: &DeviceId,
     ) -> Result<DeviceDeleteOutcome, Error> {
         op("delete device", async {
             let mut tx = begin_tx(&self.pool).await?;
@@ -640,7 +636,7 @@ impl Depot {
                 "SELECT platform, state FROM devices WHERE tenant_id = ? AND id = ?",
             )
             .bind(tenant)
-            .bind(device_id)
+            .bind(Text(device_id.clone()))
             .fetch_optional(&mut tx)
             .await?;
             let Some((platform, state)) = row else {
@@ -662,26 +658,26 @@ impl Depot {
             }
             mttx_sql::query("DELETE FROM device_actions WHERE tenant_id = ? AND device_id = ?")
                 .bind(tenant)
-                .bind(device_id)
+                .bind(Text(device_id.clone()))
                 .execute(&mut tx)
                 .await?;
             mttx_sql::query(
                 "DELETE FROM apple_user_channels WHERE tenant_id = ? AND device_id = ?",
             )
             .bind(tenant)
-            .bind(device_id)
+            .bind(Text(device_id.clone()))
             .execute(&mut tx)
             .await?;
             mttx_sql::query(
                 "DELETE FROM apple_issued_certificates WHERE tenant_id = ? AND device_id = ?",
             )
             .bind(tenant)
-            .bind(device_id)
+            .bind(Text(device_id.clone()))
             .execute(&mut tx)
             .await?;
             let result = mttx_sql::query("DELETE FROM devices WHERE tenant_id = ? AND id = ?")
                 .bind(tenant)
-                .bind(device_id)
+                .bind(Text(device_id.clone()))
                 .execute(&mut tx)
                 .await?;
             if result.rows_affected() == 0 {

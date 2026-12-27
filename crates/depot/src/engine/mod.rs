@@ -18,7 +18,7 @@ use crate::{
 };
 use android_dm_declarations::PolicyId;
 use android_dm_policy::{DeviceFacts, ManagementMode};
-use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
+use android_dm_protocol::{Command, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::Clock;
 use mttx_domain::Issue;
 use mttx_domain::{

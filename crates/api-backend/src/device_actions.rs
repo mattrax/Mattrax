@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use android_dm_protocol::CommandId;
 use apple_dm_policy::Os;
 use mttx_api::{
     DeviceAction, DeviceActionKind, DeviceActionState, DeviceActionType, DeviceMode,
@@ -258,7 +259,7 @@ pub fn record_to_api(
     pin: Option<String>,
 ) -> Result<DeviceAction, String> {
     Ok(DeviceAction {
-        id: record.id.clone(),
+        id: record.id.to_string(),
         action_type: action_from_record(record)?,
         state: action_state(record.state),
         requested_at: record.requested_at,
@@ -288,7 +289,7 @@ pub fn action_state(state: CommandState) -> DeviceActionState {
     }
 }
 
-pub fn pin_purpose(action_id: &str) -> String {
+pub fn pin_purpose(action_id: &CommandId) -> String {
     format!("device action pin v1:{action_id}")
 }
 

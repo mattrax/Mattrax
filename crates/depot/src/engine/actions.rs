@@ -1,4 +1,4 @@
-use android_dm_protocol::CommandOutcome;
+use android_dm_protocol::{CommandId, CommandOutcome, DeviceId};
 use mttx_domain::DeviceActionState;
 
 use super::*;
@@ -7,6 +7,7 @@ use crate::device::Device;
 use crate::machines::device as machine;
 use crate::machines::device_action::{DeviceAction, Event};
 use crate::machines::{Stored, step};
+use crate::sql::Text;
 
 sql_row! {
     pub(super) struct DeviceActionRow {
@@ -33,9 +34,9 @@ sql_row! {
 impl From<DeviceActionRow> for DeviceActionRecord {
     fn from(row: DeviceActionRow) -> Self {
         Self {
-            id: row.id,
+            id: CommandId::new(row.id),
             tenant_id: row.tenant_id,
-            device_id: row.device_id,
+            device_id: DeviceId::new(row.device_id),
             action_type: row.action_type,
             parameters: row.parameters,
             encrypted_secret: row.encrypted_secret,
@@ -57,8 +58,8 @@ impl From<DeviceActionRow> for DeviceActionRecord {
 pub(super) async fn load_device_action<E>(
     executor: E,
     tenant: &TenantId,
-    device_id: &str,
-    id: &str,
+    device_id: &DeviceId,
+    id: &CommandId,
 ) -> Result<Option<DeviceActionRecord>, Error>
 where
     E: mttx_sql::Executor,
@@ -68,8 +69,8 @@ where
         DeviceActionRow::COLUMNS
     ))
     .bind(tenant)
-    .bind(device_id)
-    .bind(id)
+    .bind(Text(device_id.clone()))
+    .bind(Text(id.clone()))
     .fetch_optional::<DeviceActionRow>(executor)
     .await?;
     Ok(row.map(DeviceActionRecord::from))
@@ -164,8 +165,8 @@ where
     .bind(record.error.as_deref())
     .bind(record.result.as_deref())
     .bind(&record.tenant_id)
-    .bind(record.device_id.as_str())
-    .bind(record.id.as_str())
+    .bind(Text(record.device_id.clone()))
+    .bind(Text(record.id.clone()))
     .bind(record.version)
     .execute(executor)
     .await?;
@@ -204,7 +205,7 @@ impl Depot {
             );
             let Some(mut device) = mttx_sql::query(device_sql.as_str())
                 .bind(&tenant_id)
-                .bind(device_id.as_str())
+                .bind(Text(device_id.clone()))
                 .fetch_optional::<DeviceRow>(&mut tx)
                 .await?
                 .map(Device::try_from)
@@ -220,7 +221,7 @@ impl Depot {
                 DeviceActionRow::COLUMNS
             ))
             .bind(&tenant_id)
-            .bind(device_id.as_str())
+            .bind(Text(device_id.clone()))
             .bind(action_type.as_str())
             .fetch_optional::<DeviceActionRow>(&mut tx)
             .await?;
@@ -239,9 +240,9 @@ impl Depot {
              requested_at, requested_by, state, version)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             )
-            .bind(id.as_str())
+            .bind(Text(id.clone()))
             .bind(&tenant_id)
-            .bind(device_id.as_str())
+            .bind(Text(device_id.clone()))
             .bind(action_type.as_str())
             .bind(parameters.as_str())
             .bind(encrypted_secret.as_deref())
@@ -254,7 +255,7 @@ impl Depot {
                 wake_device(
                     &mut tx,
                     &tenant_id,
-                    device_id.as_str(),
+                    &device_id,
                     WakeReason::CommandQueued,
                     requested_at,
                 )
@@ -283,8 +284,8 @@ impl Depot {
     pub async fn device_action_get(
         &self,
         tenant: &TenantId,
-        device_id: &str,
-        id: &str,
+        device_id: &DeviceId,
+        id: &CommandId,
     ) -> Result<Option<DeviceActionRecord>, Error> {
         op("get device action", async {
             load_device_action(&self.pool, tenant, device_id, id).await
@@ -295,7 +296,7 @@ impl Depot {
     pub async fn device_action_list(
         &self,
         tenant: &TenantId,
-        device_id: &str,
+        device_id: &DeviceId,
     ) -> Result<Vec<DeviceActionRecord>, Error> {
         op("list device actions", async {
             let rows = mttx_sql::query(format!(
@@ -305,7 +306,7 @@ impl Depot {
                 DeviceActionRow::COLUMNS
             ))
             .bind(tenant)
-            .bind(device_id)
+            .bind(Text(device_id.clone()))
             .fetch_all::<DeviceActionRow>(&self.pool)
             .await?;
             Ok(rows.into_iter().map(DeviceActionRecord::from).collect())
@@ -316,7 +317,7 @@ impl Depot {
     pub async fn device_action_page(
         &self,
         tenant: &TenantId,
-        device_id: &str,
+        device_id: &DeviceId,
         filter: DeviceActionListFilter,
     ) -> Result<DeviceActionPage, Error> {
         op("list device action page", async {
@@ -326,7 +327,7 @@ impl Depot {
                 DeviceActionRow::COLUMNS
             ))
             .bind(tenant)
-            .bind(device_id);
+            .bind(Text(device_id.clone()));
             if let Some(state) = filter.state {
                 query = match state {
                     DeviceActionState::Delivered => query.push(" AND state IN ('delivered', 'deferred')"),
@@ -338,7 +339,7 @@ impl Depot {
                     .push(" AND (requested_at < ? OR (requested_at = ? AND id < ?))")
                     .bind(cursor.requested_at)
                     .bind(cursor.requested_at)
-                    .bind(cursor.id.as_str());
+                    .bind(Text(cursor.id.clone()));
             }
             let rows = query
                 .push(" ORDER BY requested_at DESC, id DESC LIMIT ?")
@@ -357,8 +358,8 @@ impl Depot {
     pub async fn device_action_pending_counts(
         &self,
         tenant: &TenantId,
-        device_ids: &[String],
-    ) -> Result<std::collections::BTreeMap<String, u32>, Error> {
+        device_ids: &[DeviceId],
+    ) -> Result<std::collections::BTreeMap<DeviceId, u32>, Error> {
         op("count pending device actions", async {
             if device_ids.is_empty() {
                 return Ok(std::collections::BTreeMap::new());
@@ -373,10 +374,12 @@ impl Depot {
             );
             let mut query = mttx_sql::query(sql.as_str()).bind(tenant);
             for device_id in device_ids {
-                query = query.bind(device_id.as_str());
+                query = query.bind(Text(device_id.clone()));
             }
             let mut counts = std::collections::BTreeMap::new();
-            for (device_id, count) in query.fetch_all::<(String, i64)>(&self.pool).await? {
+            for (Text(device_id), count) in
+                query.fetch_all::<(Text<DeviceId>, i64)>(&self.pool).await?
+            {
                 let count = u32::try_from(count)
                     .map_err(|_| Error::data(format!("invalid pending action count {count}")))?;
                 counts.insert(device_id, count);
@@ -389,8 +392,8 @@ impl Depot {
     pub async fn device_action_cancel(
         &self,
         tenant: &TenantId,
-        device_id: &str,
-        id: &str,
+        device_id: &DeviceId,
+        id: &CommandId,
         now: Timestamp,
     ) -> Result<DeviceActionCancelOutcome, Error> {
         op("cancel device action", async {
@@ -422,7 +425,7 @@ impl Depot {
     pub async fn device_action_complete_pending(
         &self,
         tenant: &TenantId,
-        device_id: &str,
+        device_id: &DeviceId,
         action_type: &str,
         now: Timestamp,
     ) -> Result<Vec<DeviceActionRecord>, Error> {
@@ -437,7 +440,7 @@ impl Depot {
                 self.pool.dialect().lock()
             ))
             .bind(tenant)
-            .bind(device_id)
+            .bind(Text(device_id.clone()))
             .bind(action_type)
             .fetch_all::<DeviceActionRow>(&mut tx)
             .await?
@@ -466,7 +469,7 @@ impl Depot {
     pub async fn command_next(
         &self,
         tenant: &TenantId,
-        device_id: &str,
+        device_id: &DeviceId,
         now: Timestamp,
     ) -> Result<Option<DeviceActionRecord>, Error> {
         op("take next device command", async {
@@ -480,7 +483,7 @@ impl Depot {
                 self.pool.dialect().lock()
             ))
             .bind(tenant)
-            .bind(device_id)
+            .bind(Text(device_id.clone()))
             .fetch_optional::<DeviceActionRow>(&mut tx)
             .await?
             .map(DeviceActionRecord::from);
@@ -503,8 +506,8 @@ impl Depot {
     pub async fn command_result(
         &self,
         tenant: &TenantId,
-        device_id: &str,
-        id: &str,
+        device_id: &DeviceId,
+        id: &CommandId,
         status: AppleStatus,
         result: Option<String>,
         now: Timestamp,
@@ -556,8 +559,8 @@ impl Depot {
     pub async fn device_action_mark_delivered(
         &self,
         tenant: &TenantId,
-        device_id: &str,
-        id: &str,
+        device_id: &DeviceId,
+        id: &CommandId,
         now: Timestamp,
     ) -> Result<Option<DeviceActionRecord>, Error> {
         op("mark device action delivered", async {
@@ -583,8 +586,8 @@ impl Depot {
     pub async fn device_action_fail(
         &self,
         tenant: &TenantId,
-        device_id: &str,
-        id: &str,
+        device_id: &DeviceId,
+        id: &CommandId,
         error: &str,
         now: Timestamp,
     ) -> Result<Option<DeviceActionRecord>, Error> {
@@ -654,9 +657,9 @@ mod tests {
 
     fn blank() -> DeviceActionRecord {
         DeviceActionRecord {
-            id: "action".to_owned(),
+            id: CommandId::new("action"),
             tenant_id: TenantId::generate(&SystemClock, &SystemEntropy),
-            device_id: "device".to_owned(),
+            device_id: DeviceId::new("device"),
             action_type: "sync".to_owned(),
             parameters: "{}".to_owned(),
             encrypted_secret: None,
