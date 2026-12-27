@@ -7,38 +7,50 @@ use crate::crypto::SecretCrypto;
 
 const BLOB_KEY_INFO: &[u8] = b"mattrax blob url v1";
 
-/// The operation a blob token authorises.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BlobOp {
-    Put,
-    Get,
+/// A signed token that authorises one blob transfer or multipart upload until `exp`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "typ", rename_all = "lowercase")]
+pub enum Token {
+    /// Store the file `sha256` of `size` bytes.
+    Put {
+        tenant: TenantId,
+        sha256: Sha256,
+        size: u64,
+        exp: i64,
+    },
+    /// Read the stored file `sha256`.
+    Get {
+        tenant: TenantId,
+        sha256: Sha256,
+        exp: i64,
+    },
+    /// Store part `part_number` of `part_size` bytes of the multipart upload
+    /// `upload_id` of the file `sha256` of `size` bytes.
+    Part {
+        tenant: TenantId,
+        sha256: Sha256,
+        size: u64,
+        upload_id: String,
+        part_number: u32,
+        part_size: u64,
+        exp: i64,
+    },
 }
 
-/// The payload of a signed blob URL token.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BlobPayload {
-    #[serde(rename = "typ")]
-    pub kind: String,
-    pub op: BlobOp,
-    pub tenant: TenantId,
-    pub sha256: Sha256,
-    pub size: u64,
-    pub exp: i64,
-}
+impl Token {
+    pub fn tenant(&self) -> &TenantId {
+        match self {
+            Self::Put { tenant, .. } | Self::Get { tenant, .. } | Self::Part { tenant, .. } => {
+                tenant
+            }
+        }
+    }
 
-/// The payload of a multipart upload token.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UploadPayload {
-    #[serde(rename = "typ")]
-    pub kind: String,
-    pub tenant: TenantId,
-    pub sha256: Sha256,
-    pub size: u64,
-    pub upload_id: String,
-    pub key: String,
-    pub part_size: u64,
-    pub exp: i64,
+    fn exp(&self) -> i64 {
+        match self {
+            Self::Put { exp, .. } | Self::Get { exp, .. } | Self::Part { exp, .. } => *exp,
+        }
+    }
 }
 
 /// Why a signed token was rejected.
@@ -57,52 +69,21 @@ impl TokenError {
     }
 }
 
-pub fn sign_blob(crypto: &SecretCrypto, payload: &BlobPayload) -> Result<String, String> {
+pub fn sign(crypto: &SecretCrypto, token: &Token) -> Result<String, String> {
     crypto
-        .sign_envelope(BLOB_KEY_INFO, payload)
+        .sign_envelope(BLOB_KEY_INFO, token)
         .map_err(|error| error.to_string())
 }
 
-/// Verify and decode a blob URL token.
-pub fn verify_blob(
-    crypto: &SecretCrypto,
-    token: &str,
-    now: Timestamp,
-) -> Result<BlobPayload, TokenError> {
-    let payload: BlobPayload = crypto
+/// Verify and decode a blob or upload token.
+pub fn verify(crypto: &SecretCrypto, token: &str, now: Timestamp) -> Result<Token, TokenError> {
+    let token: Token = crypto
         .verify_envelope(BLOB_KEY_INFO, token)
         .ok_or(TokenError::Invalid)?;
-    if payload.kind != "blob" {
-        return Err(TokenError::Invalid);
-    }
-    if now.unix_timestamp() > payload.exp {
+    if now.unix_timestamp() > token.exp() {
         return Err(TokenError::Expired);
     }
-    Ok(payload)
-}
-
-pub fn sign_upload(crypto: &SecretCrypto, payload: &UploadPayload) -> Result<String, String> {
-    crypto
-        .sign_envelope(BLOB_KEY_INFO, payload)
-        .map_err(|error| error.to_string())
-}
-
-/// Verify and decode a multipart upload token.
-pub fn verify_upload(
-    crypto: &SecretCrypto,
-    token: &str,
-    now: Timestamp,
-) -> Result<UploadPayload, TokenError> {
-    let payload: UploadPayload = crypto
-        .verify_envelope(BLOB_KEY_INFO, token)
-        .ok_or(TokenError::Invalid)?;
-    if payload.kind != "upload" {
-        return Err(TokenError::Invalid);
-    }
-    if now.unix_timestamp() > payload.exp {
-        return Err(TokenError::Expired);
-    }
-    Ok(payload)
+    Ok(token)
 }
 
 #[cfg(test)]
@@ -123,25 +104,25 @@ mod tests {
         SecretCrypto::new([1; 32], Arc::new(mttx_domain::SystemEntropy))
     }
 
-    fn blob(exp: i64) -> BlobPayload {
-        BlobPayload {
-            kind: "blob".to_owned(),
-            op: BlobOp::Get,
-            tenant: TenantId::parse("tnt_01HZ000000000000000000000A").unwrap(),
+    fn tenant() -> TenantId {
+        TenantId::parse("tnt_01HZ000000000000000000000A").unwrap()
+    }
+
+    fn get(exp: i64) -> Token {
+        Token::Get {
+            tenant: tenant(),
             sha256: Sha256::from_bytes(b"file"),
-            size: 4,
             exp,
         }
     }
 
-    fn upload(exp: i64) -> UploadPayload {
-        UploadPayload {
-            kind: "upload".to_owned(),
-            tenant: TenantId::parse("tnt_01HZ000000000000000000000A").unwrap(),
+    fn part(exp: i64) -> Token {
+        Token::Part {
+            tenant: tenant(),
             sha256: Sha256::from_bytes(b"file"),
-            size: 4,
+            size: 8,
             upload_id: "upload-1".to_owned(),
-            key: "tenants/x/files/y".to_owned(),
+            part_number: 2,
             part_size: 4,
             exp,
         }
@@ -153,27 +134,28 @@ mod tests {
 
     #[test]
     fn signed_tokens_verify_with_the_same_key() {
-        let payload = blob(in_a_minute());
-        let token = sign_blob(&crypto(), &payload).unwrap();
-        assert_eq!(verify_blob(&crypto(), &token, now()), Ok(payload));
-        assert_eq!(
-            verify_blob(
-                &SecretCrypto::new([2; 32], Arc::new(mttx_domain::SystemEntropy)),
-                &token,
-                now()
-            ),
-            Err(TokenError::Invalid)
-        );
+        for token in [get(in_a_minute()), part(in_a_minute())] {
+            let signed = sign(&crypto(), &token).unwrap();
+            assert_eq!(verify(&crypto(), &signed, now()), Ok(token));
+            assert_eq!(
+                verify(
+                    &SecretCrypto::new([2; 32], Arc::new(mttx_domain::SystemEntropy)),
+                    &signed,
+                    now()
+                ),
+                Err(TokenError::Invalid)
+            );
+        }
     }
 
     #[test]
     fn changing_any_part_of_a_token_invalidates_it() {
-        let token = sign_blob(&crypto(), &blob(in_a_minute())).unwrap();
+        let token = sign(&crypto(), &get(in_a_minute())).unwrap();
         let (payload, mac) = token.split_once('.').unwrap();
 
-        let mut changed: BlobPayload =
+        let mut changed: serde_json::Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
-        changed.op = BlobOp::Put;
+        changed["typ"] = "put".into();
         let forged = format!(
             "{}.{mac}",
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&changed).unwrap())
@@ -192,7 +174,7 @@ mod tests {
             "!.!".to_owned(),
         ] {
             assert_eq!(
-                verify_blob(&crypto(), &token, now()),
+                verify(&crypto(), &token, now()),
                 Err(TokenError::Invalid),
                 "{token}"
             );
@@ -202,49 +184,11 @@ mod tests {
     #[test]
     fn expired_tokens_are_rejected_as_expired() {
         let past = now().unix_timestamp() - 1;
-        assert_eq!(
-            verify_blob(
-                &crypto(),
-                &sign_blob(&crypto(), &blob(past)).unwrap(),
-                now()
-            ),
-            Err(TokenError::Expired)
-        );
-        assert_eq!(
-            verify_upload(
-                &crypto(),
-                &sign_upload(&crypto(), &upload(past)).unwrap(),
-                now()
-            ),
-            Err(TokenError::Expired)
-        );
-    }
-
-    #[test]
-    fn blob_and_upload_tokens_are_not_interchangeable() {
-        let upload_token = sign_upload(&crypto(), &upload(in_a_minute())).unwrap();
-        let blob_token = sign_blob(&crypto(), &blob(in_a_minute())).unwrap();
-        assert_eq!(
-            verify_blob(&crypto(), &upload_token, now()),
-            Err(TokenError::Invalid)
-        );
-        assert_eq!(
-            verify_upload(&crypto(), &blob_token, now()),
-            Err(TokenError::Invalid)
-        );
-
-        // The type tag is checked, not just the shape.
-        let mismatched = BlobPayload {
-            kind: "upload".to_owned(),
-            ..blob(in_a_minute())
-        };
-        assert_eq!(
-            verify_blob(
-                &crypto(),
-                &sign_blob(&crypto(), &mismatched).unwrap(),
-                now()
-            ),
-            Err(TokenError::Invalid)
-        );
+        for token in [get(past), part(past)] {
+            assert_eq!(
+                verify(&crypto(), &sign(&crypto(), &token).unwrap(), now()),
+                Err(TokenError::Expired)
+            );
+        }
     }
 }

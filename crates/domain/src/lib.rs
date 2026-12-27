@@ -5,16 +5,26 @@
 //! code, and its only dependencies are serde, specta, time and ulid.
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 pub mod permissions;
 pub use permissions::{Permission, PermissionSet, built_in_role, is_administrator};
 mod fixed_hash;
 pub use fixed_hash::{FixedHashMap, FixedHashSet, FixedHasher};
+mod device;
+pub use device::{
+    CommandKind, DeviceActionKind, DeviceActionState, DeviceActionType, DevicePlatform,
+    DeviceState, still_managed,
+};
 mod seams;
 pub use seams::{Entropy, EntropyRng, Identifier, SystemEntropy, new_ulid};
 mod percent;
 pub use percent::{PercentDecodeError, percent_decode, percent_encode};
+mod issue;
+pub use issue::{CODES, Issue, Severity};
+#[cfg(feature = "sql")]
+mod sql;
 
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -132,11 +142,13 @@ id_type!(
     "tnt_",
     "A tenant identifier: `tnt_` followed by a ULID."
 );
-id_type!(
-    SessionId,
-    "ses_",
-    "A session identifier: `ses_` followed by a ULID."
-);
+
+impl TenantId {
+    /// The tenant ID for `ulid`. Every ULID has a valid form, so this cannot fail.
+    pub fn from_ulid(ulid: ulid::Ulid) -> Self {
+        Self(format!("tnt_{ulid}"))
+    }
+}
 
 /// A deployment version number, starting at 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -149,6 +161,9 @@ impl Type for DeploymentVersion {
 }
 
 impl DeploymentVersion {
+    /// The first version of every tenant's deployments.
+    pub const FIRST: Self = Self(1);
+
     /// Construct a version, rejecting zero.
     pub fn new(value: u32) -> Result<Self, ParseError> {
         if value == 0 {
@@ -194,21 +209,58 @@ impl<'de> Deserialize<'de> for DeploymentVersion {
     }
 }
 
+/// A secret version: a positive number, starting at 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SecretVersion(NonZeroU32);
+
+impl SecretVersion {
+    /// Construct a version, rejecting zero.
+    pub fn new(value: u32) -> Result<Self, ParseError> {
+        NonZeroU32::new(value)
+            .map(Self)
+            .ok_or_else(|| ParseError::new("secret version must be at least 1"))
+    }
+
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl Type for SecretVersion {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::u32)
+    }
+}
+
+impl fmt::Display for SecretVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl Serialize for SecretVersion {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(self.get())
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretVersion {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = u32::deserialize(deserializer)?;
+        Self::new(value).map_err(DeError::custom)
+    }
+}
+
 /// A reference to one immutable version of a secret: `name@version`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SecretRef {
     pub name: SecretName,
-    /// The secret's version, starting at 1.
-    pub version: u32,
+    pub version: SecretVersion,
 }
 
 impl SecretRef {
-    /// Construct a reference, rejecting version zero.
-    pub fn new(name: SecretName, version: u32) -> Result<Self, ParseError> {
-        if version == 0 {
-            return Err(ParseError::new("secret version must be at least 1"));
-        }
-        Ok(Self { name, version })
+    pub fn new(name: SecretName, version: SecretVersion) -> Self {
+        Self { name, version }
     }
 
     /// Parse a `name@version` reference.
@@ -223,7 +275,7 @@ impl SecretRef {
         let version = version
             .parse::<u32>()
             .map_err(|_| ParseError::new(format!("invalid secret version '{version}'")))?;
-        Self::new(name, version)
+        Ok(Self::new(name, SecretVersion::new(version)?))
     }
 }
 
@@ -567,6 +619,34 @@ impl Timestamp {
             .map(|parsed| Self(parsed.to_offset(time::UtcOffset::UTC)))
             .map_err(|error| ParseError::new(format!("invalid timestamp '{value}': {error}")))
     }
+
+    /// The SQL text form: RFC 3339 in UTC with nine fractional digits, so text
+    /// order matches time order.
+    pub fn to_sql_text(self) -> String {
+        let mut out = self.to_string();
+        let body_len = if out.ends_with("+00:00") {
+            out.len() - 6
+        } else if out.ends_with('Z') {
+            out.len() - 1
+        } else {
+            return out;
+        };
+        out.truncate(body_len);
+        match out.find('.') {
+            Some(dot) => {
+                let fraction_len = body_len - dot - 1;
+                if fraction_len > 9 {
+                    out.truncate(dot + 10);
+                } else if fraction_len < 9 {
+                    const ZEROS: &str = "000000000";
+                    out.insert_str(body_len, &ZEROS[..9 - fraction_len]);
+                }
+            }
+            None => out.insert_str(body_len, ".000000000"),
+        }
+        out.push('Z');
+        out
+    }
 }
 
 impl fmt::Display for Timestamp {
@@ -659,6 +739,76 @@ impl<'de> Deserialize<'de> for Email {
     }
 }
 
+/// A DNS domain, normalised by `parse`: lowercase, without a scheme, path, port or trailing dot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Domain(String);
+
+impl Type for Domain {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
+}
+
+impl Domain {
+    /// Parses a host name or an `http://` or `https://` URL to its host name, such as `Acme.example.` to `acme.example`.
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, ParseError> {
+        let input = value.as_ref().trim();
+        let lower = input.to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+            .unwrap_or(&lower);
+        let host = rest.split(['/', ':']).next().unwrap_or_default();
+        normalise_hostname(host)
+            .map(Self)
+            .ok_or_else(|| ParseError::new(format!("invalid domain '{input}'")))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Domain {
+    type Error = ParseError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl From<Domain> for String {
+    fn from(domain: Domain) -> Self {
+        domain.0
+    }
+}
+
+/// Normalises a hostname: lowercase, without one trailing dot. `None` unless it is
+/// dot-separated labels of ASCII letters, digits and hyphens, none starting or ending
+/// with a hyphen, within the length limits of DNS.
+pub fn normalise_hostname(value: &str) -> Option<String> {
+    let value = value.trim();
+    let host = value
+        .strip_suffix('.')
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    host.split('.')
+        .all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        .then_some(host)
+}
+
 /// A source of the current wall-clock time.
 ///
 /// Services take a `Clock` so tests and simulations can advance time without
@@ -699,17 +849,6 @@ pub struct Tenant {
     pub deleted_at: Option<Timestamp>,
     /// Last moment a deleted tenant can be restored.
     pub restore_by: Option<Timestamp>,
-}
-
-/// One problem or warning about a request, configuration or deployment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Issue {
-    /// Stable machine-readable code, such as `missing-secret` or `stale-base`.
-    pub code: String,
-    /// JSON pointer to the offending value in the request body, resolved configuration or deployment.
-    pub pointer: String,
-    /// Human-readable explanation of the problem or warning.
-    pub message: String,
 }
 
 /// Where a deployment is, derived from its activations and the tenant's active version.
@@ -793,7 +932,7 @@ pub struct DeploymentDetail {
 pub struct SecretInfo {
     pub name: SecretName,
     /// The highest version of the secret.
-    pub latest_version: u32,
+    pub latest_version: SecretVersion,
     pub created_at: Timestamp,
     /// When the secret's latest version was created.
     pub updated_at: Timestamp,
@@ -813,12 +952,11 @@ pub struct SecretDetail {
 /// One immutable version of a secret and the deployments that reference it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SecretVersionDetail {
-    pub version: u32,
+    pub version: SecretVersion,
     /// When the version was created.
     pub created_at: Timestamp,
-    /// Who created the version. Absent for versions created before Mattrax recorded it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<Actor>,
+    /// Who created the version.
+    pub created_by: Actor,
     /// When the secret was soft-deleted. Present only for deleted secrets.
     pub deleted_at: Option<Timestamp>,
     /// The deployments that reference this version, oldest first.
@@ -829,7 +967,7 @@ pub struct SecretVersionDetail {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SecretVersionInfo {
     pub name: SecretName,
-    pub version: u32,
+    pub version: SecretVersion,
     pub created_at: Timestamp,
     /// The actor that created the version.
     pub created_by: Actor,
@@ -837,10 +975,7 @@ pub struct SecretVersionInfo {
 
 impl SecretVersionInfo {
     pub fn reference(&self) -> SecretRef {
-        SecretRef {
-            name: self.name.clone(),
-            version: self.version,
-        }
+        SecretRef::new(self.name.clone(), self.version)
     }
 }
 
@@ -883,19 +1018,20 @@ pub struct SingleUpload {
     pub expires_at: Timestamp,
 }
 
-/// A multipart upload for a large file.
+/// A multipart upload for a large file. The client uploads every part to its
+/// URL in `parts`, in any order and in parallel. Once every part is uploaded,
+/// creating a deployment that references the file assembles and checks it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MultipartUpload {
     pub sha256: Sha256,
     /// Size of the file in bytes.
     pub size: u64,
-    pub upload_id: String,
     /// Size of each part in bytes. The last part may be smaller.
     pub part_size: u64,
     pub part_count: u32,
-    /// Presigned URLs for the first parts: all of them when there are at most 100, otherwise the first 100.
+    /// A URL for every part, in part number order. Each part URL is valid until `expires_at`.
     pub parts: Vec<PartUpload>,
-    /// When the upload expires.
+    /// When every part URL stops working. Parts uploaded after this are not assembled.
     pub expires_at: Timestamp,
 }
 
@@ -960,6 +1096,37 @@ mod tests {
         );
     }
 
+    #[tear_pbt::test]
+    fn domain_parse_is_idempotent_and_ignores_case(input: String) {
+        if let Ok(domain) = Domain::parse(&input) {
+            assert_eq!(Domain::parse(domain.as_str()), Ok(domain.clone()));
+            assert_eq!(
+                Domain::parse(input.to_ascii_lowercase()),
+                Ok(domain.clone())
+            );
+            assert_eq!(Domain::parse(input.to_ascii_uppercase()), Ok(domain));
+        }
+    }
+
+    #[tear_pbt::test]
+    fn a_secret_reference_renders_as_a_tag_that_parses_back(bytes: Vec<u8>, version: u32) {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_-";
+        let mut name = String::from("s");
+        name.extend(
+            bytes
+                .iter()
+                .take(62)
+                .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()])),
+        );
+        let reference = SecretRef::new(
+            SecretName::parse(&name).expect("name"),
+            SecretVersion::new(version.max(1)).expect("version"),
+        );
+        let tag = format!("!Secret {reference}");
+        let parsed = SecretRef::parse(tag.strip_prefix("!Secret ").expect("tag")).expect("parse");
+        assert_eq!(parsed, reference);
+    }
+
     #[test]
     fn deployment_versions_parse_with_or_without_the_v_prefix() {
         for value in (1..=1_000).chain([u32::MAX]) {
@@ -970,6 +1137,27 @@ mod tests {
         for invalid in ["", "v", "0", "v0", "vv1", "V1", "1v", "-1"] {
             assert!(invalid.parse::<DeploymentVersion>().is_err(), "{invalid}");
         }
+    }
+
+    #[tear_pbt::test]
+    fn sql_text_keeps_time_order_and_round_trips(
+        a_secs: i32,
+        a_nanos: u32,
+        b_secs: i32,
+        b_nanos: u32,
+    ) {
+        let a = timestamp_at(a_secs, a_nanos);
+        let b = timestamp_at(b_secs, b_nanos);
+        assert_eq!(a < b, a.to_sql_text() < b.to_sql_text());
+        assert_eq!(a == b, a.to_sql_text() == b.to_sql_text());
+        assert_eq!(Timestamp::parse(&a.to_sql_text()), Ok(a));
+    }
+
+    fn timestamp_at(secs: i32, nanos: u32) -> Timestamp {
+        let nanos = i128::from(secs) * 1_000_000_000 + i128::from(nanos % 1_000_000_000);
+        Timestamp::from_offset_date_time(
+            OffsetDateTime::from_unix_timestamp_nanos(nanos).expect("timestamp in range"),
+        )
     }
 
     #[test]

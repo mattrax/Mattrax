@@ -152,17 +152,17 @@ impl DeviceKey {
 pub struct EnrollmentStart {
     pub key: DeviceKey,
     pub mode: ManagementMode,
-    pub token: Option<String>,
+    pub tenant: Option<TenantId>,
     pub email: Option<Email>,
     pub device: DeviceDescriptor,
 }
 
 impl EnrollmentStart {
-    fn new(mode: ManagementMode, token: Option<String>, email: Option<Email>) -> Self {
+    fn new(mode: ManagementMode, tenant: Option<TenantId>, email: Option<Email>) -> Self {
         Self {
             key: DeviceKey::generate(),
             mode,
-            token,
+            tenant,
             email,
             device: DeviceDescriptor {
                 model: "Google Pixel 8".to_owned(),
@@ -171,9 +171,13 @@ impl EnrollmentStart {
         }
     }
 
-    /// Start with an administrator's tenant enrollment token.
-    pub fn token(token: &str, mode: ManagementMode) -> Self {
-        Self::new(mode, Some(token.to_owned()), None)
+    /// Start with an enrollment URL's tenant ID.
+    pub fn tenant(tenant: &str, mode: ManagementMode) -> Self {
+        Self::new(
+            mode,
+            Some(TenantId::parse(tenant).expect("tenant ID")),
+            None,
+        )
     }
 
     /// Start with email discovery and browser approval.
@@ -188,7 +192,7 @@ impl EnrollmentStart {
             self.mode,
             &spki,
             &self.device,
-            self.token.as_deref(),
+            self.tenant.as_ref(),
             self.email.as_ref().map(|email| email.as_str()),
         );
         EnrollmentStartRequest {
@@ -196,7 +200,7 @@ impl EnrollmentStart {
             device_public_key_spki_b64: spki,
             device: self.device.clone(),
             proof: self.key.sign(&transcript),
-            token: self.token.clone(),
+            tenant: self.tenant.clone(),
             email: self.email.clone(),
         }
     }
@@ -431,15 +435,6 @@ impl TestServer {
         tenant
     }
 
-    /// The tenant's enrollment token, as its enrollment URL carries it.
-    pub async fn enrollment_token(&self, tenant: &TenantId) -> String {
-        self.depot()
-            .tenant_enrollment_token(tenant)
-            .await
-            .expect("read enrollment token")
-            .expect("tenant has an enrollment token")
-    }
-
     /// Start an enrollment. The device's proof is checked against its own key.
     pub async fn start_enrollment(&self, start: &EnrollmentStart) -> MdmResponse {
         self.mdm_post(format!("{MDM_PREFIX}/enroll/sessions"))
@@ -519,11 +514,10 @@ impl TestServer {
     }
 
     /// Enroll an Android device in `tenant` with `mode`, through the full flow:
-    /// start with the tenant's token, approve as its owner, and complete.
+    /// start with the tenant's ID, approve as its owner, and complete.
     /// Needs [`TestServerBuilder::fake_oidc`].
     pub async fn enroll_android(&self, tenant: &TestTenant, mode: ManagementMode) -> AndroidDevice {
-        let token = self.enrollment_token(&tenant.id).await;
-        let start = EnrollmentStart::token(&token, mode);
+        let start = EnrollmentStart::tenant(tenant.id.as_str(), mode);
         let started: EnrollmentStartResponse = self
             .start_enrollment(&start)
             .await

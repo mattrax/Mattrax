@@ -9,19 +9,22 @@ use mttx_api::{
     ApprovalContext, ApprovalDecision, ApprovalPath, ApprovalState, Auth, DELETE_SESSION,
     DeviceAuthorization, DeviceAuthorizationRequest, GET_APPROVAL, GET_AUTH_PROVIDERS, GET_SESSION,
     GET_SSO_CALLBACK, GET_SSO_METADATA, OAuth, POST_APPROVAL, POST_OAUTH_DEVICE_AUTHORIZATION,
-    POST_OAUTH_TOKEN, POST_SSO_ACS, POST_SSO_START, SessionInfo, SignInProvidersQuery,
-    SignInProvidersResponse, SsoCallbackQuery, SsoStartRequest,
+    POST_OAUTH_TOKEN, POST_SSO_ACS, POST_SSO_START, PostOAuthTokenError, SessionInfo,
+    SignInProvidersQuery, SignInProvidersResponse, SsoCallbackQuery, SsoStartRequest,
+    TokenResponse,
 };
 use mttx_config_schema::MATTRAX_PROVIDER;
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::access::Origin;
-use crate::approvals::{self, APPROVAL_COOKIE, PollError};
+use crate::approval_machine::CLI_TTL_SECONDS;
+use crate::approvals::{self, APPROVAL_COOKIE};
 use crate::auth::{
     PublicLayer, SESSION_COOKIE, SessionLayer, bad_request, cookie, forbidden, internal, problem,
     unauthorized_code,
 };
+use crate::branding::tenant_branding;
 use crate::dpop;
 use crate::http_util::build;
 use crate::sessions;
@@ -77,7 +80,7 @@ fn binding_cookie(secret: &str) -> String {
 fn approval_cookie(secret: &str) -> String {
     format!(
         "{APPROVAL_COOKIE}={secret}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
-        approvals::CLI_TTL_SECONDS
+        CLI_TTL_SECONDS
     )
 }
 
@@ -119,12 +122,18 @@ fn get_providers(state: Arc<ApiState>) -> Handled<Auth> {
         let state = Arc::clone(&state);
         async move {
             let query: SignInProvidersQuery = req.query;
-            let response: SignInProvidersResponse = match query.tenant {
+            let response = match query.tenant {
                 Some(tenant) => {
                     let context = state.tenant_context(&tenant, false).await?;
-                    sso::sign_in_providers(&state, Some(&context))
+                    SignInProvidersResponse {
+                        providers: sso::sign_in_providers(&state, Some(&context)),
+                        tenant: Some(tenant_branding(&state, &context.tenant).await?),
+                    }
                 }
-                None => sso::sign_in_providers(&state, None),
+                None => SignInProvidersResponse {
+                    providers: sso::sign_in_providers(&state, None),
+                    tenant: None,
+                },
             };
             Ok(Responses::new(response))
         }
@@ -250,28 +259,20 @@ fn acs(state: Arc<ApiState>) -> Handled<Auth> {
 async fn finish(state: &ApiState, signed: SignedIn) -> Result<http::Response<Body>, Errors<()>> {
     let clear = clear_cookie(BINDING_COOKIE, "None");
     if let Some(approval) = signed.approval.clone() {
-        let secret = approvals::signed_in(state, &approval, &signed).await?;
+        let secret = approvals::signed_in(state, &approval, signed.sign_in).await?;
         let location = safe_location(state, &format!("/approvals/{approval}"));
         return redirect(&location, &[clear, approval_cookie(&secret)]);
     }
     if let Some(tenant) = &signed.tenant {
         let context = state.tenant_context(tenant, false).await?;
-        if !sso::accepts_identity(&context.access, &signed.identity) {
+        if !sso::accepts_identity(&context.access, &signed.sign_in.identity) {
             return Err(forbidden(
                 "not-granted",
                 "this sign-in isn't granted access to this tenant",
             ));
         }
     }
-    let origin = signed.origin.clone();
-    let secret = sessions::create(
-        state,
-        &signed.identity,
-        &origin,
-        None,
-        signed.idp_refresh_token.as_deref(),
-    )
-    .await?;
+    let secret = sessions::create(state, &signed.sign_in, None).await?;
     let location = safe_location(state, &signed.return_to);
     redirect(&location, &[session_cookie(&secret), clear])
 }
@@ -297,18 +298,15 @@ fn metadata(state: Arc<ApiState>) -> Handled<Auth> {
 
 fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
     let layer = SessionLayer::new(&state);
-    GET_SESSION.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let who = state.who(req.raw()).await?;
-            let session = who.session.ok_or_else(|| {
-                unauthorized_code("session-required", "this endpoint needs a session")
-            })?;
-            Ok(Responses::new(SessionInfo {
-                actor: who.identity.actor(),
-                claims_checked_at: session.claims_checked_at,
-            }))
-        }
+    GET_SESSION.handle_with((layer,), move |req| async move {
+        let caller: &Caller = req.provided.get();
+        let session = caller.session().ok_or_else(|| {
+            unauthorized_code("session-required", "this endpoint needs a session")
+        })?;
+        Ok(Responses::new(SessionInfo {
+            actor: caller.actor().clone(),
+            claims_checked_at: session.claims_checked_at,
+        }))
     })
 }
 
@@ -318,8 +316,8 @@ fn delete_session(state: Arc<ApiState>) -> Handled<Auth> {
         let state = Arc::clone(&state);
         async move {
             let caller: &Caller = req.provided.get();
-            if let Some(session) = caller.session() {
-                sessions::revoke(&state, session).await?;
+            if let Some(key) = caller.session().and_then(|session| session.key.as_ref()) {
+                sessions::revoke(&state, &key.0).await?;
             }
             Ok(Responses::new(()))
         }
@@ -384,19 +382,25 @@ fn token(state: Arc<ApiState>) -> Handled<OAuth> {
             let headers = req.raw().headers.clone();
             let method = req.raw().method.clone();
             let uri = req.raw().uri.clone();
-            let bytes =
-                req.payload.collect().await.map_err(|_| {
-                    bad_request("invalid-request", "could not read the token request")
-                })?;
+            let Ok(bytes) = req.payload.collect().await else {
+                return Ok(Responses::raw(json(
+                    StatusCode::BAD_REQUEST,
+                    &PostOAuthTokenError::InvalidGrant,
+                )));
+            };
             let form: BTreeMap<String, String> = url::form_urlencoded::parse(&bytes)
                 .map(|(key, value)| (key.into_owned(), value.into_owned()))
                 .collect();
             let response = match token_inner(&state, &headers, &method, &uri, &form).await {
-                Ok(token) => json(
-                    StatusCode::OK,
-                    &serde_json::json!({ "access_token": token, "token_type": "DPoP" }),
-                ),
-                Err(error) => error_response(error),
+                Ok(token) => json(StatusCode::OK, &token),
+                Err(error) => {
+                    let status = if error == PostOAuthTokenError::ServerError {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    };
+                    json(status, &error)
+                }
             };
             Ok(Responses::raw(response))
         }
@@ -409,36 +413,27 @@ async fn token_inner(
     method: &http::Method,
     uri: &http::Uri,
     form: &BTreeMap<String, String>,
-) -> Result<String, PollError> {
+) -> Result<TokenResponse, PostOAuthTokenError> {
     let grant_type = form.get("grant_type").map(String::as_str);
     if grant_type != Some(DEVICE_CODE_GRANT) {
-        return Err(PollError::InvalidGrant);
+        return Err(PostOAuthTokenError::InvalidGrant);
     }
     let proof = headers
         .get("dpop")
         .and_then(|value| value.to_str().ok())
-        .ok_or(PollError::InvalidGrant)?;
+        .ok_or(PostOAuthTokenError::InvalidGrant)?;
     let url = format!("{}{}", state.base_url().trim_end_matches('/'), uri.path());
     let verified = dpop::verify(proof, method.as_str(), &url, None, state.now())
-        .map_err(|_| PollError::InvalidGrant)?;
-    let device_code = form.get("device_code").ok_or(PollError::InvalidGrant)?;
+        .map_err(|_| PostOAuthTokenError::InvalidGrant)?;
+    let device_code = form
+        .get("device_code")
+        .ok_or(PostOAuthTokenError::InvalidGrant)?;
     approvals::token(state, device_code, &verified.jkt).await
 }
 
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
-fn json(status: StatusCode, value: &serde_json::Value) -> http::Response<Body> {
+fn json(status: StatusCode, value: &impl serde::Serialize) -> http::Response<Body> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
     build(status, &[("content-type", "application/json")], body)
-}
-
-fn error_response(error: PollError) -> http::Response<Body> {
-    let (status, code) = match error {
-        PollError::AuthorizationPending => (StatusCode::BAD_REQUEST, "authorization_pending"),
-        PollError::AccessDenied => (StatusCode::BAD_REQUEST, "access_denied"),
-        PollError::ExpiredToken => (StatusCode::BAD_REQUEST, "expired_token"),
-        PollError::InvalidGrant => (StatusCode::BAD_REQUEST, "invalid_grant"),
-        PollError::Server(_) => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
-    };
-    json(status, &serde_json::json!({ "error": code }))
 }

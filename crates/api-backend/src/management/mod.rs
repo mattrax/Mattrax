@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use android_dm_declarations::{Declaration, Manifest, StatusReport, diff_manifest};
 use android_dm_protocol::{
-    EncryptedRequest, MDM_PREFIX, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest,
-    UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
+    EncryptedRequest, MDM_PREFIX, ROUTE_ENROLL_SESSIONS, ROUTE_EVENTS, ROUTE_SYNC,
+    ROUTE_UNENROLL_REPORT, ROUTE_UNENROLL_REQUEST, SSE_HEARTBEAT, SyncRequest, SyncResponse,
+    UnenrollNotice, UnenrollResponse, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
 };
 use bytes::Bytes;
 use http::{Response, StatusCode};
-use mttx_depot::{DeviceRecord, DeviceState, DeviceSyncUpdate};
+use mttx_depot::{Device, DeviceState, DeviceSyncUpdate};
 use ruse::Body;
 use serde::Serialize;
 
@@ -81,38 +82,34 @@ pub async fn handle_request(
     headers: &http::HeaderMap,
     body: Bytes,
 ) -> Response<RespBody> {
+    let method = method.as_str();
     let path = uri.path();
-    match (method.as_str(), path) {
-        ("GET", WELL_KNOWN_ENROLLMENT) => match discovery(state, uri.query().unwrap_or("")).await {
+    if method == "GET" && path == WELL_KNOWN_ENROLLMENT {
+        return match discovery(state, uri.query().unwrap_or("")).await {
+            Ok(response) | Err(response) => response,
+        };
+    }
+    let Some(route) = path.strip_prefix(MDM_PREFIX) else {
+        return not_found();
+    };
+    let session_complete = route
+        .strip_prefix(ROUTE_ENROLL_SESSIONS)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.strip_suffix("/complete"));
+    if let (Some(id), "POST") = (session_complete, method) {
+        return match enroll_complete(state, id, &body).await {
+            Ok(response) | Err(response) => response,
+        };
+    }
+    match (method, route) {
+        ("POST", ROUTE_ENROLL_SESSIONS) => match enroll_start(state, &body).await {
             Ok(response) | Err(response) => response,
         },
-        ("POST", path) if path == format!("{MDM_PREFIX}/enroll/sessions") => {
-            match enroll_start(state, &body).await {
-                Ok(response) | Err(response) => response,
-            }
+        ("POST", ROUTE_SYNC) => sync_device(state, method, path, &body).await,
+        ("POST", ROUTE_UNENROLL_REQUEST | ROUTE_UNENROLL_REPORT) => {
+            unenroll_notice(state, method, path, &body).await
         }
-        ("POST", path)
-            if path.starts_with(&format!("{MDM_PREFIX}/enroll/sessions/"))
-                && path.ends_with("/complete") =>
-        {
-            let id = &path
-                [format!("{MDM_PREFIX}/enroll/sessions/").len()..path.len() - "/complete".len()];
-            match enroll_complete(state, id, &body).await {
-                Ok(response) | Err(response) => response,
-            }
-        }
-        ("POST", path) if path == format!("{MDM_PREFIX}/sync") => {
-            sync_device(state, method.as_str(), path, &body).await
-        }
-        ("POST", path) if path == format!("{MDM_PREFIX}/unenroll/request") => {
-            user_unenroll_request(state, method.as_str(), path, &body).await
-        }
-        ("POST", path) if path == format!("{MDM_PREFIX}/unenroll/report") => {
-            unenroll_report(state, method.as_str(), path, &body).await
-        }
-        ("GET", path) if path == format!("{MDM_PREFIX}/events") => {
-            events(state, method.as_str(), path, headers).await
-        }
+        ("GET", ROUTE_EVENTS) => events(state, method, path, headers).await,
         _ => not_found(),
     }
 }

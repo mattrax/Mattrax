@@ -63,7 +63,11 @@ async fn devices_that_downloaded_profiles_together_cannot_enroll_past_the_tenant
         response.assert_error(StatusCode::FORBIDDEN, "device-limit-reached");
     }
     assert_eq!(
-        server.depot().apple_device_count(apple.id()).await.unwrap(),
+        server
+            .depot()
+            .tenant_enrolled_device_count(apple.id())
+            .await
+            .unwrap(),
         2
     );
 }

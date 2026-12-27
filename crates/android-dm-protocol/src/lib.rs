@@ -8,15 +8,22 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use android_dm_declarations::{DeclarationStatus, StatusReport};
+use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
-use mttx_domain::{Sha256, TenantId, Timestamp};
+use mttx_domain::{DeviceState, Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub mod envelope;
 
 /// Versioned prefix for device routes on the management server.
 pub const MDM_PREFIX: &str = "/mdm/v1";
+
+/// Device route suffixes under [`MDM_PREFIX`], shared by the server and the device engine.
+pub const ROUTE_ENROLL_SESSIONS: &str = "/enroll/sessions";
+pub const ROUTE_SYNC: &str = "/sync";
+pub const ROUTE_EVENTS: &str = "/events";
+pub const ROUTE_UNENROLL_REQUEST: &str = "/unenroll/request";
+pub const ROUTE_UNENROLL_REPORT: &str = "/unenroll/report";
 
 /// Public discovery document route.
 pub const WELL_KNOWN_ENROLLMENT: &str = "/.well-known/mattrax-android-enrollment";
@@ -61,8 +68,7 @@ pub mod pem_b64 {
 pub struct DiscoveryDocument {
     pub tenant_id: TenantId,
     pub tenant_name: String,
-    /// The tenant's verified email domain. Absent when the document was found
-    /// by enrollment token for a tenant without a domain.
+    /// The tenant's verified email domain. Absent for a tenant without a domain.
     #[serde(default)]
     pub domain: Option<String>,
     /// HTTPS origin of the Mattrax server.
@@ -86,22 +92,69 @@ pub enum EnrollLink {
         email: mttx_domain::Email,
         mode: Option<ManagementMode>,
     },
-    /// The tenant's enrollment URL, `https://<server>/enroll/<token>`. The
+    /// The tenant's enrollment URL, `https://<server>/enroll/<tenant ID>`. The
     /// app discovers the server key and the tenant's management mode from the
     /// server, checking the key against `key_pin` when the link carries one.
     Url {
-        server: String,
-        token: String,
+        server: ServerOrigin,
+        tenant: TenantId,
         key_pin: Option<String>,
         mode: Option<ManagementMode>,
     },
-    /// Administrator token flow.
-    Token {
-        server: String,
-        key_pin: String,
-        token: String,
-        mode: ManagementMode,
-    },
+}
+
+/// An HTTPS server origin, `https://host[:port]`, with no path, query,
+/// fragment or credentials. Checked where it is read, so holders can rely on it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ServerOrigin(String);
+
+impl ServerOrigin {
+    pub fn parse(server: &str) -> Result<Self, EnrollUriError> {
+        let Some(rest) = server.strip_prefix("https://") else {
+            return Err(EnrollUriError::InvalidParameter(
+                "server".into(),
+                "must be an https origin".into(),
+            ));
+        };
+        if rest.is_empty()
+            || rest.contains('/')
+            || rest.contains('?')
+            || rest.contains('#')
+            || rest.contains('@')
+            || rest.chars().any(char::is_whitespace)
+        {
+            return Err(EnrollUriError::InvalidParameter(
+                "server".into(),
+                "must be an https origin without path, query, fragment or credentials".into(),
+            ));
+        }
+        Ok(Self(server.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ServerOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for ServerOrigin {
+    type Error = EnrollUriError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<ServerOrigin> for String {
+    fn from(origin: ServerOrigin) -> Self {
+        origin.0
+    }
 }
 
 /// A parsed `mattrax://enroll/callback?id=` callback, sent once the approver
@@ -248,57 +301,41 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
             "callback parameters are not accepted on the enrollment link".into(),
         ));
     }
-    let email = params.get("email");
-    let token = params.get("token");
     let mode = params
         .get("mode")
         .map(|text| parse_mode(text))
         .transpose()?;
     if let Some(url) = params.get("url") {
-        if email.is_some() || token.is_some() || params.contains_key("server") {
+        if params.contains_key("email")
+            || params.contains_key("token")
+            || params.contains_key("server")
+        {
             return Err(EnrollUriError::ConflictingParameters(
                 "url is mutually exclusive with email, token and server".into(),
             ));
         }
-        let (server, token) = parse_enrollment_url(url)?;
+        let (server, tenant) = parse_enrollment_url(url)?;
         let key_pin = params.get("key").cloned();
         if let Some(key) = &key_pin {
             validate_key_pin(key)?;
         }
         return Ok(EnrollLink::Url {
             server,
-            token,
+            tenant,
             key_pin,
             mode,
         });
     }
-    if email.is_some() && token.is_some() {
+    let email = params
+        .get("email")
+        .ok_or(EnrollUriError::MissingParameter("url or email"))?;
+    if ["token", "server", "key"]
+        .iter()
+        .any(|name| params.contains_key(*name))
+    {
         return Err(EnrollUriError::ConflictingParameters(
-            "email and token are mutually exclusive".into(),
-        ));
-    }
-    if let Some(token) = token {
-        let mode = mode.ok_or(EnrollUriError::MissingParameter("mode"))?;
-        let server = params
-            .get("server")
-            .ok_or(EnrollUriError::MissingParameter("server"))?;
-        let key = params
-            .get("key")
-            .ok_or(EnrollUriError::MissingParameter("key"))?;
-        validate_server_origin(server)?;
-        validate_key_pin(key)?;
-        validate_token(token)?;
-        return Ok(EnrollLink::Token {
-            server: server.clone(),
-            key_pin: key.clone(),
-            token: token.clone(),
-            mode,
-        });
-    }
-    let email = email.ok_or(EnrollUriError::MissingParameter("email or token"))?;
-    if params.contains_key("server") || params.contains_key("key") {
-        return Err(EnrollUriError::ConflictingParameters(
-            "server and key are only valid with a token".into(),
+            "email cannot be combined with token, server or key; use url for a tenant enrollment URL"
+                .into(),
         ));
     }
     let email = mttx_domain::Email::parse(email.clone())
@@ -306,26 +343,22 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
     Ok(EnrollLink::Email { email, mode })
 }
 
-/// Splits a tenant enrollment URL, `https://<server>/enroll/<token>`, into its
-/// server origin and enrollment token.
-pub fn parse_enrollment_url(url: &str) -> Result<(String, String), EnrollUriError> {
+/// Splits a tenant enrollment URL, `https://<server>/enroll/<tenant ID>`, into
+/// its server origin and tenant.
+pub fn parse_enrollment_url(url: &str) -> Result<(ServerOrigin, TenantId), EnrollUriError> {
     let invalid = |reason: &str| EnrollUriError::InvalidParameter("url".into(), reason.into());
+    let shape = "must be https://<server>/enroll/<tenant ID>";
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| invalid("must be an https enrollment URL"))?;
-    let (host, path) = rest
-        .split_once('/')
-        .ok_or_else(|| invalid("must be https://<server>/enroll/<token>"))?;
-    let server = format!("https://{host}");
-    validate_server_origin(&server).map_err(|_| invalid("must name an https server origin"))?;
-    let token = path
+    let (host, path) = rest.split_once('/').ok_or_else(|| invalid(shape))?;
+    let server = ServerOrigin::parse(&format!("https://{host}"))
+        .map_err(|_| invalid("must name an https server origin"))?;
+    let tenant = path
         .strip_prefix("enroll/")
-        .ok_or_else(|| invalid("must be https://<server>/enroll/<token>"))?;
-    if token.contains(['/', '?', '#', '%']) {
-        return Err(invalid("must be https://<server>/enroll/<token>"));
-    }
-    validate_token(token).map_err(|_| invalid("must carry an enrollment token"))?;
-    Ok((server, token.to_owned()))
+        .and_then(|id| TenantId::parse(id).ok())
+        .ok_or_else(|| invalid(shape))?;
+    Ok((server, tenant))
 }
 
 fn parse_mode(text: &str) -> Result<ManagementMode, EnrollUriError> {
@@ -337,28 +370,6 @@ fn parse_mode(text: &str) -> Result<ManagementMode, EnrollUriError> {
             format!("unknown mode '{other}'"),
         )),
     }
-}
-
-fn validate_server_origin(server: &str) -> Result<(), EnrollUriError> {
-    let Some(rest) = server.strip_prefix("https://") else {
-        return Err(EnrollUriError::InvalidParameter(
-            "server".into(),
-            "must be an https origin".into(),
-        ));
-    };
-    if rest.is_empty()
-        || rest.contains('/')
-        || rest.contains('?')
-        || rest.contains('#')
-        || rest.contains('@')
-        || rest.chars().any(char::is_whitespace)
-    {
-        return Err(EnrollUriError::InvalidParameter(
-            "server".into(),
-            "must be an https origin without path, query, fragment or credentials".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn validate_key_pin(key: &str) -> Result<(), EnrollUriError> {
@@ -374,19 +385,6 @@ fn validate_key_pin(key: &str) -> Result<(), EnrollUriError> {
         return Err(EnrollUriError::InvalidParameter(
             "key".into(),
             "must decode to a 32-byte SHA-256 digest".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_token(token: &str) -> Result<(), EnrollUriError> {
-    if token.is_empty()
-        || token.len() > 512
-        || token.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
-        return Err(EnrollUriError::InvalidParameter(
-            "token".into(),
-            "must be a non-empty single-line token".into(),
         ));
     }
     Ok(())
@@ -408,6 +406,65 @@ pub fn parse_enroll_callback(raw: &str) -> Result<EnrollCallback, EnrollUriError
     Ok(EnrollCallback {
         id: EnrollmentSessionId::new(id),
     })
+}
+
+/// What an enrollment URI asks the app to do. The app chooses its UI from this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrollUriKind {
+    /// `mattrax://enroll` with no parameters opens setup.
+    Bare,
+    /// Email discovery link, confirmed by the user before it is used.
+    Email,
+    /// Tenant enrollment URL link, confirmed by the user before it is used.
+    Url,
+    /// `mattrax://enroll/callback`, handed to the engine as an approval callback.
+    Callback,
+    /// A link the engine rejects; `reason` says why.
+    Invalid,
+}
+
+/// How the app presents an enrollment URI. Produced by the same parser the
+/// engine validates with, so the UI cannot classify a link differently.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EnrollUriSummary {
+    pub kind: EnrollUriKind,
+    pub server: Option<String>,
+    pub mode: Option<ManagementMode>,
+    pub email: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// Classify a `mattrax://` URI without side effects. Rejections are
+/// [`EnrollUriKind::Invalid`] with the parser's reason.
+pub fn inspect_enroll_uri(raw: &str) -> EnrollUriSummary {
+    let summary = |kind: EnrollUriKind| EnrollUriSummary {
+        kind,
+        server: None,
+        mode: None,
+        email: None,
+        reason: None,
+    };
+    if parse_uri(raw).is_ok_and(|parsed| parsed.path == "callback") {
+        return summary(EnrollUriKind::Callback);
+    }
+    match parse_enroll_uri(raw) {
+        Ok(EnrollLink::Setup) => summary(EnrollUriKind::Bare),
+        Ok(EnrollLink::Email { email, mode }) => EnrollUriSummary {
+            email: Some(email.as_str().to_owned()),
+            mode,
+            ..summary(EnrollUriKind::Email)
+        },
+        Ok(EnrollLink::Url { server, mode, .. }) => EnrollUriSummary {
+            server: Some(server.to_string()),
+            mode,
+            ..summary(EnrollUriKind::Url)
+        },
+        Err(error) => EnrollUriSummary {
+            reason: Some(error.to_string()),
+            ..summary(EnrollUriKind::Invalid)
+        },
+    }
 }
 
 /// Identifiers used by enrollment sessions, devices and commands.
@@ -459,7 +516,6 @@ macro_rules! wire_id {
 wire_id!(EnrollmentSessionId, "ens_");
 wire_id!(DeviceId, "dev_");
 wire_id!(CommandId, "cmd_");
-wire_id!(CertificateId, "crt_");
 
 /// What the enrolling device reports about itself. The approver sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,9 +536,10 @@ pub struct EnrollmentStartRequest {
     pub device: DeviceDescriptor,
     /// Base64 DER ECDSA signature over [`envelope::enrollment_start_transcript`].
     pub proof: String,
-    /// Administrator enrollment token. Mutually exclusive with `email`.
-    #[serde(default)]
-    pub token: Option<String>,
+    /// The tenant ID the enrollment URL names. Sent as `token`. Mutually
+    /// exclusive with `email`.
+    #[serde(default, rename = "token")]
+    pub tenant: Option<TenantId>,
     /// Work email for discovery. Mutually exclusive with `token`.
     #[serde(default)]
     pub email: Option<mttx_domain::Email>,
@@ -553,15 +610,6 @@ pub struct EncryptedResponse {
     pub nonce: String,
     /// Base64 standard XChaCha20-Poly1305 ciphertext.
     pub ciphertext: String,
-}
-
-/// Server-side enrollment session state exposed to the admin API.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrollmentSessionStatus {
-    pub session_id: EnrollmentSessionId,
-    pub state: String,
-    pub expires_at: Timestamp,
-    pub completed: bool,
 }
 
 /// The result of a manifest check-in.
@@ -643,31 +691,17 @@ pub struct SyncResponse {
     pub full_resync: bool,
 }
 
-impl SyncResponse {
-    /// Build an unchanged response for a server that has no stored status.
-    pub fn status_ack(status: &StatusReport) -> Sha256 {
-        status.token.clone()
-    }
-}
-
-/// Device-initiated user unenroll notice.
+/// A device telling the server it is unenrolling: a user request or a completion report.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserUnenrollRequest {
+pub struct UnenrollNotice {
     #[serde(default)]
     pub reason: Option<String>,
 }
 
-/// Completion report from a device that finished unenrolling.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnenrollReportRequest {
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-/// Acknowledgement for unenroll routes.
+/// Acknowledgement for unenroll routes, carrying the device's state after the notice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnenrollResponse {
-    pub state: String,
+    pub state: DeviceState,
 }
 
 /// Why a device was woken.
@@ -688,14 +722,6 @@ pub struct WakeEvent {
     pub occurred_at: Timestamp,
 }
 
-impl WakeEvent {
-    /// Encode as a Server-Sent Event frame.
-    pub fn to_sse_frame(&self) -> String {
-        let data = serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned());
-        format!("id: {}\nevent: wake\ndata: {}\n\n", self.id, data)
-    }
-}
-
 /// A heartbeat comment frame keeping the SSE connection alive.
 pub const SSE_HEARTBEAT: &str = ": heartbeat\n\n";
 
@@ -705,8 +731,35 @@ mod tests {
 
     use super::*;
 
+    #[tear_pbt::test]
+    fn unenroll_response_is_the_state_as_snake_case_json(index: u8) {
+        let states = [
+            DeviceState::Enrolling,
+            DeviceState::Enrolled,
+            DeviceState::Unenrolling,
+            DeviceState::Unenrolled,
+            DeviceState::UnenrollUnconfirmed,
+            DeviceState::Revoked,
+        ];
+        let state = states[usize::from(index) % states.len()];
+        assert_eq!(
+            serde_json::to_value(UnenrollResponse { state }).unwrap(),
+            serde_json::json!({ "state": state.as_str() })
+        );
+    }
+
+    const TENANT: &str = "tnt_01JABCDEFGHJKMNPQRSTVWXYZ0";
+
     fn valid_key() -> String {
         b64url::encode(&[7u8; 32])
+    }
+
+    fn origin(server: &str) -> ServerOrigin {
+        ServerOrigin::parse(server).unwrap()
+    }
+
+    fn tenant_id() -> TenantId {
+        TenantId::parse(TENANT).unwrap()
     }
 
     #[test]
@@ -731,50 +784,28 @@ mod tests {
     }
 
     #[test]
-    fn parses_token_link() {
-        let key = valid_key();
-        let uri = format!(
-            "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key={key}&token=abc123&mode=device_owner&future=x"
-        );
-        match parse_enroll_uri(&uri).unwrap() {
-            EnrollLink::Token {
-                server,
-                key_pin,
-                token,
-                mode,
-            } => {
-                assert_eq!(server, "https://mdm.acme.example");
-                assert_eq!(key_pin, key);
-                assert_eq!(token, "abc123");
-                assert_eq!(mode, ManagementMode::DeviceOwner);
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
     fn parses_enrollment_url_link() {
         let key = valid_key();
         let uri = format!(
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.acme.example%2Fenroll%2Fmtenr_abc&key={key}"
+            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.acme.example%2Fenroll%2F{TENANT}&key={key}"
         );
         assert_eq!(
             parse_enroll_uri(&uri).unwrap(),
             EnrollLink::Url {
-                server: "https://mdm.acme.example".into(),
-                token: "mtenr_abc".into(),
+                server: origin("https://mdm.acme.example"),
+                tenant: tenant_id(),
                 key_pin: Some(key),
                 mode: None,
             }
         );
         assert_eq!(
-            parse_enroll_uri(
-                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%3A8443%2Fenroll%2Ft&mode=work_profile"
-            )
+            parse_enroll_uri(&format!(
+                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%3A8443%2Fenroll%2F{TENANT}&mode=work_profile"
+            ))
             .unwrap(),
             EnrollLink::Url {
-                server: "https://mdm.example:8443".into(),
-                token: "t".into(),
+                server: origin("https://mdm.example:8443"),
+                tenant: tenant_id(),
                 key_pin: None,
                 mode: Some(ManagementMode::WorkProfile),
             }
@@ -785,21 +816,31 @@ mod tests {
     fn rejects_bad_enrollment_url_links() {
         let key = valid_key();
         for uri in [
-            "mattrax://enroll?url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft".to_owned(),
-            "mattrax://enroll?v=2&url=http%3A%2F%2Fmdm.example%2Fenroll%2Ft".to_owned(),
+            format!("mattrax://enroll?url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}"),
+            format!("mattrax://enroll?v=2&url=http%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}"),
             "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F".to_owned(),
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fother%2Ft".to_owned(),
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft%2Fx".to_owned(),
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft%3Fq%3D1".to_owned(),
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fu%40mdm.example%2Fenroll%2Ft".to_owned(),
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example".to_owned(),
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft&key=abc".to_owned(),
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft&mode=kiosk".to_owned(),
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft&token=t".to_owned(),
-            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft&email=a%40b.com"
-                .to_owned(),
+            format!("mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fother%2F{TENANT}"),
+            format!("mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}%2Fx"),
             format!(
-                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Ft&server=https%3A%2F%2Fmdm.example&key={key}"
+                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}%3Fq%3D1"
+            ),
+            format!("mattrax://enroll?v=2&url=https%3A%2F%2Fu%40mdm.example%2Fenroll%2F{TENANT}"),
+            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example".to_owned(),
+            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2Fmtenr_abc".to_owned(),
+            format!(
+                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}&key=abc"
+            ),
+            format!(
+                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}&mode=kiosk"
+            ),
+            format!(
+                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}&token={TENANT}"
+            ),
+            format!(
+                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}&email=a%40b.com"
+            ),
+            format!(
+                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}&server=https%3A%2F%2Fmdm.example&key={key}"
             ),
         ] {
             assert!(parse_enroll_uri(&uri).is_err(), "accepted {uri}");
@@ -808,25 +849,25 @@ mod tests {
 
     #[test]
     fn enrollment_urls_round_trip_through_links() {
-        for (server, token) in [
-            ("https://mdm.example", "mtenr_01J"),
-            ("https://mdm.example:8443", "a-b_c.d~e"),
-            ("https://[::1]:443", "x"),
+        for server in [
+            "https://mdm.example",
+            "https://mdm.example:8443",
+            "https://[::1]:443",
         ] {
-            let url = format!("{server}/enroll/{token}");
+            let url = format!("{server}/enroll/{TENANT}");
             assert_eq!(
                 parse_enrollment_url(&url).unwrap(),
-                (server.to_owned(), token.to_owned())
+                (origin(server), tenant_id())
             );
             let encoded = url.replace(':', "%3A").replace('/', "%2F");
             match parse_enroll_uri(&format!("mattrax://enroll?v=2&url={encoded}")).unwrap() {
                 EnrollLink::Url {
                     server: parsed_server,
-                    token: parsed_token,
+                    tenant,
                     ..
                 } => {
-                    assert_eq!(parsed_server, server);
-                    assert_eq!(parsed_token, token);
+                    assert_eq!(parsed_server, origin(server));
+                    assert_eq!(tenant, tenant_id());
                 }
                 other => panic!("unexpected {other:?}"),
             }
@@ -840,36 +881,46 @@ mod tests {
             Err(EnrollUriError::UnsupportedVersion(_))
         ));
         assert!(matches!(
-            parse_enroll_uri("mattrax://enroll?v=2&email=a%40b.com&token=x"),
-            Err(EnrollUriError::ConflictingParameters(_))
-        ));
-        assert!(matches!(
-            parse_enroll_uri(
-                "mattrax://enroll?v=2&token=x&server=http%3A%2F%2Fmdm.example&key=abc&mode=device_owner"
-            ),
-            Err(EnrollUriError::InvalidParameter(_, _))
-        ));
-        assert!(matches!(
             parse_enroll_uri("mattrax://enroll?v=2&email=a%40b.com&email=c%40d.com"),
             Err(EnrollUriError::DuplicateParameter(_))
         ));
         let key = valid_key();
-        for server in [
-            "https%3A%2F%2Fmdm.example%2Fpath",
-            "https%3A%2F%2Fuser%3Apass%40mdm.example",
-            "https%3A%2F%2Fmdm.example%3Fq%3D1",
-        ] {
-            let uri =
-                format!("mattrax://enroll?v=2&server={server}&key={key}&token=t&mode=device_owner");
-            assert!(matches!(
-                parse_enroll_uri(&uri),
-                Err(EnrollUriError::InvalidParameter(_, _))
-            ));
-        }
         assert!(matches!(
-            parse_enroll_uri("mattrax://enroll?v=2&token=t&mode=device_owner"),
-            Err(EnrollUriError::MissingParameter("server"))
+            parse_enroll_uri(&format!(
+                "mattrax://enroll?v=2&email=a%40b.com&token={TENANT}"
+            )),
+            Err(EnrollUriError::ConflictingParameters(_))
         ));
+        assert!(matches!(
+            parse_enroll_uri(&format!("mattrax://enroll?v=2&email=a%40b.com&key={key}")),
+            Err(EnrollUriError::ConflictingParameters(_))
+        ));
+        assert!(matches!(
+            parse_enroll_uri(&format!(
+                "mattrax://enroll?v=2&email=a%40b.com&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}"
+            )),
+            Err(EnrollUriError::ConflictingParameters(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_direct_token_links() {
+        let key = valid_key();
+        for uri in [
+            format!("mattrax://enroll?v=2&token={TENANT}&mode=device_owner"),
+            format!(
+                "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key={key}&token={TENANT}&mode=device_owner"
+            ),
+            format!("mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key={key}"),
+            format!("mattrax://enroll?v=2&key={key}&mode=work_profile"),
+            "mattrax://enroll?v=2&mode=device_owner".to_owned(),
+        ] {
+            assert_eq!(
+                parse_enroll_uri(&uri),
+                Err(EnrollUriError::MissingParameter("url or email")),
+                "accepted {uri}"
+            );
+        }
     }
 
     #[test]
@@ -887,15 +938,58 @@ mod tests {
     }
 
     #[test]
-    fn sse_frame_contains_id_and_json() {
-        let event = WakeEvent {
-            id: "42".into(),
-            reason: WakeReason::CommandQueued,
-            occurred_at: Timestamp::UNIX_EPOCH,
-        };
-        let frame = event.to_sse_frame();
-        assert!(frame.contains("id: 42\n"));
-        assert!(frame.contains("event: wake\n"));
-        assert!(frame.contains("command_queued"));
+    fn inspects_each_link_kind() {
+        let setup = inspect_enroll_uri("mattrax://enroll");
+        assert_eq!(setup.kind, EnrollUriKind::Bare);
+        assert_eq!(
+            inspect_enroll_uri("mattrax://enroll?future=1").kind,
+            EnrollUriKind::Bare
+        );
+        let email =
+            inspect_enroll_uri("mattrax://enroll?v=2&email=alice%40example.com&mode=work_profile");
+        assert_eq!(email.kind, EnrollUriKind::Email);
+        assert_eq!(email.email.as_deref(), Some("alice@example.com"));
+        assert_eq!(email.mode, Some(ManagementMode::WorkProfile));
+        let url = inspect_enroll_uri(&format!(
+            "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%3A8443%2Fenroll%2F{TENANT}&mode=device_owner"
+        ));
+        assert_eq!(url.kind, EnrollUriKind::Url);
+        assert_eq!(url.server.as_deref(), Some("https://mdm.example:8443"));
+        assert_eq!(url.mode, Some(ManagementMode::DeviceOwner));
+        assert_eq!(url.email, None);
+        assert_eq!(url.reason, None);
+        assert_eq!(
+            inspect_enroll_uri("mattrax://enroll/callback?id=ens_1").kind,
+            EnrollUriKind::Callback
+        );
+    }
+
+    #[test]
+    fn inspection_rejects_what_the_parser_rejects() {
+        let key = valid_key();
+        for uri in [
+            "https://example.com".to_owned(),
+            "mattrax://enroll/other".to_owned(),
+            "mattrax://enroll?v=2&email=alice%40example.com&mode=kiosk".to_owned(),
+            "mattrax://enroll?v=2&email=alice%40example.com%ZZ".to_owned(),
+            "mattrax://enroll?v=2&email=alice%40example.com&email=bob%40example.com".to_owned(),
+            format!("mattrax://enroll?v=2&email=alice%40example.com&token={TENANT}"),
+            format!("mattrax://enroll?v=2&token={TENANT}&mode=device_owner"),
+            format!(
+                "mattrax://enroll?v=2&url=https%3A%2F%2Fmdm.example%2Fenroll%2F{TENANT}&key=abc"
+            ),
+            format!("mattrax://enroll?v=2&key={key}&mode=work_profile"),
+            format!(
+                "mattrax://enroll?v=2&email=a%40b.com&x={}",
+                "a".repeat(8192)
+            ),
+        ] {
+            let summary = inspect_enroll_uri(&uri);
+            assert_eq!(summary.kind, EnrollUriKind::Invalid, "accepted {uri}");
+            assert!(
+                summary.reason.is_some_and(|reason| !reason.is_empty()),
+                "no reason for {uri}"
+            );
+        }
     }
 }

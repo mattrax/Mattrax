@@ -1,82 +1,40 @@
-//! `mttx policies ...`: portable policy documents and idempotent apply.
+//! `mttx policies ...`: validate portable policy documents.
 
-use super::{Action, Command, stub};
+use super::{Kind, Node};
 use crate::error::{Error, Reported, Usage};
 use lexopt::prelude::*;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "policies",
-    about: "Portable policy documents and idempotent apply",
-    actions: &[LIST, GET, EXPORT, APPLY, VALIDATE],
-    run: None,
+    about: "Validate portable policy documents",
+    usage: "mttx policies <action>",
+    kind: Kind::Group {
+        children: &[VALIDATE],
+        default: None,
+    },
 };
 
-const LIST: Action = Action {
-    name: "list",
-    about: "List policies",
-    usage: "mttx policies list",
-    run: list,
-};
-
-const GET: Action = Action {
-    name: "get",
-    about: "Show one policy",
-    usage: "mttx policies get <id>",
-    run: get,
-};
-
-const EXPORT: Action = Action {
-    name: "export",
-    about: "Export policies as a portable document",
-    usage: "mttx policies export [-o <file>]",
-    run: export,
-};
-
-const APPLY: Action = Action {
-    name: "apply",
-    about: "Apply a portable policy document",
-    usage: "mttx policies apply [--dry-run] <file>",
-    run: apply,
-};
-
-const VALIDATE: Action = Action {
+const VALIDATE: Node = Node {
     name: "validate",
     about: "Validate a portable policy document",
     usage: "mttx policies validate [--kind profile|declaration|certificate] <file>",
-    run: validate,
+    kind: Kind::Leaf(validate),
 };
 
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    stub(parser, action, "policies list")
-}
-
-fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    stub(parser, action, "policies get")
-}
-
-fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    stub(parser, action, "policies export")
-}
-
-fn apply(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    stub(parser, action, "policies apply")
-}
-
-fn validate(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn validate(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut file = None;
     let mut kind = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                super::print_action_help(action);
+                super::print_help(action);
                 return Ok(());
             }
             Long("kind") => {
                 let value = parser.value()?.string()?;
                 kind = Some(
-                    value
-                        .parse::<apple_dm_policy::ApplePolicyKind>()
-                        .map_err(Usage::new)?,
+                    serde_json::from_value(serde_json::Value::String(value))
+                        .map_err(|error| Usage::new(error.to_string()))?,
                 );
             }
             Value(value) => {
@@ -126,12 +84,12 @@ fn validate(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), 
         apple_dm_policy::ApplePolicyKind::Declaration => {
             apple_dm_policy::validate_declaration(&bytes)
                 .map(|_| "Apple declaration".to_owned())
-                .map_err(|error| format!("invalid-declaration: {error}\n"))
+                .map_err(|error| format!("{}: {}\n", error.code, error.message))
         }
         apple_dm_policy::ApplePolicyKind::Certificate => {
             apple_dm_policy::validate_certificate(&bytes)
                 .map(|()| "Apple certificate".to_owned())
-                .map_err(|error| format!("invalid-certificate: {error}\n"))
+                .map_err(|error| format!("{}: {}\n", error.code, error.message))
         }
     };
     match result {

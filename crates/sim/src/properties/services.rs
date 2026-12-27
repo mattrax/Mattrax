@@ -13,7 +13,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mttx_domain::TenantId;
 use mttx_services_sdk::{AccessReply, AccessRequest, CloudRequest, Outcome as CloudOutcome};
 
 use crate::actions::Actor;
@@ -59,14 +58,14 @@ impl World {
         let subject = actor.email();
         for entry in entries {
             if let Some(asked) = entry.asked.iter().find(|asked| {
-                **asked != entry.key || !self.services.fake.mattrax.issued(&subject, asked)
+                **asked != entry.key || !self.services.fake.mattrax.issued(subject.as_str(), asked)
             }) {
                 return Err(Failure::new(
                     "dashboard-routing",
                     format!(
                         "the dashboard asked {asked} about {actor:?} while listing {}, but Cloud Services issued {actor:?} ID tokens only for {:?}",
                         entry.key,
-                        self.services.fake.mattrax.routes_of(&subject)
+                        self.services.fake.mattrax.routes_of(subject.as_str())
                     ),
                 ));
             }
@@ -88,7 +87,7 @@ impl World {
         let previous = self.allowance_checked.take();
         let mut checked = BTreeMap::new();
         for model in self.tenants.iter().filter(|tenant| tenant.live()) {
-            let id = TenantId::parse(&model.id).map_err(|error| fail(format!("{error:?}")))?;
+            let id = model.id.clone();
             let counted = self
                 .shared
                 .depot
@@ -96,20 +95,20 @@ impl World {
                 .await
                 .map_err(|error| fail(error.to_string()))?;
             let cloud = self.services.fake.cloud();
-            let tenant = (key.clone(), model.id.clone());
+            let tenant = (key.clone(), model.id.to_string());
             let hosted = cloud.hosted(&key);
             let answered = hosted && cloud.answered.contains(&tenant);
             let unlimited_until = cloud.unlimited_until.get(&tenant).copied();
             let offline = cloud.connected_replicas().is_empty();
-            let subscribed = cloud.subscribed(&key, &model.id);
+            let subscribed = cloud.subscribed(&key, model.id.as_str());
             drop(cloud);
-            checked.insert(model.id.clone(), (counted, answered));
+            checked.insert(model.id.to_string(), (counted, answered));
             if answered && !subscribed && counted >= FREE_DEVICES {
                 self.coverage.insert("free-devices-used");
             }
             let Some((since, before)) = previous
                 .as_ref()
-                .and_then(|check| Some((check.at, *check.tenants.get(&model.id)?)))
+                .and_then(|check| Some((check.at, *check.tenants.get(model.id.as_str())?)))
             else {
                 continue;
             };
@@ -182,7 +181,7 @@ impl World {
             .any(|replica| replica.state.services_enabled());
         for actor in Actor::ALL.into_iter().filter(|_| enabled) {
             let request = CloudRequest::Access(AccessRequest {
-                account: account(&actor.email()),
+                account: account(actor.email().as_str()),
             });
             match self.cloud_request(request).await? {
                 Some((_, CloudOutcome::Ok(body))) => {

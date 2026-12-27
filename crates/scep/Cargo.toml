@@ -11,9 +11,10 @@ workspace = true
 [dependencies]
 apple-certs = { path = "../apple-certs" }
 base64 = "0.23"
-der = "0.8"
+der = { version = "0.8", features = ["alloc"] }
+mttx-domain = { workspace = true }
 rand = "0.10"
 x509-cert = "0.3.2"
 
 [dev-dependencies]
-mttx-domain = { workspace = true }
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }

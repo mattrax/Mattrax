@@ -27,14 +27,13 @@ use jiff::Timestamp;
 use mttx_aws::CredentialsProvider;
 use mttx_storage::{
     Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
-    PresignedRequest, Storage, UploadedPart, validate_expected, validate_key, validate_prefix,
-    validate_sha256,
+    PresignedRequest, Storage, validate_expected, validate_key, validate_prefix, validate_sha256,
 };
 use percent_encoding::percent_decode_str;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use reqwest::StatusCode;
-use rusty_s3::actions::AbortMultipartUpload;
+use rusty_s3::actions::{AbortMultipartUpload, ListParts};
 use rusty_s3::signing::sign;
 use rusty_s3::{Bucket as S3Bucket, Credentials, Method, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
@@ -43,8 +42,17 @@ use url::Url;
 /// How long a signed server-to-server request stays valid.
 const SIGNED_FOR: Duration = Duration::from_secs(60);
 
-/// How long multipart part URLs stay valid when presigned via presign_part.
-const PART_PRESIGN_EXPIRES_IN: Duration = Duration::from_secs(15 * 60);
+/// How long multipart part URLs stay valid. Clients receive every part URL up
+/// front, so they last as long as the upload may take (S3 allows at most 7 days).
+const PART_PRESIGN_EXPIRES_IN: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A part S3 holds for an in-progress multipart upload.
+struct UploadedPart {
+    /// Part number, 1-based.
+    part_number: u32,
+    /// ETag S3 returned when the part was uploaded.
+    etag: String,
+}
 
 /// How long to wait for S3 before giving up on regular requests.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -394,7 +402,11 @@ impl S3Storage {
         })
     }
 
-    async fn abort_multipart_uploads_under(&self, prefix: &str) -> Result<(), StorageError> {
+    async fn collect_multipart_uploads(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<ListedMultipartUpload>, StorageError> {
+        let mut uploads = Vec::new();
         let mut key_marker: Option<String> = None;
         let mut upload_id_marker: Option<String> = None;
 
@@ -406,11 +418,7 @@ impl S3Storage {
                     upload_id_marker.as_deref(),
                 )
                 .await?;
-
-            for upload in page.uploads {
-                self.abort_multipart_raw(&upload.key, &upload.upload_id)
-                    .await?;
-            }
+            uploads.extend(page.uploads);
 
             if !page.is_truncated.unwrap_or(false) {
                 break;
@@ -433,7 +441,205 @@ impl S3Storage {
             upload_id_marker = next_upload_id;
         }
 
+        Ok(uploads)
+    }
+
+    async fn abort_multipart_uploads_under(&self, prefix: &str) -> Result<(), StorageError> {
+        for upload in self.collect_multipart_uploads(prefix).await? {
+            self.abort_multipart_raw(&upload.key, &upload.upload_id)
+                .await?;
+        }
         Ok(())
+    }
+
+    /// Every part S3 holds for an upload, following the part-number marker across pages.
+    async fn list_all_parts(
+        &self,
+        key: &str,
+        upload_id: &str,
+    ) -> Result<Vec<UploadedPart>, StorageError> {
+        let credentials = self.load_credentials().await?;
+        let mut parts = Vec::new();
+        let mut marker: Option<u16> = None;
+
+        loop {
+            let mut action = ListParts::new(&self.bucket, Some(&credentials), key, upload_id);
+            if let Some(marker) = marker {
+                action.set_part_number_marker(marker);
+            }
+            let signed = action.sign(SIGNED_FOR);
+            let signed_url = signed.to_string();
+
+            let response = self.http.get(signed).send().await.map_err(|source| {
+                StorageError::backend(
+                    "list S3 multipart parts",
+                    self.request_error(signed_url.clone(), source),
+                )
+            })?;
+
+            let status = response.status();
+            if !status.is_success() {
+                return Err(StorageError::backend(
+                    "list S3 multipart parts",
+                    self.response_error(&response),
+                ));
+            }
+
+            let text = response.text().await.map_err(|source| {
+                StorageError::backend(
+                    "read S3 storage response",
+                    self.request_error(signed_url, source),
+                )
+            })?;
+
+            let page = ListParts::parse_response(&text).map_err(|error| {
+                StorageError::backend(
+                    "parse S3 multipart part listing",
+                    S3Error::ResponseFormat {
+                        message: error.to_string(),
+                    },
+                )
+            })?;
+            parts.extend(page.parts.iter().map(|part| UploadedPart {
+                part_number: u32::from(part.number),
+                etag: part.etag.clone(),
+            }));
+
+            match page.next_part_number_marker {
+                Some(next) if marker.is_none_or(|previous| next > previous) => marker = Some(next),
+                Some(_) => {
+                    return Err(StorageError::backend(
+                        "list S3 multipart parts",
+                        S3Error::ResponseFormat {
+                            message: "part listing did not advance".to_owned(),
+                        },
+                    ));
+                }
+                None => return Ok(parts),
+            }
+        }
+    }
+
+    /// Ask S3 to assemble the given parts of an upload into the object at key.
+    async fn complete_upload(
+        &self,
+        key: &str,
+        upload_id: &str,
+        parts: &[UploadedPart],
+    ) -> Result<(), StorageError> {
+        if upload_id.is_empty() {
+            return Err(StorageError::InvalidArgument {
+                field: "upload_id",
+                reason: "must not be empty",
+            });
+        }
+        if parts.is_empty() {
+            return Err(StorageError::InvalidArgument {
+                field: "parts",
+                reason: "must contain at least one part",
+            });
+        }
+
+        let mut sorted: Vec<&UploadedPart> = parts.iter().collect();
+        sorted.sort_by_key(|part| part.part_number);
+        for (index, part) in sorted.iter().enumerate() {
+            let expected_number =
+                u32::try_from(index + 1).map_err(|_| StorageError::InvalidArgument {
+                    field: "parts",
+                    reason: "too many parts",
+                })?;
+            if part.part_number != expected_number {
+                return Err(StorageError::InvalidArgument {
+                    field: "parts",
+                    reason: "part numbers must form a contiguous sequence starting at 1",
+                });
+            }
+            if part.etag.is_empty() {
+                return Err(StorageError::InvalidArgument {
+                    field: "etag",
+                    reason: "must not be empty",
+                });
+            }
+        }
+
+        let etags = sorted
+            .iter()
+            .map(|part| part.etag.as_str())
+            .collect::<Vec<_>>();
+        let body = complete_multipart_body(&etags);
+        let query = [("uploadId", upload_id.to_owned())];
+        let headers = [("content-type", "application/xml".to_owned())];
+        let signed = self
+            .signed_url(
+                Method::Post,
+                self.bucket.object_url(key),
+                &query,
+                &headers,
+                SIGNED_FOR,
+            )
+            .await?;
+        let signed_url = signed.to_string();
+
+        let response = self
+            .http
+            .post(signed)
+            .header("content-type", "application/xml")
+            .body(body)
+            .send()
+            .await
+            .map_err(|source| {
+                StorageError::backend(
+                    "complete S3 multipart upload",
+                    self.request_error(signed_url.clone(), source),
+                )
+            })?;
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(StorageError::backend(
+                "complete S3 multipart upload",
+                self.response_error(&response),
+            ));
+        }
+
+        let text = response.text().await.map_err(|source| {
+            StorageError::backend(
+                "read S3 storage response",
+                self.request_error(signed_url, source),
+            )
+        })?;
+
+        parse_complete_multipart_response(&text).map_err(|error| {
+            StorageError::backend(
+                "complete S3 multipart upload",
+                S3Error::ResponseFormat { message: error },
+            )
+        })
+    }
+
+    /// Check a completed object against expect, deleting it when it does not match.
+    async fn verify_completed(&self, key: &str, expect: &Expected) -> Result<(), StorageError> {
+        match self.verify_object(key, expect).await {
+            Ok(()) => Ok(()),
+            Err(error @ StorageError::SizeMismatch { .. })
+            | Err(error @ StorageError::HashMismatch { .. }) => {
+                self.delete_object_best_effort(key).await;
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Complete one listed upload and verify the object it produced.
+    async fn commit_listed_upload(
+        &self,
+        key: &str,
+        upload_id: &str,
+        expect: &Expected,
+    ) -> Result<(), StorageError> {
+        let parts = self.list_all_parts(key, upload_id).await?;
+        self.complete_upload(key, upload_id, &parts).await?;
+        self.verify_completed(key, expect).await
     }
 }
 
@@ -894,6 +1100,7 @@ impl Storage for S3Storage {
         &self,
         key: &str,
         expect: Expected,
+        _now: mttx_domain::Timestamp,
     ) -> Result<MultipartUpload, StorageError> {
         validate_key(key)?;
         validate_expected(&expect)?;
@@ -961,11 +1168,21 @@ impl Storage for S3Storage {
         })
     }
 
+    async fn multipart_put_part(
+        &self,
+        _upload: &MultipartUpload,
+        _part: PartSpec,
+        _body: BoxStream<'_, io::Result<Bytes>>,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Unsupported {
+            operation: "multipart part upload through storage",
+        })
+    }
     async fn presign_part(
         &self,
         upload: &MultipartUpload,
         part: PartSpec,
-    ) -> Result<PresignedRequest, StorageError> {
+    ) -> Result<Option<PresignedRequest>, StorageError> {
         self.presign(Presign::UploadPart {
             upload: upload.clone(),
             part_number: part.part_number,
@@ -973,132 +1190,70 @@ impl Storage for S3Storage {
             sha256: part.sha256,
             expires_in: PART_PRESIGN_EXPIRES_IN,
         })
-        .await?
-        .ok_or(StorageError::Unsupported {
-            operation: "presigned multipart upload",
-        })
+        .await
     }
 
-    async fn multipart_complete(
-        &self,
-        upload: &MultipartUpload,
-        parts: &[UploadedPart],
-    ) -> Result<(), StorageError> {
-        validate_key(&upload.key)?;
-        validate_expected(&upload.expected)?;
-        if upload.upload_id.is_empty() {
-            return Err(StorageError::InvalidArgument {
-                field: "upload_id",
-                reason: "must not be empty",
-            });
-        }
-        if parts.is_empty() {
-            return Err(StorageError::InvalidArgument {
-                field: "parts",
-                reason: "must contain at least one part",
-            });
-        }
+    async fn multipart_finalize(&self, key: &str, expect: &Expected) -> Result<bool, StorageError> {
+        validate_key(key)?;
+        validate_expected(expect)?;
 
-        let mut sorted: Vec<&UploadedPart> = parts.iter().collect();
-        sorted.sort_by_key(|part| part.part_number);
-        for (index, part) in sorted.iter().enumerate() {
-            let expected_number =
-                u32::try_from(index + 1).map_err(|_| StorageError::InvalidArgument {
-                    field: "parts",
-                    reason: "too many parts",
-                })?;
-            if part.part_number != expected_number {
-                return Err(StorageError::InvalidArgument {
-                    field: "parts",
-                    reason: "part numbers must form a contiguous sequence starting at 1",
-                });
-            }
-            if part.etag.is_empty() {
-                return Err(StorageError::InvalidArgument {
-                    field: "etag",
-                    reason: "must not be empty",
-                });
+        let mut candidates: Vec<ListedMultipartUpload> = self
+            .collect_multipart_uploads(key)
+            .await?
+            .into_iter()
+            .filter(|upload| upload.key == key)
+            .collect();
+        candidates.sort_by_key(|upload| std::cmp::Reverse(upload.initiated));
+
+        let mut last_error = None;
+        for (index, upload) in candidates.iter().enumerate() {
+            match self
+                .commit_listed_upload(key, &upload.upload_id, expect)
+                .await
+            {
+                Ok(()) => {
+                    for other in &candidates[index + 1..] {
+                        let _ = self.abort_multipart_raw(&other.key, &other.upload_id).await;
+                    }
+                    return Ok(true);
+                }
+                Err(error @ StorageError::Backend { .. }) => return Err(error),
+                Err(error) => {
+                    let _ = self
+                        .abort_multipart_raw(&upload.key, &upload.upload_id)
+                        .await;
+                    last_error = Some(error);
+                }
             }
         }
 
-        let etags = sorted
-            .iter()
-            .map(|part| part.etag.as_str())
-            .collect::<Vec<_>>();
-        let body = complete_multipart_body(&etags);
-        let query = [("uploadId", upload.upload_id.clone())];
-        let headers = [("content-type", "application/xml".to_owned())];
-        let signed = self
-            .signed_url(
-                Method::Post,
-                self.bucket.object_url(&upload.key),
-                &query,
-                &headers,
-                SIGNED_FOR,
-            )
-            .await?;
-        let signed_url = signed.to_string();
-
-        let response = self
-            .http
-            .post(signed)
-            .header("content-type", "application/xml")
-            .body(body)
-            .send()
-            .await
-            .map_err(|source| {
-                StorageError::backend(
-                    "complete S3 multipart upload",
-                    self.request_error(signed_url.clone(), source),
-                )
-            })?;
-
-        let status = response.status();
-        if !status.is_success() {
-            return Err(StorageError::backend(
-                "complete S3 multipart upload",
-                self.response_error(&response),
-            ));
+        match last_error {
+            Some(error) => Err(error),
+            None => Ok(false),
         }
+    }
 
-        let text = response.text().await.map_err(|source| {
-            StorageError::backend(
-                "read S3 storage response",
-                self.request_error(signed_url, source),
-            )
-        })?;
-
-        parse_complete_multipart_response(&text).map_err(|error| {
-            StorageError::backend(
-                "complete S3 multipart upload",
-                S3Error::ResponseFormat { message: error },
-            )
-        })?;
-
-        match self.verify_object(&upload.key, &upload.expected).await {
-            Ok(()) => Ok(()),
-            Err(error @ StorageError::SizeMismatch { .. })
-            | Err(error @ StorageError::HashMismatch { .. }) => {
-                self.delete_object_best_effort(&upload.key).await;
-                Err(error)
+    async fn multipart_abort_pending(&self, key: &str) -> Result<(), StorageError> {
+        validate_key(key)?;
+        for upload in self.collect_multipart_uploads(key).await? {
+            if upload.key == key {
+                self.abort_multipart_raw(&upload.key, &upload.upload_id)
+                    .await?;
             }
-            Err(error) => Err(error),
         }
+        Ok(())
     }
 
-    async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), StorageError> {
-        validate_key(&upload.key)?;
-        if upload.upload_id.is_empty() {
-            return Err(StorageError::InvalidArgument {
-                field: "upload_id",
-                reason: "must not be empty",
-            });
+    async fn cleanup_pending(&self, before: mttx_domain::Timestamp) -> Result<(), StorageError> {
+        let before = before.unix_millis();
+        for upload in self.collect_multipart_uploads("tenants/").await? {
+            if upload.initiated.as_millisecond() < before {
+                self.abort_multipart_raw(&upload.key, &upload.upload_id)
+                    .await?;
+            }
         }
-
-        self.abort_multipart_raw(&upload.key, &upload.upload_id)
-            .await
+        Ok(())
     }
-
     async fn delete_prefix(&self, prefix: &str) -> Result<(), StorageError> {
         validate_prefix(prefix)?;
 
@@ -1208,6 +1363,7 @@ struct ListMultipartUploadsResponse {
 struct ListedMultipartUpload {
     key: String,
     upload_id: String,
+    initiated: Timestamp,
 }
 
 #[derive(Debug)]
@@ -1383,6 +1539,10 @@ fn parse_list_multipart_uploads_response(
             key: upload.required_child_text("Key", "multipart upload is missing Key")?,
             upload_id: upload
                 .required_child_text("UploadId", "multipart upload is missing UploadId")?,
+            initiated: upload
+                .required_child_text("Initiated", "multipart upload is missing Initiated")?
+                .parse::<Timestamp>()
+                .map_err(|error| format!("invalid multipart upload Initiated time: {error}"))?,
         });
     }
     Ok(ListMultipartUploadsResponse {
@@ -1620,6 +1780,7 @@ mod tests {
             <Upload>
                 <Key>tenants/t1/files/a</Key>
                 <UploadId>upload-1</UploadId>
+                <Initiated>2010-11-10T20:48:33.000Z</Initiated>
             </Upload>
         </ListMultipartUploadsResult>
         "#;
@@ -1635,6 +1796,20 @@ mod tests {
         assert_eq!(parsed.uploads.len(), 1);
         assert_eq!(parsed.uploads[0].key, "tenants/t1/files/a");
         assert_eq!(parsed.uploads[0].upload_id, "upload-1");
+        assert_eq!(parsed.uploads[0].initiated.as_second(), 1_289_422_113);
+    }
+
+    #[test]
+    fn rejects_multipart_uploads_without_an_initiated_time() {
+        let xml = r#"<ListMultipartUploadsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+            <IsTruncated>false</IsTruncated>
+            <Upload>
+                <Key>tenants/t1/files/a</Key>
+                <UploadId>upload-1</UploadId>
+            </Upload>
+        </ListMultipartUploadsResult>"#;
+
+        assert!(parse_list_multipart_uploads_response(xml).is_err());
     }
 
     #[test]

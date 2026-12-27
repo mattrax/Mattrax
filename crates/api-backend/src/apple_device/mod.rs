@@ -1,7 +1,9 @@
 //! Device-facing Apple MDM routes: enrollment, SCEP, check-in, DDM and assets.
 
+use std::future::Future;
 use std::sync::Arc;
 
+use android_dm_protocol::DeviceId;
 use apple_dm_protocol::{
     BootstrapToken, CheckinRequest, Command, CommandCommand, CommandResults,
     DeclarationItemsResponse, EMPTY_DIGEST_CHALLENGE, EnrollmentProfileParams,
@@ -12,22 +14,20 @@ use base64::Engine as _;
 use http::{HeaderMap, Response, StatusCode};
 use mttx_api::DeviceActionType;
 use mttx_depot::{
-    AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding, AppleCommandRecord,
-    AppleDeviceRecord, AppleDeviceState, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    NewAppleCommand, NewAppleUserChannel,
+    Apple, AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
+    AppleIssuedCertificateRecord, AppleTokenUpdateInput, Device, DeviceActionCreateOutcome,
+    NewAppleUserChannel, NewDeviceAction,
 };
-use mttx_domain::{TenantId, Timestamp, percent_decode, percent_encode};
+use mttx_domain::{CommandKind, TenantId, Timestamp, percent_decode, percent_encode};
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
 use ruse_openapi::OpenAPI;
 use serde::Deserialize;
 
 use crate::apple_deploy::{
-    active_manifest_for_device, asset_key, build_manifest, device_facts_from_auth,
-    facts_from_record, facts_from_status_items, supervised_from_status_items,
+    active_manifest_for_device, asset_key, build_manifest, facts_from_status_items,
 };
 use crate::apple_push;
 use crate::crypto;
-use crate::device_actions::{AppleCommandKind, action_from_record, pin_purpose};
 use crate::http_util::{build, problem_body};
 use crate::state::ApiState;
 
@@ -36,11 +36,6 @@ mod mdm;
 
 use enrollment::*;
 use mdm::*;
-
-#[derive(Deserialize, specta::Type)]
-pub(super) struct EnrollTokenPath {
-    token: String,
-}
 
 #[derive(Deserialize, specta::Type)]
 pub(super) struct EnrollTenantPath {
@@ -99,51 +94,84 @@ const DEVICE_INFORMATION_QUERIES: &[&str] = &[
 pub(crate) async fn ensure_device_information_queued(
     state: &ApiState,
     tenant: &TenantId,
-    device_id: &str,
+    device_id: &DeviceId,
     now: Timestamp,
 ) -> Result<bool, String> {
-    let commands = state
+    let outcome = state
         .depot
-        .apple_command_list(tenant, device_id)
-        .await
-        .map_err(|error| error.to_string())?;
-    if commands.iter().any(|command| {
-        AppleCommandKind::parse(&command.command_type) == Some(AppleCommandKind::DeviceInformation)
-            && command.acknowledged_at.is_none()
-    }) {
-        return Ok(false);
-    }
-    state
-        .depot
-        .apple_command_queue(NewAppleCommand {
-            id: format!(
-                "cmd_{}",
-                mttx_domain::new_ulid(&*state.clock, &*state.entropy)
-            ),
+        .device_action_create(NewDeviceAction {
+            id: state.new_id(),
             tenant_id: tenant.clone(),
-            device_id: device_id.to_owned(),
-            user_id: None,
-            command_type: AppleCommandKind::DeviceInformation.as_str().to_owned(),
-            payload: "{}".to_owned(),
-            created_at: now,
+            device_id: device_id.clone(),
+            action_type: CommandKind::DeviceInformation,
+            parameters: "{}".to_owned(),
+            encrypted_secret: None,
+            requested_at: now,
+            requested_by: None,
         })
         .await
         .map_err(|error| error.to_string())?;
-    Ok(true)
+    Ok(matches!(outcome, DeviceActionCreateOutcome::Created(_)))
 }
 
-pub(super) struct VerifiedMdm {
-    tenant: TenantId,
-    certificate: AppleIssuedCertificateRecord,
-    /// The device this certificate authenticated, once it has.
-    device: Option<AppleDeviceRecord>,
+/// What the certificate on an Apple MDM request establishes about its caller.
+pub(super) enum MdmCaller {
+    /// A certificate with no device record yet; only Authenticate may come from it.
+    Enrolling {
+        tenant: TenantId,
+        certificate: AppleIssuedCertificateRecord,
+    },
+    /// A certificate bound to an enrolled device, whose UDID matches any UDID the request claims.
+    Enrolled {
+        tenant: TenantId,
+        certificate: AppleIssuedCertificateRecord,
+        device: Box<Device>,
+        apple: Box<Apple>,
+    },
+}
+
+impl MdmCaller {
+    pub(super) fn tenant(&self) -> &TenantId {
+        match self {
+            Self::Enrolling { tenant, .. } | Self::Enrolled { tenant, .. } => tenant,
+        }
+    }
+
+    pub(super) fn certificate(&self) -> &AppleIssuedCertificateRecord {
+        match self {
+            Self::Enrolling { certificate, .. } | Self::Enrolled { certificate, .. } => certificate,
+        }
+    }
+}
+
+impl MdmCaller {
+    pub(super) fn claiming(self, claimed_udid: Option<&str>) -> Result<Self, Response<Body>> {
+        if let Self::Enrolled { apple, .. } = &self
+            && claimed_udid.is_some_and(|claimed| claimed != apple.udid.as_str())
+        {
+            return Err(problem(
+                StatusCode::FORBIDDEN,
+                "certificate-mismatch",
+                "the certificate belongs to a different device",
+            ));
+        }
+        Ok(self)
+    }
+}
+
+pub(super) fn unknown_device() -> Response<Body> {
+    problem(
+        StatusCode::BAD_REQUEST,
+        "unknown-device",
+        "device is not enrolled",
+    )
 }
 
 pub(super) async fn verify_mdm(
     state: &ApiState,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<VerifiedMdm, Response<Body>> {
+) -> Result<MdmCaller, Response<Body>> {
     let Some(header) = headers.get("mdm-signature") else {
         return Err(problem(
             StatusCode::BAD_REQUEST,
@@ -206,7 +234,7 @@ pub(super) async fn verify_mdm(
         })?;
     let device = state
         .depot
-        .apple_device_get_by_certificate(&issuance.id)
+        .device_by_certificate(&issuance.id)
         .await
         .map_err(|error| {
             problem(
@@ -215,18 +243,56 @@ pub(super) async fn verify_mdm(
                 error.to_string(),
             )
         })?;
-    Ok(VerifiedMdm {
+    let Some(device) = device else {
+        return Ok(MdmCaller::Enrolling {
+            tenant: issuance.tenant_id.clone(),
+            certificate: issuance,
+        });
+    };
+    let Some(apple) = device.apple().cloned() else {
+        return Err(internal_error("device is not an Apple device"));
+    };
+    Ok(MdmCaller::Enrolled {
         tenant: issuance.tenant_id.clone(),
         certificate: issuance,
-        device,
+        device: Box::new(device),
+        apple: Box::new(apple),
     })
+}
+
+async fn mdm_with_body(
+    state: Arc<ApiState>,
+    req: ruse::Request<Input<(), (), (), Body>>,
+) -> Response<Body> {
+    let headers = req.raw().headers.clone();
+    let body = req.payload.collect().await.unwrap_or_default();
+    mdm_response(state, &headers, &body).await
+}
+
+fn raw_route<I, F, Fut>(
+    endpoint: Endpoint<I, ruse::Response<status::Code<200>, Body>>,
+    state: &Arc<ApiState>,
+    handler: F,
+) -> ErasedEndpoint
+where
+    I: ruse::InputType + 'static,
+    F: Fn(Arc<ApiState>, ruse::Request<I>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Response<Body>> + Send + 'static,
+{
+    let state = Arc::clone(state);
+    endpoint
+        .annotate(OpenAPI::Exclude(true))
+        .handle(move |req| {
+            let response = handler(Arc::clone(&state), req);
+            async move { Ok::<_, ruse::Errors<()>>(Responses::raw(response.await)) }
+        })
 }
 
 pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
     let enroll_profile =
-        Endpoint::<Input<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
+        Endpoint::<Input<EnrollTenantPath>, ruse::Response<status::Code<200>, Body>>::get(
             "appleEnrollProfile",
-            "/enroll/:token/apple/profile",
+            "/enroll/:tenant/apple/profile",
         )
         .annotate(OpenAPI::Exclude(true))
         .handle({
@@ -237,7 +303,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
                     let uri = req.raw().uri.clone();
                     let headers = req.raw().headers.clone();
                     let response =
-                        enroll_profile_response(&state, &req.path.token, &uri, &headers).await;
+                        enroll_profile_response(&state, &req.path.tenant, &uri, &headers).await;
                     Ok::<_, ruse::Errors<()>>(Responses::raw(response))
                 }
             }
@@ -294,58 +360,33 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             }
         }
     });
-    let mdm_get = Endpoint::<Input, ruse::Response<status::Code<200>, Body>>::get(
-        "appleMdmGet",
-        "/mdm/apple/mdm",
-    )
-    .annotate(OpenAPI::Exclude(true))
-    .handle({
-        let state = Arc::clone(&state);
-        move |req| {
-            let state = Arc::clone(&state);
-            async move {
-                let headers = req.raw().headers.clone();
-                let response = mdm_response(Arc::clone(&state), &headers, &[]).await;
-                Ok::<_, ruse::Errors<()>>(Responses::raw(response))
-            }
-        }
-    });
-    let mdm_post =
+    let mdm_get = raw_route(
+        Endpoint::<Input, ruse::Response<status::Code<200>, Body>>::get(
+            "appleMdmGet",
+            "/mdm/apple/mdm",
+        ),
+        &state,
+        |state, req: ruse::Request<Input>| async move {
+            let headers = req.raw().headers.clone();
+            mdm_response(state, &headers, &[]).await
+        },
+    );
+    let mdm_post = raw_route(
         Endpoint::<Input<(), (), (), Body>, ruse::Response<status::Code<200>, Body>>::post(
             "appleMdmPost",
             "/mdm/apple/mdm",
-        )
-        .annotate(OpenAPI::Exclude(true))
-        .handle({
-            let state = Arc::clone(&state);
-            move |req| {
-                let state = Arc::clone(&state);
-                async move {
-                    let headers = req.raw().headers.clone();
-                    let body = req.payload.collect().await.unwrap_or_default();
-                    let response = mdm_response(Arc::clone(&state), &headers, &body).await;
-                    Ok::<_, ruse::Errors<()>>(Responses::raw(response))
-                }
-            }
-        });
-    let mdm_put =
+        ),
+        &state,
+        mdm_with_body,
+    );
+    let mdm_put = raw_route(
         Endpoint::<Input<(), (), (), Body>, ruse::Response<status::Code<200>, Body>>::put(
             "appleMdmPut",
             "/mdm/apple/mdm",
-        )
-        .annotate(OpenAPI::Exclude(true))
-        .handle({
-            let state = Arc::clone(&state);
-            move |req| {
-                let state = Arc::clone(&state);
-                async move {
-                    let headers = req.raw().headers.clone();
-                    let body = req.payload.collect().await.unwrap_or_default();
-                    let response = mdm_response(Arc::clone(&state), &headers, &body).await;
-                    Ok::<_, ruse::Errors<()>>(Responses::raw(response))
-                }
-            }
-        });
+        ),
+        &state,
+        mdm_with_body,
+    );
     let asset = Endpoint::<Input<AssetPath>, ruse::Response<status::Code<200>, Body>>::get(
         "appleAsset",
         "/mdm/apple/assets/:policy",

@@ -3,25 +3,18 @@
 
 use mttx_client::setup_secret::{SETUP_SECRET_ENV, SetupSecret};
 
-use super::{Action, Command, no_args};
+use super::{Kind, Node, no_args};
 use crate::error::Error;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "setup-secret",
     about: "Make a setup secret that lets you create tenants on a self-hosted server",
-    actions: &[],
-    run: Some(run),
-};
-
-const ACTION: Action = Action {
-    name: "setup-secret",
-    about: "Make a setup secret and print the MATTRAX_TENANT_CREATORS entry for it. Nothing is stored on this machine",
     usage: "mttx setup-secret",
-    run: |parser, _| run(parser),
+    kind: Kind::Leaf(run),
 };
 
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    if !no_args(parser, &ACTION)? {
+fn run(parser: &mut lexopt::Parser, node: &'static Node) -> Result<(), Error> {
+    if !no_args(parser, node)? {
         return Ok(());
     }
     let context = crate::host::context()?;

@@ -27,19 +27,22 @@ mod seams;
 mod services;
 pub mod tear;
 pub mod trial;
+mod util;
 pub mod world;
 
 pub use actions::{Action, Actor, EnrollTwist, Grant, Role};
 pub use creators::Creator;
 pub use model::{
-    ChoiceRun, Recorded, RecordedRun, explore_choices, property_of, replay_choices, shrink_choices,
+    ActionRun, ChoiceRun, Recorded, RecordedRun, explore_choices, property_of, replay_choices,
+    shrink_choices,
 };
-pub use trial::{Explored, REPLICAS, Trace, block_on, explore, replay, replay_run, shrink};
-pub use world::{Failure, Outcome, Provider, ServicesMode, World, WorldConfig};
+pub use trial::{REPLICAS, Trace, explore, replay, replay_run, shrink};
+pub use world::{Failure, Provider, ServicesMode, World, WorldConfig};
 
 /// The notable events every bounded run must reach, under tear and under
 /// `cargo test` (the random trials, the choice trials and the recorded
-/// traces together). A run that never reaches one fails.
+/// traces together). A run that never reaches one fails. Each module adds its
+/// own labels in `module_required()`.
 pub const REQUIRED: &[&str] = &[
     "concurrent-completion",
     "refresh-race",
@@ -54,6 +57,36 @@ pub const REQUIRED: &[&str] = &[
     "agent-crash-after-persist",
     "duplicate-delivery",
     "healed",
+    "check-in",
+    "replay-refused",
+    "enrolled-self",
+    "enrolled-shared",
+    "enrollment-disabled",
+    "enroll-not-granted",
+    "complete-before-approval",
+    "completion-retried",
+    "cli-sign-in",
+    "cli-list",
+    "cli-sign-out",
+    "idp-unavailable",
+    "idp-refused",
+    "session-refreshed",
+    "refresh-refused",
+    "cross-site-refused",
+    "tenant-id-taken",
+    "denied-write",
+    "denied-approve",
+    "restart",
+    "sign-out",
+    "created-with-secret",
+    "created-with-services",
+    "grant-refused",
+    "cli-account-sign-in",
+    "cli-account-denied",
+    "cli-account-sign-out",
+    "cli-account-token",
+    "cli-sign-in-needed",
+    "cli-tenant-credential",
 ];
 
 /// The coverage labels each module requires of a bounded run.

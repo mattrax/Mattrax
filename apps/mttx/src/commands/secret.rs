@@ -2,63 +2,67 @@
 
 use lexopt::prelude::*;
 use mttx_api::ListState;
+use mttx_api::{CreateSecretVersionRequest, ListSecretsQuery, SecretPath, TenantPath};
 use mttx_domain::SecretName;
 
-use super::{Action, Command, print_action_help, with_tenant};
+use super::{Kind, Node, positionals, print_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use mttx_client::secret;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "secret",
     about: "Create, list and delete tenant secrets",
-    actions: &[LIST, LS, CREATE, DELETE, REMOVE, RM],
-    run: None,
+    usage: "mttx secret <action>",
+    kind: Kind::Group {
+        children: &[LIST, LS, CREATE, DELETE, REMOVE, RM],
+        default: None,
+    },
 };
 
-const LIST: Action = Action {
+const LIST: Node = Node {
     name: "list",
     about: "List secrets",
     usage: "mttx secret list [--deleted | --all]",
-    run: list,
+    kind: Kind::Leaf(list),
 };
-const LS: Action = Action {
+const LS: Node = Node {
     name: "ls",
     about: "List secrets",
     usage: "mttx secret ls [--deleted | --all]",
-    run: list,
+    kind: Kind::Leaf(list),
 };
-const CREATE: Action = Action {
+const CREATE: Node = Node {
     name: "create",
     about: "Add a new version of a secret",
     usage: "mttx secret create [name]",
-    run: create,
+    kind: Kind::Leaf(create),
 };
-const DELETE: Action = Action {
+const DELETE: Node = Node {
     name: "delete",
     about: "Delete a secret",
     usage: "mttx secret delete [name]",
-    run: delete,
+    kind: Kind::Leaf(delete),
 };
-const REMOVE: Action = Action {
+const REMOVE: Node = Node {
     name: "remove",
     about: "Delete a secret",
     usage: "mttx secret remove [name]",
-    run: delete,
+    kind: Kind::Leaf(delete),
 };
-const RM: Action = Action {
+const RM: Node = Node {
     name: "rm",
     about: "Delete a secret",
     usage: "mttx secret rm [name]",
-    run: delete,
+    kind: Kind::Leaf(delete),
 };
 
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn list(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut state = ListState::Active;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(());
             }
             Long("deleted") => state = ListState::Deleted,
@@ -67,7 +71,14 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         }
     }
     with_tenant(async |client, tenant| {
-        let secrets = client.list_secrets(tenant, state).await?;
+        let secrets = client
+            .list_secrets(
+                TenantPath {
+                    tenant: tenant.clone(),
+                },
+                ListSecretsQuery { state: Some(state) },
+            )
+            .await?;
         if secrets.items.is_empty() {
             println!("No secrets.");
         } else {
@@ -93,35 +104,27 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     })
 }
 
-fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut name_arg = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Value(value) => {
-                if name_arg.is_some() {
-                    return Err(Usage::new(format!(
-                        "unexpected argument '{}'",
-                        value.to_string_lossy()
-                    ))
-                    .into());
-                }
-                name_arg = Some(value.into_string().map_err(|v| {
-                    Usage::new(format!("name is not UTF-8: {}", v.to_string_lossy()))
-                })?);
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-
-    let name_text = match name_arg {
+/// The optional `[name]` argument, prompted for when absent. `None` after `--help`.
+fn name_argument(
+    parser: &mut lexopt::Parser,
+    action: &'static Node,
+) -> Result<Option<SecretName>, Error> {
+    let Some(values) = positionals(parser, action, 1)? else {
+        return Ok(None);
+    };
+    let text = match values.into_iter().next() {
         Some(name) => name,
         None => prompt::ask("Secret name: ")?,
     };
-    let name = SecretName::parse(&name_text).map_err(|error| error.to_string())?;
+    Ok(Some(
+        SecretName::parse(&text).map_err(|error| error.to_string())?,
+    ))
+}
+
+fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
+    let Some(name) = name_argument(parser, action)? else {
+        return Ok(());
+    };
 
     let value = if !prompt::stdin_is_terminal() {
         let raw = prompt::read_stdin()?;
@@ -131,7 +134,17 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     };
 
     with_tenant(async |client, tenant| {
-        let info = client.create_secret_version(tenant, &name, &value).await?;
+        let info = client
+            .create_secret_version(
+                SecretPath {
+                    tenant: tenant.clone(),
+                    name: name.clone(),
+                },
+                CreateSecretVersionRequest {
+                    value: value.to_owned(),
+                },
+            )
+            .await?;
         println!("Created secret {}@{}", info.name, info.version);
         println!("Created by {}", info.created_by);
         println!(
@@ -142,34 +155,10 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     })
 }
 
-fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut name_arg = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Value(value) => {
-                if name_arg.is_some() {
-                    return Err(Usage::new(format!(
-                        "unexpected argument '{}'",
-                        value.to_string_lossy()
-                    ))
-                    .into());
-                }
-                name_arg = Some(value.into_string().map_err(|v| {
-                    Usage::new(format!("name is not UTF-8: {}", v.to_string_lossy()))
-                })?);
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-    let name_text = match name_arg {
-        Some(name) => name,
-        None => prompt::ask("Secret name: ")?,
+fn delete(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
+    let Some(name) = name_argument(parser, action)? else {
+        return Ok(());
     };
-    let name = SecretName::parse(&name_text).map_err(|error| error.to_string())?;
 
     with_tenant(async |client, tenant| {
         if let Some(usage) = secret::active_usage(client, tenant, &name).await?
@@ -180,7 +169,12 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 usage.version
             );
         }
-        client.delete_secret(tenant, &name).await?;
+        client
+            .delete_secret(SecretPath {
+                tenant: tenant.clone(),
+                name: name.clone(),
+            })
+            .await?;
         println!("Deleted secret {name}");
         Ok::<(), Error>(())
     })

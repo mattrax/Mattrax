@@ -13,7 +13,7 @@ use mttx_api::{
     DeviceAction, DeviceActionKind, DeviceActionList, DeviceActionState, DeviceDetail,
     DevicePlatformDetails,
 };
-use mttx_depot::AppleDeviceState;
+use mttx_depot::DeviceState;
 use mttx_testkit::{
     AppleCommand, AppleDevice, AppleTenant, FakeHttp, StatusCode, TestResponseExt, TestServer,
     eventually,
@@ -97,7 +97,14 @@ async fn token_update_queues_device_information_which_records_supervision() {
         .await
         .assert_status(StatusCode::OK);
     device.token_update(&[]).await.assert_status(StatusCode::OK);
-    assert_eq!(device.record().await.supervised, None);
+    assert_eq!(
+        device
+            .record()
+            .await
+            .apple()
+            .and_then(|apple| apple.facts.supervised),
+        None
+    );
 
     let command = device.next_command().await;
     assert_eq!(command.request_type, "DeviceInformation");
@@ -119,7 +126,14 @@ async fn token_update_queues_device_information_which_records_supervision() {
         )
         .await
         .assert_status(StatusCode::OK);
-    assert_eq!(device.record().await.supervised, Some(true));
+    assert_eq!(
+        device
+            .record()
+            .await
+            .apple()
+            .and_then(|apple| apple.facts.supervised),
+        Some(true)
+    );
 }
 
 #[tokio::test]
@@ -336,7 +350,7 @@ async fn acknowledged_unenroll_marks_the_device_unenrolled() {
         serde_json::json!({"type": "unenroll"}),
     )
     .await;
-    assert_eq!(device.record().await.state, AppleDeviceState::Unenrolling);
+    assert_eq!(device.record().await.state, DeviceState::Unenrolling);
 
     let command = device.next_command().await;
     assert_eq!(command.uuid, unenroll.id);
@@ -346,7 +360,7 @@ async fn acknowledged_unenroll_marks_the_device_unenrolled() {
         .await
         .assert_status(StatusCode::OK);
 
-    assert_eq!(device.record().await.state, AppleDeviceState::Unenrolled);
+    assert_eq!(device.record().await.state, DeviceState::Unenrolled);
 }
 
 #[tokio::test]
@@ -370,7 +384,7 @@ async fn a_failed_unenroll_returns_the_device_to_enrolled() {
         .await
         .assert_status(StatusCode::OK);
 
-    assert_eq!(device.record().await.state, AppleDeviceState::Enrolled);
+    assert_eq!(device.record().await.state, DeviceState::Enrolled);
     let action = get_action(&server, &apple, &device, &unenroll.id).await;
     assert!(action.failed_at.is_some());
 }
@@ -399,7 +413,7 @@ async fn cancelling_an_unenroll_before_delivery_keeps_the_device_and_drops_the_c
         .await
         .assert_status(StatusCode::OK);
 
-    assert_eq!(device.record().await.state, AppleDeviceState::Enrolled);
+    assert_eq!(device.record().await.state, DeviceState::Enrolled);
     assert_eq!(
         device.next_command().await.request_type,
         "DeclarativeManagement"
@@ -752,7 +766,12 @@ async fn sync_fails_when_the_device_has_no_push_token() {
         .await;
     server
         .depot()
-        .apple_device_clear_push(apple.id(), &device.id().await)
+        .device_change(
+            apple.id(),
+            &android_dm_protocol::DeviceId::new(device.id().await),
+            mttx_depot::DeviceChange::ClearPush,
+            mttx_domain::Timestamp::now(),
+        )
         .await
         .unwrap();
 

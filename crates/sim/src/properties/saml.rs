@@ -56,7 +56,7 @@ impl World {
                     Expected::Allowed | Expected::Insufficient | Expected::NoAccess => {
                         alive = true;
                         if expected != Expected::NoAccess {
-                            listed_expected.insert(id);
+                            listed_expected.insert(id.to_string());
                         }
                         if expected == Expected::Allowed {
                             self.coverage.insert("saml-session-allowed");

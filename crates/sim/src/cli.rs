@@ -10,16 +10,12 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
+use crate::util::lock;
 use mttx_client::{Files, Mode};
 use mttx_domain::{Clock, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The replicas' routers, replaced when a replica restarts.
 #[derive(Default)]
@@ -156,20 +152,7 @@ impl Files for MemFiles {
         lock(&self.files).contains_key(path)
     }
 
-    fn is_dir(&self, path: &Path) -> bool {
-        lock(&self.files)
-            .keys()
-            .any(|file| file.starts_with(path) && file != path)
-    }
-
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         Ok(path.to_path_buf())
-    }
-
-    fn age(&self, path: &Path) -> io::Result<Option<Duration>> {
-        let now = self.clock.now().unix_millis();
-        Ok(lock(&self.files).get(path).map(|(_, written)| {
-            Duration::from_millis(u64::try_from(now - written.unix_millis()).unwrap_or(0))
-        }))
     }
 }

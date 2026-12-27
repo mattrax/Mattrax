@@ -64,11 +64,6 @@
     },
     {
       "step": "offer",
-      "label": "act",
-      "payload": "{\"op\":\"rotate_enrollment_token\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0}"
-    },
-    {
-      "step": "offer",
       "label": "deliver client#3 {\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0}",
       "fate": {}
     },
@@ -84,12 +79,7 @@
     },
     {
       "step": "offer",
-      "label": "deliver client#7 {\"op\":\"rotate_enrollment_token\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0}",
-      "fate": {}
-    },
-    {
-      "step": "offer",
-      "label": "deliver client#8 {\"op\":\"deploy\",\"actor\":\"bob\",\"replica\":2,\"tenant\":0,\"grants\":[],\"max_devices\":1,\"extras\":{\"apple\":false,\"domain\":false,\"ci\":[{\"issuer\":\"custom\",\"audience\":\"default\",\"subject\":\"main\",\"claim\":false,\"role\":\"administrator\"},{\"issuer\":\"custom\",\"audience\":\"default\",\"subject\":{\"person\":\"mallory\"},\"claim\":true,\"role\":\"approver\"}]}}",
+      "label": "deliver client#7 {\"op\":\"deploy\",\"actor\":\"bob\",\"replica\":2,\"tenant\":0,\"grants\":[],\"max_devices\":1,\"extras\":{\"apple\":false,\"domain\":false,\"ci\":[{\"issuer\":\"custom\",\"audience\":\"default\",\"subject\":\"main\",\"claim\":false,\"role\":\"administrator\"},{\"issuer\":\"custom\",\"audience\":\"default\",\"subject\":{\"person\":\"mallory\"},\"claim\":true,\"role\":\"approver\"}]}}",
       "fate": {
         "crash_after_commit": 1,
         "drop_response": true
@@ -107,7 +97,7 @@
     },
     {
       "step": "offer",
-      "label": "deliver client#9 {\"op\":\"deploy\",\"actor\":\"bob\",\"replica\":2,\"tenant\":0,\"grants\":[],\"max_devices\":1,\"extras\":{\"apple\":false,\"domain\":false,\"ci\":[{\"issuer\":\"custom\",\"audience\":\"default\",\"subject\":\"main\",\"claim\":false,\"role\":\"administrator\"},{\"issuer\":\"custom\",\"audience\":\"default\",\"subject\":{\"person\":\"mallory\"},\"claim\":true,\"role\":\"approver\"}]}}",
+      "label": "deliver client#8 {\"op\":\"deploy\",\"actor\":\"bob\",\"replica\":2,\"tenant\":0,\"grants\":[],\"max_devices\":1,\"extras\":{\"apple\":false,\"domain\":false,\"ci\":[{\"issuer\":\"custom\",\"audience\":\"default\",\"subject\":\"main\",\"claim\":false,\"role\":\"administrator\"},{\"issuer\":\"custom\",\"audience\":\"default\",\"subject\":{\"person\":\"mallory\"},\"claim\":true,\"role\":\"approver\"}]}}",
       "fate": {}
     },
     {
@@ -124,11 +114,11 @@
     },
     {
       "step": "offer",
-      "label": "delay client#10 {\"op\":\"deploy\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0,\"grants\":[],\"max_devices\":null}"
+      "label": "delay client#9 {\"op\":\"deploy\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0,\"grants\":[],\"max_devices\":null}"
     },
     {
       "step": "offer",
-      "label": "deliver client#11 {\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0}",
+      "label": "deliver client#10 {\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0}",
       "fate": {}
     },
     {
@@ -144,21 +134,6 @@
     {
       "step": "offer",
       "label": "act",
-      "payload": "{\"op\":\"rotate_enrollment_token\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0}"
-    },
-    {
-      "step": "offer",
-      "label": "deliver client#12 {\"op\":\"rotate_enrollment_token\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0}",
-      "fate": {
-        "calls": [
-          "answer",
-          "time_out"
-        ]
-      }
-    },
-    {
-      "step": "offer",
-      "label": "act",
       "payload": "{\"op\":\"run_job\",\"replica\":2,\"job\":\"sweep\"}"
     },
     {
@@ -168,7 +143,7 @@
     },
     {
       "step": "offer",
-      "label": "deliver client#13 {\"op\":\"sign_out\",\"actor\":\"bob\",\"replica\":0,\"index\":1}",
+      "label": "deliver client#11 {\"op\":\"sign_out\",\"actor\":\"bob\",\"replica\":0,\"index\":1}",
       "fate": {}
     },
     {
@@ -183,7 +158,7 @@
     },
     {
       "step": "offer",
-      "label": "deliver client#14 {\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0}",
+      "label": "deliver client#12 {\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0}",
       "fate": {}
     },
     {

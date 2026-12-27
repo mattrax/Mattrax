@@ -112,6 +112,6 @@ function redact(properties: Properties): Properties {
 
 function redactPath(path: string): string {
   return path
-    .replace(/^\/enroll\/[^/]+/, "/enroll/:token")
+    .replace(/^\/enroll\/[^/]+/, "/enroll/:tenant")
     .replace(/^\/approvals\/[^/]+/, "/approvals/:id");
 }

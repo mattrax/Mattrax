@@ -48,7 +48,7 @@ async fn enrollment_hands_devices_the_tenants_management_origin() {
     let android = server.tenant().await;
     let config = android_config(&android, ManagementMode::DeviceOwner, vec![camera_policy()]);
     server.deploy(&android, &config).await;
-    let token = server.enrollment_token(&android.id).await;
+    let token = android.id.to_string();
     let document: DiscoveryDocument = server
         .mdm_get(format!("{WELL_KNOWN_ENROLLMENT}?token={token}"))
         .send()
@@ -59,7 +59,7 @@ async fn enrollment_hands_devices_the_tenants_management_origin() {
 
     let apple = server
         .apple_tenant_with(|config| {
-            config.tenant.domain = Some(Text::Plain("acme.example".to_owned()));
+            config.tenant.domain = Some(mttx_domain::Domain::parse("acme.example").unwrap());
             config.tenant.management_host = Some(Text::Plain("mdm.acme.example".to_owned()));
         })
         .await;
@@ -77,7 +77,7 @@ async fn enrollment_hands_devices_the_tenants_management_origin() {
     config["tenant"]["domain"] = json!("globex.example");
     config["tenant"]["management_host"] = json!("mdm.globex.example");
     server.deploy(&android, &config).await;
-    let token = server.enrollment_token(&android.id).await;
+    let token = android.id.to_string();
     let document: DiscoveryDocument = server
         .mdm_get(format!("{WELL_KNOWN_ENROLLMENT}?token={token}"))
         .send()

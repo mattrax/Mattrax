@@ -2,17 +2,19 @@
 //! their claims fresh, and checking bearer tokens from token providers and
 //! Mattrax SSO ID tokens from `mttx` (parts 02, 03).
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use mttx_api::Problem;
-use mttx_depot::{NewSession, SessionClaimsUpdate, SessionRecord};
-use mttx_domain::{Email, SessionId, Timestamp};
+use mttx_api::access::{Caller, Identity, SessionKey, SessionRef};
+use mttx_depot::Expect;
+use mttx_domain::{Actor, Email, Timestamp};
 use ruse::{Errors, StatusCode};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use mttx_config_schema::MATTRAX_PROVIDER;
 
-use crate::access::{Identity, Origin, SessionRef, Who};
+use crate::access::{CompiledProvider, Origin};
 use crate::auth::{
     TenantContext, internal, problem, problem_with, session_expired as expired, unauthorized,
     unauthorized_code,
@@ -28,21 +30,16 @@ pub const REFRESH_AFTER_SECONDS: i64 = 300;
 /// Sessions are purged this long after their claims were last checked.
 pub const PURGE_AFTER_SECONDS: i64 = 90 * 24 * 3600;
 
-const SECRET_PURPOSE: &str = "idp-refresh-token";
+pub const SECRET_PURPOSE: &str = "idp-refresh-token";
 
-/// The identity a session record describes.
-pub fn identity_of(record: &SessionRecord) -> Identity {
-    let claims: BTreeMap<String, Value> = serde_json::from_str::<Value>(&record.claims)
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-        .map(|object| object.into_iter().collect())
-        .unwrap_or_default();
-    Identity {
-        provider: record.provider.clone(),
-        subject: record.subject.clone(),
-        email: record.email.as_ref().map(|email| email.as_str().to_owned()),
-        claims,
-    }
+/// A finished sign-in, as an approval or a session records it. `idp_refresh_token`
+/// is sealed under `SECRET_PURPOSE`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignIn {
+    #[serde(flatten)]
+    pub identity: Identity,
+    pub origin: Origin,
+    pub idp_refresh_token: Option<String>,
 }
 
 /// The identity from verified claims. Email counts only when the provider
@@ -51,7 +48,7 @@ pub fn identity_from_claims(provider: &str, subject: &str, claims: &Value) -> Id
     let email = (claims.get("email_verified").and_then(Value::as_bool) == Some(true))
         .then(|| claims.get("email").and_then(Value::as_str))
         .flatten()
-        .map(str::to_ascii_lowercase);
+        .and_then(|email| Email::parse(email).ok());
     let claims_map = claims
         .as_object()
         .map(|object| {
@@ -62,66 +59,130 @@ pub fn identity_from_claims(provider: &str, subject: &str, claims: &Value) -> Id
         })
         .unwrap_or_default();
     Identity {
-        provider: provider.to_owned(),
-        subject: subject.to_owned(),
-        email,
+        actor: Actor {
+            provider: provider.to_owned(),
+            subject: subject.to_owned(),
+            email,
+        },
         claims: claims_map,
     }
+}
+
+/// The ephemeral kind sessions are stored under, keyed by [`session_key`].
+const SESSION_KIND: &str = "session";
+
+/// How long a refresh claim holds before another request may take it over.
+const REFRESH_CLAIM_SECONDS: i64 = 30;
+
+/// A session as stored. It is kept until `claims_checked_at` plus
+/// `PURGE_AFTER_SECONDS`, so each refresh of its claims extends it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSession {
+    #[serde(flatten)]
+    pub sign_in: SignIn,
+    /// The DPoP key thumbprint. `None` for a browser cookie.
+    pub jkt: Option<String>,
+    pub claims_checked_at: Timestamp,
+    pub created_at: Timestamp,
+    /// Set while one request refreshes the claims, so the others wait.
+    pub refreshing_until: Option<Timestamp>,
+}
+
+impl StoredSession {
+    fn expires_at(&self) -> Timestamp {
+        self.claims_checked_at.add_seconds(PURGE_AFTER_SECONDS)
+    }
+}
+
+/// The ephemeral key of the session whose secret is `secret`: the hex SHA-256
+/// of the secret, so the secret itself is never stored.
+pub fn session_key(secret: &str) -> String {
+    hex::encode(crypto::hash_secret(secret))
+}
+
+/// A session as read, with the bytes it was read as, so a write can require
+/// that nothing changed since.
+struct Held {
+    key: String,
+    raw: Vec<u8>,
+    session: StoredSession,
+}
+
+fn encode(session: &StoredSession) -> Result<Vec<u8>, Errors<()>> {
+    serde_json::to_vec(session).map_err(internal)
+}
+
+async fn load(state: &ApiState, key: &str) -> Result<Option<Held>, Errors<()>> {
+    let Some(raw) = state
+        .depot
+        .ephemeral_get(SESSION_KIND, key, state.now())
+        .await
+        .map_err(internal)?
+    else {
+        return Ok(None);
+    };
+    let session = serde_json::from_slice(&raw).map_err(internal)?;
+    Ok(Some(Held {
+        key: key.to_owned(),
+        raw,
+        session,
+    }))
+}
+
+/// Writes `session` under `key` when the stored value satisfies `expect`, or
+/// deletes the session when `session` is `None`. Returns whether it did.
+async fn write(
+    state: &ApiState,
+    key: &str,
+    expect: Expect<'_>,
+    session: Option<&StoredSession>,
+) -> Result<bool, Errors<()>> {
+    let encoded = match session {
+        Some(session) => Some((encode(session)?, session.expires_at())),
+        None => None,
+    };
+    state
+        .depot
+        .ephemeral_put(
+            SESSION_KIND,
+            key,
+            expect,
+            encoded
+                .as_ref()
+                .map(|(bytes, expires_at)| (bytes.as_slice(), *expires_at)),
+            state.now(),
+        )
+        .await
+        .map_err(internal)
 }
 
 /// Creates a session for a sign-in and returns its secret, which the caller
 /// hands to the browser or the CLI once.
 pub async fn create(
     state: &ApiState,
-    identity: &Identity,
-    origin: &Origin,
+    sign_in: &SignIn,
     jkt: Option<String>,
-    idp_refresh_token: Option<&str>,
 ) -> Result<String, Errors<()>> {
     let secret = crypto::generate_secret(&*state.entropy);
-    let id: SessionId = state.new_id();
     let now = state.now();
-    let refresh = match idp_refresh_token {
-        Some(token) => Some(
-            state
-                .crypto
-                .encrypt_string(SECRET_PURPOSE, token)
-                .map_err(internal)?
-                .into_bytes(),
-        ),
-        None => None,
+    let session = StoredSession {
+        sign_in: sign_in.clone(),
+        jkt,
+        claims_checked_at: now,
+        created_at: now,
+        refreshing_until: None,
     };
-    let claims = serde_json::to_string(&identity.claims).map_err(internal)?;
-    state
-        .depot
-        .session_create(NewSession {
-            id,
-            secret_sha256: crypto::hash_secret(&secret),
-            jkt,
-            provider: identity.provider.clone(),
-            origin: origin.to_string(),
-            subject: identity.subject.clone(),
-            email: identity
-                .email
-                .as_deref()
-                .and_then(|email| Email::parse(email).ok()),
-            claims,
-            claims_checked_at: now,
-            idp_refresh_token: refresh,
-            created_at: now,
-        })
-        .await
-        .map_err(internal)?;
+    if !write(state, &session_key(&secret), Expect::Absent, Some(&session)).await? {
+        return Err(internal("a session with this secret already exists"));
+    }
     Ok(secret)
 }
 
-/// Revokes a session by id. Returns whether it was live.
-pub async fn revoke(state: &ApiState, id: &SessionId) -> Result<bool, Errors<()>> {
-    state
-        .depot
-        .session_revoke(id, state.now())
-        .await
-        .map_err(internal)
+/// Revokes the session under `key` by deleting it. Revoking one that has
+/// ended does nothing.
+pub async fn revoke(state: &ApiState, key: &str) -> Result<(), Errors<()>> {
+    write(state, key, Expect::Any, None).await?;
+    Ok(())
 }
 
 /// Looks up a session by its secret and checks it. A session must be
@@ -131,17 +192,11 @@ pub async fn authenticate(
     state: &ApiState,
     secret: &str,
     jkt: Option<&str>,
-) -> Result<Who, Errors<()>> {
-    let record = state
-        .depot
-        .session_by_secret(&crypto::hash_secret(secret))
-        .await
-        .map_err(internal)?
-        .filter(|record| record.revoked_at.is_none())
-        .ok_or_else(|| {
-            unauthorized_code("session-revoked", "this session has ended; sign in again")
-        })?;
-    match (record.jkt.as_deref(), jkt) {
+) -> Result<Caller, Errors<()>> {
+    let held = load(state, &session_key(secret)).await?.ok_or_else(|| {
+        unauthorized_code("session-revoked", "this session has ended; sign in again")
+    })?;
+    match (held.session.jkt.as_deref(), jkt) {
         (None, None) => {}
         (Some(bound), Some(presented)) if bound == presented => {}
         _ => {
@@ -150,16 +205,15 @@ pub async fn authenticate(
             ));
         }
     }
-    let record = check_origin(state, record).await?;
-    let identity = identity_of(&record);
-    let session = SessionRef {
-        id: Some(record.id.clone()),
-        claims_checked_at: record.claims_checked_at,
-    };
-    Ok(Who {
-        identity,
-        session: Some(session),
-    })
+    let key = held.key.clone();
+    let session = check_origin(state, held).await?;
+    Ok(Caller::__new(
+        session.sign_in.identity,
+        Some(SessionRef {
+            key: Some(SessionKey(key)),
+            claims_checked_at: session.claims_checked_at,
+        }),
+    ))
 }
 
 /// The provider a session's origin names.
@@ -185,42 +239,6 @@ pub async fn origin_provider(
     }
 }
 
-fn record_origin(record: &SessionRecord) -> Result<Origin, Errors<()>> {
-    record
-        .origin
-        .parse::<Origin>()
-        .map_err(|_| expired("this session's origin is unknown", None, None))
-}
-
-/// Checks a session against its origin provider: the same provider, within
-/// its `max_session_age`. OIDC claims are refreshed once stale, and an OIDC
-/// session with no refresh token ends then.
-async fn check_origin(
-    state: &ApiState,
-    record: SessionRecord,
-) -> Result<SessionRecord, Errors<()>> {
-    let origin = record_origin(&record)?;
-    let provider = origin_provider(state, &origin).await?;
-    if provider.identity != record.provider {
-        return Err(origin_expired(
-            "this sign-in's provider no longer accepts it; sign in again",
-            &origin,
-        ));
-    }
-    let now = state.now();
-    let age = now.unix_timestamp() - record.claims_checked_at.unix_timestamp();
-    if age < 0 || age > i64::try_from(provider.max_session_age).unwrap_or(i64::MAX) {
-        return Err(session_expired(&origin));
-    }
-    if age > REFRESH_AFTER_SECONDS && provider.protocol.oidc().is_some() {
-        if record.idp_refresh_token.is_none() {
-            return Err(session_expired(&origin));
-        }
-        return refresh(state, &provider, record, &origin).await;
-    }
-    Ok(record)
-}
-
 fn origin_expired(detail: impl Into<String>, origin: &Origin) -> Errors<()> {
     expired(
         detail,
@@ -233,87 +251,131 @@ fn session_expired(origin: &Origin) -> Errors<()> {
     origin_expired("this sign-in has expired; sign in again", origin)
 }
 
-/// Refreshes a session's claims with its IdP. Only the request that wins the
-/// claim asks the IdP and writes, so a rotating refresh token is used once. A
-/// request that loses it uses the winner's claims once they're written, and
-/// otherwise answers `503 session-refreshing`: it never runs on claims older
-/// than the refresh interval. A refusal ends the session; a network failure
-/// is a `503`.
+/// Checks a session against its origin provider: the same provider, within
+/// its `max_session_age`. OIDC claims are refreshed once stale, and an OIDC
+/// session with no refresh token ends then.
+async fn check_origin(state: &ApiState, held: Held) -> Result<StoredSession, Errors<()>> {
+    let origin = held.session.sign_in.origin.clone();
+    let provider = origin_provider(state, &origin).await?;
+    if provider.identity != held.session.sign_in.identity.actor.provider {
+        return Err(origin_expired(
+            "this sign-in's provider no longer accepts it; sign in again",
+            &origin,
+        ));
+    }
+    let age = state.now().unix_timestamp() - held.session.claims_checked_at.unix_timestamp();
+    if age < 0 || age > i64::try_from(provider.max_session_age).unwrap_or(i64::MAX) {
+        return Err(session_expired(&origin));
+    }
+    if age > REFRESH_AFTER_SECONDS && provider.protocol.oidc().is_some() {
+        return refresh(state, &provider, held, &origin).await;
+    }
+    Ok(held.session)
+}
+
+/// Refreshes a session's claims with its IdP. Only the request that claims the
+/// refresh asks the IdP and writes, so a rotating refresh token is used once. A
+/// request that loses the claim uses the winner's claims once they're written,
+/// and otherwise answers `503 session-refreshing`: it never runs on claims older
+/// than the refresh interval. A refusal ends the session; a network failure is a
+/// `503` and leaves the session as it was.
 async fn refresh(
     state: &ApiState,
     provider: &ProviderRuntime,
-    record: SessionRecord,
+    held: Held,
     origin: &Origin,
-) -> Result<SessionRecord, Errors<()>> {
-    let claim_key = record.id.to_string();
-    let claimed = state
-        .depot
-        .ephemeral_insert(
-            "session-refresh",
-            &claim_key,
-            &[],
-            state.now().add_seconds(30),
-            state.now(),
-        )
-        .await
-        .map_err(internal)?;
-    if !claimed {
-        let stored = live_session(state, &record, origin).await?;
-        return if stored.claims_checked_at > record.claims_checked_at {
-            Ok(stored)
-        } else {
-            Err(refreshing())
-        };
+) -> Result<StoredSession, Errors<()>> {
+    let now = state.now();
+    if held
+        .session
+        .refreshing_until
+        .is_some_and(|until| until > now)
+    {
+        return Err(refreshing());
     }
-    let encrypted = record
+    let sealed = held
+        .session
+        .sign_in
         .idp_refresh_token
         .clone()
         .ok_or_else(|| session_expired(origin))?;
     let token = state
         .crypto
-        .decrypt_string(
-            SECRET_PURPOSE,
-            std::str::from_utf8(&encrypted).map_err(internal)?,
-        )
+        .decrypt_string(SECRET_PURPOSE, &sealed)
         .map_err(internal)?;
-    match sso::refresh_claims(state, provider, &record, &token).await {
+    let claimed = StoredSession {
+        refreshing_until: Some(now.add_seconds(REFRESH_CLAIM_SECONDS)),
+        ..held.session.clone()
+    };
+    let claimed_bytes = encode(&claimed)?;
+    if !write(
+        state,
+        &held.key,
+        Expect::Unchanged(&held.raw),
+        Some(&claimed),
+    )
+    .await?
+    {
+        return match load(state, &held.key).await? {
+            None => Err(session_expired(origin)),
+            Some(stored) if stored.session.claims_checked_at > held.session.claims_checked_at => {
+                Ok(stored.session)
+            }
+            Some(_) => Err(refreshing()),
+        };
+    }
+    let subject = held.session.sign_in.identity.actor.subject.clone();
+    let provider_identity = held.session.sign_in.identity.actor.provider.clone();
+    match sso::refresh_claims(state, provider, &subject, &token).await {
         Ok(outcome) => {
-            let email = identity_from_claims(&record.provider, &record.subject, &outcome.claims)
-                .email
-                .and_then(|email| Email::parse(&email).ok());
-            let update = SessionClaimsUpdate {
-                claims: serde_json::to_string(&outcome.claims).map_err(internal)?,
-                email,
-                claims_checked_at: state.now(),
-                idp_refresh_token: outcome
-                    .refresh_token
-                    .as_deref()
-                    .map(|token| {
-                        state
-                            .crypto
-                            .encrypt_string(SECRET_PURPOSE, token)
-                            .map(String::into_bytes)
-                    })
-                    .transpose()
-                    .map_err(internal)?,
+            let idp_refresh_token = match outcome.refresh_token {
+                Some(rotated) => Some(
+                    state
+                        .crypto
+                        .encrypt_string(SECRET_PURPOSE, &rotated)
+                        .map_err(internal)?,
+                ),
+                None => Some(sealed),
             };
-            state
-                .depot
-                .session_refresh_claims(&record.id, record.claims_checked_at, update)
-                .await
-                .map_err(internal)?;
-            live_session(state, &record, origin).await
+            let refreshed = StoredSession {
+                sign_in: SignIn {
+                    identity: identity_from_claims(&provider_identity, &subject, &outcome.claims),
+                    origin: held.session.sign_in.origin.clone(),
+                    idp_refresh_token,
+                },
+                jkt: held.session.jkt.clone(),
+                claims_checked_at: state.now(),
+                created_at: held.session.created_at,
+                refreshing_until: None,
+            };
+            if !write(
+                state,
+                &held.key,
+                Expect::Unchanged(&claimed_bytes),
+                Some(&refreshed),
+            )
+            .await?
+            {
+                return Err(session_expired(origin));
+            }
+            Ok(refreshed)
         }
         Err(sso::RefreshError::Refused) => {
-            revoke(state, &record.id).await?;
+            write(state, &held.key, Expect::Unchanged(&claimed_bytes), None).await?;
             Err(session_expired(origin))
         }
         Err(sso::RefreshError::Unreachable(message)) => {
-            state
-                .depot
-                .ephemeral_take("session-refresh", &claim_key, state.now())
-                .await
-                .map_err(internal)?;
+            let restored = StoredSession {
+                refreshing_until: None,
+                ..held.session
+            };
+            write(
+                state,
+                &held.key,
+                Expect::Unchanged(&claimed_bytes),
+                Some(&restored),
+            )
+            .await?;
             Err(problem(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "idp-unavailable",
@@ -323,19 +385,33 @@ async fn refresh(
     }
 }
 
-/// The session as stored, or `session-expired` once it's gone or revoked.
-async fn live_session(
-    state: &ApiState,
-    record: &SessionRecord,
-    origin: &Origin,
-) -> Result<SessionRecord, Errors<()>> {
-    state
+/// The live sessions whose claims are due for a refresh at `now`, and the due
+/// sessions another request is refreshing. Keys are `session_key`s.
+#[derive(Default)]
+pub struct StaleSessions {
+    pub due: BTreeSet<String>,
+    pub refreshing: BTreeSet<String>,
+}
+
+/// Reads the stale sessions, with the same threshold `check_origin` refreshes at.
+pub async fn stale(state: &ApiState, now: Timestamp) -> Result<StaleSessions, Errors<()>> {
+    let stale_before = now.add_seconds(-REFRESH_AFTER_SECONDS);
+    let mut stale = StaleSessions::default();
+    for (key, value) in state
         .depot
-        .session_get(&record.id)
+        .ephemeral_list(SESSION_KIND, now)
         .await
         .map_err(internal)?
-        .filter(|stored| stored.revoked_at.is_none())
-        .ok_or_else(|| session_expired(origin))
+    {
+        let session: StoredSession = serde_json::from_slice(&value).map_err(internal)?;
+        if session.claims_checked_at < stale_before {
+            if session.refreshing_until.is_some_and(|until| until > now) {
+                stale.refreshing.insert(key.clone());
+            }
+            stale.due.insert(key);
+        }
+    }
+    Ok(stale)
 }
 
 /// Another request is refreshing this session's claims: retry shortly.
@@ -357,10 +433,26 @@ pub async fn bearer(
     state: &ApiState,
     context: &TenantContext,
     token: &str,
-) -> Result<Who, Errors<()>> {
+) -> Result<Caller, Errors<()>> {
     let issuer = oidc::unverified_issuer(token)
         .ok_or_else(|| unauthorized("the bearer token is malformed"))?;
-    let providers = sso::token_providers(state, context, &issuer)?;
+    let wanted = mttx_config_schema::normalise_issuer(&issuer);
+    let providers: Vec<(&str, &str)> = context
+        .access
+        .providers
+        .iter()
+        .filter_map(|provider| match provider {
+            CompiledProvider::Token {
+                issuer: accepted,
+                audience,
+                identity,
+                ..
+            } if mttx_config_schema::normalise_issuer(accepted) == wanted => {
+                Some((audience.as_str(), identity.as_str()))
+            }
+            CompiledProvider::Token { .. } | CompiledProvider::SignIn(_) => None,
+        })
+        .collect();
     if providers.is_empty() {
         return Err(unauthorized(
             "no token provider of this tenant accepts this token",
@@ -376,7 +468,7 @@ pub async fn bearer(
             mttx_egress::Policy::Safe,
             &issuer,
             token,
-            oidc::Check::bearer(&audience),
+            oidc::Check::bearer(audience),
         )
         .await
         {
@@ -386,11 +478,8 @@ pub async fn bearer(
                     .and_then(Value::as_str)
                     .ok_or_else(|| unauthorized("the bearer token has no subject"))?
                     .to_owned();
-                let identity = identity_from_claims(&identity_key, &subject, &claims);
-                return Ok(Who {
-                    identity,
-                    session: None,
-                });
+                let identity = identity_from_claims(identity_key, &subject, &claims);
+                return Ok(Caller::__new(identity, None));
             }
             Err(BearerError::Unreachable(message)) => {
                 return Err(problem(
@@ -412,7 +501,7 @@ pub async fn bearer(
 /// issued by Cloud Services for this server, unexpired, and bound by `cnf.jkt`
 /// to the key that signed the request's DPoP proof. Its claims were checked
 /// when it was issued.
-pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<Who, Errors<()>> {
+pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<Caller, Errors<()>> {
     let rejected = || {
         expired(
             "this Mattrax sign-in has expired or isn't for this server; sign in again",
@@ -459,11 +548,11 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<W
     };
     let issued = time("iat")?;
     let now = state.now();
-    Ok(Who {
-        identity: identity_from_claims(&mattrax.identity, subject, &claims),
-        session: Some(SessionRef {
-            id: None,
+    Ok(Caller::__new(
+        identity_from_claims(&mattrax.identity, subject, &claims),
+        Some(SessionRef {
+            key: None,
             claims_checked_at: issued.min(now),
         }),
-    })
+    ))
 }

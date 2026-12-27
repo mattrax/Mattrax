@@ -3,10 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use mttx_api::{DeploymentList, ListState};
+use mttx_api::{
+    CreateDeploymentRequest, CreateFileDownloadsRequest, DeploymentList, DeploymentPath,
+    ListDeploymentsQuery, ListSecretsQuery, ListState, TenantPath,
+};
 use mttx_config::Diagnostics;
 use mttx_config::{AssetFile, Resolved};
-use mttx_domain::{Deployment, DeploymentVersion, Issue, Sha256, TenantId};
+use mttx_domain::{Deployment, DeploymentVersion, Sha256, TenantId};
 
 use crate::client::Client;
 use crate::error::Error;
@@ -19,7 +22,17 @@ pub async fn check_secrets(
     tenant: &TenantId,
     resolved: &Resolved,
 ) -> Result<Diagnostics, Error> {
-    let known = client.list_secrets(tenant, ListState::Active).await?.items;
+    let known = client
+        .list_secrets(
+            TenantPath {
+                tenant: tenant.clone(),
+            },
+            ListSecretsQuery {
+                state: Some(ListState::Active),
+            },
+        )
+        .await?
+        .items;
     Ok(resolved.check_secrets(&known))
 }
 
@@ -38,18 +51,43 @@ pub async fn create(
 
     transfer::upload_assets(client, tenant, &resolved.asset_paths, jobs).await?;
     client
-        .create_deployment(tenant, resolved.config.clone(), message)
+        .create_deployment(
+            TenantPath {
+                tenant: tenant.clone(),
+            },
+            CreateDeploymentRequest {
+                config: resolved.config.clone(),
+                message,
+            },
+        )
         .await
 }
 
 /// List every deployment for a tenant, following pagination.
 pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentList, Error> {
-    let first = client.list_deployments(tenant, Some(100), None).await?;
+    let path = TenantPath {
+        tenant: tenant.clone(),
+    };
+    let first = client
+        .list_deployments(
+            path.clone(),
+            ListDeploymentsQuery {
+                limit: Some(100),
+                cursor: None,
+            },
+        )
+        .await?;
     let mut items = first.items;
     let mut cursor = first.next_cursor;
     while let Some(next) = cursor {
         let page = client
-            .list_deployments(tenant, Some(100), Some(next))
+            .list_deployments(
+                path.clone(),
+                ListDeploymentsQuery {
+                    limit: Some(100),
+                    cursor: Some(next),
+                },
+            )
             .await?;
         items.extend(page.items);
         cursor = page.next_cursor;
@@ -64,7 +102,10 @@ pub async fn active_deployment(
     client: &mut Client,
     tenant: &TenantId,
 ) -> Result<Option<DeploymentVersion>, Error> {
-    Ok(client.get_tenant(tenant).await?.tenant.active_deployment)
+    let path = TenantPath {
+        tenant: tenant.clone(),
+    };
+    Ok(client.get_tenant(path).await?.tenant.active_deployment)
 }
 
 pub async fn latest_pending(
@@ -80,7 +121,8 @@ pub async fn latest_pending(
         .max())
 }
 
-/// Download a deployment's configuration and assets to a directory.
+/// Download a deployment's configuration and assets to a directory, `jobs`
+/// assets at a time.
 ///
 /// Asset references are rewritten to point at the downloaded files and the
 /// configuration is written to `mattrax.json`. Returns the config path.
@@ -89,18 +131,35 @@ pub async fn export(
     tenant: &TenantId,
     version: DeploymentVersion,
     directory: &Path,
+    jobs: usize,
 ) -> Result<PathBuf, Error> {
-    let config = client.get_deployment_config(tenant, version).await?;
+    let config = client
+        .get_deployment_config(DeploymentPath {
+            tenant: tenant.clone(),
+            version,
+        })
+        .await?;
     let value = serde_json::to_value(&config)
         .map_err(|error| Error::Other(format!("could not encode config: {error}")))?;
-    let mut assets: BTreeMap<Sha256, AssetFile> = BTreeMap::new();
-    collect_assets(&value, &mut assets);
+    let assets: BTreeMap<Sha256, AssetFile> = config
+        .references()
+        .files
+        .into_iter()
+        .map(|(file, _)| (file.sha256.clone(), file))
+        .collect();
 
     let hashes: Vec<Sha256> = assets.keys().cloned().collect();
     let downloads = if hashes.is_empty() {
         BTreeMap::new()
     } else {
-        let response = client.create_file_downloads(tenant, hashes).await?;
+        let response = client
+            .create_file_downloads(
+                TenantPath {
+                    tenant: tenant.clone(),
+                },
+                CreateFileDownloadsRequest { sha256: hashes },
+            )
+            .await?;
         response
             .downloads
             .into_iter()
@@ -110,6 +169,7 @@ pub async fn export(
 
     let context = client.context().clone();
     let mut relative_paths: BTreeMap<Sha256, String> = BTreeMap::new();
+    let mut transfers = Vec::with_capacity(assets.len());
     for (sha, file) in &assets {
         let extension = Path::new(&file.name)
             .extension()
@@ -120,13 +180,17 @@ pub async fn export(
             None => sha.to_string(),
         };
         let relative = format!("files/{filename}");
-        let destination = directory.join(&relative);
         let url = downloads.get(sha).ok_or_else(|| {
             Error::Other(format!("server did not return a download URL for {sha}"))
         })?;
-        transfer::download_file(&context, url, &destination, sha).await?;
+        transfers.push(transfer::FileDownload {
+            url: url.clone(),
+            destination: directory.join(&relative),
+            sha256: sha.clone(),
+        });
         relative_paths.insert(sha.clone(), relative);
     }
+    transfer::download_files(&context, jobs, transfers).await?;
 
     let rewritten = rewrite_asset_refs(value, &relative_paths);
     let config_path = directory.join("mattrax.json");
@@ -142,29 +206,6 @@ pub async fn export(
             ))
         })?;
     Ok(config_path)
-}
-
-fn collect_assets(value: &serde_json::Value, assets: &mut BTreeMap<Sha256, AssetFile>) {
-    match value {
-        serde_json::Value::Object(map) => {
-            if let Some(serde_json::Value::Object(file)) = map.get("$file")
-                && let Ok(asset) =
-                    serde_json::from_value::<AssetFile>(serde_json::Value::Object(file.clone()))
-                && !assets.contains_key(&asset.sha256)
-            {
-                assets.insert(asset.sha256.clone(), asset);
-            }
-            for child in map.values() {
-                collect_assets(child, assets);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_assets(item, assets);
-            }
-        }
-        _ => {}
-    }
 }
 
 fn rewrite_asset_refs(
@@ -199,70 +240,5 @@ fn rewrite_asset_refs(
                 .collect(),
         ),
         other => other,
-    }
-}
-
-/// Why approving a deployment was refused. The failures a caller can act on
-/// have their own variants. Anything else is `Failed`, including codes that a
-/// newer server may send.
-#[derive(Debug)]
-pub enum ApproveDeploymentError {
-    /// The deployment has warnings. Approving it needs `force`, which acknowledges them.
-    UnacknowledgedWarnings(Vec<Issue>),
-    /// The new configuration would lock the approver out. `force` can't override this.
-    ApproverLockedOut(String),
-    /// The tenant's domain has no `_mattrax.<domain>` TXT record naming the tenant.
-    DomainUnverified(String),
-    /// Another tenant already claims the domain.
-    DomainTaken(String),
-    /// Any other failure.
-    Failed(Error),
-}
-
-impl ApproveDeploymentError {
-    pub fn from_api(error: mttx_api::ApproveDeploymentError, fallback: Error) -> Self {
-        match error {
-            mttx_api::ApproveDeploymentError::UnacknowledgedWarnings { issues, .. } => {
-                Self::UnacknowledgedWarnings(issues)
-            }
-            mttx_api::ApproveDeploymentError::ApproverLockedOut { detail } => {
-                Self::ApproverLockedOut(detail)
-            }
-            mttx_api::ApproveDeploymentError::DomainUnverified { detail } => {
-                Self::DomainUnverified(detail)
-            }
-            mttx_api::ApproveDeploymentError::DomainTaken { detail } => Self::DomainTaken(detail),
-            _ => Self::Failed(fallback),
-        }
-    }
-
-    pub fn from_error(error: Error) -> Self {
-        let Error::Api(api) = &error else {
-            return Self::Failed(error);
-        };
-        let problem = api.problem.clone();
-        match problem.code.as_str() {
-            "unacknowledged-warnings" => {
-                Self::UnacknowledgedWarnings(problem.issues.unwrap_or_default())
-            }
-            "approver-locked-out" => Self::ApproverLockedOut(problem.detail),
-            "domain-unverified" => Self::DomainUnverified(problem.detail),
-            "domain-taken" => Self::DomainTaken(problem.detail),
-            _ => Self::Failed(error),
-        }
-    }
-}
-
-impl std::fmt::Display for ApproveDeploymentError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnacknowledgedWarnings(_) => f.write_str(
-                "the deployment has warnings; approve it with --force to acknowledge them",
-            ),
-            Self::ApproverLockedOut(detail)
-            | Self::DomainUnverified(detail)
-            | Self::DomainTaken(detail) => f.write_str(detail),
-            Self::Failed(error) => write!(f, "{error}"),
-        }
     }
 }

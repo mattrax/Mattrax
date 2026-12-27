@@ -46,45 +46,6 @@ fn recorded_coverage() -> BTreeSet<&'static str> {
     covered
 }
 
-/// Labels that the trials must reach, or the run proves nothing about them.
-const REQUIRED: [&str; 35] = [
-    "check-in",
-    "replay-refused",
-    "enrolled-self",
-    "enrolled-shared",
-    "enrollment-disabled",
-    "enroll-not-granted",
-    "complete-before-approval",
-    "completion-retried",
-    "concurrent-completion",
-    "max-devices-reached",
-    "cli-sign-in",
-    "wrong-code",
-    "cli-list",
-    "cli-sign-out",
-    "idp-unavailable",
-    "idp-refused",
-    "session-too-old",
-    "session-refreshed",
-    "refresh-refused",
-    "concurrent-approve",
-    "cross-site-refused",
-    "tenant-id-taken",
-    "denied-write",
-    "denied-approve",
-    "restart",
-    "sign-out",
-    "created-with-secret",
-    "created-with-services",
-    "grant-refused",
-    "cli-account-sign-in",
-    "cli-account-denied",
-    "cli-account-sign-out",
-    "cli-account-token",
-    "cli-sign-in-needed",
-    "cli-tenant-credential",
-];
-
 /// Random trials, as actions and as choices through the machine simulator,
 /// hold every property; together with the recorded traces they reach every
 /// required label. `MTTX_SIM_CHOICE_SEEDS` deepens the choice trials.
@@ -109,9 +70,8 @@ fn random_trials_hold_every_property() {
             );
         }
     }
-    for label in REQUIRED
+    for label in mttx_sim::REQUIRED
         .iter()
-        .chain(mttx_sim::REQUIRED)
         .copied()
         .chain(mttx_sim::module_required())
     {

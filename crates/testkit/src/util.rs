@@ -1,7 +1,5 @@
 use mttx_domain::EntropyRng;
 use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -47,39 +45,6 @@ pub fn new_id<T: Identifier>() -> T {
 /// A fresh ULID, from the operating system's clock and entropy.
 pub fn new_ulid() -> Ulid {
     mttx_domain::new_ulid(&SystemClock, &SystemEntropy)
-}
-
-/// A temporary directory removed when dropped. Every instance is unique, even
-/// across tests running in parallel in the same process.
-#[derive(Debug)]
-pub struct TestDir(PathBuf);
-
-impl TestDir {
-    pub fn new(tag: &str) -> Self {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "mattrax-test-{tag}-{}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed),
-            new_ulid()
-        ));
-        std::fs::create_dir_all(&path).expect("create test dir");
-        Self(path)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-
-    pub fn join(&self, path: impl AsRef<Path>) -> PathBuf {
-        self.0.join(path)
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 /// The smallest valid resolved configuration for `tenant`, whose access grants

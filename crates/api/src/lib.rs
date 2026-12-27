@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{
-    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, FileInfo, PartUpload,
-    SecretDetail, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
-    UploadTarget,
+    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, FileInfo, SecretDetail,
+    SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, UploadTarget,
 };
+use mttx_machine::StoredState;
 use ruse::{
     Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Representations, Response,
     StatusCode, With, Yaml, codec, response,
@@ -24,6 +24,7 @@ use specta::Type;
 
 pub mod access;
 pub mod errors;
+pub mod openapi;
 pub use access::*;
 pub use errors::*;
 
@@ -52,7 +53,9 @@ type OkRoute<In, T, G> = Endpoint<In, response::Ok<T>, (), G>;
 type CreatedRoute<In, T, G> = Endpoint<In, response::Created<T>, (), G>;
 type NoContentRoute<In, G> = Endpoint<In, response::NoContent<()>, (), G>;
 
-pub use mttx_domain::Issue;
+pub use mttx_domain::{
+    DeviceActionKind, DeviceActionState, DeviceActionType, DevicePlatform, DeviceState, Issue,
+};
 
 /// An error response in the RFC 9457 problem details format.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -391,7 +394,7 @@ pub const CREATE_TENANT: CreatedRoute<
     "The created tenant.",
 );
 
-pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (TenantAdmin,)>> =
+pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (InTenant<Admin>,)>> =
     described(
         Endpoint::get("getTenant", "/tenants/:tenant"),
         "Get a tenant",
@@ -402,7 +405,7 @@ pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (Tena
 pub const DELETE_TENANT: OkRoute<
     Input<TenantPath>,
     Tenant,
-    With<Tenants, (TenantPermission<TenantsWrite>,)>,
+    With<Tenants, (InTenant<TenantsWrite>,)>,
 > = described(
     Endpoint::delete("deleteTenant", "/tenants/:tenant"),
     "Delete a tenant",
@@ -413,7 +416,7 @@ pub const DELETE_TENANT: OkRoute<
 pub const RESTORE_TENANT: OkRoute<
     Input<TenantPath>,
     Tenant,
-    With<Tenants, (TenantPermissionIncludingDeleted<TenantsWrite>,)>,
+    With<Tenants, (InTenant<Restore<TenantsWrite>>,)>,
 > = described(
     Endpoint::post("restoreTenant", "/tenants/:tenant/restore"),
     "Restore a tenant",
@@ -436,48 +439,13 @@ pub struct CreateFileUploadsRequest {
     pub files: Vec<FileUploadSpec>,
 }
 
-/// Where to upload the files the server does not have yet.
+/// The result of a file upload manifest: what the server already has, and where to upload the rest.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateFileUploadsResponse {
-    /// One target per missing file. Files the server already has are left out.
+    /// Requested files the server already stores with the requested size. Nothing to upload.
+    pub existing: Vec<FileInfo>,
+    /// One target per requested file the server does not store. Multipart targets carry every part URL.
     pub uploads: Vec<UploadTarget>,
-}
-
-/// Path addressing one multipart upload.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct UploadPath {
-    pub tenant: TenantId,
-    pub upload_id: String,
-}
-
-/// Parts of a multipart upload that need upload URLs.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateFileUploadPartsRequest {
-    /// Part numbers, starting at 1.
-    pub parts: Vec<u32>,
-}
-
-/// Upload URLs for parts of a multipart upload.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateFileUploadPartsResponse {
-    /// One presigned request per part.
-    pub parts: Vec<PartUpload>,
-}
-
-/// A part that finished uploading.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct UploadedPartInput {
-    /// The part number, starting at 1.
-    pub part_number: u32,
-    /// The `ETag` header returned when the part was uploaded.
-    pub etag: String,
-}
-
-/// The uploaded parts of a multipart upload.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CompleteFileUploadRequest {
-    /// Every part, in any order.
-    pub parts: Vec<UploadedPartInput>,
 }
 
 /// Files the client wants to download.
@@ -503,59 +471,18 @@ pub struct BlobPath {
 pub const CREATE_FILE_UPLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileUploadsRequest>>,
     CreateFileUploadsResponse,
-    With<Files, (TenantPermission<DeploymentsWrite>,)>,
+    With<Files, (InTenant<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads"),
     "Start file uploads",
-    "Checks which of the given files the server already has and returns an upload target for each missing one. Small files get a single presigned URL. Large files get a multipart upload with presigned URLs for its first 100 parts.",
-    "Upload targets for the missing files.",
-);
-
-pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
-    Input<UploadPath, (), (), Json<CreateFileUploadPartsRequest>>,
-    CreateFileUploadPartsResponse,
-    With<Files, (TenantPermission<DeploymentsWrite>,)>,
-> = described(
-    Endpoint::post(
-        "createFileUploadParts",
-        "/tenants/:tenant/files/uploads/:upload_id/parts",
-    ),
-    "Get multipart upload URLs",
-    "Returns presigned URLs for parts of a multipart upload, such as those past the first 100 that `createFileUploads` presigns. Call again to replace URLs that have expired.",
-    "Upload URLs for the parts.",
-);
-
-pub const COMPLETE_FILE_UPLOAD: OkRoute<
-    Input<UploadPath, (), (), Json<CompleteFileUploadRequest>>,
-    FileInfo,
-    With<Files, (TenantPermission<DeploymentsWrite>,)>,
-> = described(
-    Endpoint::post(
-        "completeFileUpload",
-        "/tenants/:tenant/files/uploads/:upload_id/complete",
-    ),
-    "Complete a multipart upload",
-    "Assembles the uploaded parts into the file and checks its hash and size.",
-    "The stored file.",
-);
-
-pub const ABORT_FILE_UPLOAD: NoContentRoute<
-    Input<UploadPath>,
-    With<Files, (TenantPermission<DeploymentsWrite>,)>,
-> = described(
-    Endpoint::delete(
-        "abortFileUpload",
-        "/tenants/:tenant/files/uploads/:upload_id",
-    ),
-    "Abort a multipart upload",
-    "Cancels a multipart upload and discards any parts already uploaded.",
-    "The upload was aborted.",
+    "The single bulk manifest request for a set of files. Returns the files the server already stores with the requested size, and an upload target for each file it does not. Small files get one presigned URL. Large files get a multipart upload whose URLs cover every part, so the client uploads all parts without further requests. Re-requesting the manifest for a file starts its upload over and discards any earlier incomplete upload. Files are stored once their upload is complete and a deployment references them.",
+    "The files the server already has and the upload targets for the rest.",
 );
 
 pub const CREATE_FILE_DOWNLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileDownloadsRequest>>,
     CreateFileDownloadsResponse,
-    With<Files, (TenantPermission<DeploymentsRead>,)>,
+    With<Files, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads"),
     "Get file download URLs",
@@ -625,7 +552,7 @@ pub struct ApproveDeploymentRequest {
 pub const CREATE_DEPLOYMENT: CreatedRoute<
     Input<TenantPath, (), (), Json<CreateDeploymentRequest>>,
     Deployment,
-    With<Deployments, (TenantPermission<DeploymentsWrite>,)>,
+    With<Deployments, (InTenant<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post("createDeployment", "/tenants/:tenant/deployments"),
     "Create a deployment",
@@ -636,7 +563,7 @@ pub const CREATE_DEPLOYMENT: CreatedRoute<
 pub const LIST_DEPLOYMENTS: OkRoute<
     Input<TenantPath, ListDeploymentsQuery>,
     DeploymentList,
-    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
+    With<Deployments, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("listDeployments", "/tenants/:tenant/deployments"),
     "List deployments",
@@ -647,7 +574,7 @@ pub const LIST_DEPLOYMENTS: OkRoute<
 pub const GET_DEPLOYMENT: OkRoute<
     Input<DeploymentPath>,
     DeploymentDetail,
-    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
+    With<Deployments, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version"),
     "Get a deployment",
@@ -662,7 +589,7 @@ pub type DeploymentConfigBody = Representations<(Json<ResolvedConfig>, Yaml<serd
 pub const GET_DEPLOYMENT_CONFIG: OkRoute<
     Input<DeploymentPath>,
     DeploymentConfigBody,
-    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
+    With<Deployments, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::get(
         "getDeploymentConfig",
@@ -676,7 +603,7 @@ pub const GET_DEPLOYMENT_CONFIG: OkRoute<
 pub const APPROVE_DEPLOYMENT: OkRoute<
     Input<DeploymentPath, (), (), Json<ApproveDeploymentRequest>>,
     Deployment,
-    With<Deployments, (TenantPermission<DeploymentsApprove>,)>,
+    With<Deployments, (InTenant<DeploymentsApprove>,)>,
 > = described(
     Endpoint::post(
         "approveDeployment",
@@ -785,7 +712,7 @@ pub struct DomainsView {
 pub const GET_DOMAINS: OkRoute<
     Input<TenantPath>,
     DomainsView,
-    With<Domains, (TenantPermission<DeploymentsRead>,)>,
+    With<Domains, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("getDomains", "/tenants/:tenant/domains"),
     "Get the tenant's domains",
@@ -796,7 +723,7 @@ pub const GET_DOMAINS: OkRoute<
 pub const GET_DOMAIN_STATUS: OkRoute<
     Input<DomainPath, DomainStatusQuery>,
     DomainStatus,
-    With<Domains, (TenantPermission<DeploymentsRead>,)>,
+    With<Domains, (InTenant<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("getDomainStatus", "/tenants/:tenant/domains/:domain"),
     "Get a domain's DNS status",
@@ -834,7 +761,7 @@ pub struct CreateSecretVersionRequest {
 pub const LIST_SECRETS: OkRoute<
     Input<TenantPath, ListSecretsQuery>,
     SecretList,
-    With<Secrets, (TenantPermission<SecretsRead>,)>,
+    With<Secrets, (InTenant<SecretsRead>,)>,
 > = described(
     Endpoint::get("listSecrets", "/tenants/:tenant/secrets"),
     "List secrets",
@@ -845,7 +772,7 @@ pub const LIST_SECRETS: OkRoute<
 pub const GET_SECRET: OkRoute<
     Input<SecretPath>,
     SecretDetail,
-    With<Secrets, (TenantPermission<SecretsRead>,)>,
+    With<Secrets, (InTenant<SecretsRead>,)>,
 > = described(
     Endpoint::get("getSecret", "/tenants/:tenant/secrets/:name"),
     "Get a secret",
@@ -856,7 +783,7 @@ pub const GET_SECRET: OkRoute<
 pub const CREATE_SECRET_VERSION: CreatedRoute<
     Input<SecretPath, (), (), Json<CreateSecretVersionRequest>>,
     SecretVersionInfo,
-    With<Secrets, (TenantPermission<SecretsWrite>,)>,
+    With<Secrets, (InTenant<SecretsWrite>,)>,
 > = described(
     Endpoint::post(
         "createSecretVersion",
@@ -869,7 +796,7 @@ pub const CREATE_SECRET_VERSION: CreatedRoute<
 
 pub const DELETE_SECRET: NoContentRoute<
     Input<SecretPath>,
-    With<Secrets, (TenantPermission<SecretsWrite>,)>,
+    With<Secrets, (InTenant<SecretsWrite>,)>,
 > = described(
     Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name"),
     "Delete a secret",
@@ -881,152 +808,14 @@ public_group!(Devices, "Devices", V1);
 
 public_group!(Enrollments, "Enrollment", V1);
 
-/// The platform a device runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DevicePlatform {
-    Android,
-    Apple,
-}
-
 /// How an Android device is managed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type, StoredState)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceMode {
     /// Mattrax manages the whole device.
     DeviceOwner,
     /// Mattrax manages a work profile on a personal device.
     WorkProfile,
-}
-
-/// Where a device is in its management lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceState {
-    /// The device is still enrolling.
-    Enrolling,
-    /// The device is managed.
-    Enrolled,
-    /// An unenroll has been requested and the device has not finished it.
-    Unenrolling,
-    /// The device confirmed it is no longer managed.
-    Unenrolled,
-    /// The device stopped being managed, but never confirmed the unenroll.
-    UnenrollUnconfirmed,
-    /// The device's access was revoked.
-    Revoked,
-}
-
-/// The kind of action requested on a device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum DeviceActionType {
-    /// Ask the device to check in now.
-    Sync,
-    /// Restart the device.
-    Restart,
-    /// Shut the device down.
-    Shutdown,
-    /// Lock the device.
-    Lock {
-        /// Message shown on the lock screen.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-        /// Phone number shown on the lock screen.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        phone_number: Option<String>,
-    },
-    /// Factory reset the device.
-    Wipe,
-    /// Unenroll the device from management.
-    Unenroll,
-    /// Clear the device passcode.
-    ClearPasscode,
-    /// Enable lost mode on a supervised iOS or iPadOS device.
-    EnableLostMode {
-        /// Message shown on the device.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-        /// Phone number shown on the device.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        phone_number: Option<String>,
-        /// Footnote shown on the device.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        footnote: Option<String>,
-    },
-    /// Disable lost mode.
-    DisableLostMode,
-    /// Play a sound on a device in lost mode.
-    PlayLostModeSound,
-}
-
-/// The name of a device action, without parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceActionKind {
-    Sync,
-    Restart,
-    Shutdown,
-    Lock,
-    Wipe,
-    Unenroll,
-    ClearPasscode,
-    EnableLostMode,
-    DisableLostMode,
-    PlayLostModeSound,
-}
-
-impl DeviceActionType {
-    /// The action's name without its parameters.
-    pub fn kind(&self) -> DeviceActionKind {
-        match self {
-            Self::Sync => DeviceActionKind::Sync,
-            Self::Restart => DeviceActionKind::Restart,
-            Self::Shutdown => DeviceActionKind::Shutdown,
-            Self::Lock { .. } => DeviceActionKind::Lock,
-            Self::Wipe => DeviceActionKind::Wipe,
-            Self::Unenroll => DeviceActionKind::Unenroll,
-            Self::ClearPasscode => DeviceActionKind::ClearPasscode,
-            Self::EnableLostMode { .. } => DeviceActionKind::EnableLostMode,
-            Self::DisableLostMode => DeviceActionKind::DisableLostMode,
-            Self::PlayLostModeSound => DeviceActionKind::PlayLostModeSound,
-        }
-    }
-}
-
-impl DeviceActionKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sync => "sync",
-            Self::Restart => "restart",
-            Self::Shutdown => "shutdown",
-            Self::Lock => "lock",
-            Self::Wipe => "wipe",
-            Self::Unenroll => "unenroll",
-            Self::ClearPasscode => "clear_passcode",
-            Self::EnableLostMode => "enable_lost_mode",
-            Self::DisableLostMode => "disable_lost_mode",
-            Self::PlayLostModeSound => "play_lost_mode_sound",
-        }
-    }
-}
-
-/// Where a device action is in its lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceActionState {
-    /// Waiting for the device to check in.
-    Queued,
-    /// The device was woken for the action.
-    Delivered,
-    /// The device received the action and has not finished it.
-    Acknowledged,
-    /// The device finished the action.
-    Completed,
-    /// The action failed on the device or could not be delivered.
-    Failed,
-    /// The action was cancelled before it reached the device.
-    Cancelled,
 }
 
 /// A server-initiated action on a device.
@@ -1051,7 +840,7 @@ pub struct DeviceAction {
 }
 
 /// The state of one declaration on a device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type, StoredState)]
 #[serde(rename_all = "snake_case")]
 pub enum DeclarationState {
     /// The declaration exists on the device but is not active.
@@ -1134,6 +923,8 @@ pub struct DeviceDetail {
     pub user: Option<Actor>,
     /// Actions this device currently supports.
     pub available_actions: Vec<DeviceActionKind>,
+    /// Whether the device is no longer managed, so `DELETE /devices/:id` removes it. A managed device is refused until it unenrolls.
+    pub removable: bool,
 }
 
 /// Facts a device reported about itself, common to every platform.
@@ -1239,7 +1030,7 @@ pub struct DeviceActionPath {
 pub const LIST_DEVICES: OkRoute<
     Input<TenantPath, ListDevicesQuery>,
     DeviceList,
-    With<Devices, (TenantPermission<DevicesRead>,)>,
+    With<Devices, (InTenant<DevicesRead>,)>,
 > = described(
     Endpoint::get("listDevices", "/tenants/:tenant/devices"),
     "List devices",
@@ -1250,7 +1041,7 @@ pub const LIST_DEVICES: OkRoute<
 pub const LIST_DEVICE_ACTIONS: OkRoute<
     Input<DevicePath, ListDeviceActionsQuery>,
     DeviceActionList,
-    With<Devices, (TenantPermission<DevicesRead>,)>,
+    With<Devices, (InTenant<DevicesRead>,)>,
 > = described(
     Endpoint::get(
         "listDeviceActions",
@@ -1264,7 +1055,7 @@ pub const LIST_DEVICE_ACTIONS: OkRoute<
 pub const GET_DEVICE: OkRoute<
     Input<DevicePath>,
     DeviceDetail,
-    With<Devices, (TenantPermission<DevicesRead>,)>,
+    With<Devices, (InTenant<DevicesRead>,)>,
 > = described(
     Endpoint::get("getDevice", "/tenants/:tenant/devices/:device"),
     "Get a device",
@@ -1275,7 +1066,7 @@ pub const GET_DEVICE: OkRoute<
 pub const CREATE_DEVICE_ACTION: CreatedRoute<
     Input<DevicePath, (), (), Json<DeviceActionType>>,
     DeviceAction,
-    With<Devices, (TenantPermission<DevicesManage>,)>,
+    With<Devices, (InTenant<DevicesManage>,)>,
 > = described(
     Endpoint::post(
         "createDeviceAction",
@@ -1289,7 +1080,7 @@ pub const CREATE_DEVICE_ACTION: CreatedRoute<
 pub const GET_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
     DeviceAction,
-    With<Devices, (TenantPermission<DevicesManage>,)>,
+    With<Devices, (InTenant<DevicesManage>,)>,
 > = described(
     Endpoint::get(
         "getDeviceAction",
@@ -1303,7 +1094,7 @@ pub const GET_DEVICE_ACTION: OkRoute<
 pub const CANCEL_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
     DeviceAction,
-    With<Devices, (TenantPermission<DevicesManage>,)>,
+    With<Devices, (InTenant<DevicesManage>,)>,
 > = described(
     Endpoint::delete(
         "cancelDeviceAction",
@@ -1316,7 +1107,7 @@ pub const CANCEL_DEVICE_ACTION: OkRoute<
 
 pub const DELETE_DEVICE: NoContentRoute<
     Input<DevicePath>,
-    With<Devices, (TenantPermission<DevicesManage>,)>,
+    With<Devices, (InTenant<DevicesManage>,)>,
 > = described(
     Endpoint::delete("deleteDevice", "/tenants/:tenant/devices/:device"),
     "Remove a device",
@@ -1324,22 +1115,11 @@ pub const DELETE_DEVICE: NoContentRoute<
     "The device was removed.",
 );
 
-/// A tenant's enrollment URL and the platforms it enrolls.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Enrollment {
-    /// The enrollment URL. Give it to people to enroll their devices. Rotating the token makes earlier URLs stop working.
-    pub url: String,
-    /// Whether Android enrollment is enabled in the tenant's active deployment.
-    pub android: bool,
-    /// Whether Apple enrollment is enabled in the tenant's active deployment.
-    pub apple: bool,
-}
-
 /// What an enrollment URL offers. Returned without signing in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct EnrollmentInfo {
     /// The tenant the enrollment is for.
-    pub tenant: ApprovalTenant,
+    pub tenant: TenantBranding,
     /// Sign-in options for the tenant.
     pub providers: Vec<SignInProvider>,
     /// Whether Android enrollment is enabled in the tenant's active deployment.
@@ -1350,37 +1130,6 @@ pub struct EnrollmentInfo {
     /// Whether Apple enrollment is enabled in the tenant's active deployment.
     pub apple: bool,
 }
-
-/// Path addressing an enrollment URL's token.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct EnrollmentPath {
-    pub token: String,
-}
-
-pub const GET_ENROLLMENT_SETTINGS: OkRoute<
-    Input<TenantPath>,
-    Enrollment,
-    With<Enrollments, (TenantPermission<DevicesManage>,)>,
-> = described(
-    Endpoint::get("getEnrollmentSettings", "/tenants/:tenant/enrollment"),
-    "Get the enrollment URL",
-    "Returns the tenant's enrollment URL and whether Android and Apple enrollment are enabled in the active deployment.",
-    "The enrollment URL and platforms.",
-);
-
-pub const ROTATE_ENROLLMENT_TOKEN: OkRoute<
-    Input<TenantPath>,
-    Enrollment,
-    With<Enrollments, (TenantPermission<DevicesManage>,)>,
-> = described(
-    Endpoint::post(
-        "rotateEnrollmentToken",
-        "/tenants/:tenant/enrollment/rotate",
-    ),
-    "Rotate the enrollment URL",
-    "Replaces the tenant's enrollment token. The previous enrollment URL stops working at once. Returns the new URL.",
-    "The new enrollment URL and platforms.",
-);
 
 public_group!(Auth, "Auth", V1);
 
@@ -1411,10 +1160,32 @@ pub struct SignInProvider {
     pub identity: String,
 }
 
+/// A tenant as its sign-in and enrollment pages show it.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct TenantBranding {
+    /// The tenant's name.
+    pub name: String,
+    /// Where to load the tenant's icon from. Absent without an icon. The URL expires after 15 minutes.
+    pub icon_url: Option<String>,
+    /// Who users contact for help. Absent when the tenant doesn't set it, or its secrets can't be read.
+    pub support: Option<TenantSupport>,
+}
+
+/// Who users contact for help.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct TenantSupport {
+    /// Name shown to users who need help.
+    pub name: String,
+    /// Address users can write to.
+    pub email: String,
+}
+
 /// The sign-in options for a tenant, or without one.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SignInProvidersResponse {
     pub providers: Vec<SignInProvider>,
+    /// The tenant's branding. Absent without a tenant.
+    pub tenant: Option<TenantBranding>,
 }
 
 /// Starts a sign-in through one provider.
@@ -1538,6 +1309,18 @@ pub struct DeviceAuthorizationRequest {
     pub tenant: Option<TenantId>,
 }
 
+/// The token response for a granted device sign-in: a DPoP-bound access token
+/// and the identity it was issued for, so the caller needs no session lookup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TokenResponse {
+    /// The access token, bound to the DPoP key that polled for it.
+    pub access_token: String,
+    /// Always `DPoP`.
+    pub token_type: String,
+    /// The identity the session was issued for.
+    pub actor: Actor,
+}
+
 /// The device authorization response (RFC 8628).
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DeviceAuthorization {
@@ -1630,16 +1413,13 @@ pub const POST_APPROVAL: OkRoute<
     "The decision.",
 );
 
-pub const GET_ENROLLMENT: OkRoute<
-    Input<EnrollmentPath>,
-    EnrollmentInfo,
-    With<Enrollments, (Public,)>,
-> = described(
-    Endpoint::get("getEnrollment", "/enrollments/:token"),
-    "Get an enrollment URL",
-    "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown token.",
-    "The enrollment's tenant and options.",
-);
+pub const GET_ENROLLMENT: OkRoute<Input<TenantPath>, EnrollmentInfo, With<Enrollments, (Public,)>> =
+    described(
+        Endpoint::get("getEnrollment", "/enrollments/:tenant"),
+        "Get an enrollment URL",
+        "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown or deleted tenant.",
+        "The enrollment's tenant and options.",
+    );
 
 public_group!(OAuth, "OAuth", V1);
 
@@ -1659,7 +1439,7 @@ pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (
         Endpoint::post("oauthToken", "/oauth/token"),
         "Poll for a token",
         "Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
-        "The issued token.",
+        "The issued token and the identity it was issued for.",
     );
 
 public_group!(Apple, "Apple", V1);
@@ -1745,7 +1525,7 @@ pub struct AppleApnsStatus {
 pub const START_APPLE_APNS_REQUEST: CreatedRoute<
     Input<TenantPath, (), (), Json<StartAppleApnsRequest>>,
     StartAppleApnsResponse,
-    With<Apple, (TenantPermission<ApnsWrite>,)>,
+    With<Apple, (InTenant<ApnsWrite>,)>,
 > = described(
     Endpoint::post(
         "startAppleApnsRequest",
@@ -1759,7 +1539,7 @@ pub const START_APPLE_APNS_REQUEST: CreatedRoute<
 pub const IMPORT_APPLE_APNS_CERTIFICATE: CreatedRoute<
     Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
     AppleApnsCertificateSummary,
-    With<Apple, (TenantPermission<ApnsWrite>,)>,
+    With<Apple, (InTenant<ApnsWrite>,)>,
 > = described(
     Endpoint::post(
         "importAppleApnsCertificate",
@@ -1773,7 +1553,7 @@ pub const IMPORT_APPLE_APNS_CERTIFICATE: CreatedRoute<
 pub const GET_APPLE_APNS: OkRoute<
     Input<TenantPath>,
     AppleApnsStatus,
-    With<Apple, (TenantPermission<ApnsRead>,)>,
+    With<Apple, (InTenant<ApnsRead>,)>,
 > = described(
     Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns"),
     "Get Apple APNs status",

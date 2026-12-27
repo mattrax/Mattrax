@@ -9,9 +9,9 @@
 
 #![allow(clippy::unwrap_used)]
 
-use apple_dm_policy::{ApplePolicyKind, PolicyConditions};
-use mttx_config_schema::{ApplePolicy, ApplePolicyContent, PolicyEntry};
-use mttx_depot::AppleDeviceState;
+use apple_dm_policy::{ApplePolicyKind, PolicyConditions, VersionConstraint};
+use mttx_config_schema::{ApplePolicy, ApplePolicyContent, PolicyEntry, PolicySource};
+use mttx_depot::{DeviceListFilter, DevicePlatform, DeviceState};
 use mttx_testkit::{
     APPLE_TOPIC, AppleDevice, CHECKIN_CONTENT_TYPE, FakeHttp, FakeResponse, MDM_PATH, StatusCode,
     TestResponseExt, TestServer, eventually, mdm_signature, plist_xml, pstr,
@@ -37,14 +37,16 @@ fn wifi_profile() -> Vec<u8> {
 /// A profile policy for macOS 17 and later.
 fn macos_wifi_policy() -> PolicyEntry {
     PolicyEntry::Apple(ApplePolicy {
-        source: "policies/apple/wifi.mobileconfig".to_owned(),
+        source: PolicySource::try_from("policies/apple/wifi.mobileconfig".to_owned())
+            .expect("valid source"),
         kind: ApplePolicyKind::Profile,
         raw: false,
         conditions: Some(PolicyConditions {
             os: Some(apple_dm_policy::Os::Macos),
-            os_version: Some(">= 17".to_owned()),
+            os_version: Some(VersionConstraint::parse(">= 17").expect("valid")),
         }),
         content: ApplePolicyContent::from_bytes(wifi_profile()),
+        validate: true,
     })
 }
 
@@ -122,10 +124,21 @@ async fn a_signature_over_a_different_body_is_rejected() {
     assert!(
         server
             .depot()
-            .apple_device_get_by_udid(apple.id(), "UDID-2")
+            .device_list_all(
+                apple.id(),
+                DeviceListFilter {
+                    platform: Some(DevicePlatform::Apple),
+                    mode: None,
+                    state: None,
+                    search: Some("UDID-2".to_owned()),
+                    limit: 100,
+                    cursor: None,
+                },
+            )
             .await
             .unwrap()
-            .is_none()
+            .items
+            .is_empty()
     );
 }
 
@@ -163,14 +176,21 @@ async fn authenticate_then_token_update_enrolls_the_device_and_pushes_it() {
         .await
         .assert_status(StatusCode::OK);
     let record = device.record().await;
-    assert_eq!(record.state, AppleDeviceState::Enrolling);
-    assert_eq!(record.serial_number.as_deref(), Some("SER-UDID-1"));
+    assert_eq!(record.state, DeviceState::Enrolling);
+    assert_eq!(
+        record
+            .apple()
+            .and_then(|apple| apple.facts.serial_number.as_deref()),
+        Some("SER-UDID-1")
+    );
 
     device.token_update(&[]).await.assert_status(StatusCode::OK);
     let record = device.record().await;
-    assert_eq!(record.state, AppleDeviceState::Enrolled);
-    assert!(record.enrolled_at.is_some());
-    assert_eq!(record.push_magic.as_deref(), Some("magic-UDID-1"));
+    assert_eq!(record.state, DeviceState::Enrolled);
+    assert_eq!(
+        record.apple().and_then(|apple| apple.push_magic.as_deref()),
+        Some("magic-UDID-1")
+    );
 
     let push = eventually("push to APNs", || async {
         apns.requests().into_iter().next()
@@ -267,8 +287,12 @@ async fn checkout_unenrolls_the_device_and_revokes_its_certificate() {
         .assert_status(StatusCode::OK);
 
     let record = device.record().await;
-    assert_eq!(record.state, AppleDeviceState::Unenrolled);
-    assert!(record.push_token.is_none());
+    assert_eq!(record.state, DeviceState::Unenrolled);
+    assert!(
+        record
+            .apple()
+            .is_some_and(|apple| apple.push_token.is_none())
+    );
     device
         .idle()
         .await
@@ -294,13 +318,18 @@ async fn re_enrolling_with_a_new_certificate_reuses_the_device_and_retires_the_o
         .assert_status(StatusCode::OK);
 
     let record = new.record().await;
-    assert_eq!(record.id, old_id);
-    assert_eq!(record.state, AppleDeviceState::Enrolling);
+    assert_eq!(record.id.to_string(), old_id);
+    assert_eq!(record.state, DeviceState::Enrolling);
     assert_eq!(
-        record.supervised, None,
+        record.apple().and_then(|apple| apple.facts.supervised),
+        None,
         "facts from the old enrollment are reset"
     );
-    assert!(record.push_token.is_none());
+    assert!(
+        record
+            .apple()
+            .is_some_and(|apple| apple.push_token.is_none())
+    );
     old.idle()
         .await
         .assert_error(StatusCode::BAD_REQUEST, "unknown-device");
@@ -319,12 +348,12 @@ async fn the_same_udid_in_two_tenants_is_two_devices() {
     b.authenticate("iPhone").await.assert_status(StatusCode::OK);
 
     assert_ne!(a.id().await, b.id().await);
-    assert_eq!(a.record().await.state, AppleDeviceState::Enrolled);
+    assert_eq!(a.record().await.state, DeviceState::Enrolled);
     assert_eq!(b.record().await.tenant_id, *second.id());
 }
 
 #[tokio::test]
-async fn bootstrap_token_round_trips() {
+async fn bootstrap_token_round_trips_without_a_udid() {
     let server = TestServer::builder().build().await;
     let apple = server.apple_tenant().await;
     let device = server
@@ -332,20 +361,29 @@ async fn bootstrap_token_round_trips() {
         .await;
 
     let empty = device
-        .checkin("GetBootstrapToken", Vec::new())
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![("MessageType", pstr("GetBootstrapToken"))]),
+        )
         .await
         .assert_status(StatusCode::OK);
     assert!(empty.body.is_empty());
 
     device
-        .checkin(
-            "SetBootstrapToken",
-            vec![("BootstrapToken", plist::Value::Data(vec![5, 6, 7]))],
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![
+                ("MessageType", pstr("SetBootstrapToken")),
+                ("BootstrapToken", plist::Value::Data(vec![5, 6, 7])),
+            ]),
         )
         .await
         .assert_status(StatusCode::OK);
     let response = device
-        .checkin("GetBootstrapToken", Vec::new())
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![("MessageType", pstr("GetBootstrapToken"))]),
+        )
         .await
         .assert_status(StatusCode::OK);
     let value: plist::Value = plist::from_bytes(&response.body).unwrap();
@@ -353,6 +391,66 @@ async fn bootstrap_token_round_trips() {
         value.as_dictionary().unwrap()["BootstrapToken"].as_data(),
         Some([5u8, 6, 7].as_slice())
     );
+}
+
+#[tokio::test]
+async fn check_ins_that_require_a_udid_are_rejected_without_one() {
+    let server = TestServer::builder().build().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
+        .await;
+
+    device
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![
+                ("MessageType", pstr("CheckOut")),
+                ("Topic", pstr(APPLE_TOPIC)),
+            ]),
+        )
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-checkin");
+    device
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![
+                ("MessageType", pstr("DeclarativeManagement")),
+                ("Endpoint", pstr("tokens")),
+            ]),
+        )
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-checkin");
+    assert_eq!(device.record().await.state, DeviceState::Enrolled);
+}
+
+#[tokio::test]
+async fn a_udid_that_is_not_the_certificates_device_is_refused() {
+    let server = TestServer::builder().build().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
+        .await;
+
+    device
+        .send(
+            CHECKIN_CONTENT_TYPE,
+            plist_xml(vec![
+                ("MessageType", pstr("CheckOut")),
+                ("UDID", pstr("UDID-2")),
+                ("Topic", pstr(APPLE_TOPIC)),
+            ]),
+        )
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "certificate-mismatch");
+    device
+        .send(
+            "application/xml",
+            plist_xml(vec![("Status", pstr("Idle")), ("UDID", pstr("UDID-2"))]),
+        )
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "certificate-mismatch");
+    assert_eq!(device.record().await.state, DeviceState::Enrolled);
 }
 
 #[tokio::test]
@@ -525,6 +623,56 @@ async fn policy_assets_are_served_only_to_signed_requests_from_enrolled_devices(
 }
 
 #[tokio::test]
+async fn unvalidated_profiles_are_served_exactly_as_written() {
+    let profile = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.mdm</string>
+  </dict></array>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadIdentifier</key><string>com.acme.unchecked</string>
+  <key>PayloadUUID</key><string>12345678-1234-1234-1234-123456789ABE</string>
+  <key>PayloadVersion</key><integer>1</integer>
+</dict></plist>"#
+        .to_vec();
+    let server = TestServer::builder().build().await;
+    let apple = server
+        .apple_tenant_with(|config| {
+            config.policies.push(PolicyEntry::Apple(ApplePolicy {
+                source: PolicySource::try_from("policies/apple/unchecked.mobileconfig".to_owned())
+                    .expect("valid source"),
+                kind: ApplePolicyKind::Profile,
+                raw: false,
+                conditions: None,
+                content: ApplePolicyContent::from_bytes(profile.clone()),
+                validate: false,
+            }))
+        })
+        .await;
+    let device = server
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
+        .await;
+    report_os_version(&device, "18.0").await;
+    let mut asset_path = None;
+    for id in configuration_ids(&ddm(&device, "declaration-items").await) {
+        let declaration = ddm(&device, &format!("declaration/configuration/{id}")).await;
+        if let Some(url) = declaration["Payload"]["ProfileURL"].as_str() {
+            asset_path = Some(url.strip_prefix("http://mattrax.test").unwrap().to_owned());
+        }
+    }
+    let asset_path = asset_path.expect("a profile asset");
+
+    let signature = mdm_signature(&[], &device.certificate, &device.key);
+    let asset = server
+        .get(&asset_path)
+        .header("mdm-signature", &signature)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(asset.body, profile);
+}
+
+#[tokio::test]
 async fn a_push_token_apple_rejects_is_cleared() {
     let apns = FakeHttp::start().await;
     apns.set_fallback(FakeResponse::json(
@@ -542,7 +690,12 @@ async fn a_push_token_apple_rejects_is_cleared() {
     device.token_update(&[]).await.assert_status(StatusCode::OK);
 
     eventually("push token cleared", || async {
-        device.record().await.push_token.is_none().then_some(())
+        device
+            .record()
+            .await
+            .apple()
+            .is_some_and(|apple| apple.push_token.is_none())
+            .then_some(())
     })
     .await;
     assert_eq!(apns.requests().len(), 1, "a rejected token is not retried");
@@ -566,7 +719,13 @@ async fn transient_apns_failures_are_retried() {
         (apns.requests().len() >= 2).then_some(())
     })
     .await;
-    assert!(device.record().await.push_token.is_some());
+    assert!(
+        device
+            .record()
+            .await
+            .apple()
+            .is_some_and(|apple| apple.push_token.is_some())
+    );
 }
 
 #[tokio::test]

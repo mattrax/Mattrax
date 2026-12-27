@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mttx_config_schema::{ConfigIssue, ResolvedConfig};
-use mttx_domain::{DeploymentVersion, SecretRef, Sha256, TenantId, Timestamp};
+use mttx_config_schema::ResolvedConfig;
+use mttx_domain::{DeploymentVersion, Issue, SecretRef, Sha256, TenantId, Timestamp};
 use tokio::sync::Mutex;
 
 use crate::access::CompiledAccess;
@@ -51,8 +51,8 @@ impl CachedConfig {
         &self,
         server: &str,
         now: Timestamp,
-        compile: impl FnOnce() -> Result<CompiledAccess, Vec<ConfigIssue>>,
-    ) -> Result<Arc<CompiledAccess>, Vec<ConfigIssue>> {
+        compile: impl FnOnce() -> Result<CompiledAccess, Vec<Issue>>,
+    ) -> Result<Arc<CompiledAccess>, Vec<Issue>> {
         let mut slot = self.access.lock().await;
         if let Some(found) = slot.as_ref()
             && found.server == server

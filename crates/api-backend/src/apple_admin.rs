@@ -12,14 +12,14 @@ use mttx_api::{
     GET_APPLE_APNS, IMPORT_APPLE_APNS_CERTIFICATE, Issue, START_APPLE_APNS_REQUEST,
     StartAppleApnsResponse,
 };
-use mttx_depot::{AppleApnsImport, AppleApnsRequestRecord, NewAppleApnsRequest};
+use mttx_depot::{ApnsCertificate, ApnsImportSource, ApnsState, NewAppleApnsRequest};
 use mttx_domain::EntropyRng;
 use mttx_domain::Timestamp;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_push::{active_record, key_purpose};
-use crate::auth::{TenantPermissionLayer, internal, problem};
+use crate::auth::{TenantLayer, internal, problem};
 use crate::http_util::OrInternal as _;
 use crate::services::{self, CallError};
 use crate::state::ApiState;
@@ -34,32 +34,6 @@ pub fn apple(state: Arc<ApiState>) -> Group<Apple> {
         .with(get_apns(state))
 }
 
-/// Where a signing request is in its lifecycle, as the depot records it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RequestState {
-    /// Signed by Mattrax Cloud Services. Waiting for its certificate to be imported.
-    Signed,
-    /// The certificate was imported and the request was moved into the history.
-    Imported,
-}
-
-impl RequestState {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Signed => "signed",
-            Self::Imported => "imported",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "signed" => Some(Self::Signed),
-            "imported" => Some(Self::Imported),
-            _ => None,
-        }
-    }
-}
-
 fn new_request_id(state: &ApiState) -> String {
     format!(
         "aar_{}",
@@ -67,20 +41,20 @@ fn new_request_id(state: &ApiState) -> String {
     )
 }
 
-fn summary(record: &AppleApnsRequestRecord) -> Option<AppleApnsCertificateSummary> {
-    Some(AppleApnsCertificateSummary {
-        topic: record.topic.clone()?,
-        fingerprint: record.fingerprint.clone()?,
-        not_before: record.not_before?,
-        not_after: record.not_after?,
-        apple_id: record.apple_id.clone(),
-        imported_by: record.imported_by.clone()?,
-        imported_at: record.completed_at?,
-    })
+fn summary(certificate: &ApnsCertificate, apple_id: &str) -> AppleApnsCertificateSummary {
+    AppleApnsCertificateSummary {
+        topic: certificate.topic.clone(),
+        fingerprint: certificate.fingerprint.clone(),
+        not_before: certificate.not_before,
+        not_after: certificate.not_after,
+        apple_id: apple_id.to_owned(),
+        imported_by: certificate.imported_by.clone(),
+        imported_at: certificate.imported_at,
+    }
 }
 
 fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantPermissionLayer::<ApnsWrite>::new(&state);
+    let layer = TenantLayer::<ApnsWrite>::new(&state);
     START_APPLE_APNS_REQUEST.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -142,8 +116,8 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                     tenant_id: tenant.clone(),
                     apple_id: req.payload.apple_id.clone(),
                     encrypted_key,
-                    csr_der: Some(csr_der),
-                    plist: Some(plist.clone()),
+                    csr_der,
+                    plist: plist.clone(),
                     created_by: caller.actor().clone(),
                     created_at: now,
                 })
@@ -159,7 +133,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
 }
 
 fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantPermissionLayer::<ApnsWrite>::new(&state);
+    let layer = TenantLayer::<ApnsWrite>::new(&state);
     IMPORT_APPLE_APNS_CERTIFICATE.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -173,7 +147,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 .or_internal()?;
 
             // Either the caller brings the key, or it is the pending request's key.
-            let (pending, key) = match req.payload.private_key.as_deref() {
+            let (pending_id, key) = match req.payload.private_key.as_deref() {
                 Some(key_pem) => {
                     let key = apple_certs::PrivateKey::from_pem(key_pem).map_err(|error| {
                         problem(
@@ -187,7 +161,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 None => {
                     let Some(request) = records
                         .iter()
-                        .find(|record| record.state == RequestState::Signed.as_str())
+                        .find(|record| matches!(record.state, ApnsState::Signed { .. }))
                     else {
                         return Err(problem(
                             StatusCode::CONFLICT,
@@ -203,7 +177,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                         .map_err(|_| internal("pending APNs key is not UTF-8"))?;
                     let key = apple_certs::PrivateKey::from_pem(&key_pem)
                         .map_err(|error| internal(format!("parse pending APNs key: {error}")))?;
-                    (Some(request), key)
+                    (Some(request.id.clone()), key)
                 }
             };
 
@@ -235,23 +209,35 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 )
             })?;
 
-            if let Some(active) = active_record(&records)
-                && let Some(active_topic) = active.topic.as_deref()
-                && active_topic != info.topic
+            if let Some((active, active_certificate)) = active_record(&records)
+                && active_certificate.topic != info.topic
                 && !req.payload.force
             {
                 return Err(problem(
                     StatusCode::CONFLICT,
                     "apns-topic-change",
                     format!(
-                        "the certificate's topic '{}' differs from the active topic '{active_topic}'; every enrolled Apple device would stop receiving pushes and have to re-enroll. Renew the existing certificate with Apple ID {} instead, or import with force",
-                        info.topic, active.apple_id
+                        "the certificate's topic '{}' differs from the active topic '{}'; every enrolled Apple device would stop receiving pushes and have to re-enroll. Renew the existing certificate with Apple ID {} instead, or import with force",
+                        info.topic, active_certificate.topic, active.apple_id
                     ),
                 ));
             }
 
-            let id = match pending {
-                Some(request) => request.id.clone(),
+            let not_before = Timestamp::from_unix_timestamp(info.not_before)
+                .map_err(|error| internal(error.to_string()))?;
+            let not_after = Timestamp::from_unix_timestamp(info.not_after)
+                .map_err(|error| internal(error.to_string()))?;
+            let certificate = ApnsCertificate {
+                certificate_pem: certificate.to_pem(),
+                topic: info.topic,
+                fingerprint: info.fingerprint_sha256,
+                not_before,
+                not_after,
+                imported_by: caller.actor().clone(),
+                imported_at: now,
+            };
+            let source = match pending_id {
+                Some(id) => ApnsImportSource::Pending { id },
                 None => {
                     let apple_id = req
                         .payload
@@ -274,60 +260,37 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                         .crypto
                         .encrypt_string(&key_purpose(&tenant, &id), &key_pem)
                         .or_internal()?;
-                    state
-                        .depot
-                        .apple_apns_request_create(NewAppleApnsRequest {
-                            id: id.clone(),
-                            tenant_id: tenant.clone(),
-                            apple_id: apple_id.to_owned(),
-                            encrypted_key,
-                            csr_der: None,
-                            plist: None,
-                            created_by: caller.actor().clone(),
-                            created_at: now,
-                        })
-                        .await
-                        .or_internal()?;
-                    id
+                    ApnsImportSource::OwnKey {
+                        id,
+                        apple_id: apple_id.to_owned(),
+                        encrypted_key,
+                        created_by: caller.actor().clone(),
+                        created_at: now,
+                    }
                 }
             };
-
-            let not_before = Timestamp::from_unix_timestamp(info.not_before)
-                .map_err(|error| internal(error.to_string()))?;
-            let not_after = Timestamp::from_unix_timestamp(info.not_after)
-                .map_err(|error| internal(error.to_string()))?;
-            state
-                .depot
-                .apple_apns_request_complete(
-                    &tenant,
-                    &id,
-                    AppleApnsImport {
-                        certificate_pem: certificate.to_pem(),
-                        topic: info.topic,
-                        fingerprint: info.fingerprint_sha256,
-                        not_before,
-                        not_after,
-                        imported_by: caller.actor().clone(),
-                        imported_at: now,
-                    },
-                )
-                .await
-                .or_internal()?;
             let record = state
                 .depot
-                .apple_apns_request_get(&tenant, &id)
+                .apple_apns_import(&tenant, source, certificate)
                 .await
                 .or_internal()?
-                .ok_or_else(|| internal("imported APNs certificate disappeared"))?;
-            let imported = summary(&record)
-                .ok_or_else(|| internal("imported APNs certificate is incomplete"))?;
-            Ok(Responses::new(imported))
+                .ok_or_else(|| {
+                    problem(
+                        StatusCode::CONFLICT,
+                        "no-apns-request",
+                        "the signing request was already imported; start a new request",
+                    )
+                })?;
+            let ApnsState::Imported(imported) = &record.state else {
+                return Err(internal("imported APNs record is not imported"));
+            };
+            Ok(Responses::new(summary(imported, &record.apple_id)))
         }
     })
 }
 
 fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantPermissionLayer::<ApnsRead>::new(&state);
+    let layer = TenantLayer::<ApnsRead>::new(&state);
     GET_APPLE_APNS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -340,23 +303,25 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 .await
                 .or_internal()?;
 
-            let request = records
-                .iter()
-                .find(|record| {
-                    record.csr_der.is_some()
-                        && RequestState::parse(&record.state) == Some(RequestState::Signed)
-                })
-                .and_then(|record| {
-                    record.plist.as_ref().map(|plist| AppleApnsRequest {
-                        id: record.id.clone(),
-                        apple_id: record.apple_id.clone(),
-                        created_at: record.created_at,
-                        plist: base64::engine::general_purpose::STANDARD.encode(plist),
-                    })
-                });
+            let request = records.iter().find_map(|record| match &record.state {
+                ApnsState::Signed { plist, .. } => Some(AppleApnsRequest {
+                    id: record.id.clone(),
+                    apple_id: record.apple_id.clone(),
+                    created_at: record.created_at,
+                    plist: base64::engine::general_purpose::STANDARD.encode(plist),
+                }),
+                ApnsState::Imported(_) => None,
+            });
 
-            let mut certificates: Vec<AppleApnsCertificateSummary> =
-                records.iter().filter_map(summary).collect();
+            let mut certificates: Vec<AppleApnsCertificateSummary> = records
+                .iter()
+                .filter_map(|record| match &record.state {
+                    ApnsState::Imported(certificate) => {
+                        Some(summary(certificate, &record.apple_id))
+                    }
+                    ApnsState::Signed { .. } => None,
+                })
+                .collect();
             certificates.sort_by_key(|item| std::cmp::Reverse(item.imported_at));
 
             let mut warnings = Vec::new();

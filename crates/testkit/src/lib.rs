@@ -15,8 +15,8 @@
 //!     .json::<serde_json::Value>();
 //! ```
 //!
-//! Everything a test creates gets unique identifiers and its own temporary
-//! directory, so tests can run in parallel.
+//! Everything a test creates gets unique identifiers, so tests can run in
+//! parallel.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 #![allow(
@@ -56,12 +56,15 @@ pub use cloud::{CloudSocket, FakeCloud};
 pub use creator::{GRANT_TYPE, TestSetupSecret, sign_es256};
 pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-pub use oidc::{CLIENT_SECRET, GithubActions, GithubJob, OidcIssuer, sign_test_token, test_jwks};
+pub use oidc::{
+    CLIENT_SECRET, GithubActions, GithubJob, IssuerKeys, OidcIssuer, discovery, sign_test_token,
+    test_jwks,
+};
 pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
 pub use saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};
 pub use server::{PUBLIC_URL, TestServer, TestServerBuilder, TestTenant, unique_email};
-pub use util::{TestClock, TestDir, eventually, minimal_config, new_id, new_ulid, now, test_rng};
+pub use util::{TestClock, eventually, minimal_config, new_id, new_ulid, now, test_rng};
 pub use web::{DNS_URL, FakeWeb};
 
 pub use http::{Method, StatusCode};

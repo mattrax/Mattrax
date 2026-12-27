@@ -368,7 +368,7 @@ pub fn enrollment_start_transcript(
     mode: ManagementMode,
     device_public_key_spki_b64: &str,
     device: &DeviceDescriptor,
-    token: Option<&str>,
+    tenant: Option<&TenantId>,
     email: Option<&str>,
 ) -> Vec<u8> {
     let mut out = labeled(ENROLL_START_LABEL);
@@ -376,7 +376,7 @@ pub fn enrollment_start_transcript(
     field(&mut out, device_public_key_spki_b64.as_bytes());
     field(&mut out, device.model.as_bytes());
     field(&mut out, device.os.as_bytes());
-    field(&mut out, token.unwrap_or("").as_bytes());
+    field(&mut out, tenant.map_or("", TenantId::as_str).as_bytes());
     field(&mut out, email.unwrap_or("").as_bytes());
     out
 }

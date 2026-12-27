@@ -24,9 +24,17 @@ async fn cookie_session_through(
 ) -> String {
     let claims = json!({ "sub": subject, "email": email, "email_verified": true });
     let identity = sessions::identity_from_claims(provider, subject, &claims);
-    sessions::create(&server.state, &identity, origin, None, None)
-        .await
-        .expect("session")
+    sessions::create(
+        &server.state,
+        &sessions::SignIn {
+            identity,
+            origin: origin.clone(),
+            idp_refresh_token: None,
+        },
+        None,
+    )
+    .await
+    .expect("session")
 }
 
 fn cookie(secret: &str) -> String {
@@ -357,4 +365,60 @@ async fn removing_a_provider_ends_the_sessions_through_it() {
         .json_value();
     assert_eq!(expired.get("tenant"), Some(&json!(tenant.id.as_str())));
     assert_eq!(expired.get("provider"), None);
+}
+
+async fn session_is_stored(server: &TestServer, secret: &str) -> bool {
+    server
+        .state
+        .depot
+        .ephemeral_get(
+            "session",
+            &sessions::session_key(secret),
+            server.state.now(),
+        )
+        .await
+        .expect("read session")
+        .is_some()
+}
+
+#[tokio::test]
+async fn revoking_ends_a_session_at_once_and_a_purge_pass_keeps_live_ones() {
+    let clock = TestClock::start();
+    let server = TestServer::builder().clock(clock.clone()).build().await;
+    let alice = unique_email("alice");
+    let through = server.mattrax_identity();
+    let revoked = cookie_session_through(
+        &server,
+        &through,
+        &Origin::Mattrax,
+        alice.as_str(),
+        alice.as_str(),
+    )
+    .await;
+    let live = cookie_session_through(
+        &server,
+        &through,
+        &Origin::Mattrax,
+        alice.as_str(),
+        alice.as_str(),
+    )
+    .await;
+    server
+        .delete("/api/v1/auth/session")
+        .header("origin", PUBLIC_URL)
+        .header("cookie", cookie(&revoked))
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    assert!(!session_is_stored(&server, &revoked).await);
+
+    mttx_api_backend::purge::run_once(&server.state).await;
+
+    assert!(session_is_stored(&server, &live).await);
+    server
+        .get("/api/v1/auth/session")
+        .header("cookie", cookie(&live))
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
 }

@@ -18,7 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use mttx_domain::{EntropyRng, TenantId};
+use mttx_domain::EntropyRng;
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::TestRequest;
 use p256::ecdsa::signature::Signer as _;
@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::actions::{Action, Actor, Extras, Role};
 use crate::trial::Prng;
-use crate::world::{Ctx, DeploymentModel, Failure, Outcome, PUBLIC_URL, Reply, World};
+use crate::world::{Ctx, DeploymentModel, Failure, PUBLIC_URL, Reply, World};
 
 /// The audience a token provider names when it isn't the default.
 const CUSTOM_AUDIENCE: &str = "https://ci.mattrax.test";
@@ -135,7 +135,7 @@ impl CiSubject {
             Self::Branch => "repo:acme/fleet:pull_request".to_owned(),
             Self::Deploy => format!("arn:aws:iam::{AWS_ACCOUNT}:role/deploy"),
             Self::Other => format!("arn:aws:iam::{AWS_ACCOUNT}:role/other"),
-            Self::Person(actor) => actor.email(),
+            Self::Person(actor) => actor.email().to_string(),
         }
     }
 
@@ -712,10 +712,6 @@ fn refusal_label(grants: &[CiGrant], token: &CiToken) -> &'static str {
     }
 }
 
-fn code(reply: &Reply) -> Option<&str> {
-    reply.body.get("code").and_then(Value::as_str)
-}
-
 impl World {
     /// Signs a token as its issuer would, then breaks it as the token asks.
     fn mint(&self, token: &CiToken) -> String {
@@ -799,18 +795,18 @@ impl World {
 
     /// Whether the depot holds `tenant` as soft-deleted, or not at all.
     pub(crate) async fn tenant_deleted(&self, tenant: usize) -> Result<bool, Failure> {
-        let id = TenantId::parse(&self.tenants[tenant].id)
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let id = self.tenants[tenant].id.clone();
         Ok(self
             .shared
             .depot
-            .tenant_get_any(&id)
+            .tenant_record(&id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
+            .map(|record| record.tenant)
             .is_none_or(|record| record.deleted_at.is_some()))
     }
 
-    pub(crate) async fn act_ci(&mut self, action: &CiAction) -> Result<Outcome, Failure> {
+    pub(crate) async fn act_ci(&mut self, action: &CiAction) -> Result<(), Failure> {
         let CiAction::Call {
             tenant,
             replica,
@@ -818,7 +814,7 @@ impl World {
             token,
         } = action;
         let Some(tenant) = self.tenant(*tenant) else {
-            return Ok(Outcome::Skipped);
+            return Ok(());
         };
         let deleted = self.tenant_deleted(tenant).await?;
         let model = self.tenants[tenant].clone();
@@ -846,7 +842,7 @@ impl World {
             }
             CiRoute::Write => {
                 let Some(active) = &active else {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 };
                 let extras = Extras {
                     apple: false,
@@ -893,17 +889,17 @@ impl World {
                 return fail("the tenant is deleted".to_owned());
             }
             self.coverage.insert("ci-deleted-tenant");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let Some(permissions) = token_permissions(&grants, token) else {
             if reply.status != 401 {
                 return fail("no token provider accepts this token".to_owned());
             }
             self.coverage.insert(refusal_label(&grants, token));
-            return Ok(Outcome::Applied);
+            return Ok(());
         };
         if permissions.is_empty() {
-            if reply.status != 403 || code(&reply) != Some("not-allowed") {
+            if reply.status != 403 || reply.code() != Some("not-allowed") {
                 return fail("no entry matches this token".to_owned());
             }
             self.coverage.insert("ci-denied");
@@ -912,7 +908,7 @@ impl World {
             {
                 self.coverage.insert("ci-person-subject-refused");
             }
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         let needed = match route {
             CiRoute::Read => Permission::DeploymentsRead,
@@ -920,11 +916,11 @@ impl World {
             CiRoute::Approve { .. } => Permission::DeploymentsApprove,
         };
         if !permissions.contains(&needed) {
-            if reply.status != 403 || code(&reply) != Some("insufficient-permission") {
+            if reply.status != 403 || reply.code() != Some("insufficient-permission") {
                 return fail(format!("the token holds {permissions:?}, not {needed:?}"));
             }
             self.coverage.insert("ci-denied");
-            return Ok(Outcome::Applied);
+            return Ok(());
         }
         match route {
             CiRoute::Read => {
@@ -943,7 +939,7 @@ impl World {
             }
             CiRoute::Write => {
                 let Some(active) = active else {
-                    return Ok(Outcome::Skipped);
+                    return Ok(());
                 };
                 let version = reply
                     .body
@@ -966,22 +962,22 @@ impl World {
             }
             CiRoute::Approve { version, force } => {
                 let Some(target) = model.deployment(*version) else {
-                    if reply.status != 404 || code(&reply) != Some("deployment-not-found") {
+                    if reply.status != 404 || reply.code() != Some("deployment-not-found") {
                         return fail("the version doesn't exist".to_owned());
                     }
                     self.coverage.insert("ci-allowed");
-                    return Ok(Outcome::Applied);
+                    return Ok(());
                 };
                 let keeps = token_permissions(&target.extras.ci, token)
                     .is_some_and(|after| after.contains(&Permission::DeploymentsApprove));
                 if !keeps {
-                    if reply.status != 409 || code(&reply) != Some("approver-locked-out") {
+                    if reply.status != 409 || reply.code() != Some("approver-locked-out") {
                         return fail("the token would lose deployments:approve".to_owned());
                     }
                     self.coverage.insert("ci-approver-locked-out");
-                    return Ok(Outcome::Applied);
+                    return Ok(());
                 }
-                let explained = match code(&reply) {
+                let explained = match reply.code() {
                     _ if (200..300).contains(&reply.status) => {
                         self.tenants[tenant].active = Some(*version);
                         self.coverage.insert("ci-approved");
@@ -998,6 +994,6 @@ impl World {
                 self.coverage.insert("ci-allowed");
             }
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 }

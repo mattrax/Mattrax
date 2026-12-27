@@ -1,51 +1,41 @@
 //! `mttx domains`: the DNS records a tenant's domain needs and whether they are in place.
 //! `mttx domains connect` sets them up through the DNS provider when it supports Domain Connect.
 
-use std::ffi::OsString;
-
 use lexopt::prelude::*;
 use mttx_api::{
-    DnsRecordPurpose, DnsRecordState, DnsRecordStatus, DnsRecordType, DomainStatus, DomainsView,
+    DnsRecordPurpose, DnsRecordState, DnsRecordStatus, DnsRecordType, DomainPath, DomainStatus,
+    DomainStatusQuery, DomainsView, TenantPath,
 };
 use mttx_config::Resolved;
+use mttx_domain::Domain;
 
-use super::{Action, Command, print_action_help, selected_config, with_tenant};
+use super::{Kind, Node, print_help, selected_config, with_tenant};
 use crate::error::{Error, Reported, Usage};
 use crate::{prompt, signin};
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "domains",
     about: "Check and set up the DNS records a domain needs",
-    actions: &[STATUS, CONNECT],
-    run: Some(run),
+    usage: "mttx domains [status|connect] [<domain>]",
+    kind: Kind::Group {
+        children: &[STATUS, CONNECT],
+        default: Some(&STATUS),
+    },
 };
 
-const STATUS: Action = Action {
+const STATUS: Node = Node {
     name: "status",
     about: "Check a domain's DNS records (the default)",
     usage: "mttx domains [status] [<domain>] [--management-host <host>]",
-    run: status,
+    kind: Kind::Leaf(status),
 };
 
-const CONNECT: Action = Action {
+const CONNECT: Node = Node {
     name: "connect",
     about: "Set up a domain's DNS records with your DNS provider",
     usage: "mttx domains connect [<domain>]",
-    run: connect,
+    kind: Kind::Leaf(connect),
 };
-
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    let rest: Vec<OsString> = parser.raw_args()?.collect();
-    let (action, rest) = match rest.first().and_then(|word| word.to_str()) {
-        Some("connect") => (&CONNECT, &rest[1..]),
-        Some("status") => (&STATUS, &rest[1..]),
-        _ => (&STATUS, &rest[..]),
-    };
-    let mut parser = lexopt::Parser::from_iter(
-        std::iter::once(OsString::from(COMMAND.name)).chain(rest.iter().cloned()),
-    );
-    (action.run)(&mut parser, action)
-}
 
 /// The domain and management host an action names. Returns None after
 /// printing `--help`.
@@ -56,7 +46,7 @@ struct Target {
 
 fn parse_target(
     parser: &mut lexopt::Parser,
-    action: &'static Action,
+    action: &'static Node,
     management_host_allowed: bool,
 ) -> Result<Option<Target>, Error> {
     let mut domain = None;
@@ -64,7 +54,7 @@ fn parse_target(
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(None);
             }
             Long("management-host") if management_host_allowed => {
@@ -85,14 +75,18 @@ fn parse_target(
     }))
 }
 
-fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn status(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(target) = parse_target(parser, action, true)? else {
         return Ok(());
     };
     let (_, resolved) = selected_config()?;
-    let explicit = target.domain.as_deref().map(normalise);
+    let explicit = target.domain.as_deref().map(parse_domain).transpose()?;
     let domain = explicit.clone().or_else(|| configured_domain(&resolved));
-    let management_host = target.management_host.as_deref().map(normalise);
+    let management_host = target
+        .management_host
+        .as_deref()
+        .map(parse_domain)
+        .transpose()?;
     if domain.is_none() && management_host.is_some() {
         return Err(crate::error::msg(
             "--management-host needs a domain: pass <domain> or set tenant.domain in the configuration".to_owned(),
@@ -101,7 +95,9 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     with_tenant(async |client, tenant| {
         let Some(domain) = &domain else {
             let view = client
-                .get_domains(tenant)
+                .get_domains(TenantPath {
+                    tenant: tenant.clone(),
+                })
                 .await
                 .map_err(crate::error::client)?;
             print_urls(&view);
@@ -116,14 +112,22 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             };
         };
         let status = client
-            .get_domain_status(tenant, domain, management_host.clone())
+            .get_domain_status(
+                DomainPath {
+                    tenant: tenant.clone(),
+                    domain: domain.clone(),
+                },
+                DomainStatusQuery {
+                    management_host: management_host.clone(),
+                },
+            )
             .await
             .map_err(crate::error::client)?;
         check(&status, explicit.as_deref())
     })
 }
 
-fn connect(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn connect(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(target) = parse_target(parser, action, false)? else {
         return Ok(());
     };
@@ -131,7 +135,13 @@ fn connect(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
     let domain = domain_to_check(target.domain.as_deref(), &resolved)?;
     with_tenant(async |client, tenant| {
         let status = client
-            .get_domain_status(tenant, &domain, None)
+            .get_domain_status(
+                DomainPath {
+                    tenant: tenant.clone(),
+                    domain: domain.clone(),
+                },
+                DomainStatusQuery::default(),
+            )
             .await
             .map_err(crate::error::client)?;
         let Some(setup) = &status.domain_connect else {
@@ -299,8 +309,10 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
-fn normalise(domain: &str) -> String {
-    domain.trim().trim_end_matches('.').to_ascii_lowercase()
+fn parse_domain(domain: &str) -> Result<String, Error> {
+    Domain::parse(domain)
+        .map(String::from)
+        .map_err(|error| crate::error::msg(error.to_string()))
 }
 
 fn configured_domain(resolved: &Resolved) -> Option<String> {
@@ -309,13 +321,12 @@ fn configured_domain(resolved: &Resolved) -> Option<String> {
         .tenant
         .domain
         .as_ref()
-        .and_then(|text| text.as_plain())
-        .map(normalise)
+        .map(|domain| domain.as_str().to_owned())
 }
 
 fn domain_to_check(explicit: Option<&str>, resolved: &Resolved) -> Result<String, Error> {
     match explicit {
-        Some(domain) => Ok(normalise(domain)),
+        Some(domain) => parse_domain(domain),
         None => configured_domain(resolved).ok_or_else(|| {
             crate::error::msg(
                 "no domain to check: pass <domain> or set tenant.domain in the configuration"
@@ -333,7 +344,9 @@ fn domain_to_check(explicit: Option<&str>, resolved: &Resolved) -> Result<String
 mod tests {
     use mttx_api::{DnsRecordPurpose, DnsRecordState, DnsRecordStatus, DnsRecordType};
 
-    use super::{normalise, unresolved};
+    use mttx_domain::Domain;
+
+    use super::unresolved;
 
     fn record(status: DnsRecordState) -> DnsRecordStatus {
         DnsRecordStatus {
@@ -362,6 +375,9 @@ mod tests {
 
     #[test]
     fn domains_are_compared_without_case_or_trailing_dot() {
-        assert_eq!(normalise(" Example.COM. "), "example.com");
+        assert_eq!(
+            Domain::parse(" Example.COM. ").map(String::from),
+            Ok("example.com".to_owned())
+        );
     }
 }

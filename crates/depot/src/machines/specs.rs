@@ -3,15 +3,11 @@ use mttx_domain::Timestamp;
 use mttx_machine::check::{Limits, Spec, Stepped, explore};
 use time::{Duration, OffsetDateTime};
 
-use super::apple_command::{AppleCommand, Event as AppleEvent, Outcome, State as AppleState};
-use super::device::{Device, Event as DeviceEvent, PlatformChannel, State as DeviceState};
+use super::device::{EVENTS, Event as DeviceEvent, Lifecycle, State as DeviceState};
 use super::device_action::{DeviceAction, Event as ActionEvent, State as ActionState};
-use super::tenant::{Event, Tenant, TenantState};
+use super::tenant::{Event, RESTORE_WINDOW_DAYS, Tenant, TenantState};
 use super::{machine_now, timestamp};
-use crate::actions::DevicePlatform;
-use crate::sql::{AndroidPlatformState, ApplePlatformState};
-
-const RESTORE_WINDOW_DAYS: i64 = 30;
+use crate::device::Resume;
 
 fn epoch() -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("valid timestamp")
@@ -44,7 +40,7 @@ impl Spec for TenantSpec {
 
     fn clocks(&self, state: Option<&TenantState>) -> Vec<OffsetDateTime> {
         match state {
-            Some(TenantState::Deleted { at }) => {
+            Some(TenantState::Deleted { at } | TenantState::Purging { at }) => {
                 let deadline = restore_by(at);
                 vec![
                     machine_now(*at),
@@ -58,7 +54,12 @@ impl Spec for TenantSpec {
     }
 
     fn events(&self, _state: Option<&TenantState>, _now: OffsetDateTime) -> Vec<Event> {
-        vec![Event::Delete, Event::Restore, Event::Purge]
+        vec![
+            Event::Delete,
+            Event::Restore,
+            Event::BeginPurge,
+            Event::FinishPurge,
+        ]
     }
 
     fn label(&self, event: &Event) -> String {
@@ -69,8 +70,12 @@ impl Spec for TenantSpec {
         let Ok(next) = stepped.outcome else {
             return Ok(());
         };
+        let next = next.state.as_ref();
         match (stepped.event, stepped.from) {
-            (Event::Delete, _) if !matches!(next.state, Some(TenantState::Deleted { .. })) => {
+            (Event::Delete, None) => Err("a delete created a tenant".to_owned()),
+            (Event::Delete, Some(TenantState::Active))
+                if !matches!(next, Some(TenantState::Deleted { .. })) =>
+            {
                 Err("a delete did not leave the tenant deleted".to_owned())
             }
             (Event::Restore, Some(TenantState::Deleted { at }))
@@ -82,12 +87,23 @@ impl Spec for TenantSpec {
                     restore_by(at),
                 ))
             }
-            (Event::Purge, Some(TenantState::Deleted { at })) if stepped.now < restore_by(at) => {
+            (Event::Restore, Some(TenantState::Purging { .. })) => {
+                Err("a restore was accepted after a purge began".to_owned())
+            }
+            (Event::BeginPurge, Some(TenantState::Deleted { at }))
+                if stepped.now < restore_by(at) =>
+            {
                 Err(format!(
                     "purge accepted at {} before the restore window closed at {}",
                     stepped.now,
                     restore_by(at),
                 ))
+            }
+            (Event::FinishPurge, Some(TenantState::Purging { .. })) if next.is_some() => {
+                Err("a finished purge left the tenant behind".to_owned())
+            }
+            (Event::FinishPurge, Some(TenantState::Active | TenantState::Deleted { .. })) => {
+                Err("a purge finished without beginning".to_owned())
             }
             _ => Ok(()),
         }
@@ -102,18 +118,10 @@ fn tenant_machine_meets_its_spec() {
     assert!(report.missing.is_empty(), "{:?}", report.missing);
 }
 
-fn stamp(seconds: i64) -> Timestamp {
-    Timestamp::from_unix_timestamp(1_800_000_000 + seconds).expect("valid timestamp")
-}
-
-fn platform_of(state: &DeviceState) -> Option<DevicePlatform> {
-    state.channel().map(|channel| channel.platform())
-}
-
 struct DeviceSpec;
 
 impl Spec for DeviceSpec {
-    type Machine = Device;
+    type Machine = Lifecycle;
     type Key = String;
 
     fn key(&self, state: Option<&DeviceState>) -> String {
@@ -121,94 +129,34 @@ impl Spec for DeviceSpec {
     }
 
     fn events(&self, _state: Option<&DeviceState>, _now: OffsetDateTime) -> Vec<DeviceEvent> {
-        let apple = ApplePlatformState {
-            created_at: Some(stamp(0)),
-            ..ApplePlatformState::default()
-        };
-        vec![
-            DeviceEvent::EnrollAndroid {
-                data: AndroidPlatformState::default(),
-            },
-            DeviceEvent::AuthenticateApple { apple },
-            DeviceEvent::TokenUpdate {
-                at: stamp(0),
-                topic: "t".to_owned(),
-                token: vec![1],
-                push_magic: "m".to_owned(),
-                unlock_token: None,
-            },
-            DeviceEvent::TokenUpdate {
-                at: stamp(0),
-                topic: "t".to_owned(),
-                token: vec![1],
-                push_magic: "m".to_owned(),
-                unlock_token: Some(vec![2]),
-            },
-            DeviceEvent::ClearPush,
-            DeviceEvent::SetBootstrapToken { token: None },
-            DeviceEvent::SetBootstrapToken {
-                token: Some(vec![3]),
-            },
-            DeviceEvent::Woken { at: stamp(0) },
-            DeviceEvent::StartUnenroll,
-            DeviceEvent::UnenrollReverted,
-            DeviceEvent::MarkEnrolled,
-            DeviceEvent::UnenrollCompleted,
-            DeviceEvent::Checkout { at: stamp(0) },
-            DeviceEvent::Checkout { at: stamp(1) },
-            DeviceEvent::UnenrollUnconfirmed,
-            DeviceEvent::Revoke,
-        ]
+        EVENTS.to_vec()
     }
 
     fn label(&self, event: &DeviceEvent) -> String {
         format!("{event:?}")
     }
 
-    fn invariant(&self, state: Option<&DeviceState>) -> Result<(), String> {
-        match state {
-            Some(DeviceState::Enrolling(apple)) if apple.push_token.is_some() => {
-                Err("an enrolling Apple device holds a push token".to_owned())
+    fn step(&self, stepped: &Stepped<'_, Lifecycle>) -> Result<(), String> {
+        match (stepped.from, stepped.event, stepped.outcome) {
+            (
+                Some(DeviceState::Unenrolling {
+                    resume: Resume::Enrolling,
+                }),
+                DeviceEvent::TokenUpdate,
+                Ok(next),
+            ) if next.state
+                == Some(DeviceState::Unenrolling {
+                    resume: Resume::Enrolling,
+                }) =>
+            {
+                Err("a token arrived during an unenroll that would revert to Enrolling".to_owned())
             }
             _ => Ok(()),
         }
     }
 
-    fn step(&self, stepped: &Stepped<'_, Device>) -> Result<(), String> {
-        let (Ok(next), Some(from)) = (stepped.outcome, stepped.from) else {
-            return Ok(());
-        };
-        let Some(to) = next.state.as_ref() else {
-            return Ok(());
-        };
-        if platform_of(from) != platform_of(to) {
-            return Err(format!(
-                "the platform changed from {:?} to {:?}",
-                platform_of(from),
-                platform_of(to),
-            ));
-        }
-        if let (
-            DeviceEvent::Checkout { .. },
-            DeviceState::Unenrolled(PlatformChannel::Apple(before)),
-        ) = (stepped.event, from)
-        {
-            let after = to.apple().and_then(|apple| apple.unenrolled_at);
-            if before.unenrolled_at.is_some() && after != before.unenrolled_at {
-                return Err(format!(
-                    "a checkout moved unenrolled_at from {:?} to {after:?}",
-                    before.unenrolled_at,
-                ));
-            }
-        }
-        Ok(())
-    }
-
     fn terminal(&self, state: Option<&DeviceState>) -> bool {
-        matches!(
-            state,
-            Some(DeviceState::Unenrolled(_) | DeviceState::Revoked(_))
-        )
+        matches!(state, Some(DeviceState::Unenrolled | DeviceState::Revoked))
     }
 }
 
@@ -224,10 +172,11 @@ fn latest(state: &ActionState) -> Option<Timestamp> {
     match state {
         ActionState::Queued => None,
         ActionState::Delivered { at }
+        | ActionState::Deferred { delivered_at: at }
         | ActionState::Acknowledged { at, .. }
         | ActionState::Completed { at, .. }
         | ActionState::Failed { at, .. }
-        | ActionState::Cancelled { at } => Some(*at),
+        | ActionState::Cancelled { at, .. } => Some(*at),
     }
 }
 
@@ -238,7 +187,35 @@ impl Spec for DeviceActionSpec {
     type Key = String;
 
     fn key(&self, state: Option<&ActionState>) -> String {
-        format!("{state:?}")
+        let Some(state) = state else {
+            return "absent".to_owned();
+        };
+        let Some(base) = latest(state) else {
+            return "queued".to_owned();
+        };
+        let behind = |at: &Timestamp| (machine_now(base) - machine_now(*at)).whole_seconds();
+        match state {
+            ActionState::Queued => "queued".to_owned(),
+            ActionState::Delivered { .. } => "delivered".to_owned(),
+            ActionState::Deferred { delivered_at } => format!("deferred {}", behind(delivered_at)),
+            ActionState::Acknowledged { delivered_at, at } => format!(
+                "acknowledged {:?} {}",
+                delivered_at.as_ref().map(behind),
+                behind(at)
+            ),
+            ActionState::Completed {
+                delivered_at,
+                acknowledged_at,
+                at,
+            } => format!(
+                "completed {:?} {:?} {}",
+                delivered_at.as_ref().map(behind),
+                acknowledged_at.as_ref().map(behind),
+                behind(at)
+            ),
+            ActionState::Failed { code, at } => format!("failed {code:?} {}", behind(at)),
+            ActionState::Cancelled { at, .. } => format!("cancelled {}", behind(at)),
+        }
     }
 
     fn clocks(&self, state: Option<&ActionState>) -> Vec<OffsetDateTime> {
@@ -251,6 +228,7 @@ impl Spec for DeviceActionSpec {
         vec![
             ActionEvent::Create,
             ActionEvent::Delivered { at },
+            ActionEvent::NotNow { at },
             ActionEvent::Acknowledged {
                 outcome: CommandOutcome::Received,
                 detail: None,
@@ -292,21 +270,21 @@ impl Spec for DeviceActionSpec {
     fn invariant(&self, state: Option<&ActionState>) -> Result<(), String> {
         match state {
             Some(ActionState::Completed {
+                acknowledged_at: None,
+                ..
+            }) => Err("a completion was never acknowledged".to_owned()),
+            Some(ActionState::Completed {
                 delivered_at,
-                acknowledged_at,
+                acknowledged_at: Some(acknowledged),
                 at,
             }) => {
-                let delivered_ok = match (delivered_at, acknowledged_at) {
-                    (Some(delivered), Some(acknowledged)) => delivered <= acknowledged,
-                    _ => true,
-                };
-                let acknowledged_ok =
-                    acknowledged_at.is_none_or(|acknowledged| acknowledged <= *at);
+                let delivered_ok = delivered_at.is_none_or(|delivered| delivered <= *acknowledged);
+                let acknowledged_ok = *acknowledged <= *at;
                 if delivered_ok && acknowledged_ok {
                     Ok(())
                 } else {
                     Err(format!(
-                        "a completion is out of order: delivered {delivered_at:?}, acknowledged {acknowledged_at:?}, completed {at}"
+                        "a completion is out of order: delivered {delivered_at:?}, acknowledged {acknowledged}, completed {at}"
                     ))
                 }
             }
@@ -328,6 +306,30 @@ impl Spec for DeviceActionSpec {
         );
         match (stepped.from, stepped.event, stepped.outcome) {
             (
+                Some(
+                    ActionState::Queued
+                    | ActionState::Delivered { .. }
+                    | ActionState::Deferred { .. },
+                ),
+                ActionEvent::Cancel { .. },
+                Err(_),
+            ) => Err(format!(
+                "{:?} refused from {:?}",
+                stepped.event, stepped.from
+            )),
+            (
+                Some(
+                    ActionState::Queued
+                    | ActionState::Delivered { .. }
+                    | ActionState::Deferred { .. },
+                ),
+                ActionEvent::Delivered { .. },
+                Err(_),
+            ) => Err(format!("a delivery was refused from {:?}", stepped.from)),
+            (Some(ActionState::Acknowledged { .. }), ActionEvent::Cancel { .. }, Ok(_)) => {
+                Err("a cancel was accepted after the device acknowledged".to_owned())
+            }
+            (
                 Some(ActionState::Cancelled { .. }),
                 ActionEvent::Acknowledged {
                     outcome: CommandOutcome::Completed,
@@ -343,17 +345,10 @@ impl Spec for DeviceActionSpec {
                 },
                 Ok(_),
             ) => Ok(()),
-            (
-                Some(ActionState::Queued | ActionState::Delivered { .. }),
-                ActionEvent::Cancel { .. },
-                Err(_),
-            ) => Err(format!(
-                "{:?} refused from {:?}",
-                stepped.event, stepped.from
-            )),
-            (Some(ActionState::Acknowledged { .. }), ActionEvent::Cancel { .. }, Ok(_)) => {
-                Err("a cancel was accepted after the device acknowledged".to_owned())
-            }
+            (Some(ActionState::Cancelled { .. }), ActionEvent::Acknowledged { .. }, Ok(_)) => Err(
+                "a late acknowledgement that is not a completion was accepted after a cancel"
+                    .to_owned(),
+            ),
             (_, _, Ok(_)) if settled => Err("a settled action accepted an event".to_owned()),
             _ => Ok(()),
         }
@@ -374,106 +369,6 @@ impl Spec for DeviceActionSpec {
 #[test]
 fn device_action_machine_meets_its_spec() {
     let report = explore(&DeviceActionSpec, Limits::default())
-        .unwrap_or_else(|violation| panic!("{violation}"));
-    assert!(report.exhausted);
-    assert!(report.missing.is_empty(), "{:?}", report.missing);
-}
-
-struct AppleCommandSpec;
-
-impl Spec for AppleCommandSpec {
-    type Machine = AppleCommand;
-    type Key = String;
-
-    fn key(&self, state: Option<&AppleState>) -> String {
-        format!("{state:?}")
-    }
-
-    fn events(&self, _state: Option<&AppleState>, now: OffsetDateTime) -> Vec<AppleEvent> {
-        let at = timestamp(now);
-        let complete = |status: &str| AppleEvent::Complete {
-            status: status.to_owned(),
-            result: None,
-            acknowledged: status == "Acknowledged",
-            not_now: status == "NotNow",
-            at,
-        };
-        vec![
-            AppleEvent::Create,
-            AppleEvent::Deliver { at },
-            AppleEvent::Cancel,
-            complete("Acknowledged"),
-            complete("Error"),
-            complete("NotNow"),
-        ]
-    }
-
-    fn label(&self, event: &AppleEvent) -> String {
-        format!("{event:?}")
-    }
-
-    fn step(&self, stepped: &Stepped<'_, AppleCommand>) -> Result<(), String> {
-        match (stepped.from, stepped.event) {
-            (
-                Some(AppleState::Queued { .. } | AppleState::Delivered { .. }),
-                AppleEvent::Deliver { .. } | AppleEvent::Cancel,
-            ) if stepped.outcome.is_err() => Err(format!(
-                "{:?} refused from {:?}",
-                stepped.event, stepped.from
-            )),
-            (
-                Some(AppleState::Done {
-                    outcome: Outcome::Cancelled,
-                    ..
-                }),
-                AppleEvent::Complete {
-                    acknowledged: true, ..
-                },
-            ) if stepped.outcome.is_err() => {
-                Err("a late acknowledgement after a cancel was refused".to_owned())
-            }
-            (
-                Some(AppleState::Done {
-                    outcome: Outcome::Cancelled,
-                    ..
-                }),
-                AppleEvent::Complete {
-                    acknowledged: false,
-                    ..
-                },
-            ) if stepped.outcome.is_ok() => {
-                Err("a late error restored a cancelled command".to_owned())
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn invariant(&self, state: Option<&AppleState>) -> Result<(), String> {
-        match state {
-            Some(AppleState::Done { outcome, .. }) => {
-                let (acknowledged, status) = match outcome {
-                    Outcome::Acknowledged { status, .. } => (true, status),
-                    Outcome::Failed { status, .. } => (false, status),
-                    Outcome::Cancelled => return Ok(()),
-                };
-                if acknowledged == (status == "Acknowledged") {
-                    Ok(())
-                } else {
-                    Err(format!("the outcome {outcome:?} does not match its status"))
-                }
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn terminal(&self, state: Option<&AppleState>) -> bool {
-        matches!(state, None | Some(AppleState::Done { .. }))
-    }
-}
-
-#[test]
-fn apple_command_machine_meets_its_spec() {
-    let report = explore(&AppleCommandSpec, Limits::default())
         .unwrap_or_else(|violation| panic!("{violation}"));
     assert!(report.exhausted);
     assert!(report.missing.is_empty(), "{:?}", report.missing);

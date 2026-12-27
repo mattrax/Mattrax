@@ -12,11 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use mttx_domain::{Clock, Entropy};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
+use mttx_testkit::{IssuerKeys, discovery};
 use serde_json::{Value, json};
 
 /// The issuer of the tenants' own OIDC provider, `sso`.
@@ -27,15 +27,14 @@ pub const HOST: &str = "sso.example.test";
 pub const CLIENT_ID: &str = "mattrax";
 /// The ID of the tenants' own OIDC provider in every generated configuration.
 pub const PROVIDER_ID: &str = "sso";
-/// The `kid` of the IdP's ES256 key, which signs Mattrax SSO's ID tokens for
-/// `mttx` and Cloud Services' creation grants.
-const EC_KID: &str = "sim-ec-1";
 /// How long an ID token Cloud Services mints for `mttx` lives.
 const ACCOUNT_TOKEN_LIFETIME: i64 = 300;
 /// How long a creation grant from Cloud Services lives.
 const GRANT_LIFETIME: i64 = 600;
 /// How long an ID token is valid for, in the world's time.
 const ID_TOKEN_LIFETIME: i64 = 3600;
+/// The scopes the IdP advertises in its discovery document.
+const SCOPES: [&str; 4] = ["openid", "email", "profile", "offline_access"];
 
 /// One refresh token the IdP issued.
 #[derive(Clone, Debug)]
@@ -83,8 +82,7 @@ pub struct SimIdp {
     clients: Clients,
     clock: Arc<dyn Clock>,
     entropy: Arc<dyn Entropy>,
-    jwks: Value,
-    ec_key: p256::ecdsa::SigningKey,
+    keys: IssuerKeys,
     state: Mutex<State>,
 }
 
@@ -113,29 +111,13 @@ impl SimIdp {
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default();
-        let ec_key = p256::ecdsa::SigningKey::from_slice(&[0x5A; 32])
-            .unwrap_or_else(|_| unreachable!("0x5A.. is a valid P-256 scalar"));
-        let mut jwks = mttx_testkit::test_jwks();
-        let point = ec_key.verifying_key().to_sec1_point(false);
-        if let Some(keys) = jwks["keys"].as_array_mut() {
-            keys.push(json!({
-                "kty": "EC",
-                "use": "sig",
-                "alg": "ES256",
-                "crv": "P-256",
-                "kid": EC_KID,
-                "x": URL_SAFE_NO_PAD.encode(point.x().map(|x| x.to_vec()).unwrap_or_default()),
-                "y": URL_SAFE_NO_PAD.encode(point.y().map(|y| y.to_vec()).unwrap_or_default()),
-            }));
-        }
         Self {
             issuer: issuer.trim_end_matches('/').to_owned(),
             host,
             clients,
             clock,
             entropy,
-            jwks,
-            ec_key,
+            keys: IssuerKeys::fixed(),
             state: Mutex::new(State::default()),
         }
     }
@@ -228,14 +210,6 @@ impl SimIdp {
         (state.refreshes, state.refusals)
     }
 
-    fn sign_es256(&self, typ: &str, claims: &Value) -> String {
-        mttx_testkit::sign_es256(
-            &self.ec_key,
-            &json!({ "alg": "ES256", "typ": typ, "kid": EC_KID }),
-            claims,
-        )
-    }
-
     /// The client secret of the server key `key`, as Cloud Services derives it.
     pub fn client_secret(&self, key: &str) -> String {
         let fresh = self.random("secret");
@@ -267,14 +241,14 @@ impl SimIdp {
             }
         }
         self.issue(subject, audience, now);
-        self.sign_es256("JWT", &claims)
+        self.keys.sign_es256("JWT", &claims)
     }
 
     /// A creation grant for `tenant` on the server whose key ID is `server_key`,
     /// naming the Mattrax account `subject`, as Cloud Services signs it.
     pub fn creation_grant(&self, subject: &str, server_key: &str, tenant: &str) -> String {
         let now = self.now();
-        self.sign_es256(
+        self.keys.sign_es256(
             mttx_testkit::GRANT_TYPE,
             &json!({
                 "iss": self.issuer,
@@ -309,7 +283,7 @@ impl SimIdp {
             }
         }
         self.issue(subject, client_id, now);
-        mttx_testkit::sign_test_token(&claims)
+        self.keys.sign_rs256(&claims)
     }
 
     /// Routes `subject` to the server key `audience`, as Cloud Services does each
@@ -465,18 +439,9 @@ impl SimIdp {
         Ok(match (&request.method, request.url.path()) {
             (&Method::GET, "/.well-known/openid-configuration") => (
                 StatusCode::OK,
-                json!({
-                    "issuer": self.issuer,
-                    "authorization_endpoint": format!("{}/authorize", self.issuer),
-                    "token_endpoint": format!("{}/token", self.issuer),
-                    "jwks_uri": format!("{}/jwks", self.issuer),
-                    "response_types_supported": ["code"],
-                    "subject_types_supported": ["public"],
-                    "scopes_supported": ["openid", "email", "profile", "offline_access"],
-                    "id_token_signing_alg_values_supported": ["RS256", "ES256"],
-                }),
+                discovery(&self.issuer, &SCOPES.map(str::to_owned)),
             ),
-            (&Method::GET, "/jwks") => (StatusCode::OK, self.jwks.clone()),
+            (&Method::GET, "/.well-known/jwks") => (StatusCode::OK, self.keys.jwks()),
             (&Method::POST, "/token") => {
                 let form = url::form_urlencoded::parse(&request.body)
                     .map(|(key, value)| (key.into_owned(), value.into_owned()))

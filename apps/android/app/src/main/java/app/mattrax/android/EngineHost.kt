@@ -16,6 +16,7 @@ object Engine {
     external fun nativeSubmitIntent(intentJson: String): String
     external fun nativeSnapshot(): String
     external fun nativeOnEvent(eventJson: String): Int
+    external fun nativeInspectEnrollUri(uri: String): String
 }
 
 /** Process-wide application context holder used by the JNI platform bridge. */
@@ -63,6 +64,14 @@ object EngineHost {
         if (packageName != null) json.put("package", packageName)
         return try { Engine.nativeOnEvent(json.toString()) } catch (_: Throwable) { -1 }
     }
+
+    fun inspectEnrollUri(uri: String): EnrollUriSummary = try {
+        EnrollUriSummary.fromJson(Engine.nativeInspectEnrollUri(uri))
+    } catch (_: Throwable) {
+        EnrollUriSummary(EnrollUriSummary.Kind.INVALID, reason = "engine_unavailable")
+    }
+
+    fun isEnrollCallback(uri: String): Boolean = inspectEnrollUri(uri).kind == EnrollUriSummary.Kind.CALLBACK
 
     private fun readSnapshot(): String =
         try { Engine.nativeSnapshot().ifBlank { emptySnapshot("engine_unavailable") } }

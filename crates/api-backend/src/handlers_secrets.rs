@@ -7,7 +7,7 @@ use mttx_api::{
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{TenantPermissionLayer, problem};
+use crate::auth::{TenantLayer, problem};
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
@@ -25,7 +25,7 @@ pub fn secrets(state: Arc<ApiState>) -> Group<Secrets> {
 }
 
 fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
-    let layer = TenantPermissionLayer::<SecretsRead>::new(&state);
+    let layer = TenantLayer::<SecretsRead>::new(&state);
     LIST_SECRETS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -50,7 +50,7 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
 }
 
 fn get_secret(state: Arc<ApiState>) -> Handled<Secrets> {
-    let layer = TenantPermissionLayer::<SecretsRead>::new(&state);
+    let layer = TenantLayer::<SecretsRead>::new(&state);
     GET_SECRET.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -75,7 +75,7 @@ fn get_secret(state: Arc<ApiState>) -> Handled<Secrets> {
 }
 
 fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
-    let layer = TenantPermissionLayer::<SecretsWrite>::new(&state);
+    let layer = TenantLayer::<SecretsWrite>::new(&state);
     CREATE_SECRET_VERSION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -109,7 +109,7 @@ fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
 }
 
 fn delete_secret(state: Arc<ApiState>) -> Handled<Secrets> {
-    let layer = TenantPermissionLayer::<SecretsWrite>::new(&state);
+    let layer = TenantLayer::<SecretsWrite>::new(&state);
     DELETE_SECRET.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

@@ -1,0 +1,81 @@
+//! The routes a Mattrax server answers, shared by `mattrax serve` and the test
+//! harnesses so that every harness serves what the server serves.
+
+use std::sync::Arc;
+
+use ruse::{Body, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, status};
+use ruse_openapi::OpenAPI;
+
+use crate::state::ApiState;
+use crate::{
+    apple_device, management, root_auth_router, router, tls, validate_access_control,
+    windows_discovery,
+};
+
+/// The API under `/api/v1`, the sign-in and OAuth routes at the root, the
+/// device protocols, discovery and the origin's redirect.
+///
+/// Routes that are not part of the admin API contract are excluded from the
+/// OpenAPI document. The server adds its own layers, documentation, static
+/// assets and Android device fallback on top.
+pub fn app_router(state: Arc<ApiState>) -> Router {
+    let mut app = Router::new()
+        .nest("/api/v1", router(Arc::clone(&state)))
+        .merge(root_auth_router(Arc::clone(&state)))
+        .with(well_known(Arc::clone(&state)))
+        .with(tls::ask_endpoint(Arc::clone(&state)))
+        .with(root())
+        .annotate(OpenAPI::Transform(mttx_api::openapi::collapse_phase_twins));
+    for endpoint in apple_device::routes(Arc::clone(&state))
+        .into_iter()
+        .chain(windows_discovery::routes(state))
+    {
+        app = app.with(endpoint);
+    }
+    app
+}
+
+/// Checks the access declarations of the API and sign-in routes, the only
+/// routes that declare access policy. The device protocols, discovery and the
+/// origin's redirect are public by design and authenticate in their handlers.
+pub fn validate_app_access(state: Arc<ApiState>) -> Result<(), String> {
+    validate_access_control(&router(Arc::clone(&state)))?;
+    validate_access_control(&root_auth_router(state))
+}
+
+/// GET /: send visitors to the sign-in UI.
+fn root() -> ErasedEndpoint {
+    Endpoint::<Input, Response<status::Code<302>, ()>>::get("getRoot", "/")
+        .annotate(OpenAPI::Exclude(true))
+        .responses(
+            Response::<status::Code<302>, ()>::new()
+                .header("location", "/login")
+                .no_content(),
+        )
+        .handle(|_request| async { Ok(Responses::new(())) })
+}
+
+/// GET /.well-known/mattrax-android-enrollment: public tenant discovery.
+fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
+    Endpoint::<Input, Response<status::Code<200>, Body>>::get(
+        "getWellKnownAndroidEnrollment",
+        "/.well-known/mattrax-android-enrollment",
+    )
+    .annotate(OpenAPI::Exclude(true))
+    .responses(Response::<status::Code<200>, Body>::new().content_type("application/json"))
+    .handle(move |request| {
+        let state = Arc::clone(&state);
+        async move {
+            let raw = request.raw();
+            let response = management::handle_request(
+                &state,
+                &raw.method,
+                &raw.uri,
+                &raw.headers,
+                Default::default(),
+            )
+            .await;
+            Ok(Responses::raw(response))
+        }
+    })
+}

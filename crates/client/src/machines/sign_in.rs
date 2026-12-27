@@ -1,11 +1,16 @@
-use mttx_api::SessionInfo;
+use std::convert::Infallible;
+use std::marker::PhantomData;
+
+use mttx_config_schema::ProviderIdentity;
 use mttx_domain::TenantId;
 use mttx_machine::{
-    Answer, Cx, Kind, Machine, Next, Wait, WaitEffect, WaitEvent, WaitFailure, WaitState,
+    Answer, Cx, Kind, Machine, Next, Row, Table, Wait, WaitEffect, WaitEvent, WaitFailure,
+    WaitState,
 };
 use time::Duration;
 
-use crate::credentials::{StoredCredential, StoredKey};
+use crate::auth::Stored;
+use crate::credentials::{StoredAccount, StoredCredential, StoredKey};
 use crate::dpop::DpopKey;
 
 const SLOW_DOWN: Duration = Duration::seconds(5);
@@ -35,12 +40,6 @@ pub enum GoneReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Target {
-    Server { tenant: Option<TenantId> },
-    Account,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approval {
     pub user_code: String,
     pub verification_uri_complete: String,
@@ -54,7 +53,57 @@ pub struct Authorization {
     pub interval: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One way to sign in. The server flow is polled with a DPoP key and saves the
+/// session it is granted; the account flow saves its token once identified.
+pub trait Flow: Clone {
+    /// Where the sign-in starts.
+    type Start: Clone + std::fmt::Debug;
+    /// The key the grant is polled with.
+    type Key: Clone;
+    /// What a granted poll carries.
+    type Grant;
+    /// What a granted sign-in waits for before saving; uninhabited if nothing.
+    type Pending: Clone + std::fmt::Debug;
+    /// What the shell saves.
+    type Save;
+    /// What a saved sign-in returns.
+    type Saved;
+    /// This flow's transition table.
+    const TRANSITIONS: &'static [Row];
+
+    /// The first state and effects of a sign-in started at `start`.
+    fn begin(start: Self::Start) -> Next<SignIn<Self>>;
+    /// The state and effects once a poll is granted with `grant`.
+    fn granted(grant: Self::Grant, key: Self::Key) -> Next<SignIn<Self>>;
+    /// The state and effects once a granted sign-in is identified as `email`.
+    fn identified(pending: Self::Pending, email: Option<String>) -> Next<SignIn<Self>>;
+}
+
+/// A sign-in to a server, through a tenant's sign-in options or the server
+/// itself. The session is bound to a new DPoP key.
+#[derive(Clone, Copy, Debug)]
+pub struct ServerFlow;
+
+/// A sign-in to the Mattrax account on Cloud Services.
+#[derive(Clone, Copy, Debug)]
+pub struct AccountFlow;
+
+/// A granted server sign-in: the session's token, the identity of the provider
+/// it came through, and the person it was issued for.
+pub struct ServerGrant {
+    pub token: String,
+    pub identity: ProviderIdentity,
+    pub email: Option<String>,
+    pub subject: String,
+}
+
+/// An identified account token, ready to save.
+pub struct AccountSave {
+    pub token: String,
+    pub email: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Poll {
     Pending,
     SlowDown,
@@ -63,28 +112,21 @@ pub enum Poll {
     Failed(String),
 }
 
-#[derive(Clone, Debug)]
-pub enum Identity {
-    Session(SessionInfo),
-    Account { email: Option<String> },
-}
-
 #[derive(Clone, Kind)]
-pub enum SignInState {
+pub enum SignInState<F: Flow> {
     CreatingKey {
-        tenant: Option<TenantId>,
+        start: F::Start,
     },
     Starting {
-        key: Option<DpopKey>,
+        key: F::Key,
     },
     AwaitingApproval {
         device_code: String,
-        key: Option<DpopKey>,
+        key: F::Key,
         wait: WaitState,
     },
     Granted {
-        token: String,
-        key: Option<DpopKey>,
+        pending: F::Pending,
     },
     Saving,
     Saved,
@@ -92,76 +134,61 @@ pub enum SignInState {
 }
 
 #[derive(Kind)]
-pub enum SignInEvent {
-    Begin(Target),
-    KeyCreated(Result<DpopKey, String>),
+pub enum SignInEvent<F: Flow> {
+    Begin(F::Start),
+    KeyCreated(Result<F::Key, String>),
     Authorized(Result<Authorization, String>),
-    Polled(Result<String, Poll>),
+    Polled(Result<F::Grant, Poll>),
     Due,
-    Identified(Result<Identity, String>),
-    Saved(Result<(), String>),
+    Identified(Result<Option<String>, String>),
+    Saved(Result<F::Saved, String>),
 }
 
-#[derive(Clone)]
-pub enum Save {
-    Session(StoredCredential),
-    Account {
-        token: String,
-        email: Option<String>,
-    },
-}
-
-#[derive(Clone)]
-pub enum SignInEffect {
+pub enum SignInEffect<F: Flow> {
     CreateKey,
-    RequestAuthorization {
-        tenant: Option<TenantId>,
-    },
+    RequestAuthorization { start: F::Start },
     Announce(Approval),
-    PollToken {
-        device_code: String,
-        key: Option<DpopKey>,
-    },
+    PollToken { device_code: String, key: F::Key },
     Sleep(Duration),
-    Identify {
-        token: String,
-        key: Option<DpopKey>,
-    },
-    Save(Save),
+    Identify { pending: F::Pending },
+    Save(F::Save),
+    Finish(F::Saved),
     Abort(GoneReason),
 }
 
-impl std::fmt::Debug for SignInEffect {
+impl<F: Flow> std::fmt::Debug for SignInEffect<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::CreateKey => f.write_str("CreateKey"),
-            Self::RequestAuthorization { tenant } => {
-                f.debug_tuple("RequestAuthorization").field(tenant).finish()
+            Self::RequestAuthorization { start } => {
+                f.debug_tuple("RequestAuthorization").field(start).finish()
             }
             Self::Announce(approval) => f.debug_tuple("Announce").field(approval).finish(),
             Self::PollToken { .. } => f.write_str("PollToken"),
             Self::Sleep(duration) => f.debug_tuple("Sleep").field(duration).finish(),
             Self::Identify { .. } => f.write_str("Identify"),
-            Self::Save(Save::Session(credential)) => {
-                f.debug_tuple("Save").field(credential).finish()
-            }
-            Self::Save(Save::Account { email, .. }) => f.debug_tuple("Save").field(email).finish(),
+            Self::Save(_) => f.write_str("Save"),
+            Self::Finish(_) => f.write_str("Finish"),
             Self::Abort(reason) => f.debug_tuple("Abort").field(reason).finish(),
         }
     }
 }
 
-pub struct SignIn;
+pub struct SignIn<F>(PhantomData<fn() -> F>);
+
+impl<F: Flow> Table for SignIn<F> {
+    const TRANSITIONS: &'static [Row] = F::TRANSITIONS;
+}
 
 fn seconds(value: u64) -> Duration {
     Duration::seconds(i64::try_from(value).unwrap_or(i64::MAX))
 }
 
-fn gone(reason: GoneReason) -> Next<SignIn> {
+fn gone<F: Flow>(reason: GoneReason) -> Next<SignIn<F>> {
     Next::new(Some(SignInState::Gone), vec![SignInEffect::Abort(reason)])
 }
 
-fn waiting(device_code: &str, key: &Option<DpopKey>, wait: WaitState) -> Option<SignInState> {
+fn waiting<F: Flow>(device_code: &str, key: &F::Key, wait: WaitState) -> Option<SignInState<F>> {
     Some(SignInState::AwaitingApproval {
         device_code: device_code.to_owned(),
         key: key.clone(),
@@ -169,14 +196,14 @@ fn waiting(device_code: &str, key: &Option<DpopKey>, wait: WaitState) -> Option<
     })
 }
 
-fn advance(
+fn advance<F: Flow>(
     device_code: &str,
-    key: &Option<DpopKey>,
+    key: &F::Key,
     wait: WaitState,
-    event: WaitEvent<String>,
+    event: WaitEvent<F::Grant>,
     refusal: GoneReason,
     cx: &Cx<'_>,
-) -> Result<Next<SignIn>, SignInError> {
+) -> Result<Next<SignIn<F>>, SignInError> {
     let (wait, effect) = Wait::advance(wait, event, cx).map_err(SignInError::Invalid)?;
     Ok(match effect {
         WaitEffect::Poll => Next::new(
@@ -190,27 +217,18 @@ fn advance(
             waiting(device_code, key, wait),
             vec![SignInEffect::Sleep(duration)],
         ),
-        WaitEffect::Done(token) => Next::new(
-            Some(SignInState::Granted {
-                token: token.clone(),
-                key: key.clone(),
-            }),
-            vec![SignInEffect::Identify {
-                token,
-                key: key.clone(),
-            }],
-        ),
+        WaitEffect::Done(grant) => F::granted(grant, key.clone()),
         WaitEffect::Failed(WaitFailure::TimedOut) => gone(GoneReason::TimedOut),
         WaitEffect::Failed(WaitFailure::Refused) => gone(refusal),
     })
 }
 
-fn slow_down(
+fn slow_down<F: Flow>(
     device_code: &str,
-    key: &Option<DpopKey>,
+    key: &F::Key,
     wait: WaitState,
     cx: &Cx<'_>,
-) -> Result<Next<SignIn>, SignInError> {
+) -> Result<Next<SignIn<F>>, SignInError> {
     let WaitState::Polling { interval, deadline } = wait else {
         return Err(SignInError::Invalid("polling was not waiting"));
     };
@@ -237,36 +255,29 @@ fn slow_down(
     ))
 }
 
-impl Machine for SignIn {
-    type State = SignInState;
-    type Event = SignInEvent;
-    type Effect = SignInEffect;
+impl<F: Flow> Machine for SignIn<F> {
+    type State = SignInState<F>;
+    type Event = SignInEvent<F>;
+    type Effect = SignInEffect<F>;
     type Error = SignInError;
 
     fn step(
-        state: Option<&SignInState>,
-        event: SignInEvent,
+        state: Option<&SignInState<F>>,
+        event: SignInEvent<F>,
         cx: &Cx<'_>,
-    ) -> Result<Next<Self>, Self::Error> {
+    ) -> Result<Next<Self>, SignInError> {
         match (state, event) {
-            (None, SignInEvent::Begin(Target::Server { tenant })) => Ok(Next::new(
-                Some(SignInState::CreatingKey { tenant }),
-                vec![SignInEffect::CreateKey],
-            )),
-            (None, SignInEvent::Begin(Target::Account)) => Ok(Next::new(
-                Some(SignInState::Starting { key: None }),
-                vec![SignInEffect::RequestAuthorization { tenant: None }],
-            )),
+            (None, SignInEvent::Begin(start)) => Ok(F::begin(start)),
             (None, _) => Err(SignInError::Invalid("sign-in has not started")),
             (Some(SignInState::Saved | SignInState::Gone), _) => {
                 Err(SignInError::Invalid("sign-in has finished"))
             }
-            (Some(SignInState::CreatingKey { tenant }), SignInEvent::KeyCreated(result)) => {
+            (Some(SignInState::CreatingKey { start }), SignInEvent::KeyCreated(result)) => {
                 let key = result.map_err(SignInError::Failed)?;
                 Ok(Next::new(
-                    Some(SignInState::Starting { key: Some(key) }),
+                    Some(SignInState::Starting { key }),
                     vec![SignInEffect::RequestAuthorization {
-                        tenant: tenant.clone(),
+                        start: start.clone(),
                     }],
                 ))
             }
@@ -279,7 +290,7 @@ impl Machine for SignIn {
                         "the server sent an expiry that is out of range",
                     ))?;
                 let wait =
-                    Wait::<String>::start(seconds(authorization.interval.max(1)), expires_at, cx)
+                    Wait::<F::Grant>::start(seconds(authorization.interval.max(1)), expires_at, cx)
                         .map_err(SignInError::Invalid)?;
                 Ok(Next::new(
                     waiting(&authorization.device_code, key, wait),
@@ -301,7 +312,7 @@ impl Machine for SignIn {
                 SignInEvent::Polled(result),
             ) => {
                 let (answer, refusal) = match result {
-                    Ok(token) => (Answer::Ready(token), GoneReason::Denied),
+                    Ok(grant) => (Answer::Ready(grant), GoneReason::Denied),
                     Err(Poll::Pending) => (Answer::Pending, GoneReason::Denied),
                     Err(Poll::SlowDown) => return slow_down(device_code, key, *wait, cx),
                     Err(Poll::Denied) => (Answer::Refused, GoneReason::Denied),
@@ -332,40 +343,75 @@ impl Machine for SignIn {
                 GoneReason::Denied,
                 cx,
             ),
-            (Some(SignInState::Granted { token, key }), SignInEvent::Identified(result)) => {
-                let save = match (result.map_err(SignInError::Failed)?, key) {
-                    (Identity::Session(session), Some(key)) => Save::Session(StoredCredential {
-                        email: session.actor.email.as_ref().map(ToString::to_string),
-                        provider: session.actor.provider,
-                        subject: session.actor.subject,
-                        token: token.clone(),
-                        key: StoredKey::from_key(key),
-                    }),
-                    (Identity::Account { email }, None) => Save::Account {
-                        token: token.clone(),
-                        email,
-                    },
-                    _ => return Err(SignInError::Invalid("the identity is for another target")),
-                };
-                Ok(Next::new(
-                    Some(SignInState::Saving),
-                    vec![SignInEffect::Save(save)],
-                ))
+            (Some(SignInState::Granted { pending }), SignInEvent::Identified(result)) => {
+                let email = result.map_err(SignInError::Failed)?;
+                Ok(F::identified(pending.clone(), email))
             }
             (Some(SignInState::Saving), SignInEvent::Saved(result)) => {
-                result.map_err(SignInError::Failed)?;
-                Ok(Next::new(Some(SignInState::Saved), vec![]))
+                let saved = result.map_err(SignInError::Failed)?;
+                Ok(Next::new(
+                    Some(SignInState::Saved),
+                    vec![SignInEffect::Finish(saved)],
+                ))
             }
             _ => Err(SignInError::Invalid("unexpected sign-in event")),
         }
     }
 }
 
-mttx_machine::transitions! {
-    SignIn {
+impl Flow for ServerFlow {
+    type Start = Option<TenantId>;
+    type Key = DpopKey;
+    type Grant = ServerGrant;
+    type Pending = Infallible;
+    type Save = (ProviderIdentity, StoredCredential);
+    type Saved = (StoredCredential, Stored);
+    const TRANSITIONS: &'static [Row] = mttx_machine::rows! {
         _ : Begin => CreatingKey,
-        _ : Begin => Starting,
         CreatingKey : KeyCreated => Starting,
+        Starting : Authorized => AwaitingApproval,
+        AwaitingApproval : Polled => AwaitingApproval,
+        AwaitingApproval : Polled => Saving,
+        AwaitingApproval : Polled => Gone,
+        AwaitingApproval : Due => AwaitingApproval,
+        AwaitingApproval : Due => Gone,
+        Saving : Saved => Saved,
+    };
+
+    fn begin(tenant: Option<TenantId>) -> Next<SignIn<Self>> {
+        Next::new(
+            Some(SignInState::CreatingKey { start: tenant }),
+            vec![SignInEffect::CreateKey],
+        )
+    }
+
+    fn granted(grant: ServerGrant, key: DpopKey) -> Next<SignIn<Self>> {
+        let credential = StoredCredential {
+            email: grant.email,
+            subject: grant.subject,
+            token: grant.token,
+            key: StoredKey::from_key(&key),
+        };
+        Next::new(
+            Some(SignInState::Saving),
+            vec![SignInEffect::Save((grant.identity, credential))],
+        )
+    }
+
+    fn identified(pending: Infallible, _: Option<String>) -> Next<SignIn<Self>> {
+        match pending {}
+    }
+}
+
+impl Flow for AccountFlow {
+    type Start = ();
+    type Key = ();
+    type Grant = String;
+    type Pending = String;
+    type Save = AccountSave;
+    type Saved = StoredAccount;
+    const TRANSITIONS: &'static [Row] = mttx_machine::rows! {
+        _ : Begin => Starting,
         Starting : Authorized => AwaitingApproval,
         AwaitingApproval : Polled => AwaitingApproval,
         AwaitingApproval : Polled => Granted,
@@ -374,5 +420,28 @@ mttx_machine::transitions! {
         AwaitingApproval : Due => Gone,
         Granted : Identified => Saving,
         Saving : Saved => Saved,
+    };
+
+    fn begin(_: ()) -> Next<SignIn<Self>> {
+        Next::new(
+            Some(SignInState::Starting { key: () }),
+            vec![SignInEffect::RequestAuthorization { start: () }],
+        )
+    }
+
+    fn granted(token: String, _: ()) -> Next<SignIn<Self>> {
+        Next::new(
+            Some(SignInState::Granted {
+                pending: token.clone(),
+            }),
+            vec![SignInEffect::Identify { pending: token }],
+        )
+    }
+
+    fn identified(token: String, email: Option<String>) -> Next<SignIn<Self>> {
+        Next::new(
+            Some(SignInState::Saving),
+            vec![SignInEffect::Save(AccountSave { token, email })],
+        )
     }
 }

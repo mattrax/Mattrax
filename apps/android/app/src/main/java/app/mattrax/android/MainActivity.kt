@@ -46,10 +46,10 @@ class MainActivity : ComponentActivity() {
         val data: Uri = intent.data ?: return
         if (!data.scheme.equals("mattrax", ignoreCase = true)) return
         val raw = data.toString()
-        val summary = EnrollUriInspector.inspect(raw)
+        val summary = EngineHost.inspectEnrollUri(raw)
         when (summary.kind) {
             EnrollUriSummary.Kind.CALLBACK -> model.submitEnrollCallback(raw)
-            EnrollUriSummary.Kind.TOKEN, EnrollUriSummary.Kind.URL, EnrollUriSummary.Kind.EMAIL ->
+            EnrollUriSummary.Kind.URL, EnrollUriSummary.Kind.EMAIL ->
                 model.proposeLink(raw, summary)
             EnrollUriSummary.Kind.BARE, EnrollUriSummary.Kind.INVALID -> model.submitEnrollUri(raw)
         }

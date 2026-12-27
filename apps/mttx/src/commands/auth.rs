@@ -6,61 +6,65 @@
 //! the tenant's providers instead, and keeps the session under that provider.
 
 use lexopt::prelude::*;
-use mttx_client::{Credentials, StoredCredential, auth, normalise_server};
+use mttx_api::TenantPath;
+use mttx_client::{Credentials, ProviderIdentity, StoredCredential, auth, normalise_server};
 use mttx_domain::TenantId;
 
 use super::{
-    Action, Command, block_on, print_action_help, selected_config, target_server, tenant_client,
+    Configured, Kind, Node, block_on, print_help, selected_config, target_server, tenant_client,
 };
 use crate::error::{Error, Usage};
 use crate::signin;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "auth",
     about: "Sign in to your Mattrax account or a server, sign out, and show sign-ins",
-    actions: &[LOGIN, LOGOUT, STATUS],
-    run: None,
+    usage: "mttx auth <action>",
+    kind: Kind::Group {
+        children: &[LOGIN, LOGOUT, STATUS],
+        default: None,
+    },
 };
 
-const LOGIN: Action = Action {
+const LOGIN: Node = Node {
     name: "login",
     about: "Sign in to your Mattrax account, or with --server to a server through a tenant's sign-in",
     usage: "mttx auth login [--server <url>] [--tenant <id>]",
-    run: login,
+    kind: Kind::Leaf(login),
 };
 
-const LOGOUT: Action = Action {
+const LOGOUT: Node = Node {
     name: "logout",
     about: "Sign out of your Mattrax account, or with --server out of that server's sessions",
     usage: "mttx auth logout [--server <url> [--provider <identity>]]",
-    run: logout,
+    kind: Kind::Leaf(logout),
 };
 
-const STATUS: Action = Action {
+const STATUS: Node = Node {
     name: "status",
     about: "Show your Mattrax account, every server session, and your permissions in the configuration's tenant",
     usage: "mttx auth status [--server <url>] [--config <path>]",
-    run: status,
+    kind: Kind::Leaf(status),
 };
 
 #[derive(Default)]
 struct Options {
     server: Option<String>,
     tenant: Option<TenantId>,
-    provider: Option<String>,
+    provider: Option<ProviderIdentity>,
 }
 
 /// Parses the options `action` accepts. `None` after `--help`.
 fn parse(
     parser: &mut lexopt::Parser,
-    action: &'static Action,
+    action: &'static Node,
     accepts: &[&str],
 ) -> Result<Option<Options>, Error> {
     let mut options = Options::default();
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                print_action_help(action);
+                print_help(action);
                 return Ok(None);
             }
             Long(name) if accepts.contains(&name) => {
@@ -74,7 +78,10 @@ fn parse(
                                 Usage::new(format!("'{value}' is not a tenant ID"))
                             })?);
                     }
-                    _ => options.provider = Some(value),
+                    _ => {
+                        options.provider =
+                            Some(value.parse::<ProviderIdentity>().map_err(Usage::new)?);
+                    }
                 }
             }
             arg => return Err(Usage::unexpected(arg).into()),
@@ -83,7 +90,7 @@ fn parse(
     Ok(Some(options))
 }
 
-fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn login(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(options) = parse(parser, action, &["server", "tenant"])? else {
         return Ok(());
     };
@@ -94,7 +101,7 @@ fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
     block_on(signin::sign_in_and_store(&server, options.tenant.as_ref()))
 }
 
-fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn logout(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(options) = parse(parser, action, &["server", "provider"])? else {
         return Ok(());
     };
@@ -125,7 +132,7 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         });
     };
     block_on(async {
-        let outcome = auth::sign_out(&context, &server, options.provider.as_deref())
+        let outcome = auth::sign_out(&context, &server, options.provider.as_ref())
             .await
             .map_err(crate::error::client)?;
         if outcome.sessions.is_empty() {
@@ -140,14 +147,14 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 "Signed out of {} ({} through {})",
                 outcome.server,
                 session.credential.display_name(),
-                session.credential.provider
+                session.identity
             );
         }
         Ok(())
     })
 }
 
-fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn status(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let Some(options) = parse(parser, action, &["server"])? else {
         return Ok(());
     };
@@ -161,7 +168,7 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         ),
         None => println!("Mattrax account: not signed in"),
     }
-    let servers: Vec<(&String, Vec<&StoredCredential>)> = credentials
+    let servers: Vec<(&String, Vec<(&ProviderIdentity, &StoredCredential)>)> = credentials
         .servers
         .iter()
         .filter(|(server, _)| {
@@ -170,7 +177,7 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 .as_ref()
                 .is_none_or(|wanted| wanted == *server)
         })
-        .map(|(server, sessions)| (server, sessions.values().collect()))
+        .map(|(server, sessions)| (server, sessions.iter().collect()))
         .collect();
     if servers.is_empty() {
         println!("Server sessions: none");
@@ -178,11 +185,10 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     for (server, sessions) in servers {
         println!();
         println!("{server}");
-        for session in sessions {
+        for (identity, session) in sessions {
             println!(
-                "  {} through {} (key: {})",
+                "  {} through {identity} (key: {})",
                 session.display_name(),
-                session.provider,
                 signin::key_label(session.key.protection())
             );
         }
@@ -190,11 +196,11 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     if options.server.is_some() || crate::host::config_path()?.is_none() {
         return Ok(());
     }
-    let (_, resolved) = selected_config()?;
-    let Some(tenant) = resolved.config.tenant.id.clone() else {
+    let (path, resolved) = selected_config()?;
+    if resolved.config.tenant.id.is_none() {
         return Ok(());
-    };
-    let server = super::server_url(&resolved);
+    }
+    let Configured { tenant, server } = Configured::new(&path, &resolved)?;
     block_on(async {
         println!();
         let client = match tenant_client(&server, &tenant).await {
@@ -205,18 +211,14 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             }
         };
         let view = client
-            .get_tenant(&tenant)
+            .get_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         let via = client
             .stored()
-            .map(|session| {
-                format!(
-                    " as {} through {}",
-                    session.display_name(),
-                    session.provider
-                )
-            })
+            .map(|(identity, session)| format!(" as {} through {identity}", session.display_name()))
             .unwrap_or_default();
         if view.permissions.is_empty() {
             println!("Tenant {tenant}{via}: no permissions");

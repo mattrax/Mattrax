@@ -5,6 +5,18 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// Message types this server handles; any other is decoded as `Unknown`.
+const HANDLED_CHECKIN_TYPES: [&str; 8] = [
+    "Authenticate",
+    "UserAuthenticate",
+    "CheckOut",
+    "GetToken",
+    "TokenUpdate",
+    "DeclarativeManagement",
+    "GetBootstrapToken",
+    "SetBootstrapToken",
+];
+
 /// A check-in request sent by an Apple device.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "MessageType")]
@@ -26,27 +38,27 @@ pub enum CheckinRequest {
     GetBootstrapToken(CheckinRequestGetBootstrapToken),
     #[serde(rename = "SetBootstrapToken")]
     SetBootstrapToken(CheckinRequestSetBootstrapToken),
-    #[serde(untagged)]
-    Unknown(serde_json::Value),
+    #[serde(skip_deserializing)]
+    Unknown(plist::Value),
 }
 
 impl CheckinRequest {
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Authenticate(_) => "Authenticate",
-            Self::UserAuthenticate(_) => "UserAuthenticate",
-            Self::CheckOut(_) => "CheckOut",
-            Self::GetToken(_) => "GetToken",
-            Self::TokenUpdate(_) => "TokenUpdate",
-            Self::DeclarativeManagement(_) => "DeclarativeManagement",
-            Self::GetBootstrapToken(_) => "GetBootstrapToken",
-            Self::SetBootstrapToken(_) => "SetBootstrapToken",
-            Self::Unknown(_) => "Unknown",
+    /// Decodes a check-in plist. A handled message type whose fields do not
+    /// decode is an error; only an unhandled type becomes `Unknown`.
+    pub fn from_plist(bytes: &[u8]) -> Result<Self, plist::Error> {
+        let value: plist::Value = plist::from_bytes(bytes)?;
+        let message_type = value
+            .as_dictionary()
+            .and_then(|dict| dict.get("MessageType"))
+            .and_then(plist::Value::as_string);
+        match message_type {
+            Some(message_type) if HANDLED_CHECKIN_TYPES.contains(&message_type) => {
+                plist::from_value(&value)
+            }
+            _ => Ok(Self::Unknown(value)),
         }
     }
-}
 
-impl CheckinRequest {
     /// The UDID the device claims, if the message type carries one.
     pub fn udid(&self) -> Option<&str> {
         match self {
@@ -56,9 +68,11 @@ impl CheckinRequest {
             Self::GetToken(message) => Some(&message.udid),
             Self::TokenUpdate(message) => Some(&message.udid),
             Self::DeclarativeManagement(message) => Some(&message.udid),
-            Self::GetBootstrapToken(message) => Some(&message.udid),
-            Self::SetBootstrapToken(message) => Some(&message.udid),
-            Self::Unknown(message) => message.get("UDID").and_then(serde_json::Value::as_str),
+            Self::GetBootstrapToken(_) | Self::SetBootstrapToken(_) => None,
+            Self::Unknown(message) => message
+                .as_dictionary()
+                .and_then(|dict| dict.get("UDID"))
+                .and_then(plist::Value::as_string),
         }
     }
 }
@@ -93,7 +107,7 @@ pub struct CheckinRequestAuthenticate {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CheckinRequestUserAuthenticate {
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "UserID", default)]
     pub user_id: String,
@@ -105,7 +119,7 @@ pub struct CheckinRequestUserAuthenticate {
 pub struct CheckinRequestCheckOut {
     #[serde(rename = "Topic", default)]
     pub topic: String,
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "EnrollmentID", default)]
     pub enrollment_id: Option<String>,
@@ -117,7 +131,7 @@ pub struct CheckinRequestGetToken {
     pub token_service_type: String,
     #[serde(rename = "TokenParameters", default)]
     pub token_parameters: Option<serde_json::Value>,
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "EnrollmentID", default)]
     pub enrollment_id: Option<String>,
@@ -137,7 +151,7 @@ pub struct CheckinRequestTokenUpdate {
     pub not_on_console: Option<bool>,
     #[serde(rename = "Topic", default)]
     pub topic: String,
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "EnrollmentID", default)]
     pub enrollment_id: Option<String>,
@@ -165,7 +179,7 @@ pub struct CheckinRequestDeclarativeManagement {
     pub endpoint: String,
     #[serde(rename = "Data", default)]
     pub data: Option<plist::Data>,
-    #[serde(rename = "UDID", default)]
+    #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "EnrollmentID", default)]
     pub enrollment_id: Option<String>,
@@ -181,16 +195,12 @@ pub struct CheckinRequestDeclarativeManagement {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CheckinRequestGetBootstrapToken {
-    #[serde(rename = "UDID", default)]
-    pub udid: String,
     #[serde(rename = "AwaitingConfiguration", default)]
     pub awaiting_configuration: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CheckinRequestSetBootstrapToken {
-    #[serde(rename = "UDID", default)]
-    pub udid: String,
     #[serde(rename = "BootstrapToken", default)]
     pub bootstrap_token: Option<plist::Data>,
     #[serde(rename = "AwaitingConfiguration", default)]
@@ -363,145 +373,6 @@ pub struct StatusReason {
     pub description: Option<String>,
     #[serde(default, rename = "Details")]
     pub details: Option<plist::Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Profile<T> {
-    #[serde(
-        default,
-        rename = "PayloadDisplayName",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub name: Option<String>,
-    #[serde(rename = "PayloadIdentifier")]
-    pub identifier: String,
-    #[serde(rename = "PayloadType")]
-    pub ty: String,
-    #[serde(rename = "PayloadUUID")]
-    pub uuid: String,
-    #[serde(rename = "PayloadVersion")]
-    pub version: u8,
-    #[serde(flatten)]
-    pub content: T,
-}
-
-impl<T: Serialize> Profile<T> {
-    pub fn to_value(&self) -> serde_json::Value {
-        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
-    }
-
-    pub fn to_plist(&self) -> Result<Vec<u8>, String> {
-        let mut plist = Vec::new();
-        plist::to_writer_xml(&mut plist, &self.to_value())
-            .map_err(|error| format!("could not encode profile plist: {error}"))?;
-        Ok(plist)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ProfileContent<T>(pub T);
-
-impl<T: Serialize> ProfileContent<T> {
-    pub fn to_value(&self) -> serde_json::Value {
-        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
-    }
-}
-
-impl<T: Serialize> Serialize for ProfileContent<T> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(1))?;
-        map.serialize_entry("PayloadContent", &self.0)?;
-        map.end()
-    }
-}
-
-impl<'de, T> Deserialize<'de> for ProfileContent<T>
-where
-    T: Deserialize<'de>,
-{
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use serde::de::{self, MapAccess};
-        use std::marker::PhantomData;
-
-        struct ProfileContentVisitor<T> {
-            marker: PhantomData<T>,
-        }
-
-        impl<'de, T> de::Visitor<'de> for ProfileContentVisitor<T>
-        where
-            T: Deserialize<'de>,
-        {
-            type Value = ProfileContent<T>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("a map with PayloadContent key")
-            }
-
-            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
-            where
-                M: MapAccess<'de>,
-            {
-                let mut content = None;
-                while let Some(key) = map.next_key::<String>()? {
-                    if key == "PayloadContent" {
-                        if content.is_some() {
-                            return Err(de::Error::duplicate_field("PayloadContent"));
-                        }
-                        content = Some(map.next_value()?);
-                    } else {
-                        let _ = map.next_value::<de::IgnoredAny>()?;
-                    }
-                }
-                let content = content.ok_or_else(|| de::Error::missing_field("PayloadContent"))?;
-                Ok(ProfileContent(content))
-            }
-        }
-
-        deserializer.deserialize_map(ProfileContentVisitor {
-            marker: PhantomData,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScepConfiguration {
-    #[serde(rename = "Key Type")]
-    pub key_type: String,
-    #[serde(rename = "Challenge")]
-    pub challenge: String,
-    #[serde(rename = "Key Usage")]
-    pub key_usage: u32,
-    #[serde(rename = "Keysize")]
-    pub keysize: u32,
-    #[serde(rename = "URL")]
-    pub url: String,
-    #[serde(rename = "Subject")]
-    pub subject: Vec<Vec<Vec<String>>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MdmConfiguration {
-    #[serde(rename = "AccessRights")]
-    pub access_rights: u32,
-    #[serde(rename = "CheckOutWhenRemoved")]
-    pub check_out_when_removed: bool,
-    #[serde(rename = "IdentityCertificateUUID")]
-    pub identity_certificate_uuid: String,
-    #[serde(rename = "ServerCapabilities")]
-    pub server_capabilities: Vec<String>,
-    #[serde(rename = "ServerURL")]
-    pub server_url: String,
-    #[serde(rename = "SignMessage")]
-    pub sign_message: bool,
-    #[serde(rename = "Topic")]
-    pub topic: String,
 }
 
 pub const ENROLLMENT_PROFILE_IDENTIFIER: &str = "app.mattrax.profile";

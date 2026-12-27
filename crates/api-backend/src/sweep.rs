@@ -21,7 +21,7 @@ pub async fn run(state: Arc<ApiState>) {
 
 pub async fn run_once(state: &ApiState) {
     match lease::try_acquire(
-        &*state.depot,
+        &state.depot,
         &*state.clock,
         &*state.entropy,
         "sweep",
@@ -39,7 +39,7 @@ pub async fn run_once(state: &ApiState) {
     }
     let now = state.now();
     let cutoff = now.add_minutes(-PUSH_INTERVAL_MINUTES);
-    let due = match state.depot.apple_push_due(now, cutoff, LIMIT).await {
+    let due = match state.depot.apple_push_due(cutoff, LIMIT).await {
         Ok(due) => due,
         Err(error) => {
             tracing::error!(%error, "sweep: could not list due Apple pushes");

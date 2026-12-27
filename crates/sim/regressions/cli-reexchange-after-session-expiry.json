@@ -124,12 +124,6 @@
       "actor": "alice"
     },
     {
-      "op": "rotate_enrollment_token",
-      "actor": "bob",
-      "replica": 1,
-      "tenant": 2
-    },
-    {
       "op": "restore_tenant",
       "actor": "alice",
       "replica": 0,

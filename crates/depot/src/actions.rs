@@ -1,31 +1,45 @@
 //! Platform-neutral device actions.
 
-use mttx_domain::{Actor, TenantId, Timestamp};
-use serde::{Deserialize, Serialize};
+use android_dm_protocol::{CommandId, DeviceId};
+use mttx_domain::{Actor, CommandKind, DeviceActionState, TenantId, Timestamp};
 
 use crate::lifecycle::CommandState;
 
-/// The platform a device belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DevicePlatform {
-    Android,
-    Apple,
+pub use mttx_domain::DevicePlatform;
+
+/// The status an Apple device reports for a command it was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppleStatus {
+    Acknowledged,
+    Error,
+    CommandFormatError,
+    NotNow,
+    Idle,
 }
 
-impl DevicePlatform {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Android => "android",
-            Self::Apple => "apple",
+impl AppleStatus {
+    /// Reads the status string Apple sends. Anything unrecognised is an error.
+    pub fn parse(value: &str) -> Self {
+        if value.eq_ignore_ascii_case("Acknowledged") {
+            Self::Acknowledged
+        } else if value.eq_ignore_ascii_case("NotNow") {
+            Self::NotNow
+        } else if value.eq_ignore_ascii_case("CommandFormatError") {
+            Self::CommandFormatError
+        } else if value.eq_ignore_ascii_case("Idle") {
+            Self::Idle
+        } else {
+            Self::Error
         }
     }
 
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "android" => Some(Self::Android),
-            "apple" => Some(Self::Apple),
-            _ => None,
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Acknowledged => "Acknowledged",
+            Self::Error => "Error",
+            Self::CommandFormatError => "CommandFormatError",
+            Self::NotNow => "NotNow",
+            Self::Idle => "Idle",
         }
     }
 }
@@ -33,23 +47,24 @@ impl DevicePlatform {
 /// A stored device action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceActionRecord {
-    pub id: String,
+    pub id: CommandId,
     pub tenant_id: TenantId,
-    pub device_id: String,
-    pub platform: DevicePlatform,
-    pub action_type: String,
+    pub device_id: DeviceId,
+    pub action_type: CommandKind,
     pub parameters: String,
     pub encrypted_secret: Option<String>,
     pub requested_at: Timestamp,
-    pub requested_by: Actor,
+    /// Who requested the action. Absent for internal commands, such as Apple's DeviceInformation query.
+    pub requested_by: Option<Actor>,
     pub delivered_at: Option<Timestamp>,
     pub acknowledged_at: Option<Timestamp>,
     pub completed_at: Option<Timestamp>,
     pub cancelled_at: Option<Timestamp>,
     pub failed_at: Option<Timestamp>,
     pub error: Option<String>,
+    /// What the device reported with its answer, as JSON, for Apple commands.
+    pub result: Option<String>,
     pub state: CommandState,
-    pub state_data: String,
     pub version: u64,
 }
 
@@ -57,13 +72,13 @@ pub struct DeviceActionRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceActionCursor {
     pub requested_at: Timestamp,
-    pub id: String,
+    pub id: CommandId,
 }
 
 /// Filters and paging for one device's actions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceActionListFilter {
-    pub state: Option<CommandState>,
+    pub state: Option<DeviceActionState>,
     pub limit: u32,
     pub cursor: Option<DeviceActionCursor>,
 }
@@ -73,21 +88,20 @@ pub struct DeviceActionListFilter {
 pub struct DeviceActionPage {
     pub items: Vec<DeviceActionRecord>,
     /// Id of the last item, to pass back as the cursor. Absent on the last page.
-    pub next_cursor: Option<String>,
+    pub next_cursor: Option<CommandId>,
 }
 
 /// Details for creating a device action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewDeviceAction {
-    pub id: String,
+    pub id: CommandId,
     pub tenant_id: TenantId,
-    pub device_id: String,
-    pub platform: DevicePlatform,
-    pub action_type: String,
+    pub device_id: DeviceId,
+    pub action_type: CommandKind,
     pub parameters: String,
     pub encrypted_secret: Option<String>,
     pub requested_at: Timestamp,
-    pub requested_by: Actor,
+    pub requested_by: Option<Actor>,
 }
 
 /// The outcome of creating a device action.

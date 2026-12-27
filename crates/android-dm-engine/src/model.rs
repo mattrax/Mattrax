@@ -160,7 +160,7 @@ impl From<&DiscoveryDocument> for DiscoverySnapshot {
 /// Progress of an in-flight enrollment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrollmentProgress {
-    /// `token` for the tenant URL, `email` for work-email discovery.
+    /// `url` for the tenant enrollment URL, `email` for work-email discovery.
     pub flow: String,
     /// `discovering`, `starting`, `awaiting_approval` or `completing`.
     pub step: String,
@@ -203,13 +203,9 @@ pub enum Intent {
 pub struct ProvisioningExtras {
     #[serde(default)]
     pub uri: Option<String>,
-    /// The tenant's enrollment URL, `https://<server>/enroll/<token>`.
+    /// The tenant's enrollment URL, `https://<server>/enroll/<tenant ID>`.
     #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
-    pub server: Option<String>,
-    #[serde(default)]
-    pub token: Option<String>,
     #[serde(default)]
     pub key: Option<String>,
     #[serde(default)]
@@ -289,7 +285,7 @@ mod tests {
         let snapshot = Snapshot::Enrolling {
             common: CommonSnapshot::default(),
             progress: EnrollmentProgress {
-                flow: "token".into(),
+                flow: "url".into(),
                 step: "awaiting_approval".into(),
                 mode: Some(ManagementMode::DeviceOwner),
                 user_code: Some("ABCD-1234".into()),
@@ -309,7 +305,7 @@ mod tests {
             r#"{"kind":"sync_now"}"#,
             r#"{"kind":"unenroll"}"#,
             r#"{"kind":"enroll_uri","uri":"mattrax://enroll"}"#,
-            r#"{"kind":"enroll_provisioning","extras":{"server":"https://x","token":"t","key":"abc","mode":"device_owner"}}"#,
+            r#"{"kind":"enroll_provisioning","extras":{"url":"https://x/enroll/tnt_01J00000000000000000000001","key":"abc","mode":"device_owner"}}"#,
             r#"{"kind":"enroll_email","email":"alice@example.com","mode":"work_profile"}"#,
             r#"{"kind":"enroll_callback","uri":"mattrax://enroll/callback?v=2&session=s&state=t&code=c"}"#,
             r#"{"kind":"screen_opened"}"#,

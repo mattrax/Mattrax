@@ -45,7 +45,7 @@ type Result<T> = std::result::Result<T, ApplePkiError>;
 #[derive(Clone)]
 pub struct ApplePki {
     storage: Arc<dyn Storage>,
-    depot: Arc<dyn Depot>,
+    depot: Arc<Depot>,
     crypto: SecretCrypto,
     clock: Arc<dyn Clock>,
     entropy: Arc<dyn Entropy>,
@@ -55,7 +55,7 @@ pub struct ApplePki {
 impl ApplePki {
     pub fn new(
         storage: Arc<dyn Storage>,
-        depot: Arc<dyn Depot>,
+        depot: Arc<Depot>,
         crypto: SecretCrypto,
         clock: Arc<dyn Clock>,
         entropy: Arc<dyn Entropy>,

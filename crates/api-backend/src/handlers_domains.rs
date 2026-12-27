@@ -9,11 +9,11 @@ use mttx_api::{
     Problem,
 };
 use mttx_config_schema::{ResolvedConfig, Text, normalise_hostname};
-use mttx_domain::{Tenant, TenantId};
+use mttx_domain::{Tenant, TenantId, WINDOWS_DISCOVERY_HOST_PREFIX};
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{TenantPermissionLayer, internal, problem_with, tenant_not_found};
+use crate::auth::{TenantLayer, internal, problem_with, tenant_not_found};
 use crate::dns;
 use crate::domain_connect;
 use crate::hosts::Hosts;
@@ -47,7 +47,7 @@ pub fn required_records(
     hosts: &Hosts,
 ) -> Vec<RequiredRecord> {
     let target = hosts.domain_target();
-    let windows = format!("enterpriseenrollment.{domain}");
+    let windows = format!("{WINDOWS_DISCOVERY_HOST_PREFIX}{domain}");
     let management = hosts.management_hostname(tenant, management_host);
     let mut records = Vec::new();
     if !hosts.is_trusted(domain) {
@@ -162,8 +162,7 @@ fn declared(config: &ResolvedConfig) -> (Option<String>, Option<String>) {
         .tenant
         .domain
         .as_ref()
-        .and_then(Text::as_plain)
-        .and_then(normalise_hostname);
+        .map(|domain| domain.as_str().to_owned());
     let management_host = config
         .tenant
         .management_host
@@ -174,10 +173,11 @@ fn declared(config: &ResolvedConfig) -> (Option<String>, Option<String>) {
 }
 
 fn get_domains(state: Arc<ApiState>) -> Handled<Domains> {
-    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
+    let layer = TenantLayer::<DeploymentsRead>::new(&state);
     GET_DOMAINS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let _caller: &mttx_api::TenantCaller = req.provided.get();
             let id = &req.path.tenant;
             let tenant = state
                 .depot
@@ -206,10 +206,11 @@ fn get_domains(state: Arc<ApiState>) -> Handled<Domains> {
 }
 
 fn get_domain_status(state: Arc<ApiState>) -> Handled<Domains> {
-    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
+    let layer = TenantLayer::<DeploymentsRead>::new(&state);
     GET_DOMAIN_STATUS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let _caller: &mttx_api::TenantCaller = req.provided.get();
             let DomainPath { tenant: id, domain } = &req.path;
             let DomainStatusQuery { management_host } = req.query;
             let domain = normalise_hostname(domain).ok_or_else(|| {
@@ -262,11 +263,11 @@ fn invalid_domain<L: ruse::ResponseSet>(pointer: &str, message: impl Into<String
             "invalid-domain",
             "the domain request is invalid",
         )
-        .with_issues(vec![Issue {
-            code: "invalid-domain".to_owned(),
-            pointer: pointer.to_owned(),
-            message: message.into(),
-        }]),
+        .with_issues(vec![Issue::error(
+            "invalid-domain",
+            pointer.to_owned(),
+            message.into(),
+        )]),
         &[],
     )
 }

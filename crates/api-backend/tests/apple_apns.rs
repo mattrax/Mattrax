@@ -170,6 +170,7 @@ async fn import_rejects_certificates_that_are_not_for_the_key() {
     let (server, apple) = with_services().await;
     let import = format!("/api/v1/tenants/{}/apple/apns/certificates", apple.id());
     let key = ApnsIdentity::generate(APPLE_TOPIC).private_key_pem;
+    let before = status(&server, &apple).await.certificates.len();
 
     for certificate in [
         "not a certificate".to_owned(),
@@ -188,4 +189,7 @@ async fn import_rejects_certificates_that_are_not_for_the_key() {
             .await
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-certificate");
     }
+    let after = status(&server, &apple).await;
+    assert_eq!(after.certificates.len(), before);
+    assert!(after.request.is_none());
 }

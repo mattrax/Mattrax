@@ -1,26 +1,29 @@
 //! `mttx services status`: the server's connection to Mattrax Cloud Services and the
 //! device allowance of the configuration's tenant.
 
-use mttx_api::{ServicesState, TenantServices};
+use mttx_api::{ServicesState, TenantPath, TenantServices};
 
-use super::{Action, Command, no_args, with_tenant};
+use super::{Kind, Node, no_args, with_tenant};
 use crate::error::Error;
 
-pub const COMMAND: Command = Command {
+pub const COMMAND: Node = Node {
     name: "services",
     about: "Show how the server and tenant use Mattrax Cloud Services",
-    actions: &[STATUS],
-    run: None,
+    usage: "mttx services <action>",
+    kind: Kind::Group {
+        children: &[STATUS],
+        default: None,
+    },
 };
 
-const STATUS: Action = Action {
+const STATUS: Node = Node {
     name: "status",
     about: "Show the connection to Mattrax Cloud Services, the server key and the tenant's device allowance",
     usage: "mttx services status",
-    run: status,
+    kind: Kind::Leaf(status),
 };
 
-fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn status(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     if !no_args(parser, action)? {
         return Ok(());
     }
@@ -28,9 +31,11 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         let health = client
             .health()
             .await
-            .map_err(|error| crate::error::client(error.into_error()))?;
+            .map_err(|error| crate::error::client(mttx_client::Error::from(error)))?;
         let view = client
-            .get_tenant(tenant)
+            .get_tenant(TenantPath {
+                tenant: tenant.clone(),
+            })
             .await
             .map_err(crate::error::client)?;
         println!("Cloud Services: {}", state_name(health.services.state));

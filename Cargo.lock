@@ -109,6 +109,7 @@ name = "android-dm-jni"
 version = "0.0.0"
 dependencies = [
  "android-dm-engine",
+ "android-dm-protocol",
  "async-trait",
  "base64 0.23.1",
  "jni",
@@ -141,6 +142,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tear-pbt",
  "ulid",
 ]
 
@@ -207,6 +209,8 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "specta",
+ "tear-pbt",
 ]
 
 [[package]]
@@ -1519,6 +1523,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "instant-xml"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0201956651e8e4b5a78978dd2840bbb3797227a262a74f47b3576ef053b53bb"
+dependencies = [
+ "instant-xml-macros",
+ "xmlparser",
+]
+
+[[package]]
+name = "instant-xml-macros"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f38f6d268cc5e23813c7b2b5bae70317626bf4a95c6de1136b96a221c45148f"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1825,8 +1850,6 @@ dependencies = [
  "lexopt",
  "mttx-api-backend",
  "mttx-depot",
- "mttx-depot-mysql",
- "mttx-depot-sqlite",
  "mttx-egress",
  "mttx-storage",
  "mttx-storage-fs",
@@ -1934,6 +1957,7 @@ dependencies = [
  "rpassword",
  "rustls",
  "serde_json",
+ "tear-pbt",
  "tokio",
 ]
 
@@ -1944,6 +1968,7 @@ dependencies = [
  "android-dm-policy",
  "mttx-config-schema",
  "mttx-domain",
+ "mttx-machine",
  "ruse",
  "ruse-openapi",
  "serde",
@@ -1978,7 +2003,6 @@ dependencies = [
  "mttx-api",
  "mttx-config-schema",
  "mttx-depot",
- "mttx-depot-sqlite",
  "mttx-domain",
  "mttx-egress",
  "mttx-machine",
@@ -2001,6 +2025,7 @@ dependencies = [
  "scep",
  "serde",
  "serde_json",
+ "serde_norway",
  "sha2 0.11.3",
  "specta",
  "spki 0.8.1",
@@ -2064,7 +2089,6 @@ dependencies = [
  "android-dm-policy",
  "annotate-snippets",
  "apple-dm-policy",
- "base64 0.23.1",
  "mttx-config-schema",
  "mttx-domain",
  "saphyr",
@@ -2082,7 +2106,9 @@ dependencies = [
  "base64 0.23.1",
  "mttx-domain",
  "serde",
+ "serde_json",
  "specta",
+ "tear-pbt",
 ]
 
 [[package]]
@@ -2092,42 +2118,13 @@ dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
  "android-dm-protocol",
- "async-trait",
  "mttx-domain",
  "mttx-machine",
+ "mttx-sql",
  "serde",
  "serde_json",
  "tear-pbt",
  "time",
-]
-
-[[package]]
-name = "mttx-depot-mysql"
-version = "0.0.0"
-dependencies = [
- "android-dm-declarations",
- "android-dm-policy",
- "android-dm-protocol",
- "async-trait",
- "mttx-depot",
- "mttx-domain",
- "mttx-sql",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "mttx-depot-sqlite"
-version = "0.0.0"
-dependencies = [
- "android-dm-declarations",
- "android-dm-policy",
- "android-dm-protocol",
- "async-trait",
- "mttx-depot",
- "mttx-domain",
- "mttx-sql",
- "serde_json",
  "tokio",
 ]
 
@@ -2135,9 +2132,13 @@ dependencies = [
 name = "mttx-domain"
 version = "0.0.0"
 dependencies = [
+ "mttx-machine",
+ "mttx-sql",
  "rand 0.10.5",
  "serde",
+ "serde_json",
  "specta",
+ "tear-pbt",
  "time",
  "ulid",
 ]
@@ -2211,7 +2212,6 @@ dependencies = [
  "mttx-client",
  "mttx-config-schema",
  "mttx-depot",
- "mttx-depot-sqlite",
  "mttx-domain",
  "mttx-egress",
  "mttx-machine",
@@ -2240,6 +2240,8 @@ dependencies = [
  "mysql_async",
  "percent-encoding",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tokio",
  "url",
 ]
@@ -2251,6 +2253,11 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures-core",
+ "futures-util",
+ "hex",
+ "mttx-domain",
+ "sha2 0.11.3",
+ "tokio",
 ]
 
 [[package]]
@@ -2261,6 +2268,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "hex",
+ "mttx-domain",
  "mttx-storage",
  "sha2 0.11.3",
  "tokio",
@@ -2279,6 +2287,7 @@ dependencies = [
  "hex",
  "jiff 1.1.1",
  "mttx-aws",
+ "mttx-domain",
  "mttx-storage",
  "percent-encoding",
  "quick-xml",
@@ -2306,16 +2315,15 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "jsonwebtoken",
  "mttx-api",
  "mttx-api-backend",
  "mttx-config-schema",
  "mttx-depot",
- "mttx-depot-sqlite",
  "mttx-domain",
  "mttx-egress",
  "mttx-services-sdk",
  "mttx-storage",
- "mttx-storage-fs",
  "p256",
  "pkcs1 0.8.0",
  "plist",
@@ -2327,6 +2335,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "spki 0.8.1",
+ "tear-pbt",
  "tokio",
  "ulid",
  "url",
@@ -3411,6 +3420,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c091b4ca9c4d51c1a959fa746cc74f5a612a2242070a4ae7b14e22b04c71f8c"
 dependencies = [
  "hmac 0.13.0",
+ "instant-xml",
  "jiff 1.1.1",
  "percent-encoding",
  "sha2 0.11.3",
@@ -3497,6 +3507,7 @@ dependencies = [
  "der 0.8.3",
  "mttx-domain",
  "rand 0.10.5",
+ "tear-pbt",
  "x509-cert",
 ]
 
@@ -4740,6 +4751,12 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
 ]
+
+[[package]]
+name = "xmlparser"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "yasna"

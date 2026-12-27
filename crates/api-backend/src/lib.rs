@@ -14,6 +14,7 @@ pub mod access;
 pub mod analytics;
 pub mod android_admin;
 pub mod android_deploy;
+pub mod app;
 pub mod apple_admin;
 pub mod apple_deploy;
 pub mod apple_device;
@@ -23,9 +24,11 @@ pub mod approval_machine;
 pub mod approvals;
 pub mod auth;
 pub mod blob_token;
+pub mod branding;
 pub mod config_cache;
 pub mod creation;
 pub mod crypto;
+mod deployment_prepare;
 pub mod deployment_secrets;
 pub mod device_actions;
 pub mod dns;
@@ -58,6 +61,7 @@ pub mod warnings;
 pub mod windows_discovery;
 pub mod worker;
 
+pub use app::{app_router, validate_app_access};
 pub use crypto::SecretCrypto;
 pub use state::ApiState;
 
@@ -79,7 +83,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .group(handlers_domains::domains(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))
         .group(handlers_auth::auth(Arc::clone(&state)))
-        .group(enrollment::admin_enrollment(Arc::clone(&state)))
+        .group(enrollment::enrollments(Arc::clone(&state)))
         .group(apple_admin::apple(Arc::clone(&state)))
         .group(system::system(state))
         .into_router()
@@ -92,9 +96,7 @@ pub fn validate_access_control(router: &Router) -> Result<(), String> {
     for endpoint in router.endpoints() {
         let middleware: Vec<&str> = endpoint.middleware().collect();
         let is_public = middleware.iter().any(|name| name.ends_with("::Public"));
-        let is_tenant_scoped = middleware
-            .iter()
-            .any(|name| name.contains("::TenantAdmin") || name.contains("::TenantPermission"));
+        let is_tenant_scoped = middleware.iter().any(|name| name.contains("::InTenant"));
         if !is_public
             && !is_tenant_scoped
             && !middleware.iter().any(|name| name.ends_with("::Session"))

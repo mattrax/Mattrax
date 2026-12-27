@@ -32,12 +32,13 @@ use android_dm_protocol::envelope;
 use android_dm_protocol::{
     Command, CommandAck, CommandId, CommandOutcome, DeviceDescriptor, DiscoveryDocument,
     EncryptedRequest, EncryptedResponse, EnrollLink, EnrollmentCompleteResponse,
-    EnrollmentStartResponse, MDM_PREFIX, ManifestChange as WireManifestChange, SyncRequest,
-    SyncResponse, UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
-    WELL_KNOWN_ENROLLMENT, parse_enroll_callback, parse_enroll_uri,
+    EnrollmentStartResponse, MDM_PREFIX, ManifestChange as WireManifestChange, ROUTE_EVENTS,
+    ROUTE_SYNC, ROUTE_UNENROLL_REPORT, ROUTE_UNENROLL_REQUEST, ServerOrigin, SyncRequest,
+    SyncResponse, UnenrollNotice, UnenrollResponse, WELL_KNOWN_ENROLLMENT, parse_enroll_callback,
+    parse_enroll_uri,
 };
 use mttx_domain::{
-    Clock, Email, Entropy, EntropyRng, Sha256, SystemClock, SystemEntropy, Timestamp,
+    Clock, Email, Entropy, EntropyRng, Sha256, SystemClock, SystemEntropy, TenantId, Timestamp,
 };
 use mttx_machine::Cx;
 use serde::de::DeserializeOwned;
@@ -89,7 +90,7 @@ fn progress_snapshot(flow: &EnrollFlow) -> EnrollmentProgress {
             return EnrollmentProgress {
                 flow: match target {
                     DiscoveryTarget::Email(_) => "email",
-                    DiscoveryTarget::EnrollmentUrl { .. } => "token",
+                    DiscoveryTarget::Tenant { .. } => "url",
                 }
                 .to_owned(),
                 step: "discovering".to_owned(),
@@ -114,10 +115,10 @@ fn progress_snapshot(flow: &EnrollFlow) -> EnrollmentProgress {
         _ => None,
     };
     EnrollmentProgress {
-        flow: if plan.email.is_some() {
+        flow: if plan.identity.email().is_some() {
             "email"
         } else {
-            "token"
+            "url"
         }
         .to_owned(),
         step: step.to_owned(),
@@ -125,7 +126,7 @@ fn progress_snapshot(flow: &EnrollFlow) -> EnrollmentProgress {
         user_code: pending.map(|pending| pending.user_code.clone()),
         authorization_url: pending.map(|pending| pending.authorization_url.clone()),
         expires_at: pending.map(|pending| pending.expires_at),
-        discovery: plan.discovery.as_ref().map(DiscoverySnapshot::from),
+        discovery: Some(DiscoverySnapshot::from(&plan.discovery)),
     }
 }
 
@@ -136,7 +137,7 @@ fn managed_snapshot(
 ) -> ManagedSnapshot {
     ManagedSnapshot {
         server_url: enrollment.server_url.clone(),
-        tenant_name: enrollment.tenant_name.clone(),
+        tenant_name: Some(enrollment.tenant_name.clone()),
         tenant_id: enrollment.tenant_id.to_string(),
         device_id: enrollment.device_id.to_string(),
         mode: enrollment.mode,
@@ -576,12 +577,12 @@ impl Inner {
             )),
             Effect::Start { url, request } => {
                 let result: Result<EnrollmentStartResponse, EngineError> =
-                    http_post_json(self, &url, &request).await;
+                    http_post_json(&url, &request).await;
                 Some(Event::Started(result))
             }
             Effect::Complete { url, request } => {
                 let result: Result<EnrollmentCompleteResponse, EngineError> =
-                    http_post_json(self, &url, &request).await;
+                    http_post_json(&url, &request).await;
                 Some(Event::Completed(result))
             }
             Effect::DeleteKey { alias } => {
@@ -855,8 +856,8 @@ impl Inner {
             {
                 break;
             }
-            let path = format!("{MDM_PREFIX}/events");
-            let url = join_mdm(&enrollment.server_url, "/events");
+            let path = format!("{MDM_PREFIX}{ROUTE_EVENTS}");
+            let url = join_mdm(&enrollment.server_url, ROUTE_EVENTS);
             if let Ok((request, response_key, context_hash)) =
                 self.prepare_envelope(&enrollment, "GET", &path, &[]).await
             {
@@ -976,7 +977,7 @@ impl Inner {
             )
         };
 
-        let response: SyncResponse = match self.send_encrypted("/sync", &request).await {
+        let response: SyncResponse = match self.send_encrypted(ROUTE_SYNC, &request).await {
             Ok(response) => response,
             Err(error) => {
                 self.set_last_error(Some(&error))?;
@@ -1391,29 +1392,15 @@ impl Inner {
             .map_err(|error| EngineError::new("invalid_enroll_uri", error.to_string()))?;
         match link {
             EnrollLink::Setup => Ok(()),
-            EnrollLink::Token {
-                server,
-                key_pin,
-                token,
-                mode,
-            } => {
-                self.enroll(EnrollRequest::Token {
-                    server_url: server,
-                    key_pin,
-                    token,
-                    mode,
-                })
-                .await
-            }
             EnrollLink::Url {
                 server,
-                token,
+                tenant,
                 key_pin,
                 mode,
             } => {
                 self.enroll(EnrollRequest::Url {
                     server_url: server,
-                    token,
+                    tenant,
                     key_pin,
                     mode,
                 })
@@ -1429,43 +1416,19 @@ impl Inner {
         if let Some(uri) = extras.uri.as_deref().filter(|uri| !uri.trim().is_empty()) {
             return self.handle_enroll_uri(uri).await;
         }
-        if let Some(url) = extras.url.as_deref().filter(|url| !url.trim().is_empty()) {
-            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-            serializer.append_pair("v", "2").append_pair("url", url);
-            if let Some(key) = &extras.key {
-                serializer.append_pair("key", key);
-            }
-            if let Some(mode) = extras.mode {
-                serializer.append_pair("mode", mode.as_str());
-            }
-            let uri = format!("mattrax://enroll?{}", serializer.finish());
-            return self.handle_enroll_uri(&uri).await;
-        }
-        let server = extras
-            .server
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing server"))?;
-        let token = extras
-            .token
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing token"))?;
-        let key = extras
-            .key
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing key pin"))?;
-        let mode = extras
-            .mode
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing mode"))?;
+        let url = extras
+            .url
+            .as_deref()
+            .filter(|url| !url.trim().is_empty())
+            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing uri or url"))?;
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        serializer
-            .append_pair("v", "2")
-            .append_pair("server", &server)
-            .append_pair("key", &key)
-            .append_pair("token", &token)
-            .append_pair(
-                "mode",
-                match mode {
-                    ManagementMode::DeviceOwner => "device_owner",
-                    ManagementMode::WorkProfile => "work_profile",
-                },
-            );
+        serializer.append_pair("v", "2").append_pair("url", url);
+        if let Some(key) = &extras.key {
+            serializer.append_pair("key", key);
+        }
+        if let Some(mode) = extras.mode {
+            serializer.append_pair("mode", mode.as_str());
+        }
         let uri = format!("mattrax://enroll?{}", serializer.finish());
         self.handle_enroll_uri(&uri).await
     }
@@ -1473,8 +1436,8 @@ impl Inner {
     async fn discover(&self, query: DiscoveryQuery) -> Result<DiscoveryDocument, EngineError> {
         match query {
             DiscoveryQuery::Domain(domain) => self.discover_domain(&domain).await,
-            DiscoveryQuery::Token { server_url, token } => {
-                discover_token(&server_url, &token).await
+            DiscoveryQuery::Tenant { server_url, tenant } => {
+                discover_tenant(&server_url, &tenant).await
             }
         }
     }
@@ -1681,11 +1644,11 @@ impl Inner {
     }
 
     async fn report_unenroll(&self, reason: &str) {
-        let report = UnenrollReportRequest {
+        let report = UnenrollNotice {
             reason: Some(reason.to_owned()),
         };
         let _: Result<UnenrollResponse, EngineError> =
-            self.send_encrypted("/unenroll/report", &report).await;
+            self.send_encrypted(ROUTE_UNENROLL_REPORT, &report).await;
     }
 
     async fn clear_local_and_delete_keys(&self, event: Event) {
@@ -1714,11 +1677,11 @@ impl Inner {
         }
         // Notify the server best-effort before deleting the local key.
         if state.agent.enrollment().is_some() {
-            let request = UserUnenrollRequest {
+            let request = UnenrollNotice {
                 reason: Some("user".to_owned()),
             };
             let _: Result<UnenrollResponse, EngineError> =
-                self.send_encrypted("/unenroll/request", &request).await;
+                self.send_encrypted(ROUTE_UNENROLL_REQUEST, &request).await;
         }
         let _ = self.drive(Event::Unenroll).await;
         let _ = self.release_all_settings().await;
@@ -1791,7 +1754,7 @@ impl Inner {
             command_acks: acks.clone(),
         };
         let sent_status_token = request.statuses.as_ref().and(request.status_token.clone());
-        let response: SyncResponse = self.send_encrypted("/sync", &request).await?;
+        let response: SyncResponse = self.send_encrypted(ROUTE_SYNC, &request).await?;
         let ids: Vec<CommandId> = acks.iter().map(|ack| ack.id.clone()).collect();
         self.update_state(|state| {
             state
@@ -2221,16 +2184,13 @@ fn command_scope(spec: &SettingSpec, mode: ManagementMode) -> DpmScope {
     }
 }
 
-/// Asks the server an enrollment URL names which tenant its token enrolls into.
-/// The token travels only in the query; error messages leave it out.
-async fn discover_token(server_url: &str, token: &str) -> Result<DiscoveryDocument, EngineError> {
-    validate_https_origin(server_url)?;
-    let encoded: String = url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
-    let label = format!(
-        "{}{WELL_KNOWN_ENROLLMENT}",
-        server_url.trim_end_matches('/')
-    );
-    fetch_discovery(&format!("{label}?token={encoded}"), &label)
+/// Asks the server an enrollment URL names which tenant it is.
+async fn discover_tenant(
+    server_url: &ServerOrigin,
+    tenant: &TenantId,
+) -> Result<DiscoveryDocument, EngineError> {
+    let label = format!("{server_url}{WELL_KNOWN_ENROLLMENT}");
+    fetch_discovery(&format!("{label}?token={tenant}"), &label)
         .await
         .map_err(|error| match error.code.as_str() {
             "http_404" => EngineError::new(
@@ -2290,7 +2250,8 @@ async fn fetch_discovery(url: &str, label: &str) -> Result<DiscoveryDocument, En
             )
         },
     )?;
-    validate_https_origin(&document.server_url)?;
+    ServerOrigin::parse(&document.server_url)
+        .map_err(|error| EngineError::new("invalid_url", error.to_string()))?;
     let session = url::Url::parse(&document.enrollment_session_url).map_err(|error| {
         EngineError::new(
             "invalid_discovery",
@@ -2309,26 +2270,7 @@ async fn fetch_discovery(url: &str, label: &str) -> Result<DiscoveryDocument, En
     Ok(document)
 }
 
-fn validate_https_origin(value: &str) -> Result<(), EngineError> {
-    let url = url::Url::parse(value)
-        .map_err(|error| EngineError::new("invalid_url", error.to_string()))?;
-    if url.scheme() != "https" || url.host_str().is_none() {
-        return Err(EngineError::new(
-            "invalid_url",
-            "server origin must be an https origin",
-        ));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(EngineError::new(
-            "invalid_url",
-            "server origin must not contain credentials",
-        ));
-    }
-    Ok(())
-}
-
 async fn http_post_json<Req: Serialize, Resp: DeserializeOwned>(
-    _inner: &Inner,
     url: &str,
     body: &Req,
 ) -> Result<Resp, EngineError> {

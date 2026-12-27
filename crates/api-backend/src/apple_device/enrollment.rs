@@ -2,7 +2,7 @@
 //! Service and SCEP. Each tenant has its own CA, so the SCEP and Profile Service
 //! URLs carry the tenant ID, which isn't secret. Challenges carry the secret.
 
-use mttx_depot::EnrolledUser;
+use mttx_depot::{EnrolledUser, Expect};
 use mttx_domain::{EntropyRng, Permission};
 use serde::{Deserialize, Serialize};
 
@@ -101,14 +101,12 @@ async fn apple_enrollment_config(
     Ok(config)
 }
 
-/// The tenant an enrollment URL token belongs to.
-pub(super) async fn tenant_for_token(
+/// The tenant an enrollment URL names.
+pub(super) async fn tenant_for_enrollment(
     state: &ApiState,
-    token: &str,
+    tenant: &str,
 ) -> Result<mttx_domain::Tenant, Response<Body>> {
-    state
-        .depot
-        .tenant_get_by_enrollment_token(token)
+    crate::enrollment::enrollment_tenant(state, tenant)
         .await
         .map_err(internal_error)?
         .ok_or_else(|| {
@@ -194,15 +192,15 @@ fn scep_store_key(challenge: &str) -> String {
 }
 
 /// The enrollment profile download. It needs a signed-in person who may enroll
-/// devices in the token's tenant. `?user=shared` records a shared device and needs
+/// devices in the URL's tenant. `?user=shared` records a shared device and needs
 /// `devices:manage`. Everyone else enrolls a device for themselves.
 pub(super) async fn enroll_profile_response(
     state: &ApiState,
-    token: &str,
+    tenant: &str,
     uri: &http::Uri,
     headers: &HeaderMap,
 ) -> Response<Body> {
-    let tenant = match tenant_for_token(state, token).await {
+    let tenant = match tenant_for_enrollment(state, tenant).await {
         Ok(tenant) => tenant,
         Err(response) => return response,
     };
@@ -233,7 +231,7 @@ pub(super) async fn enroll_profile_response(
             );
         }
     };
-    let permissions = context.access.permissions(&authenticated.who);
+    let permissions = context.access.permissions(&authenticated);
     let may_enroll = permissions.iter().any(|permission| {
         matches!(
             permission,
@@ -258,11 +256,11 @@ pub(super) async fn enroll_profile_response(
             "only people who manage devices can enroll a shared device",
         );
     }
-    let identity = &authenticated.who.identity;
+    let actor = authenticated.actor();
     let user = (!shared).then(|| EnrolledUser {
-        provider: identity.provider.clone(),
-        subject: identity.subject.clone(),
-        email: identity.email.clone(),
+        provider: actor.provider.clone(),
+        subject: actor.subject.clone(),
+        email: actor.email.as_ref().map(ToString::to_string),
     });
     let challenge = match seal_profile_challenge(
         state,
@@ -389,11 +387,11 @@ pub(super) async fn enroll_device_response(
     };
     match state
         .depot
-        .ephemeral_insert(
+        .ephemeral_put(
             SCEP_CHALLENGE_KIND,
             &scep_store_key(&challenge),
-            &value,
-            now.add_minutes(CHALLENGE_TTL_MINUTES),
+            Expect::Absent,
+            Some((&value, now.add_minutes(CHALLENGE_TTL_MINUTES))),
             now,
         )
         .await

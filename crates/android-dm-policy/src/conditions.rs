@@ -8,10 +8,10 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use mttx_domain::Issue;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::PolicyIssue;
 use crate::registry::ManagementMode;
 
 /// The `conditions:` block of a policy.
@@ -405,12 +405,12 @@ impl Conditions {
 
     /// Validate conditions structurally. Unknown facts are not a validation
     /// error; they evaluate as unsupported on the device.
-    pub fn validate(&self, pointer: &str) -> Vec<PolicyIssue> {
+    pub fn validate(&self, pointer: &str) -> Vec<Issue> {
         let mut issues = Vec::new();
         for (fact, value) in &self.constraints {
             if value.is_null() {
-                issues.push(PolicyIssue::new(
-                    "invalid-condition",
+                issues.push(Issue::error(
+                    "policy-invalid-condition",
                     format!("{pointer}/{fact}"),
                     format!("condition '{fact}' must have a value"),
                 ));
@@ -418,8 +418,8 @@ impl Conditions {
             if (fact == "os_version" || fact == "android_version" || fact == "sdk_int")
                 && value_to_text(value).is_none()
             {
-                issues.push(PolicyIssue::new(
-                    "invalid-condition",
+                issues.push(Issue::error(
+                    "policy-invalid-condition",
                     format!("{pointer}/{fact}"),
                     format!("condition '{fact}' must be a version string or number"),
                 ));

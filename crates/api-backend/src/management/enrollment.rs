@@ -8,8 +8,8 @@ use android_dm_protocol::{
     EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, envelope,
 };
 use mttx_config_schema::AndroidEnrollmentMode;
-use mttx_depot::{DeviceEnrollOutcome, DeviceRecord, DeviceState, NewDeviceEnrollment};
-use mttx_domain::Identifier as _;
+use mttx_depot::{Android, Device, DeviceEnrollOutcome, DeviceState, NewDeviceEnrollment};
+use mttx_domain::{Identifier as _, Tenant, TenantId};
 
 use super::*;
 use crate::approvals::{self, AndroidDevice, GrantError};
@@ -22,7 +22,7 @@ fn conflict(code: &str, detail: impl Into<String>) -> Response<RespBody> {
 /// in, or why it doesn't enroll them.
 async fn android_enrollment_mode(
     state: &ApiState,
-    tenant: &mttx_domain::TenantId,
+    tenant: &TenantId,
 ) -> Result<ManagementMode, Response<RespBody>> {
     let Some((config, _)) = state
         .active_config_and_version(tenant)
@@ -52,8 +52,50 @@ async fn android_enrollment_mode(
     })
 }
 
+/// What an enrollment names: the tenant an enrollment URL or administrator
+/// token names, or the work email domain a tenant claims.
+enum EnrollmentTarget {
+    Tenant(TenantId),
+    Domain(String),
+}
+
+/// The one place an enrollment request names exactly one target.
+fn enrollment_target(
+    tenant: Option<TenantId>,
+    domain: Option<String>,
+) -> Result<EnrollmentTarget, Response<RespBody>> {
+    match (tenant, domain) {
+        (Some(tenant), None) => Ok(EnrollmentTarget::Tenant(tenant)),
+        (None, Some(domain)) => Ok(EnrollmentTarget::Domain(domain)),
+        _ => Err(bad_request(
+            "enrollment-target",
+            "send exactly one of the token or domain",
+        )),
+    }
+}
+
+/// The tenant an enrollment target names. Every enrollment entry point answers
+/// the same 404 when none does.
+async fn enrollment_target_tenant(
+    state: &ApiState,
+    target: &EnrollmentTarget,
+) -> Result<Tenant, Response<RespBody>> {
+    let tenant = match target {
+        EnrollmentTarget::Tenant(id) => state.depot.tenant_get(id).await,
+        EnrollmentTarget::Domain(domain) => state.depot.tenant_find_by_domain(domain).await,
+    }
+    .map_err(internal_error)?;
+    tenant.ok_or_else(|| {
+        problem(
+            StatusCode::NOT_FOUND,
+            "enrollment-not-found",
+            "no tenant enrolls with this token or domain",
+        )
+    })
+}
+
 /// `GET /.well-known/mattrax-android-enrollment?domain=` or `?token=`: the
-/// tenant a work email domain or an enrollment URL's token enrolls into, with
+/// tenant a work email domain or an enrollment URL's tenant ID enrolls into, with
 /// the server key and the management mode the device must use.
 pub(super) async fn discovery(state: &ApiState, query: &str) -> ApiResult {
     let mut domain = None;
@@ -71,41 +113,24 @@ pub(super) async fn discovery(state: &ApiState, query: &str) -> ApiResult {
             ));
         }
     }
-    let not_found = || {
-        problem(
-            StatusCode::NOT_FOUND,
-            "tenant-not-found",
-            "no tenant enrolls with this domain or token",
-        )
-    };
-    let (tenant, domain) = match (domain, token) {
-        (Some(domain), None) => {
-            let domain = crate::android_deploy::valid_discovery_domain(&domain)
-                .ok_or_else(|| bad_request("invalid-domain", "domain must be a valid host name"))?;
-            let tenant = state
-                .depot
-                .tenant_find_by_domain(&domain)
-                .await
-                .map_err(internal_error)?
-                .ok_or_else(not_found)?;
-            (tenant, Some(domain))
-        }
-        (None, Some(token)) => {
-            let tenant = state
-                .depot
-                .tenant_get_by_enrollment_token(&token)
-                .await
-                .map_err(internal_error)?
-                .ok_or_else(not_found)?;
-            let domain = tenant.domain.clone();
-            (tenant, domain)
-        }
-        _ => {
-            return Err(bad_request(
-                "discovery-target",
-                "send exactly one of the domain or token query parameters",
-            ));
-        }
+    let domain = domain
+        .map(|domain| {
+            mttx_domain::Domain::parse(&domain)
+                .map(String::from)
+                .map_err(|_| bad_request("invalid-domain", "domain must be a valid host name"))
+        })
+        .transpose()?;
+    let tenant = token
+        .map(|token| {
+            TenantId::parse(&token)
+                .map_err(|_| bad_request("invalid-token", "token must be a tenant ID"))
+        })
+        .transpose()?;
+    let target = enrollment_target(tenant, domain)?;
+    let tenant = enrollment_target_tenant(state, &target).await?;
+    let domain = match target {
+        EnrollmentTarget::Domain(domain) => Some(domain),
+        EnrollmentTarget::Tenant(_) => tenant.domain.clone(),
     };
     let mode = android_enrollment_mode(state, &tenant.id).await?;
     let key = state.management_key.info().await.map_err(internal_error)?;
@@ -130,7 +155,7 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
         request.mode,
         &request.device_public_key_spki_b64,
         &request.device,
-        request.token.as_deref(),
+        request.tenant.as_ref(),
         email,
     );
     let signature = pem_b64::decode(&request.proof).map_err(|_| {
@@ -147,30 +172,15 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
             )
         })?;
 
-    let tenant = match (&request.token, email) {
-        (Some(token), None) => state.depot.tenant_get_by_enrollment_token(token).await,
-        (None, Some(email)) => {
-            let domain = email
-                .rsplit_once('@')
-                .map(|(_, domain)| domain)
-                .unwrap_or_default();
-            state.depot.tenant_find_by_domain(domain).await
-        }
-        _ => {
-            return Err(bad_request(
-                "enrollment-target",
-                "send exactly one of token or email",
-            ));
-        }
-    }
-    .map_err(internal_error)?
-    .ok_or_else(|| {
-        problem(
-            StatusCode::NOT_FOUND,
-            "enrollment-not-found",
-            "no tenant enrolls with this token or email",
-        )
-    })?;
+    let email_domain = request.email.as_ref().map(|email| {
+        email
+            .as_str()
+            .rsplit_once('@')
+            .map(|(_, domain)| domain.to_owned())
+            .unwrap_or_default()
+    });
+    let target = enrollment_target(request.tenant, email_domain)?;
+    let tenant = enrollment_target_tenant(state, &target).await?;
 
     let mode = android_enrollment_mode(state, &tenant.id).await?;
     if mode != request.mode {
@@ -205,6 +215,12 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
     }))
 }
 
+fn enrolled_android(device: &Device) -> Result<&Android, String> {
+    device
+        .android()
+        .ok_or_else(|| "the device is not an Android device".to_owned())
+}
+
 pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResult {
     let request: EnrollmentCompleteRequest = serde_json::from_slice(body)
         .map_err(|error| bad_request("invalid-request", error.to_string()))?;
@@ -222,10 +238,10 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         .ok_or_else(|| problem(StatusCode::NOT_FOUND, "tenant-not-found", "no such tenant"))?;
     let key = state.management_key.info().await.map_err(internal_error)?;
     let server_url = state.management_url(&tenant);
-    let response = |device: &DeviceRecord| EnrollmentCompleteResponse {
+    let response = |device: &Device, android: &Android| EnrollmentCompleteResponse {
         device_id: device.id.clone(),
         tenant_id: device.tenant_id.clone(),
-        mode: device.mode,
+        mode: android.mode,
         server_url: server_url.clone(),
         server_key_id: key.key_id.clone(),
         server_public_key_spki_b64: key.public_key_spki_b64.clone(),
@@ -238,8 +254,11 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         .await
         .map_err(internal_error)?
     {
-        if existing.state == DeviceState::Enrolled && existing.approval_id == raw_id {
-            return Ok(ok(&response(&existing)));
+        if let Some(android) = existing.android()
+            && existing.state == DeviceState::Enrolled
+            && android.approval_id == raw_id
+        {
+            return Ok(ok(&response(&existing, android)));
         }
         return Err(conflict(
             "device-retired",
@@ -302,9 +321,13 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
     match outcome {
         DeviceEnrollOutcome::Enrolled(device) => {
             crate::services::enrolled(state, &tenant.id).await;
-            Ok(ok(&response(&device)))
+            let android = enrolled_android(&device).map_err(internal_error)?;
+            Ok(ok(&response(&device, android)))
         }
-        DeviceEnrollOutcome::Existing(device) => Ok(ok(&response(&device))),
+        DeviceEnrollOutcome::Existing(device) => {
+            let android = enrolled_android(&device).map_err(internal_error)?;
+            Ok(ok(&response(&device, android)))
+        }
         DeviceEnrollOutcome::Retired(_) => Err(conflict(
             "device-retired",
             "this device key was enrolled before and can't enroll again",

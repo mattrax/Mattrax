@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use base64::Engine as _;
 use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
-use mttx_depot::{AppleApnsImport, AppleDeviceRecord, NewAppleApnsRequest};
+use mttx_depot::{ApnsCertificate, ApnsImportSource, Device, DeviceListFilter, DevicePlatform};
 use mttx_domain::{Actor, TenantId};
 use ruse::test::TestResponse;
 
@@ -28,12 +28,10 @@ pub const RESULT_CONTENT_TYPE: &str = "application/xml";
 /// The MDM check-in and command endpoint.
 pub const MDM_PATH: &str = "/mdm/apple/mdm";
 
-/// A tenant whose active deployment enables Apple management, and its enrollment token.
+/// A tenant whose active deployment enables Apple management.
 #[derive(Clone, Debug)]
 pub struct AppleTenant {
     pub tenant: TestTenant,
-    /// The tenant's enrollment token, in the enrollment URL `/enroll/{token}`.
-    pub enrollment_token: String,
     /// The configuration of the active deployment.
     pub config: ResolvedConfig,
 }
@@ -47,9 +45,9 @@ impl AppleTenant {
         &self.tenant.token
     }
 
-    /// The profile download, `/enroll/{token}/apple/profile`.
+    /// The profile download, `/enroll/{tenant}/apple/profile`.
     pub fn profile_path(&self) -> String {
-        format!("/enroll/{}/apple/profile", self.enrollment_token)
+        format!("/enroll/{}/apple/profile", self.tenant.id)
     }
 
     /// The SCEP endpoint of the tenant's CA.
@@ -119,12 +117,7 @@ impl TestServer {
             &serde_json::to_value(&config).expect("encode config"),
         )
         .await;
-        let enrollment_token = self.apple_enrollment_link(&tenant).await;
-        AppleTenant {
-            tenant,
-            enrollment_token,
-            config,
-        }
+        AppleTenant { tenant, config }
     }
 
     /// Make a fresh APNs certificate for `topic` the tenant's active one. This
@@ -148,23 +141,16 @@ impl TestServer {
             )
             .expect("encrypt APNs key");
         self.depot()
-            .apple_apns_request_create(NewAppleApnsRequest {
-                id: id.clone(),
-                tenant_id: tenant.id.clone(),
-                apple_id: "it@example.test".to_owned(),
-                encrypted_key,
-                csr_der: None,
-                plist: None,
-                created_by: actor.clone(),
-                created_at: now,
-            })
-            .await
-            .expect("create APNs request");
-        self.depot()
-            .apple_apns_request_complete(
+            .apple_apns_import(
                 &tenant.id,
-                &id,
-                AppleApnsImport {
+                ApnsImportSource::OwnKey {
+                    id: id.clone(),
+                    apple_id: "it@example.test".to_owned(),
+                    encrypted_key,
+                    created_by: actor.clone(),
+                    created_at: now,
+                },
+                ApnsCertificate {
                     certificate_pem: identity.certificate_pem.clone(),
                     topic: topic.to_owned(),
                     fingerprint: identity.certificate.fingerprint_sha256(),
@@ -177,11 +163,6 @@ impl TestServer {
             .await
             .expect("import APNs certificate");
         identity
-    }
-
-    /// The tenant's enrollment token.
-    pub async fn apple_enrollment_link(&self, tenant: &TestTenant) -> String {
-        self.enrollment_token(&tenant.id).await
     }
 
     /// The tenant's current Apple CA certificate, creating the CA if needed.
@@ -891,17 +872,30 @@ impl<'s> AppleDevice<'s> {
         .assert_status(StatusCode::OK);
     }
 
-    pub async fn record(&self) -> AppleDeviceRecord {
+    pub async fn record(&self) -> Device {
         self.server
             .depot()
-            .apple_device_get_by_udid(&self.tenant, &self.udid)
+            .device_list_all(
+                &self.tenant,
+                DeviceListFilter {
+                    platform: Some(DevicePlatform::Apple),
+                    mode: None,
+                    state: None,
+                    search: Some(self.udid.clone()),
+                    limit: 100,
+                    cursor: None,
+                },
+            )
             .await
             .expect("load device")
+            .items
+            .into_iter()
+            .find(|device| device.apple().is_some_and(|apple| apple.udid == self.udid))
             .expect("device exists")
     }
 
     /// The device's ID, once it has authenticated.
     pub async fn id(&self) -> String {
-        self.record().await.id
+        self.record().await.id.to_string()
     }
 }

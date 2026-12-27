@@ -1,0 +1,347 @@
+//! Shared conformance suite for every `Depot` backend.
+//!
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code reads the test database URL from the environment"
+)]
+
+//! SQLite runs this in memory and MySQL runs it when `MATTRAX_TEST_MYSQL_URL`
+//! is configured. Each case creates fresh unique identifiers so the suite can
+//! be run repeatedly against the same database.
+
+macro_rules! expect {
+    ($e:expr, $p:pat => $v:expr) => {
+        match ok($e.await) {
+            $p => $v,
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    };
+}
+
+mod actions;
+mod apple;
+#[path = "../common/mod.rs"]
+mod common;
+mod concurrency;
+mod deployments;
+mod devices;
+mod ephemeral;
+mod secrets;
+mod tenants;
+
+use std::sync::Arc;
+
+use mttx_sql::Dialect;
+
+use actions::*;
+use apple::*;
+use common::{genesis, new_id};
+use deployments::*;
+use devices::*;
+use ephemeral::*;
+use secrets::*;
+use tenants::*;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use android_dm_declarations::{
+    Declaration, DeclarationId, DeclarationState, DeclarationStatus, Manifest, PolicyId,
+};
+use android_dm_policy::{DeviceFacts, ManagementMode};
+use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
+use mttx_domain::{
+    Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, Identifier,
+    Issue, SecretName, SecretRef, SecretVersion, Sha256, SystemClock, SystemEntropy, TenantId,
+    Timestamp,
+};
+
+use mttx_depot::android::DeviceWake;
+use mttx_depot::apple::{
+    ApnsCertificate, ApnsImportSource, ApnsState, AppleAuthenticateInput, AppleAuthenticateOutcome,
+    AppleCertificateBinding, AppleTokenUpdateInput, NewAppleApnsRequest, NewAppleCa,
+    NewAppleIssuedCertificate, NewAppleUserChannel,
+};
+use mttx_depot::machines::device::Event as DeviceEvent;
+use mttx_depot::{
+    ActivationPlan, AppleFacts, AppleStatus, CommandState, DeploymentApprove, DeploymentCreate,
+    Depot, Device, DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
+    DeviceActionListFilter, DeviceChange, DeviceDeleteOutcome, DeviceEnrollOutcome,
+    DeviceListFilter, DevicePlatform, DeviceState, DeviceSyncUpdate, EnrolledUser, Expect,
+    NewDeployment, NewDeviceAction, NewDeviceEnrollment, NewTenant, Page, Resume, SecretRejection,
+    TenantCreate,
+};
+use mttx_domain::{CommandKind, DeviceActionKind};
+
+use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
+
+fn test_now() -> Timestamp {
+    SystemClock.now()
+}
+
+fn ok<T, E: fmt::Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("depot call failed: {error:?}"),
+    }
+}
+
+fn some<T>(value: Option<T>, what: &str) -> T {
+    match value {
+        Some(value) => value,
+        None => panic!("expected Some: {what}"),
+    }
+}
+
+fn email(tag: &str) -> Email {
+    let unique = new_id::<TenantId>();
+    match Email::parse(format!("{tag}-{unique}@example.test")) {
+        Ok(email) => email,
+        Err(error) => panic!("invalid test email: {error}"),
+    }
+}
+
+fn secret(name: &str) -> SecretName {
+    match SecretName::parse(name) {
+        Ok(name) => name,
+        Err(error) => panic!("invalid test secret name: {error}"),
+    }
+}
+
+fn sha(tag: &str) -> Sha256 {
+    Sha256::from_bytes(tag.as_bytes())
+}
+
+fn version(value: u32) -> DeploymentVersion {
+    match DeploymentVersion::new(value) {
+        Ok(version) => version,
+        Err(error) => panic!("invalid test deployment version: {error}"),
+    }
+}
+
+fn envelope(ciphertext: &str) -> Envelope {
+    Envelope {
+        v: 1,
+        kid: "01234567".to_owned(),
+        nonce: "test-nonce".to_owned(),
+        ciphertext: ciphertext.to_owned(),
+    }
+}
+
+fn account(email: &Email) -> Actor {
+    actor_for(email.clone())
+}
+
+pub(crate) fn actor_for(email: Email) -> Actor {
+    Actor {
+        provider: "oidc:https://idp.example.test#depot".to_owned(),
+        subject: email.as_str().to_owned(),
+        email: Some(email),
+    }
+}
+
+/// Run every backend-independent depot test against `depot`.
+pub async fn run(depot: &Depot) {
+    ok(depot.health().await);
+
+    test_tenants(depot).await;
+    test_tenant_list(depot).await;
+    test_tenant_lifecycle(depot).await;
+    test_deployments(depot).await;
+    test_secret_versions_are_never_reused(depot).await;
+    test_secret_detail(depot).await;
+    test_android_policies_and_domains(depot).await;
+    test_management_hosts(depot).await;
+    test_android_device_enrollment(depot).await;
+    test_android_devices(depot).await;
+    test_device_actions(depot).await;
+    test_device_action_pages(depot).await;
+    test_device_delete(depot).await;
+    test_android_pki_state(depot).await;
+    test_android_wake_sequence(depot).await;
+    test_android_deployment_wakes(depot).await;
+    test_apple(depot).await;
+    test_server_key_state(depot).await;
+    test_ephemeral_values(depot).await;
+    concurrency::run(depot).await;
+}
+
+/// Creates a tenant the way the API does: genesis activated.
+pub(crate) async fn create_tenant(
+    depot: &Depot,
+    id: &TenantId,
+    name: &str,
+    owner: &Email,
+) -> TenantCreate {
+    ok(depot
+        .tenant_create(
+            NewTenant {
+                id: id.clone(),
+                name: name.to_owned(),
+                created_at: test_now(),
+            },
+            genesis(&format!("config-genesis-{id}")),
+            &actor_for(owner.clone()),
+        )
+        .await)
+}
+
+pub(crate) async fn create_test_tenant(depot: &Depot, name: &str) -> TenantId {
+    let owner = email("android-owner");
+    let id = new_id::<TenantId>();
+    create_tenant(depot, &id, name, &owner).await;
+    id
+}
+
+pub(crate) fn declaration_id(tag: &str) -> DeclarationId {
+    match DeclarationId::new(format!("{tag}-{}", new_id::<TenantId>())) {
+        Ok(id) => id,
+        Err(error) => panic!("invalid test declaration id: {error}"),
+    }
+}
+
+fn plan(force: bool, domain: Option<&str>) -> ActivationPlan {
+    ActivationPlan {
+        force,
+        domain: domain.map(str::to_owned),
+        management_host: None,
+        warnings: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn sqlite_memory() {
+    let depot = Depot::connect("sqlite::memory:", common::system_clock())
+        .await
+        .expect("connect sqlite depot");
+    run(&depot).await;
+    purge_leaves_no_tenant_rows(&depot).await;
+}
+
+#[tokio::test]
+async fn sqlite_memory_same_thread() {
+    let depot = Depot::connect_sqlite_same_thread("sqlite::memory:", common::system_clock())
+        .await
+        .expect("connect same-thread sqlite depot");
+    run(&depot).await;
+    purge_leaves_no_tenant_rows(&depot).await;
+}
+
+#[tokio::test]
+async fn sqlite_file() {
+    let path = common::temp_database_path();
+    let depot = Depot::connect(
+        &format!("sqlite://{}", path.display()),
+        common::system_clock(),
+    )
+    .await
+    .expect("connect file sqlite depot");
+    run(&depot).await;
+    drop(depot);
+    common::remove_database(&path);
+}
+
+#[tokio::test]
+async fn mysql() {
+    let Ok(url) = std::env::var("MATTRAX_TEST_MYSQL_URL") else {
+        return;
+    };
+    let (url, database) = fresh_database(&url).await;
+    let depot = Depot::connect(&url, Arc::new(SystemClock))
+        .await
+        .expect("connect mysql depot");
+    run(&depot).await;
+    purge_leaves_no_tenant_rows(&depot).await;
+    drop_database(&depot, &database).await;
+}
+
+/// Purging every tenant the suite created must leave no row behind in any
+/// table keyed by tenant, including tables added after the purge list.
+async fn purge_leaves_no_tenant_rows(depot: &Depot) {
+    let tenants: Vec<(String,)> = mttx_sql::query("SELECT id FROM tenants")
+        .fetch_all(depot.pool())
+        .await
+        .expect("list tenants");
+    assert!(!tenants.is_empty());
+    for (id,) in tenants {
+        let id = TenantId::parse(&id).expect("tenant id");
+        let now = test_now();
+        if depot.tenant_get(&id).await.expect("read tenant").is_some() {
+            depot
+                .tenant_transition(&id, LifecycleEvent::Delete, now)
+                .await
+                .expect("delete tenant")
+                .expect("delete tenant");
+        }
+        let later = now.add_days(31);
+        depot
+            .tenant_transition(&id, LifecycleEvent::BeginPurge, later)
+            .await
+            .expect("begin purge")
+            .expect("begin purge");
+        assert_eq!(
+            depot
+                .tenant_transition(&id, LifecycleEvent::FinishPurge, later)
+                .await
+                .expect("purge tenant"),
+            Ok(None)
+        );
+    }
+    let dialect = depot.pool().dialect();
+    let tables: Vec<(String,)> = match dialect {
+        Dialect::Mysql => mttx_sql::query(
+            "SELECT CAST(table_name AS CHAR) FROM information_schema.columns
+             WHERE table_schema = DATABASE() AND column_name = 'tenant_id'",
+        ),
+        Dialect::Sqlite => mttx_sql::query(
+            "SELECT m.name FROM sqlite_master m
+             JOIN pragma_table_info(m.name) c
+             WHERE m.type = 'table' AND c.name = 'tenant_id'",
+        ),
+    }
+    .fetch_all(depot.pool())
+    .await
+    .expect("list tenant tables");
+    assert!(tables.len() >= 11, "found only {tables:?}");
+    for (table,) in tables {
+        let sql = match dialect {
+            Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),
+            Dialect::Sqlite => format!("SELECT COUNT(*) FROM \"{table}\""),
+        };
+        let (rows,): (i64,) = mttx_sql::query(sql)
+            .fetch_one(depot.pool())
+            .await
+            .expect("count rows");
+        assert_eq!(rows, 0, "purge left rows in {table}");
+    }
+}
+
+/// Create an empty database next to the one in `url`, so every run starts
+/// from a fresh migration and fixed ids in the suite never collide.
+async fn fresh_database(url: &str) -> (String, String) {
+    let database = format!("mttx_test_{}", new_id::<TenantId>().as_str().to_lowercase());
+    let pool = mttx_sql::mysql::MysqlPool::connect(url, 1, 0)
+        .await
+        .expect("connect mysql server");
+    mttx_sql::query(format!("CREATE DATABASE `{database}`"))
+        .execute(&pool)
+        .await
+        .expect("create test database");
+    pool.close().await.expect("close mysql server pool");
+    let (base, query) = url
+        .split_once('?')
+        .map_or((url, None), |(b, q)| (b, Some(q)));
+    let server = base.rsplit_once('/').map_or(base, |(server, _)| server);
+    let url = match query {
+        Some(query) => format!("{server}/{database}?{query}"),
+        None => format!("{server}/{database}"),
+    };
+    (url, database)
+}
+
+async fn drop_database(depot: &Depot, database: &str) {
+    mttx_sql::query(format!("DROP DATABASE `{database}`"))
+        .execute(depot.pool())
+        .await
+        .expect("drop test database");
+}

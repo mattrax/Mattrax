@@ -1,21 +1,28 @@
 //! Root argument parsing and dispatch to a top-level command.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
+use std::iter::once;
 use std::path::PathBuf;
-
-use lexopt::prelude::*;
 
 use crate::commands;
 use crate::error::{Error, Usage};
 use crate::host;
 
 pub fn run() -> Result<(), Error> {
-    let mut arguments = std::env::args_os();
-    let program = arguments.next();
-    let (config, rest) = split_config(arguments)?;
+    let (config, rest) = split_config(std::env::args_os().skip(1))?;
     host::select_config(config);
-    let mut parser = lexopt::Parser::from_iter(program.into_iter().chain(rest));
-    parse(&mut parser)
+    let first = rest.first().and_then(|word| word.to_str());
+    if rest.is_empty() || matches!(first, Some("-h" | "--help")) {
+        commands::print_root_help();
+        return Ok(());
+    }
+    if matches!(first, Some("-V" | "--version")) {
+        commands::print_version();
+        return Ok(());
+    }
+    let mut parser =
+        lexopt::Parser::from_iter(once(OsString::from(commands::ROOT.name)).chain(rest));
+    commands::run(&commands::ROOT, &mut parser)
 }
 
 /// Takes `--config <path>` (or `--config=<path>`) out of the arguments, wherever
@@ -41,41 +48,6 @@ fn split_config(
         }
     }
     Ok((config, rest))
-}
-
-fn parse(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    match parser.next()? {
-        None => {
-            commands::print_root_help();
-            Ok(())
-        }
-        Some(Short('h') | Long("help")) => {
-            commands::print_root_help();
-            Ok(())
-        }
-        Some(Short('V') | Long("version")) => {
-            commands::print_version();
-            Ok(())
-        }
-        Some(Value(name)) => dispatch(&name, parser),
-        Some(arg) => Err(Usage::unexpected(arg).into()),
-    }
-}
-
-fn dispatch(name: &OsStr, parser: &mut lexopt::Parser) -> Result<(), Error> {
-    let Some(name) = name.to_str() else {
-        return Err(Usage::new(format!("unknown command '{}'", name.to_string_lossy())).into());
-    };
-
-    let Some(command) = commands::find(name) else {
-        return Err(Usage::new(format!(
-            "unknown command '{name}'; expected one of: {}",
-            commands::command_names()
-        ))
-        .into());
-    };
-
-    commands::run(command, parser)
 }
 
 #[cfg(test)]

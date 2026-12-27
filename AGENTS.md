@@ -49,7 +49,7 @@ Open-source device management for Windows, Apple and Android, using each platfor
 - **User**: person whose only permission is `devices:self-enroll`; enrolls their own devices.
 - **Device**: managed endpoint. Records its user, or none for shared devices.
 - **Device action**: server-initiated operation on one device (sync, restart, lock, wipe, unenroll). Queued → delivered → acknowledged → completed/failed; cancellable until the device acknowledges it; undelivered or unanswered commands are resent.
-- **Enrollment**: gives a device an identity and management channel. A person signs in and needs `devices:self-enroll`. Entry points: the tenant's enrollment URL (random, rotatable token) or Android work-email discovery (`tenant.domain`).
+- **Enrollment**: gives a device an identity and management channel. A person signs in and needs `devices:self-enroll`. Entry points: the tenant's enrollment URL (`/enroll/<tenant id>`; public, since enrolling needs sign-in) or Android work-email discovery (`tenant.domain`).
 - **Group**: set of devices or users; decides which policies and software apply.
 - **Condition**: rule on a policy entry, checked against device-reported facts (OS, version). Chooses what applies; never used for authorisation.
 - **Policy**: named set of device settings.

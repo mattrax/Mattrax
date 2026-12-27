@@ -34,8 +34,6 @@ pub enum NodeKind {
     Null,
     Bool(bool),
     Int(i64),
-    /// An unsigned integer generated while resolving assets.
-    Uint(u64),
     Float(f64),
     String(String),
     Seq(Vec<Node>),
@@ -77,7 +75,6 @@ impl Node {
             NodeKind::Null => Some(Value::Null),
             NodeKind::Bool(value) => Some(Value::Bool(*value)),
             NodeKind::Int(value) => Some(Value::Number((*value).into())),
-            NodeKind::Uint(value) => Some(Value::Number((*value).into())),
             NodeKind::Float(value) => match serde_json::Number::from_f64(*value) {
                 Some(number) => Some(Value::Number(number)),
                 None => {

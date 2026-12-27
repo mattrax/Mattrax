@@ -7,10 +7,14 @@
 
 use std::time::Duration;
 
+use android_dm_protocol::{CommandId, DeviceId};
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Method, StatusCode};
-use mttx_depot::{AppleApnsRequestRecord, AppleDeviceFilter, AppleDeviceRecord};
+use mttx_depot::{
+    ApnsCertificate, ApnsState, AppleApnsRecord, Device, DeviceChange, DeviceListFilter,
+    DevicePlatform, DeviceState,
+};
 use mttx_domain::TenantId;
 use mttx_egress::{ClientIdentity, Policy, Request};
 
@@ -29,11 +33,16 @@ pub fn key_purpose(tenant: &TenantId, id: &str) -> String {
 }
 
 /// The certificate the server pushes with: the most recently imported one.
-pub(crate) fn active_record(records: &[AppleApnsRequestRecord]) -> Option<&AppleApnsRequestRecord> {
+pub(crate) fn active_record(
+    records: &[AppleApnsRecord],
+) -> Option<(&AppleApnsRecord, &ApnsCertificate)> {
     records
         .iter()
-        .filter(|record| record.state == "imported")
-        .max_by_key(|record| record.completed_at)
+        .filter_map(|record| match &record.state {
+            ApnsState::Signed { .. } => None,
+            ApnsState::Imported(certificate) => Some((record, certificate)),
+        })
+        .max_by_key(|(_, certificate)| certificate.imported_at)
 }
 
 pub async fn active_credentials(
@@ -45,32 +54,21 @@ pub async fn active_credentials(
         .apple_apns_request_list(tenant)
         .await
         .map_err(|error| error.to_string())?;
-    let Some(record) = active_record(&records) else {
+    let Some((record, certificate)) = active_record(&records) else {
         return Ok(None);
     };
-    let cert_pem = record
-        .certificate_pem
-        .clone()
-        .ok_or_else(|| "imported APNs certificate is missing".to_owned())?;
     let key_pem = state
         .crypto
         .decrypt_bytes(&key_purpose(tenant, &record.id), &record.encrypted_key)
         .map_err(|error| format!("decrypt APNs private key: {error}"))?;
     let key_pem =
         String::from_utf8(key_pem).map_err(|_| "APNs private key is not UTF-8".to_owned())?;
-    let topic = record
-        .topic
-        .clone()
-        .ok_or_else(|| "imported APNs certificate has no topic".to_owned())?;
-    if record
-        .not_after
-        .is_some_and(|not_after| not_after <= state.now())
-    {
+    if certificate.not_after <= state.now() {
         return Err("APNs certificate has expired".to_owned());
     }
     Ok(Some(ApnsCredentials {
-        topic,
-        cert_pem,
+        topic: certificate.topic.clone(),
+        cert_pem: certificate.certificate_pem.clone(),
         key_pem,
     }))
 }
@@ -187,11 +185,9 @@ async fn send_with_retries(
 pub async fn push_device(
     state: &ApiState,
     tenant: &TenantId,
-    device: &AppleDeviceRecord,
+    device: &Device,
 ) -> Result<(), String> {
-    let (Some(token), Some(push_magic)) =
-        (device.push_token.as_deref(), device.push_magic.as_deref())
-    else {
+    let Some((token, push_magic)) = device.apple().and_then(|apple| apple.push()) else {
         return Err("the device has not registered an APNs push token".to_owned());
     };
     let credentials = match active_credentials(state, tenant).await {
@@ -210,7 +206,7 @@ pub async fn push_device(
             let now = state.now();
             if let Err(error) = state
                 .depot
-                .apple_device_mark_woken(tenant, &device.id, now)
+                .device_change(tenant, &device.id, DeviceChange::Woken, now)
                 .await
             {
                 tracing::error!(%tenant, device = %device.id, %error, "apple push: could not record wake time");
@@ -219,9 +215,10 @@ pub async fn push_device(
         }
         Err(error @ PushError::Rejected(_)) => {
             tracing::warn!(%tenant, device = %device.id, %error, "apple push: clearing rejected token");
+            let now = state.now();
             if let Err(error) = state
                 .depot
-                .apple_device_clear_push(tenant, &device.id)
+                .device_change(tenant, &device.id, DeviceChange::ClearPush, now)
                 .await
             {
                 tracing::error!(%tenant, device = %device.id, %error, "apple push: could not clear push token");
@@ -240,8 +237,8 @@ pub async fn push_device(
 pub async fn push_sync(
     state: &ApiState,
     tenant: &TenantId,
-    device: &AppleDeviceRecord,
-    action_id: &str,
+    device: &Device,
+    action_id: &CommandId,
 ) {
     let result = push_device(state, tenant, device).await;
     let now = state.now();
@@ -275,7 +272,7 @@ pub async fn push_sync(
 }
 
 /// Push every user channel on a device.
-async fn push_user_channels(state: &ApiState, tenant: &TenantId, device_id: &str) {
+async fn push_user_channels(state: &ApiState, tenant: &TenantId, device_id: &DeviceId) {
     let Ok(channels) = state.depot.apple_user_channel_list(tenant, device_id).await else {
         return;
     };
@@ -295,7 +292,7 @@ async fn push_user_channels(state: &ApiState, tenant: &TenantId, device_id: &str
 pub async fn push_user_channel(
     state: &ApiState,
     tenant: &TenantId,
-    device_id: &str,
+    device_id: &DeviceId,
     user_id: &str,
     token: Option<&[u8]>,
     push_magic: Option<&str>,
@@ -326,13 +323,15 @@ pub async fn push_user_channel(
 pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
     let mut cursor = None;
     loop {
-        let filter = AppleDeviceFilter {
-            state: None,
+        let filter = DeviceListFilter {
+            platform: Some(DevicePlatform::Apple),
+            mode: None,
+            state: Some(DeviceState::Enrolled),
             search: None,
             limit: 100,
             cursor: cursor.clone(),
         };
-        let page = match state.depot.apple_device_list(&tenant, filter).await {
+        let page = match state.depot.device_list_all(&tenant, filter).await {
             Ok(page) => page,
             Err(error) => {
                 tracing::error!(%tenant, %error, "apple push: could not list devices");
@@ -340,7 +339,7 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
             }
         };
         for device in &page.items {
-            if device.state != mttx_depot::AppleDeviceState::Enrolled {
+            if device.apple().is_none() {
                 continue;
             }
             let _ = push_device(&state, &tenant, device).await;

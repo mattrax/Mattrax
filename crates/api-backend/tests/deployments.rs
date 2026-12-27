@@ -8,10 +8,12 @@
 
 #![allow(clippy::unwrap_used)]
 
+use android_dm_policy::ManagementMode;
+use mttx_depot::Page;
 use mttx_domain::{Deployment, DeploymentDetail, DeploymentState, Email};
 use mttx_testkit::{
-    StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, file_ref,
-    minimal_config, secret_ref, unique_email,
+    StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, android_config,
+    android_policy, file_ref, minimal_config, secret_ref, unique_email,
 };
 use serde_json::{Value, json};
 
@@ -110,12 +112,15 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let icon = server.upload_file(&tenant, b"icon bytes").await;
-    let domain = server
-        .create_secret_version(&tenant, "domain", "acme.example")
+    let email = server
+        .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
     let mut config = base_config(&tenant);
     config["tenant"]["icon"] = file_ref(&icon);
-    config["tenant"]["domain"] = secret_ref(&domain.name, domain.version);
+    config["tenant"]["support"] = json!({
+        "name": "Help",
+        "email": secret_ref(&email.name, email.version.get()),
+    });
 
     let created: Deployment = try_create(&server, &tenant, &config)
         .await
@@ -128,7 +133,7 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     assert_eq!(created.message.as_deref(), Some("change"));
     assert_eq!(created.created_by.email.as_ref(), Some(&tenant.owner));
     let detail = get_detail(&server, &tenant, 2).await;
-    assert_eq!(detail.secrets, [domain.reference()]);
+    assert_eq!(detail.secrets, [email.reference()]);
     assert_eq!(detail.files, [icon]);
     assert_eq!(active_deployment(&server, &tenant).await, Some(1));
 
@@ -142,7 +147,7 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(stored["tenant"]["icon"], config["tenant"]["icon"]);
-    assert_eq!(stored["tenant"]["domain"], config["tenant"]["domain"]);
+    assert_eq!(stored["tenant"]["support"], config["tenant"]["support"]);
 }
 
 #[tokio::test]
@@ -291,6 +296,45 @@ async fn approve_requires_force_when_the_active_deployment_changed_since_creatio
     let forced = server.approve_deployment(&tenant, &second, true).await;
     assert_eq!(forced.state, DeploymentState::Active);
     assert_eq!(active_deployment(&server, &tenant).await, Some(3));
+}
+
+#[tokio::test]
+async fn a_warning_is_recorded_and_approval_needs_force_to_acknowledge_it() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let before = active_deployment(&server, &tenant).await;
+    let mut config = base_config(&tenant);
+    config["tenant"]["roles"] = json!({ "helpdesk": ["devices:read"] });
+    let created = server.create_deployment(&tenant, &config).await;
+    assert_eq!(
+        created
+            .warnings
+            .iter()
+            .map(|issue| issue.code.as_ref())
+            .collect::<Vec<_>>(),
+        ["unused-role"]
+    );
+    assert_eq!(
+        get_detail(&server, &tenant, created.version.get())
+            .await
+            .deployment
+            .warnings,
+        created.warnings
+    );
+
+    let problem = try_approve(&server, &tenant, created.version.get(), false)
+        .await
+        .assert_error(StatusCode::CONFLICT, "unacknowledged-warnings")
+        .json_value();
+    assert_eq!(problem["issues"][0]["code"], "unused-role");
+    assert_eq!(active_deployment(&server, &tenant).await, before);
+
+    let forced = server.approve_deployment(&tenant, &created, true).await;
+    assert_eq!(forced.state, DeploymentState::Active);
+    assert_eq!(
+        active_deployment(&server, &tenant).await,
+        Some(created.version.get())
+    );
 }
 
 #[tokio::test]
@@ -680,11 +724,12 @@ async fn deployment_config_is_json_unless_yaml_is_accepted() {
 #[tokio::test]
 async fn deployment_config_exports_as_yaml_without_tenant_identity_or_empty_values() {
     let server = TestServer::new().await;
-    let tenant = server.tenant().await;
+    let tenant = server.apple_tenant().await.tenant;
+    let version = active_deployment(&server, &tenant).await.unwrap();
 
     let response = server
         .get_as(
-            format!("{}/1/config", deployments_path(&tenant)),
+            format!("{}/{version}/config", deployments_path(&tenant)),
             &tenant.token,
         )
         .header("accept", "application/yaml")
@@ -695,6 +740,49 @@ async fn deployment_config_exports_as_yaml_without_tenant_identity_or_empty_valu
     let yaml = response.text();
 
     assert!(yaml.contains("name: Acme"), "{yaml}");
+    assert!(yaml.contains("  apple:\n    enrollment: {}"), "{yaml}");
     assert!(!yaml.contains(tenant.id.as_str()), "{yaml}");
     assert!(!yaml.contains("null"), "{yaml}");
+}
+
+#[tokio::test]
+async fn a_deployment_whose_artefacts_cannot_be_stored_is_not_created() {
+    let server = TestServer::builder()
+        .refuse_puts_to("/android/")
+        .build()
+        .await;
+    let tenant = server.tenant().await;
+    let page = Page {
+        limit: 50,
+        cursor: None,
+    };
+    let before = server
+        .depot()
+        .deployment_list(&tenant.id, page)
+        .await
+        .unwrap();
+
+    let config = android_config(
+        &tenant,
+        ManagementMode::DeviceOwner,
+        vec![android_policy(
+            "policies/bluetooth.yaml",
+            None,
+            json!({ "bluetoothDisabled": true }),
+        )],
+    );
+    let refusing = server.refusing_puts.as_ref().unwrap();
+    refusing.arm(true);
+    let response = try_create(&server, &tenant, &config).await;
+    refusing.arm(false);
+
+    response.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        server
+            .depot()
+            .deployment_list(&tenant.id, page)
+            .await
+            .unwrap(),
+        before
+    );
 }

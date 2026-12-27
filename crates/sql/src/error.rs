@@ -35,7 +35,8 @@ impl Error {
         }
     }
 
-    pub(crate) fn decode(message: impl Into<String>) -> Self {
+    /// A value could not be decoded; `message` says why.
+    pub fn decode(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Decode, message.into())
     }
 

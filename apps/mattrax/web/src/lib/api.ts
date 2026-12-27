@@ -61,7 +61,12 @@ export type TenantSummary = {
 
 type TenantList = { items: (Tenant & { permissions: string[] })[] };
 
-export type Issue = { code: string; pointer: string; message: string };
+export type Issue = {
+  code: string;
+  pointer: string;
+  message: string;
+  severity: "error" | "warning";
+};
 
 export type DeviceAllowance = {
   allowed_devices: number | null;
@@ -78,13 +83,6 @@ export type TenantDetail = Tenant & {
   permissions: string[];
   warnings: Issue[];
   services: TenantServices;
-};
-
-/** A tenant's enrollment URL and the platforms its active deployment enrolls. */
-export type Enrollment = {
-  url: string;
-  android: boolean;
-  apple: boolean;
 };
 
 export type DnsRecordStatus = {
@@ -140,8 +138,20 @@ export type ApprovalDecision = {
 
 export type ApprovalOutcome = "approved" | "denied";
 
+export type TenantSupport = {
+  name: string;
+  email: string;
+};
+
+/** A tenant as its sign-in and enrollment pages show it. */
+export type TenantBranding = {
+  name: string;
+  icon_url: string | null;
+  support: TenantSupport | null;
+};
+
 export type EnrollmentInfo = {
-  tenant: { id: string; name: string };
+  tenant: TenantBranding;
   providers: ProviderOption[];
   android: boolean;
   android_key_pin: string | null;
@@ -271,7 +281,7 @@ export const api = {
   session: () => request<Session>("/api/v1/auth/session"),
   endSession: () => request<void>("/api/v1/auth/session", { method: "DELETE", renew: false }),
   providers: (tenant?: string) =>
-    request<{ providers: ProviderOption[] }>(
+    request<{ providers: ProviderOption[]; tenant: TenantBranding | null }>(
       tenant ? `/api/v1/auth/providers?tenant=${encodeURIComponent(tenant)}` : "/api/v1/auth/providers",
     ),
   tenants: async (): Promise<TenantSummary[]> => {
@@ -288,7 +298,6 @@ export const api = {
   }) => request<Tenant>("/api/v1/tenants", { method: "POST", body }),
   genesisYaml: (id: string) =>
     request<string>(`${tenantPath(id)}/deployments/1/config`, { accept: "application/yaml" }),
-  enrollmentSettings: (id: string) => request<Enrollment>(`${tenantPath(id)}/enrollment`),
   domains: (id: string) => request<DomainsView>(`${tenantPath(id)}/domains`),
   domainStatus: (id: string, domain: string, managementHost?: string) =>
     request<DomainStatus>(
@@ -296,14 +305,12 @@ export const api = {
         managementHost ? `?management_host=${encodeURIComponent(managementHost)}` : ""
       }`,
     ),
-  rotateEnrollment: (id: string) =>
-    request<Enrollment>(`${tenantPath(id)}/enrollment/rotate`, { method: "POST" }),
   approval: (id: string) => request<Approval>(`/api/v1/auth/approvals/${encodeURIComponent(id)}`),
   decideApproval: (id: string, body: ApprovalDecision) =>
     request<ApprovalOutcome>(`/api/v1/auth/approvals/${encodeURIComponent(id)}`, {
       method: "POST",
       body,
     }),
-  enrollment: (token: string) =>
-    request<EnrollmentInfo>(`/api/v1/enrollments/${encodeURIComponent(token)}`),
+  enrollment: (tenant: string) =>
+    request<EnrollmentInfo>(`/api/v1/enrollments/${encodeURIComponent(tenant)}`),
 };

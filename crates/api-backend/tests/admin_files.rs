@@ -5,12 +5,11 @@
     reason = "test code reads the wall clock and OS randomness"
 )]
 #![allow(clippy::unwrap_used)]
-//! Signed blob URLs, the tokens that authorise them, and multipart upload IDs.
+//! Signed blob URLs and the tokens that authorise them.
 
 use std::sync::{Arc, Mutex};
 
-use mttx_api_backend::blob_token::{self, BlobOp, BlobPayload, UploadPayload};
-use mttx_api_backend::state::file_key;
+use mttx_api_backend::blob_token::{self, Token};
 use mttx_domain::{Clock, FileInfo, Sha256, TenantId, Timestamp};
 use mttx_testkit::{
     PUBLIC_URL, StatusCode, TestResponseExt as _, TestServer, TestTenant, new_id, now, unique_email,
@@ -62,21 +61,6 @@ async fn request_uploads(server: &TestServer, tenant: &TestTenant, files: Value)
         .await
         .assert_status(StatusCode::OK)
         .json_value()
-}
-
-fn multipart_token(server: &TestServer, tenant: &TenantId, data: &[u8]) -> String {
-    let sha = Sha256::from_bytes(data);
-    let payload = UploadPayload {
-        kind: "upload".to_owned(),
-        tenant: tenant.clone(),
-        sha256: sha.clone(),
-        size: data.len() as u64,
-        upload_id: "upl_test_1".to_owned(),
-        key: file_key(tenant, &sha),
-        part_size: 5 * 1024 * 1024,
-        exp: server.state.now().add_minutes(15).unix_timestamp(),
-    };
-    blob_token::sign_upload(&server.state.crypto, &payload).expect("sign upload token")
 }
 
 #[tokio::test]
@@ -136,89 +120,57 @@ async fn blob_tokens_for_an_unknown_tenant_are_not_found() {
     let ghost = new_id::<TenantId>();
     let bytes = b"ghost bytes".to_vec();
     let sha = Sha256::from_bytes(&bytes);
-    let token_for = |op: BlobOp| {
-        blob_token::sign_blob(
-            &server.state.crypto,
-            &BlobPayload {
-                kind: "blob".to_owned(),
-                op,
-                tenant: ghost.clone(),
-                sha256: sha.clone(),
-                size: bytes.len() as u64,
-                exp: server.state.now().add_minutes(15).unix_timestamp(),
-            },
-        )
-        .unwrap()
-    };
+    let exp = server.state.now().add_minutes(15).unix_timestamp();
+    let get = blob_token::sign(
+        &server.state.crypto,
+        &Token::Get {
+            tenant: ghost.clone(),
+            sha256: sha.clone(),
+            exp,
+        },
+    )
+    .unwrap();
+    let put = blob_token::sign(
+        &server.state.crypto,
+        &Token::Put {
+            tenant: ghost.clone(),
+            sha256: sha.clone(),
+            size: bytes.len() as u64,
+            exp,
+        },
+    )
+    .unwrap();
+    let part = blob_token::sign(
+        &server.state.crypto,
+        &Token::Part {
+            tenant: ghost,
+            sha256: sha,
+            size: bytes.len() as u64,
+            upload_id: "upl_ghost".to_owned(),
+            part_number: 1,
+            part_size: bytes.len() as u64,
+            exp,
+        },
+    )
+    .unwrap();
 
     server
-        .get(format!("/api/v1/blobs/{}", token_for(BlobOp::Get)))
+        .get(format!("/api/v1/blobs/{get}"))
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
     server
-        .put(format!("/api/v1/blobs/{}", token_for(BlobOp::Put)))
+        .put(format!("/api/v1/blobs/{put}"))
+        .body(bytes.clone())
+        .send()
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
+    server
+        .put(format!("/api/v1/blobs/{part}"))
         .body(bytes)
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
-}
-
-#[tokio::test]
-async fn multipart_upload_ids_must_be_signed_for_this_tenant() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    let other = new_id::<TenantId>();
-    let data = b"second payload";
-    let token = multipart_token(&server, &tenant.id, data);
-    let foreign = multipart_token(&server, &other, data);
-    let base = format!("/api/v1/tenants/{}/files/uploads", tenant.id);
-
-    server
-        .post_as(format!("{base}/{token}/parts"), &tenant.token)
-        .json(json!({ "parts": [2] }))
-        .send()
-        .await
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-part");
-    server
-        .post_as(format!("{base}/{token}/parts"), &tenant.token)
-        .json(json!({ "parts": [0] }))
-        .send()
-        .await
-        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
-    server
-        .post_as(format!("{base}/{foreign}/parts"), &tenant.token)
-        .json(json!({ "parts": [1] }))
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
-    server
-        .post_as(format!("{base}/{foreign}/complete"), &tenant.token)
-        .json(json!({ "parts": [{ "part_number": 1, "etag": "etag" }] }))
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
-    server
-        .post_as(format!("{base}/not-a-token/complete"), &tenant.token)
-        .json(json!({ "parts": [] }))
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
-    server
-        .delete_as(format!("{base}/{foreign}"), &tenant.token)
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
-    server
-        .delete_as(format!("{base}/not-a-token"), &tenant.token)
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
-    server
-        .delete_as(format!("{base}/{token}"), &tenant.token)
-        .send()
-        .await
-        .assert_status(StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]

@@ -66,7 +66,7 @@ fn secret_names_enforce_charset_and_length() {
 fn secret_refs_require_a_positive_version() {
     let reference = SecretRef::parse("apns-key@12").unwrap();
     assert_eq!(reference.name.as_str(), "apns-key");
-    assert_eq!(reference.version, 12);
+    assert_eq!(reference.version.get(), 12);
     assert_eq!(reference.to_string(), "apns-key@12");
 
     for invalid in [
@@ -201,4 +201,12 @@ fn timestamp_arithmetic_saturates_instead_of_panicking() {
     let epoch = Timestamp::UNIX_EPOCH;
     assert_eq!(epoch.add_days(1).unix_timestamp(), 86_400);
     assert_eq!(epoch.add_minutes(-1).unix_timestamp(), -60);
+}
+
+#[test]
+fn every_ulid_makes_a_tenant_id_that_parses_back() {
+    for value in [0, 1, u128::MAX / 3, u128::MAX - 1, u128::MAX] {
+        let id = TenantId::from_ulid(ulid::Ulid::from(value));
+        assert_eq!(TenantId::parse(id.as_str()).unwrap(), id);
+    }
 }

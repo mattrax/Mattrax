@@ -5,20 +5,17 @@ use mttx_api_backend::access::Origin;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::tls;
-use mttx_api_backend::{apple_device, install_tls_provider, sessions, windows_discovery};
+use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_access};
 use mttx_depot::Depot;
-use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Clock, Email, SystemClock, TenantId};
 use mttx_egress::{Egress, ReqwestEgress};
-use mttx_storage::Storage;
-use mttx_storage_fs::FsStorage;
+use mttx_storage::{MemoryStorage, Storage};
 use ruse::test::TestRequest;
 use sha2::Digest as _;
 
 use crate::auth::Credential;
 use crate::oidc::OidcIssuer;
-use crate::util::{TestDir, minimal_config};
+use crate::util::minimal_config;
 use crate::web::{DNS_URL, FakeWeb, WebEgress};
 
 pub const PUBLIC_URL: &str = "http://mattrax.test";
@@ -42,12 +39,32 @@ pub struct TestServerBuilder {
     tenant_creators: Option<String>,
     fake_oidc: bool,
     listen: bool,
+    refused_puts: Option<&'static str>,
     management_url: Option<String>,
     trusted_domains: Vec<String>,
     web: Arc<FakeWeb>,
 }
 
 impl TestServerBuilder {
+    /// Refuse, once armed, every upload whose key contains `fragment`.
+    pub fn refuse_puts_to(mut self, fragment: &'static str) -> Self {
+        self.refused_puts = Some(fragment);
+        self
+    }
+
+    /// Set `MATTRAX_MANAGEMENT_URL`, such as `https://{tenant}.manage.mattrax.test`.
+    pub fn management_url(mut self, template: impl Into<String>) -> Self {
+        self.management_url = Some(template.into());
+        self
+    }
+
+    /// Set `MATTRAX_TRUSTED_DOMAINS`, so approving a deployment with these domains
+    /// skips their DNS check.
+    pub fn trusted_domains(mut self, domains: &[&str]) -> Self {
+        self.trusted_domains = domains.iter().map(|domain| (*domain).to_owned()).collect();
+        self
+    }
+
     /// Point Cloud Services at `url`, such as a fake OIDC issuer's.
     pub fn services_url(mut self, url: impl Into<String>) -> Self {
         self.services_url = Some(url.into());
@@ -86,19 +103,6 @@ impl TestServerBuilder {
         self
     }
 
-    /// Set `MATTRAX_MANAGEMENT_URL`, such as `https://{tenant}.manage.mattrax.test`.
-    pub fn management_url(mut self, template: impl Into<String>) -> Self {
-        self.management_url = Some(template.into());
-        self
-    }
-
-    /// Set `MATTRAX_TRUSTED_DOMAINS`, so approving a deployment with these domains
-    /// skips their DNS check.
-    pub fn trusted_domains(mut self, domains: &[&str]) -> Self {
-        self.trusted_domains = domains.iter().map(|domain| (*domain).to_owned()).collect();
-        self
-    }
-
     /// Serve the router on `127.0.0.1` at a free port, and use that address
     /// as the public URL, so a CLI can reach the server over HTTP. The router
     /// stays usable in process as well.
@@ -122,7 +126,6 @@ impl TestServerBuilder {
         } else {
             None
         };
-        let dir = TestDir::new("server");
         let listener = if self.listen {
             Some(
                 tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -137,12 +140,14 @@ impl TestServerBuilder {
             None => PUBLIC_URL.to_owned(),
         };
         let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
-        let storage: Arc<dyn Storage> = Arc::new(
-            FsStorage::from_url(&format!("fs://{}", dir.join("storage").display()))
-                .expect("fs storage"),
-        );
-        let depot: Arc<dyn Depot> = Arc::new(
-            SqliteDepot::connect("sqlite::memory:", Arc::clone(&clock))
+        let memory = Arc::new(match self.refused_puts {
+            Some(fragment) => MemoryStorage::refusing(fragment),
+            None => MemoryStorage::default(),
+        });
+        let refusing_puts = self.refused_puts.map(|_| Arc::clone(&memory));
+        let storage: Arc<dyn Storage> = memory;
+        let depot: Arc<Depot> = Arc::new(
+            Depot::connect("sqlite::memory:", Arc::clone(&clock))
                 .await
                 .expect("sqlite depot"),
         );
@@ -199,9 +204,10 @@ impl TestServerBuilder {
                 &state,
             ))))
         });
-        let router = app_router(&state);
+        validate_app_access(Arc::clone(&state)).expect("the app declares its access control");
+        let router = app_router(Arc::clone(&state));
         let listening = listener.map(|listener| {
-            let serve = ruse_hyper::serve(listener, app_router(&state));
+            let serve = ruse_hyper::serve(listener, app_router(Arc::clone(&state)));
             Listening {
                 url: public_url.clone(),
                 task: tokio::spawn(async move {
@@ -212,12 +218,12 @@ impl TestServerBuilder {
         TestServer {
             state,
             router,
+            refusing_puts,
             public_url,
             listening,
             oidc,
             web: self.web,
             _connection: connection,
-            _dir: dir,
         }
     }
 }
@@ -230,26 +236,13 @@ impl Drop for Background {
     }
 }
 
-/// The routes `mattrax serve` mounts, without the OpenAPI, static asset and
-/// tracing layers.
-fn app_router(state: &Arc<ApiState>) -> ruse::Router {
-    let mut router = ruse::Router::new()
-        .nest("/api/v1", mttx_api_backend::router(Arc::clone(state)))
-        .merge(mttx_api_backend::root_auth_router(Arc::clone(state)));
-    for endpoint in apple_device::routes(Arc::clone(state)) {
-        router = router.with(endpoint);
-    }
-    for endpoint in windows_discovery::routes(Arc::clone(state)) {
-        router = router.with(endpoint);
-    }
-    router.with(tls::ask_endpoint(Arc::clone(state)))
-}
-
-/// An in-process Mattrax server backed by in-memory SQLite and a temporary
-/// file store.
+/// An in-process Mattrax server backed by in-memory SQLite and in-memory
+/// file storage.
 pub struct TestServer {
     pub state: Arc<ApiState>,
     pub router: ruse::Router,
+    /// The storage gate, if the server was built with [`TestServerBuilder::refuse_puts_to`].
+    pub refusing_puts: Option<Arc<MemoryStorage>>,
     public_url: String,
     listening: Option<Listening>,
     /// The fake OIDC issuer, if the server was built with [`TestServerBuilder::fake_oidc`].
@@ -257,7 +250,6 @@ pub struct TestServer {
     /// The DNS answers and web pages the server reaches, which a test can change at any time.
     pub web: Arc<FakeWeb>,
     _connection: Option<Background>,
-    _dir: TestDir,
 }
 
 struct Listening {
@@ -295,6 +287,7 @@ impl TestServer {
             tenant_creators: None,
             fake_oidc: false,
             listen: false,
+            refused_puts: None,
             management_url: None,
             trusted_domains: Vec::new(),
             web: Arc::new(FakeWeb::default()),
@@ -311,7 +304,7 @@ impl TestServer {
             .url
     }
 
-    pub fn depot(&self) -> &dyn Depot {
+    pub fn depot(&self) -> &Depot {
         self.state.depot.as_ref()
     }
 
@@ -391,8 +384,7 @@ impl TestServer {
             None => offline_config(&id, &owner),
         };
         config.tenant.name = name.to_owned();
-        let access = self
-            .state
+        self.state
             .compile_access(&config, &Default::default())
             .expect("compile access");
         let sha = self.store_config(&id, &config).await;
@@ -402,18 +394,13 @@ impl TestServer {
                 mttx_depot::NewTenant {
                     id: id.clone(),
                     name: name.to_owned(),
-                    enrollment_token: format!("enrollment-{}", crate::new_ulid()),
                     created_at: crate::now(),
                 },
                 mttx_depot::NewDeployment {
-                    config: sha,
                     message: Some("genesis".to_owned()),
-                    secrets: Vec::new(),
-                    files: Vec::new(),
-                    warnings: Vec::new(),
+                    ..mttx_depot::NewDeployment::of(sha)
                 },
                 &genesis_actor(),
-                &access.index_rows(),
             )
             .await
             .expect("create tenant");
@@ -443,8 +430,7 @@ impl TestServer {
         config: &mttx_config_schema::ResolvedConfig,
     ) {
         let sha = self.store_config(tenant, config).await;
-        let access = self
-            .state
+        self.state
             .compile_access(config, &Default::default())
             .expect("compile access");
         let created = self
@@ -452,11 +438,8 @@ impl TestServer {
             .deployment_create(
                 tenant,
                 mttx_depot::NewDeployment {
-                    config: sha,
                     message: Some("test deployment".to_owned()),
-                    secrets: Vec::new(),
-                    files: Vec::new(),
-                    warnings: Vec::new(),
+                    ..mttx_depot::NewDeployment::of(sha)
                 },
                 &genesis_actor(),
             )
@@ -472,7 +455,6 @@ impl TestServer {
                 &genesis_actor(),
                 mttx_depot::ActivationPlan {
                     force: true,
-                    grants: access.index_rows(),
                     domain: None,
                     management_host: None,
                     warnings: Vec::new(),
@@ -547,7 +529,12 @@ impl TestServer {
         let key = crate::dpop::DpopKey::generate();
         let claims = serde_json::json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity = sessions::identity_from_claims(provider, email.as_str(), &claims);
-        let secret = sessions::create(&self.state, &identity, origin, Some(key.thumbprint()), None)
+        let sign_in = sessions::SignIn {
+            identity,
+            origin: origin.clone(),
+            idp_refresh_token: None,
+        };
+        let secret = sessions::create(&self.state, &sign_in, Some(key.thumbprint()))
             .await
             .expect("create session");
         Credential { secret, key }

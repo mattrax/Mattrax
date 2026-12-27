@@ -2,6 +2,9 @@
 //! format: a recorded trace is a seed and a list of these, and it replays
 //! exactly under `cargo test`.
 
+use std::sync::OnceLock;
+
+use mttx_domain::{DeviceActionKind, Email};
 use serde::{Deserialize, Serialize};
 
 /// The people in the world. Each one signs in through the world's people
@@ -18,13 +21,15 @@ pub enum Actor {
 impl Actor {
     pub const ALL: [Actor; 3] = [Actor::Alice, Actor::Bob, Actor::Mallory];
 
-    pub fn email(self) -> String {
-        let name = match self {
-            Actor::Alice => "alice",
-            Actor::Bob => "bob",
-            Actor::Mallory => "mallory",
-        };
-        format!("{name}@example.test")
+    pub fn email(self) -> Email {
+        static EMAILS: OnceLock<[Email; 3]> = OnceLock::new();
+        EMAILS.get_or_init(|| {
+            ["alice", "bob", "mallory"].map(|name| {
+                Email::parse(format!("{name}@example.test"))
+                    .expect("fixed example addresses are valid")
+            })
+        })[self as usize]
+            .clone()
     }
 }
 
@@ -157,7 +162,7 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         account: bool,
     },
-    /// An Android device enrolls with the tenant's enrollment token, and
+    /// An Android device enrolls with the tenant's enrollment URL, and
     /// `actor` approves it in a browser, for themself or as a shared device.
     EnrollAndroid {
         actor: Actor,
@@ -188,12 +193,6 @@ pub enum Action {
     },
     /// Restore a soft-deleted tenant.
     RestoreTenant {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-    },
-    /// Rotate a tenant's enrollment token. The old token stops working.
-    RotateEnrollmentToken {
         actor: Actor,
         replica: usize,
         tenant: usize,
@@ -263,16 +262,6 @@ impl Extras {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
-}
-
-/// A device action an administrator can queue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceActionKind {
-    Sync,
-    Restart,
-    Lock,
-    Unenroll,
 }
 
 /// A periodic job the server runs under a lease.

@@ -31,7 +31,6 @@ mttx-api-backend.workspace = true
 mttx-client.workspace = true
 mttx-config-schema.workspace = true
 mttx-depot.workspace = true
-mttx-depot-sqlite.workspace = true
 mttx-domain.workspace = true
 mttx-egress.workspace = true
 mttx-machine = { workspace = true, features = ["sim"] }

@@ -129,8 +129,8 @@ policies:
 | `tenant.domain` | Your email domain. Android uses it to find your server when someone enrolls with their work email. See [Android](./management/android.md#enroll-with-a-work-email). |
 | `tenant.management_host` | A hostname that devices use to reach your server, such as `enterpriseenrollment.acme.example`. Must be `tenant.domain` or a subdomain of it. Leave unset to use the tenant's default management URL. See [Domains and TLS](./self-hosting.md#domains-and-tls). |
 | `tenant.max_devices` | The most devices the tenant can enroll, across Apple and Android. |
-| `tenant.icon` | Your logo. |
-| `tenant.support` | Who users should contact for help. |
+| `tenant.icon` | Logo shown on the sign-in and enrollment pages: PNG, JPEG, GIF or WebP. |
+| `tenant.support` | Who users should contact for help, shown on the sign-in and enrollment pages. `name` must not be empty and `email` must be an email address, unless it is a secret. |
 | `tenant.apple`, `tenant.android` | Turn on enrollment for each platform. See [Apple](./management/apple.md) and [Android](./management/android.md). |
 | `tenant.providers` | The identity providers people sign in through, and the token providers CI presents tokens from. See [Single sign-on](#single-sign-on) and [Continuous integration](#continuous-integration). |
 | `tenant.roles` | Your own named sets of permissions. See [Roles and access](#roles-and-access). |
@@ -217,7 +217,7 @@ Things to know about secrets:
 
 - **Versions never change.** Running `mttx secret create` again with the same name adds version 2. Update the reference and deploy to start using it.
 - **New deployments must use the latest version.** Validation fails if a reference points at an older version, so a rotated password can't be rolled back by accident.
-- **Deleting is safe for running deployments.** `mttx secret delete <name>` stops new deployments using the secret. A deployment that already uses it keeps working, and old versions are removed once nothing uses them.
+- **Deleting is safe for running deployments.** `mttx secret delete <name>` stops new deployments using the secret. A deployment that already uses it keeps working, and its values are erased once nothing uses them.
 - **Where secrets work.** Secrets can be used in text settings in your configuration files, such as `tenant.support.email` and a provider's `client_secret`. They can't yet be used inside policy files.
 
 `mttx secret list` shows your secrets and their latest versions, never their values.
@@ -285,7 +285,7 @@ These permissions can be granted:
 | `secrets:read` | List secret names and versions. |
 | `secrets:write` | Put and delete secrets. |
 | `devices:read` | List and get devices and device actions. |
-| `devices:manage` | Device actions, deleting devices, enrolling shared devices, rotating the enrollment URL. |
+| `devices:manage` | Device actions, deleting devices, enrolling shared devices. |
 | `devices:self-enroll` | Enroll a device as its user. |
 | `apns:read` | Read the APNs certificate state. |
 | `apns:write` | Create and import APNs requests. |

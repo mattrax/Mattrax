@@ -1,33 +1,36 @@
-//! The tenant's enrollment URL: its settings and rotation for administrators, and what the URL
-//! offers to anyone who opens it (part 05, "Entry points").
+//! The tenant's enrollment URL, `/enroll/<tenant id>`: what the URL offers to
+//! anyone who opens it (part 05, "Entry points"), and the tenant lookup every
+//! enrollment entry point shares.
 
 use std::sync::Arc;
 
-use mttx_api::access::DevicesManage;
-use mttx_api::{
-    ApprovalTenant, Enrollment, EnrollmentInfo, EnrollmentPath, Enrollments, GET_ENROLLMENT,
-    GET_ENROLLMENT_SETTINGS, ROTATE_ENROLLMENT_TOKEN,
-};
-use mttx_domain::TenantId;
+use mttx_api::{EnrollmentInfo, Enrollments, GET_ENROLLMENT, TenantPath};
+use mttx_domain::{Tenant, TenantId};
 use ruse::{Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{PublicLayer, TenantPermissionLayer, not_found, tenant_not_found};
-use crate::handlers_tenants::enrollment_token;
+use crate::auth::{PublicLayer, not_found};
+use crate::branding::tenant_branding;
 use crate::http_util::OrInternal as _;
 use crate::sso;
 use crate::state::ApiState;
 
-pub fn admin_enrollment(state: Arc<ApiState>) -> Group<Enrollments> {
+pub fn enrollments(state: Arc<ApiState>) -> Group<Enrollments> {
     Group::<Enrollments>::new()
         .annotate(OpenAPI::Description("Enrollment URLs for devices."))
-        .with(enrollment_info(Arc::clone(&state)))
-        .with(get_enrollment_settings(Arc::clone(&state)))
-        .with(rotate_token(state))
+        .with(enrollment_info(state))
 }
 
-fn enrollment_url(state: &ApiState, token: &str) -> String {
-    format!("{}/enroll/{token}", state.base_url().trim_end_matches('/'))
+/// The active tenant an enrollment URL names. A value that isn't a tenant ID,
+/// or names a deleted tenant, names no tenant.
+pub(crate) async fn enrollment_tenant(
+    state: &ApiState,
+    tenant: &str,
+) -> Result<Option<Tenant>, mttx_depot::Error> {
+    let Ok(id) = TenantId::parse(tenant) else {
+        return Ok(None);
+    };
+    state.depot.tenant_get(&id).await
 }
 
 /// Whether Android and Apple enrollment are enabled in the tenant's active deployment.
@@ -59,70 +62,24 @@ async fn enabled_platforms<L: ruse::ResponseSet>(
     Ok((android, apple))
 }
 
-fn get_enrollment_settings(state: Arc<ApiState>) -> Handled<Enrollments> {
-    let layer = TenantPermissionLayer::<DevicesManage>::new(&state);
-    GET_ENROLLMENT_SETTINGS.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let tenant = &req.path.tenant;
-            let token = state
-                .depot
-                .tenant_enrollment_token(tenant)
-                .await
-                .or_internal()?
-                .ok_or_else(tenant_not_found)?;
-            let (android, apple) = enabled_platforms(&state, tenant).await?;
-            Ok(Responses::new(Enrollment {
-                url: enrollment_url(&state, &token),
-                android,
-                apple,
-            }))
-        }
-    })
-}
-
-fn rotate_token(state: Arc<ApiState>) -> Handled<Enrollments> {
-    let layer = TenantPermissionLayer::<DevicesManage>::new(&state);
-    ROTATE_ENROLLMENT_TOKEN.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let tenant = req.path.tenant.clone();
-            let token = enrollment_token(&state);
-            if !state
-                .depot
-                .tenant_enrollment_token_rotate(&tenant, &token)
-                .await
-                .or_internal()?
-            {
-                return Err(tenant_not_found());
-            }
-            let (android, apple) = enabled_platforms(&state, &tenant).await?;
-            Ok(Responses::new(Enrollment {
-                url: enrollment_url(&state, &token),
-                android,
-                apple,
-            }))
-        }
-    })
-}
-
 /// What an enrollment URL offers. Public, so the page can show the choices
 /// before anyone signs in.
 pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Enrollments> {
     GET_ENROLLMENT.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let EnrollmentPath { token } = req.path;
+            let TenantPath { tenant } = req.path;
             let record = state
                 .depot
-                .tenant_get_by_enrollment_token(&token)
+                .tenant_get(&tenant)
                 .await
                 .or_internal()?
                 .ok_or_else(|| {
-                    not_found("enrollment-not-found", "no tenant enrolls with this token")
+                    not_found("enrollment-not-found", "no tenant enrolls with this URL")
                 })?;
             let context = state.tenant_context(&record.id, false).await?;
-            let providers = sso::sign_in_providers(&state, Some(&context)).providers;
+            let providers = sso::sign_in_providers(&state, Some(&context));
+            let branding = tenant_branding(&state, &record).await?;
             let (android, apple) = enabled_platforms(&state, &record.id).await?;
             let android_key_pin = if android {
                 let key = state.management_key.info().await.or_internal()?;
@@ -134,10 +91,7 @@ pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Enrollments> {
                 None
             };
             Ok(Responses::new(EnrollmentInfo {
-                tenant: ApprovalTenant {
-                    id: record.id.clone(),
-                    name: record.name.clone(),
-                },
+                tenant: branding,
                 providers,
                 android,
                 android_key_pin,

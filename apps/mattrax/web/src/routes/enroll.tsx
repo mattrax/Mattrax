@@ -10,13 +10,13 @@ import type { EnrollmentInfo, Session } from "~/lib/api";
 import { firstSearchValue } from "~/lib/auth";
 
 export default function EnrollPage() {
-  const params = useParams<{ token: string }>();
+  const params = useParams<{ tenant: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const [page, setPage] = createSignal<EnrollmentInfo | null | undefined>(undefined);
   const [loadError, setLoadError] = createSignal<unknown>(null);
   const [session, setSession] = createSignal<Session | null>(null);
   const platform = () => firstSearchValue(searchParams.platform);
-  const enrollmentUrl = () => `${window.location.origin}/enroll/${params.token}`;
+  const enrollmentUrl = () => `${window.location.origin}/enroll/${params.tenant}`;
   const appLink = () => {
     const query = new URLSearchParams({ v: "2", url: enrollmentUrl() });
     const pin = page()?.android_key_pin;
@@ -26,7 +26,7 @@ export default function EnrollPage() {
 
   onSettled(() => {
     document.title = "Enroll a device · Mattrax";
-    api.enrollment(params.token).then(setPage, (error: unknown) => {
+    api.enrollment(params.tenant).then(setPage, (error: unknown) => {
       if (isStatus(error, 404)) setPage(null);
       else setLoadError(error);
     });
@@ -34,7 +34,10 @@ export default function EnrollPage() {
   });
 
   return (
-    <AuthCard title={page() ? `Enroll a device in ${page()?.tenant.name}` : "Enroll a device"}>
+    <AuthCard
+      title={page() ? `Enroll a device in ${page()?.tenant.name}` : "Enroll a device"}
+      branding={page()?.tenant}
+    >
       <ErrorText error={loadError()} />
       <Show
         when={page() !== null}
@@ -137,8 +140,8 @@ export default function EnrollPage() {
                                 onClick={() =>
                                   signInForm({
                                     provider: provider.id,
-                                    tenant: current().tenant.id,
-                                    return_to: `/enroll/${params.token}?platform=apple`,
+                                    tenant: params.tenant,
+                                    return_to: `/enroll/${params.tenant}?platform=apple`,
                                   })
                                 }
                               >
@@ -162,7 +165,7 @@ export default function EnrollPage() {
                             as="a"
                             size="lg"
                             class="w-full"
-                            href={`/enroll/${params.token}/apple/profile`}
+                            href={`/enroll/${params.tenant}/apple/profile`}
                           >
                             Download profile
                           </Button>
@@ -171,7 +174,7 @@ export default function EnrollPage() {
                             devices,{" "}
                             <a
                               class="underline underline-offset-2"
-                              href={`/enroll/${params.token}/apple/profile?user=shared`}
+                              href={`/enroll/${params.tenant}/apple/profile?user=shared`}
                             >
                               download a shared-device profile
                             </a>{" "}

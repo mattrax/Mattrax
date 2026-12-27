@@ -11,15 +11,13 @@ use mttx_api_backend::hosts::{Hosts, allows_path};
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::Seams;
 use mttx_api_backend::{
-    ApiState, apple_device, management, purge, router, sweep, tls, validate_access_control,
-    windows_discovery, worker,
+    ApiState, app_router, management, purge, sweep, validate_app_access, worker,
 };
 use mttx_depot::Depot;
 use mttx_egress::ReqwestEgress;
 use mttx_storage::Storage;
 use ruse::{
-    Body, Compression, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, ServerFuture,
-    ServerLayer, ServerRequest, StatusCode, status,
+    Body, Compression, ErasedEndpoint, Router, ServerFuture, ServerLayer, ServerRequest, StatusCode,
 };
 use ruse_openapi::{ExternalDocs, OpenAPI};
 use ruse_static::{ConditionalHeaders, EntityHeaders, StaticAssets};
@@ -135,20 +133,6 @@ fn static_assets() -> StaticAssets {
         .exclude_prefix("/oauth")
         .exclude_prefix("/auth")
         .exclude_prefix("/mdm")
-}
-
-/// GET /: send visitors to the sign-in UI.
-///
-/// Registered after the document is generated, so the redirect is not part of
-/// the API contract.
-fn root() -> ErasedEndpoint {
-    Endpoint::<Input, Response<status::Code<302>, ()>>::get("getRoot", "/")
-        .responses(
-            Response::<status::Code<302>, ()>::new()
-                .header("location", "/login")
-                .no_content(),
-        )
-        .handle(|_request| async { Ok(Responses::new(())) })
 }
 
 /// The web UI's document with its runtime configuration embedded.
@@ -272,33 +256,6 @@ fn conditional_headers(headers: &http::HeaderMap) -> ConditionalHeaders {
     }
 }
 
-/// GET /.well-known/mattrax-android-enrollment: public tenant discovery.
-///
-/// Registered after the document is generated, so it is not part of the admin
-/// API contract.
-fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
-    Endpoint::<Input, Response<status::Code<200>, Body>>::get(
-        "getWellKnownAndroidEnrollment",
-        "/.well-known/mattrax-android-enrollment",
-    )
-    .responses(Response::<status::Code<200>, Body>::new().content_type("application/json"))
-    .handle(move |request| {
-        let state = Arc::clone(&state);
-        async move {
-            let raw = request.raw();
-            let response = management::handle_request(
-                &state,
-                &raw.method,
-                &raw.uri,
-                &raw.headers,
-                Default::default(),
-            )
-            .await;
-            Ok(Responses::raw(response))
-        }
-    })
-}
-
 fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
     if let Some(arg) = parser.next()? {
         match arg {
@@ -341,22 +298,8 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             }
             .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
             let seams = Seams::production(Arc::new(egress));
-            let depot: Arc<dyn Depot> = match depot_backend(&settings.database_url)? {
-                DepotBackend::Sqlite => Arc::new(
-                    mttx_depot_sqlite::SqliteDepot::connect(
-                        &settings.database_url,
-                        Arc::clone(&seams.clock),
-                    )
-                    .await?,
-                ),
-                DepotBackend::Mysql => Arc::new(
-                    mttx_depot_mysql::MysqlDepot::connect(
-                        &settings.database_url,
-                        Arc::clone(&seams.clock),
-                    )
-                    .await?,
-                ),
-            };
+            let depot =
+                Arc::new(Depot::connect(&settings.database_url, Arc::clone(&seams.clock)).await?);
             let crypto = SecretCrypto::from_settings(&settings, Arc::clone(&seams.entropy))
                 .map_err(|error| format!("server configuration error: {error}"))?;
             let state = ApiState::new(&settings, storage, depot, crypto, seams).await?;
@@ -390,23 +333,6 @@ fn storage_backend(url: &str) -> Result<StorageBackend, Error> {
     }
 }
 
-enum DepotBackend {
-    Sqlite,
-    Mysql,
-}
-
-fn depot_backend(url: &str) -> Result<DepotBackend, Error> {
-    let scheme = url.split_once(':').map(|(scheme, _)| scheme).unwrap_or("");
-    match scheme {
-        "sqlite" => Ok(DepotBackend::Sqlite),
-        "mysql" => Ok(DepotBackend::Mysql),
-        _ => Err(format!(
-            "MATTRAX_DATABASE_URL must start with sqlite: or mysql:, found scheme '{scheme}'"
-        )
-        .into()),
-    }
-}
-
 async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> Result<(), Error> {
     // Fail before opening a socket if either backend is unreachable.
     state
@@ -420,15 +346,9 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         .await
         .map_err(|error| format!("depot health check failed: {error}"))?;
 
-    let api = router(Arc::clone(&state));
-    validate_access_control(&api)
+    validate_app_access(Arc::clone(&state))
         .map_err(|error| format!("invalid API access declarations: {error}"))?;
-    let auth = mttx_api_backend::root_auth_router(Arc::clone(&state));
-    validate_access_control(&auth)
-        .map_err(|error| format!("invalid API access declarations: {error}"))?;
-    let router = Router::new()
-        .nest("/api/v1", api)
-        .merge(auth)
+    let router = app_router(Arc::clone(&state))
         .annotate(OpenAPI::Summary(
             "Open-source device management for Windows, Apple and Android.",
         ))
@@ -440,7 +360,10 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
             description: Some("Mattrax website"),
         }))
         // One span per request, with OpenTelemetry's HTTP attributes.
-        .layer(ruse_tracing::Tracing::new());
+        .layer(ruse_tracing::Tracing::new())
+        .layer(SecurityHeaders)
+        .layer(Compression::new())
+        .layer(TenantHosts(state.hosts().clone()));
 
     let spec = ruse_openapi::generate(
         &router,
@@ -449,24 +372,12 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     .map_err(|error| format!("could not generate the OpenAPI document: {error}"))?;
 
     let mut router = router
-        .layer(SecurityHeaders)
-        .layer(Compression::new())
-        .layer(TenantHosts(state.hosts().clone()))
         .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
         .merge(
             ruse_openapi::scalar::Docs::new("/api/docs", "/api/openapi.json")
                 .title("Mattrax API Reference")
                 .router(),
-        )
-        .with(well_known(Arc::clone(&state)))
-        .with(tls::ask_endpoint(Arc::clone(&state)))
-        .with(root());
-    for endpoint in apple_device::routes(Arc::clone(&state)) {
-        router = router.with(endpoint);
-    }
-    for endpoint in windows_discovery::routes(Arc::clone(&state)) {
-        router = router.with(endpoint);
-    }
+        );
     let android_state = Arc::clone(&state);
     let android = Router::new().fallback(move |req: http::Request<Body>| {
         let state = Arc::clone(&android_state);

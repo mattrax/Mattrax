@@ -13,6 +13,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_core::stream::BoxStream;
+use mttx_domain::Timestamp;
+
+mod memory;
+
+pub use memory::MemoryStorage;
 
 /// Maximum key length in bytes, shared by every backend.
 ///
@@ -24,6 +29,11 @@ pub const MAX_PART_NUMBER: u32 = 10_000;
 
 /// Maximum lifetime S3 accepts for a presigned URL (7 days).
 pub const MAX_PRESIGN_SECONDS: u64 = 604_800;
+
+/// A path segment reserved for backend staging of in-progress multipart
+/// uploads. Keys and prefixes may not contain it, so staging is never listed or
+/// read as a file.
+pub const RESERVED_SEGMENT: &str = ".mttx-multipart";
 
 /// A file storage backend for Mattrax assets.
 ///
@@ -70,30 +80,55 @@ pub trait Storage: Send + Sync {
     /// (filesystem storage).
     async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error>;
 
-    /// Start a multipart upload. Unsupported on filesystem storage.
-    async fn multipart_create(&self, key: &str, expect: Expected)
-    -> Result<MultipartUpload, Error>;
+    /// Start a multipart upload for key, recording now as its creation time.
+    ///
+    /// Filesystem and memory storage stage the parts locally until
+    /// [`Storage::multipart_finalize`] commits them. S3 returns an upload id
+    /// from the bucket instead and ignores now.
+    async fn multipart_create(
+        &self,
+        key: &str,
+        expect: Expected,
+        now: Timestamp,
+    ) -> Result<MultipartUpload, Error>;
 
-    /// Presign one part of a multipart upload.
+    /// Stage one part of a multipart upload, checking its exact size and, when
+    /// [`PartSpec::sha256`] is set, its sha256. A part that fails the check
+    /// leaves nothing behind. Unsupported on S3, where parts go directly to
+    /// presigned URLs.
+    async fn multipart_put_part(
+        &self,
+        upload: &MultipartUpload,
+        part: PartSpec,
+        body: BoxStream<'_, std::io::Result<Bytes>>,
+    ) -> Result<(), Error>;
+
+    /// Commit a pending multipart upload for key whose content matches expect.
+    ///
+    /// Candidates are tried newest first. The first one that verifies is
+    /// committed; every pending upload for key is then removed. Uploads that
+    /// fail verification are removed too. Returns false when no upload is
+    /// pending for key.
+    async fn multipart_finalize(&self, key: &str, expect: &Expected) -> Result<bool, Error>;
+
+    /// Abort every pending multipart upload for key. Idempotent.
+    async fn multipart_abort_pending(&self, key: &str) -> Result<(), Error>;
+
+    /// Abort pending multipart uploads that were started before before, in
+    /// every tenant. Uploads started at or after before are kept.
+    async fn cleanup_pending(&self, before: Timestamp) -> Result<(), Error>;
+
+    /// Presign one part of a multipart upload, or None when the backend does
+    /// not sign part URLs (filesystem and memory storage take parts through
+    /// the server's own blob route).
     async fn presign_part(
         &self,
         upload: &MultipartUpload,
         part: PartSpec,
-    ) -> Result<PresignedRequest, Error>;
+    ) -> Result<Option<PresignedRequest>, Error>;
 
-    /// Complete a multipart upload, verify the full object's size and sha256,
-    /// and delete it on mismatch.
-    async fn multipart_complete(
-        &self,
-        upload: &MultipartUpload,
-        parts: &[UploadedPart],
-    ) -> Result<(), Error>;
-
-    /// Abort a multipart upload. Idempotent.
-    async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), Error>;
-
-    /// Delete every object under prefix, including aborting incomplete
-    /// multipart uploads. Idempotent.
+    /// Delete every object under prefix, including aborting pending multipart
+    /// uploads for keys under prefix. Idempotent.
     async fn delete_prefix(&self, prefix: &str) -> Result<(), Error>;
 }
 
@@ -228,15 +263,6 @@ pub struct PartSpec {
     pub sha256: String,
 }
 
-/// A part that was uploaded, with the ETag the backend returned.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UploadedPart {
-    /// Part number, 1-based.
-    pub part_number: u32,
-    /// ETag returned by the storage backend for this part.
-    pub etag: String,
-}
-
 /// Check that a file key is a safe, relative slash-separated path within bounds.
 pub fn validate_key(key: &str) -> Result<(), Error> {
     check_length("key", key)?;
@@ -295,6 +321,13 @@ fn validate_segments(field: &'static str, value: &str) -> Result<(), Error> {
             return Err(Error::InvalidKey {
                 field,
                 reason: "must not contain '.' or '..' path segments",
+            });
+        }
+
+        if segment == RESERVED_SEGMENT {
+            return Err(Error::InvalidKey {
+                field,
+                reason: "must not contain the reserved '.mttx-multipart' path segment",
             });
         }
     }
@@ -469,6 +502,7 @@ mod tests {
             "tenants/a\0b",
             "..",
             ".",
+            "tenants/a/.mttx-multipart/upload",
         ] {
             assert!(
                 matches!(validate_key(key), Err(Error::InvalidKey { .. })),
