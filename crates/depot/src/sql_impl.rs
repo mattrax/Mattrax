@@ -448,10 +448,10 @@ fn apple_command_machine_state(
                 .result
                 .clone()
                 .or_else(|| value.get("result").and_then(|v| v.as_str()).map(str::to_owned));
-            let outcome = if value.get("outcome").and_then(|v| v.as_str()) == Some("acknowledged") {
-                Outcome::Acknowledged { status, result }
-            } else {
-                Outcome::Failed { status, result }
+            let outcome = match value.get("outcome").and_then(|v| v.as_str()) {
+                Some("cancelled") => Outcome::Cancelled,
+                Some("acknowledged") => Outcome::Acknowledged { status, result },
+                _ => Outcome::Failed { status, result },
             };
             Ok(State::Done {
                 outcome,
@@ -479,6 +479,7 @@ where
             | mttx_depot::machines::apple_command::Outcome::Failed { result, .. } => {
                 (None, Some(*at), result.as_deref())
             }
+            mttx_depot::machines::apple_command::Outcome::Cancelled => (None, None, None),
         },
     };
     let state_data = state.encode_data();
@@ -1547,8 +1548,9 @@ impl Depot for $depot {
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
+        skip_not_now: bool,
     ) -> Result<Option<AppleCommandRecord>, Error> {
-        backend_apple_command_next(&self.pool, tenant, device_id, now).await
+        backend_apple_command_next(&self.pool, tenant, device_id, now, skip_not_now).await
     }
 
     async fn file_record(&self, tenant: &TenantId, file: &FileInfo) -> Result<(), Error> {
@@ -3247,9 +3249,6 @@ impl Depot for $depot {
             else {
                 continue;
             };
-            if record.state.is_terminal() {
-                continue;
-            }
             let event = mttx_depot::machines::device_action::Event::Acknowledged {
                 outcome: ack.outcome,
                 detail: ack.detail.clone(),
@@ -3600,7 +3599,7 @@ impl Depot for $depot {
         if record.platform == DevicePlatform::Apple {
             let sql = format!(
                 "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
-                 WHERE tenant_id = ? AND state = 'queued'
+                 WHERE tenant_id = ? AND state IN ('queued', 'delivered')
                    AND (device_action_id = ? OR id = ?)"
             );
             let rows = mttx_sql::query(sql.as_str())
@@ -3617,12 +3616,21 @@ impl Depot for $depot {
             for command in commands {
                 let state = apple_command_machine_state(&command)?;
                 let cx = mttx_depot::machines::machine_cx(now);
-                match mttx_depot::machines::machine_run::<mttx_depot::machines::apple_command::AppleCommand>(
+                let transition = mttx_depot::machines::machine_run::<
+                    mttx_depot::machines::apple_command::AppleCommand,
+                >(
                     Some(&state),
                     mttx_depot::machines::apple_command::Event::Cancel,
                     &cx,
-                ) {
-                    Ok(transition) if transition.to().is_none() => {
+                );
+                let Ok(transition) = transition else {
+                    continue;
+                };
+                match transition.to() {
+                    Some(next) => {
+                        write_apple_command_state(&mut *tx, &command, next, OP).await?;
+                    }
+                    None => {
                         let deleted = mttx_sql::query(
                             "DELETE FROM apple_commands WHERE tenant_id = ? AND id = ? AND version = ?",
                         )
@@ -3636,7 +3644,6 @@ impl Depot for $depot {
                             return Err(data_error(OP, "Apple command changed concurrently".to_owned()));
                         }
                     }
-                    _ => {}
                 }
             }
         }
@@ -5359,7 +5366,6 @@ impl Depot for $depot {
                 .unwrap_or(command.id.as_str());
             if let Some(action) =
                 load_device_action(&mut *tx, tenant, &command.device_id, action_id, OP).await?
-                && !action.state.is_terminal()
             {
                 let action_event = if acknowledged {
                     mttx_depot::machines::device_action::Event::Acknowledged {

@@ -811,34 +811,6 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
             if !device_exists(&state, &tenant, &device_id).await? {
                 return Err(device_not_found());
             }
-            let Some(record) = state
-                .depot
-                .device_action_get(&tenant, &device_id, &action_id)
-                .await
-                .or_internal()?
-            else {
-                return Err(action_not_found());
-            };
-            if record.delivered_at.is_some()
-                || record.acknowledged_at.is_some()
-                || record.completed_at.is_some()
-            {
-                return Err(action_already_delivered());
-            }
-            if record.failed_at.is_some() {
-                return Err(problem(
-                    StatusCode::CONFLICT,
-                    "action-not-cancellable",
-                    "the action has already failed",
-                ));
-            }
-            if record.cancelled_at.is_some() {
-                return Err(problem(
-                    StatusCode::CONFLICT,
-                    "action-not-cancellable",
-                    "the action has already been cancelled",
-                ));
-            }
             match state
                 .depot
                 .device_action_cancel(&tenant, &device_id, &action_id, now)
@@ -872,11 +844,26 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                 }
                 DeviceActionCancelOutcome::NotFound => Err(action_not_found()),
                 DeviceActionCancelOutcome::InvalidState(record) => {
-                    if record.delivered_at.is_some()
-                        || record.acknowledged_at.is_some()
-                        || record.completed_at.is_some()
-                    {
+                    if record.completed_at.is_some() {
                         Err(action_already_delivered())
+                    } else if record.failed_at.is_some() {
+                        Err(problem(
+                            StatusCode::CONFLICT,
+                            "action-not-cancellable",
+                            "the action has already failed",
+                        ))
+                    } else if record.cancelled_at.is_some() {
+                        Err(problem(
+                            StatusCode::CONFLICT,
+                            "action-not-cancellable",
+                            "the action has already been cancelled",
+                        ))
+                    } else if record.acknowledged_at.is_some() {
+                        Err(problem(
+                            StatusCode::CONFLICT,
+                            "action-already-delivered",
+                            "the device is already carrying out the action",
+                        ))
                     } else {
                         Err(problem(
                             StatusCode::CONFLICT,

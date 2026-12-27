@@ -3,7 +3,6 @@ use mttx_domain::Timestamp;
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 
 use crate::lifecycle::CommandState;
-use crate::machines::timestamp;
 
 #[derive(Clone, Debug, PartialEq, Eq, Kind)]
 pub enum State {
@@ -106,6 +105,8 @@ transitions! {
         Delivered : Acknowledged => Failed,
         Delivered : Failed => Failed,
         Delivered : CheckedIn => Completed,
+        Delivered : Cancel => Cancelled,
+        Cancelled : Acknowledged => Completed,
         Acknowledged : Acknowledged => Completed,
         Acknowledged : Acknowledged => Failed,
         Acknowledged : Failed => Failed,
@@ -119,8 +120,7 @@ impl Machine for DeviceAction {
     type Effect = Effect;
     type Error = Error;
 
-    fn step(state: Option<&State>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
-        let now = timestamp(cx.now);
+    fn step(state: Option<&State>, event: Event, _cx: &Cx<'_>) -> Result<Next<Self>, Error> {
         let state = state.cloned();
         let next = match (state, event) {
             (None, Event::Create) => State::Queued,
@@ -215,7 +215,24 @@ impl Machine for DeviceAction {
                 Some(State::Queued | State::Delivered { .. } | State::Acknowledged { .. }),
                 Event::Failed { code, at },
             ) => State::Failed { code, at },
-            (Some(State::Queued), Event::Cancel { at }) => State::Cancelled { at },
+            (Some(State::Queued | State::Delivered { .. }), Event::Cancel { at }) => {
+                State::Cancelled { at }
+            }
+            (
+                Some(State::Cancelled { .. }),
+                Event::Acknowledged {
+                    outcome: CommandOutcome::Completed,
+                    at,
+                    ..
+                },
+            ) => State::Completed {
+                delivered_at: None,
+                acknowledged_at: Some(at),
+                at,
+            },
+            (Some(State::Cancelled { .. }), Event::Acknowledged { .. }) => {
+                return Err(Error::Stale);
+            }
             (Some(State::Queued), Event::CheckedIn { at }) => State::Completed {
                 delivered_at: Some(at),
                 acknowledged_at: Some(at),
@@ -241,7 +258,6 @@ impl Machine for DeviceAction {
             },
             (Some(_), _) => return Err(Error::InvalidState),
         };
-        let _ = now;
         Ok(Next::new(Some(next), Vec::new()))
     }
 }

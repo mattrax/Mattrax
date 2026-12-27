@@ -126,9 +126,7 @@ pub enum Event {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Effect {
-    SendPush,
-}
+pub enum Effect {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -356,9 +354,7 @@ impl Machine for Device {
                 data: PlatformChannel::Apple(apple.clone()),
             },
             (Some(State::Enrolled(channel)), Event::StartUnenroll) => {
-                let effects = vec![Effect::SendPush];
-                let next = State::Unenrolling { data: channel };
-                return Ok(Next::new(Some(next), effects));
+                State::Unenrolling { data: channel }
             }
             (Some(State::Unenrolling { data }), Event::StartUnenroll) => {
                 State::Unenrolling { data }

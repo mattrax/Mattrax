@@ -30,6 +30,7 @@ const PING_INTERVAL: Duration = Duration::from_secs(30);
 const PONG_TIMEOUT_SECONDS: i64 = 45;
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
+const STABLE_FOR: time::Duration = time::Duration::minutes(1);
 const HELLO_ID: &str = "hello";
 
 /// What this replica last learnt from Cloud Services.
@@ -447,8 +448,11 @@ pub enum Connection {
     Connecting { attempt: u32 },
     /// Open, waiting for Cloud Services to answer `hello`.
     Greeting { attempt: u32 },
-    /// Cloud Services answered `hello`.
-    Serving,
+    /// Cloud Services answered `hello` at `since`, after `attempt` connections in a row closed early.
+    Serving {
+        since: time::OffsetDateTime,
+        attempt: u32,
+    },
     /// Closed, waiting to reconnect.
     Waiting { attempt: u32 },
 }
@@ -513,10 +517,22 @@ impl Machine for Reconnect {
                 Connection::Greeting { attempt },
                 ConnectionEffect::SendHello,
             ),
-            (Some(Connection::Greeting { .. }), ConnectionEvent::HelloReplied) => {
-                return Ok(Next::new(Some(Connection::Serving), Vec::new()));
+            (Some(&Connection::Greeting { attempt }), ConnectionEvent::HelloReplied) => {
+                return Ok(Next::new(
+                    Some(Connection::Serving {
+                        since: cx.now,
+                        attempt,
+                    }),
+                    Vec::new(),
+                ));
             }
-            (Some(Connection::Serving), ConnectionEvent::Closed) => wait(0),
+            (Some(&Connection::Serving { since, attempt }), ConnectionEvent::Closed) => {
+                if cx.now - since >= STABLE_FOR {
+                    wait(0)
+                } else {
+                    wait(attempt.saturating_add(1))
+                }
+            }
             (
                 Some(&(Connection::Connecting { attempt } | Connection::Greeting { attempt })),
                 ConnectionEvent::Closed,
@@ -619,7 +635,7 @@ async fn serve(
     let mut ping =
         tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
     loop {
-        let greeted = *connection == Some(Connection::Serving);
+        let greeted = matches!(connection, Some(Connection::Serving { .. }));
         let wake = std::future::poll_fn(|cx| {
             if let Poll::Ready(frame) = socket.stream.poll_next_unpin(cx) {
                 return Poll::Ready(Wake::Frame(frame));
@@ -814,9 +830,7 @@ mod tests {
     }
 
     #[tear_pbt::test]
-    fn every_close_waits_once_before_one_reconnect_and_a_greeting_resets_the_backoff(
-        events: Vec<(u8, u8)>,
-    ) {
+    fn every_close_waits_once_before_one_reconnect(events: Vec<(u8, u8)>) {
         let all = [
             ConnectionEvent::Start,
             ConnectionEvent::Connected,
@@ -836,12 +850,10 @@ mod tests {
                 continue;
             };
             coverage.record(&transition).expect("a table row");
-            let greeted = state == Some(Connection::Serving);
             let (_, next) = transition.into_parts();
             match (event, next.effects.as_slice()) {
                 (ConnectionEvent::Closed, [ConnectionEffect::Wait(wait)]) => {
                     assert!((BACKOFF_MIN..=BACKOFF_MAX).contains(wait));
-                    assert!(!greeted || *wait == BACKOFF_MIN);
                     open = false;
                 }
                 (ConnectionEvent::Closed, effects) => panic!("closed without a wait: {effects:?}"),
@@ -871,6 +883,19 @@ mod tests {
             vec![0, 255]
         }
 
+        fn clocks(&self, state: Option<&Connection>) -> Vec<time::OffsetDateTime> {
+            match state {
+                Some(Connection::Serving { since, .. }) => [
+                    since.checked_add(STABLE_FOR - time::Duration::seconds(1)),
+                    since.checked_add(STABLE_FOR),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                _ => vec![time::OffsetDateTime::UNIX_EPOCH],
+            }
+        }
+
         fn events(
             &self,
             state: Option<&Connection>,
@@ -886,7 +911,8 @@ mod tests {
                 Some(
                     Connection::Connecting { attempt }
                     | Connection::Greeting { attempt }
-                    | Connection::Waiting { attempt },
+                    | Connection::Waiting { attempt }
+                    | Connection::Serving { attempt, .. },
                 ) => Some(*attempt),
                 _ => None,
             };
@@ -907,18 +933,47 @@ mod tests {
             let Ok(next) = stepped.outcome else {
                 return Ok(());
             };
-            let greeted = stepped.from == Some(&Connection::Serving);
-            match next.effects.as_slice() {
-                [ConnectionEffect::Wait(wait)]
-                    if (BACKOFF_MIN..=BACKOFF_MAX).contains(wait)
-                        && (!greeted || *wait == BACKOFF_MIN) =>
-                {
-                    Ok(())
+            let [ConnectionEffect::Wait(wait)] = next.effects.as_slice() else {
+                return Err(format!(
+                    "a close from {:?} emitted {:?}",
+                    stepped.from, next.effects
+                ));
+            };
+            if !(BACKOFF_MIN..=BACKOFF_MAX).contains(wait) {
+                return Err(format!("a close from {:?} waited {wait:?}", stepped.from));
+            }
+            let Some(&Connection::Waiting { attempt: got }) = next.state.as_ref() else {
+                return Err(format!("a close from {:?} did not wait", stepped.from));
+            };
+            let (attempt, elapsed) = match stepped.from {
+                Some(&Connection::Serving { since, attempt }) => {
+                    (attempt, Some(stepped.now - since))
                 }
-                effects => Err(format!(
-                    "a close from {:?} emitted {effects:?}",
+                Some(&(Connection::Connecting { attempt } | Connection::Greeting { attempt })) => {
+                    (attempt, None)
+                }
+                from => return Err(format!("a close was accepted from {from:?}")),
+            };
+            match elapsed {
+                Some(elapsed) if elapsed >= STABLE_FOR => {
+                    if got == 0 && *wait == BACKOFF_MIN {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "a close {}s after greeting did not reset the backoff: attempt {got}",
+                            elapsed.whole_seconds()
+                        ))
+                    }
+                }
+                Some(elapsed) if got != attempt.saturating_add(1) => Err(format!(
+                    "a close {}s after greeting reset the backoff",
+                    elapsed.whole_seconds()
+                )),
+                None if got != attempt.saturating_add(1) => Err(format!(
+                    "a close from {:?} went to attempt {got}",
                     stepped.from
                 )),
+                _ => Ok(()),
             }
         }
 
@@ -935,7 +990,7 @@ mod tests {
         }
 
         fn terminal(&self, state: Option<&Connection>) -> bool {
-            matches!(state, Some(Connection::Serving))
+            matches!(state, Some(Connection::Serving { .. }))
         }
     }
 

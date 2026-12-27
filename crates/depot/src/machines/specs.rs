@@ -326,8 +326,35 @@ impl Spec for DeviceActionSpec {
                     | ActionState::Cancelled { .. }
             )
         );
-        match stepped.outcome {
-            Ok(_) if settled => Err("a settled action accepted an event".to_owned()),
+        match (stepped.from, stepped.event, stepped.outcome) {
+            (
+                Some(ActionState::Cancelled { .. }),
+                ActionEvent::Acknowledged {
+                    outcome: CommandOutcome::Completed,
+                    ..
+                },
+                Err(_),
+            ) => Err("a late completion after a cancel was refused".to_owned()),
+            (
+                Some(ActionState::Cancelled { .. }),
+                ActionEvent::Acknowledged {
+                    outcome: CommandOutcome::Completed,
+                    ..
+                },
+                Ok(_),
+            ) => Ok(()),
+            (
+                Some(ActionState::Queued | ActionState::Delivered { .. }),
+                ActionEvent::Cancel { .. },
+                Err(_),
+            ) => Err(format!(
+                "{:?} refused from {:?}",
+                stepped.event, stepped.from
+            )),
+            (Some(ActionState::Acknowledged { .. }), ActionEvent::Cancel { .. }, Ok(_)) => {
+                Err("a cancel was accepted after the device acknowledged".to_owned())
+            }
+            (_, _, Ok(_)) if settled => Err("a settled action accepted an event".to_owned()),
             _ => Ok(()),
         }
     }
@@ -385,12 +412,49 @@ impl Spec for AppleCommandSpec {
         format!("{event:?}")
     }
 
+    fn step(&self, stepped: &Stepped<'_, AppleCommand>) -> Result<(), String> {
+        match (stepped.from, stepped.event) {
+            (
+                Some(AppleState::Queued { .. } | AppleState::Delivered { .. }),
+                AppleEvent::Deliver { .. } | AppleEvent::Cancel,
+            ) if stepped.outcome.is_err() => Err(format!(
+                "{:?} refused from {:?}",
+                stepped.event, stepped.from
+            )),
+            (
+                Some(AppleState::Done {
+                    outcome: Outcome::Cancelled,
+                    ..
+                }),
+                AppleEvent::Complete {
+                    acknowledged: true, ..
+                },
+            ) if stepped.outcome.is_err() => {
+                Err("a late acknowledgement after a cancel was refused".to_owned())
+            }
+            (
+                Some(AppleState::Done {
+                    outcome: Outcome::Cancelled,
+                    ..
+                }),
+                AppleEvent::Complete {
+                    acknowledged: false,
+                    ..
+                },
+            ) if stepped.outcome.is_ok() => {
+                Err("a late error restored a cancelled command".to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn invariant(&self, state: Option<&AppleState>) -> Result<(), String> {
         match state {
             Some(AppleState::Done { outcome, .. }) => {
                 let (acknowledged, status) = match outcome {
                     Outcome::Acknowledged { status, .. } => (true, status),
                     Outcome::Failed { status, .. } => (false, status),
+                    Outcome::Cancelled => return Ok(()),
                 };
                 if acknowledged == (status == "Acknowledged") {
                     Ok(())

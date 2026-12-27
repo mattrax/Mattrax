@@ -148,6 +148,10 @@ Flows with more than one stored state, or that wait, are sans-IO machines in
 runs arbitrary event sequences through its `step` under `cargo test`. The
 simulator logs every transition the depot applies and checks it against the
 machine's `transitions!` table, so an illegal transition fails the run.
+Each machine also has a bounded exhaustive spec (`mttx_machine::check`) that
+explores every reachable state over small event, clock and entropy domains,
+and checks its table rows, invariants, that every effect's answers are
+accepted, and that a terminal state stays reachable.
 
 ## Proving the tests can fail
 

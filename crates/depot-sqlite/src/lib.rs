@@ -343,29 +343,40 @@ async fn backend_apple_command_next(
     tenant: &TenantId,
     device_id: &str,
     now: Timestamp,
+    skip_not_now: bool,
 ) -> Result<Option<AppleCommandRecord>, Error> {
     const OP: &str = "take next Apple command";
     let mut tx = pool.begin().await.db(OP)?;
     let sql = format!(
         "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
-         WHERE tenant_id = ? AND device_id = ? AND user_id IS NULL AND state = 'queued'
-         ORDER BY created_at ASC, id ASC LIMIT 1"
+         WHERE tenant_id = ? AND device_id = ? AND user_id IS NULL AND state IN ('queued', 'delivered')
+         ORDER BY created_at ASC, id ASC"
     );
-    let row = mttx_sql::query(sql.as_str())
+    let rows = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(device_id)
-        .fetch_optional(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .db(OP)?;
-    let Some(command) = row
-        .as_ref()
-        .map(|row| apple_command_from_row(row, OP))
-        .transpose()?
-    else {
+    let mut selected = None;
+    for row in &rows {
+        let command = apple_command_from_row(row, OP)?;
+        let state = apple_command_machine_state(&command)?;
+        if skip_not_now
+            && matches!(
+                state,
+                mttx_depot::machines::apple_command::State::Queued { not_now: true }
+            )
+        {
+            continue;
+        }
+        selected = Some((command, state));
+        break;
+    }
+    let Some((command, state)) = selected else {
         tx.rollback().await.db(OP)?;
         return Ok(None);
     };
-    let state = apple_command_machine_state(&command)?;
     let cx = mttx_depot::machines::machine_cx(now);
     let transition = match mttx_depot::machines::machine_run::<
         mttx_depot::machines::apple_command::AppleCommand,

@@ -937,8 +937,9 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
+        skip_not_now: bool,
     ) -> Result<Option<AppleCommandRecord>, Error> {
-        let _ = (tenant, device_id, now);
+        let _ = (tenant, device_id, now, skip_not_now);
         Err(unsupported("apple command next"))
     }
 

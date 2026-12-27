@@ -11,7 +11,7 @@ use mttx_api::{
 };
 use mttx_domain::{Tenant, TenantId, Timestamp};
 use mttx_machine::check::{Limits, Spec, Stepped, explore};
-use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, WaitState, drive, run};
+use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, WaitState, run};
 use std::path::PathBuf;
 use time::{Duration, OffsetDateTime};
 
@@ -279,16 +279,16 @@ fn inspected(account: bool) -> InitEvent {
     }
 }
 
-fn created() -> InitEvent {
-    InitEvent::TenantCreated(Ok(Tenant {
-        id: tenant_id(),
+fn tenant_with(id: TenantId) -> Tenant {
+    Tenant {
+        id,
         name: "Acme".to_owned(),
         domain: None,
         created_at: timestamp(1),
         active_deployment: None,
         deleted_at: None,
         restore_by: None,
-    }))
+    }
 }
 
 fn genesis(provider: GenesisProvider, by: AdministratorBy, administrator: &str) -> InitEvent {
@@ -325,7 +325,11 @@ fn init_after_health(
 
 fn finish_init(state: Option<InitState>, coverage: &mut Coverage) {
     let cx = cx_at(0);
-    let (state, effects) = step::<Init>(state.as_ref(), created(), &cx, coverage);
+    let Some(InitState::Creating { tenant_id, .. }) = state.as_ref() else {
+        panic!("finish_init needs a tenant being created");
+    };
+    let created = InitEvent::TenantCreated(Ok(tenant_with(tenant_id.clone())));
+    let (state, effects) = step::<Init>(state.as_ref(), created, &cx, coverage);
     assert!(matches!(
         effects.as_slice(),
         [InitEffect::SignInToTenant { .. }]
@@ -535,57 +539,6 @@ fn init_uses_the_given_secret_or_else_services_or_else_asks_for_a_secret(
         }
         other => panic!("unexpected {other:?}"),
     }
-}
-
-fn init_event(byte: u8) -> InitEvent {
-    match byte % 13 {
-        0 => InitEvent::Begin {
-            context: init_context(
-                (byte & 0x10 != 0).then_some("Acme"),
-                (byte & 0x20 != 0).then_some("s3cret"),
-                byte & 0x40 != 0,
-            ),
-        },
-        1 => InitEvent::Inspected {
-            config_exists: byte & 0x80 != 0,
-            account: byte & 0x40 != 0,
-        },
-        2 => InitEvent::HealthChecked(Ok(health(byte & 0x10 != 0, byte & 0x20 != 0))),
-        3 => InitEvent::AccountSignedIn(Ok(())),
-        4 => InitEvent::NameEntered(if byte & 0x10 == 0 { " " } else { "Acme" }.to_owned()),
-        5 => genesis(
-            if byte & 0x20 == 0 {
-                GenesisProvider::Mattrax
-            } else {
-                oidc()
-            },
-            AdministratorBy::Email,
-            if byte & 0x10 == 0 {
-                "nope"
-            } else {
-                "ada@example.com"
-            },
-        ),
-        6 => InitEvent::Granted(Ok("grant".to_owned())),
-        7 => created(),
-        8 => InitEvent::SignedIn(Ok(())),
-        9 => InitEvent::ConfigExported(Ok("tenant:\n  name: Acme\n".to_owned())),
-        10 => InitEvent::Written(Ok(())),
-        11 => InitEvent::SecretEntered(if byte & 0x10 == 0 { " " } else { "s3cret" }.to_owned()),
-        _ => InitEvent::Granted(Err("no".to_owned())),
-    }
-}
-
-#[tear_pbt::test]
-fn every_accepted_init_transition_is_a_table_row(bytes: Vec<u8>) {
-    let mut coverage = Coverage::new::<Init>();
-    drive::<Init>(
-        bytes.into_iter().map(init_event),
-        &cx_at(0),
-        &mut coverage,
-        |_| {},
-    )
-    .expect("every accepted transition is a row");
 }
 
 #[test]
@@ -859,4 +812,175 @@ fn sign_in_refuses_server_times_past_the_clock_range() {
         effects.as_slice(),
         [SignInEffect::Abort(GoneReason::TimedOut)]
     ));
+}
+
+struct InitSpec;
+
+impl Spec for InitSpec {
+    type Machine = Init;
+    type Key = String;
+
+    fn key(&self, state: Option<&InitState>) -> String {
+        state.map_or_else(|| "None".to_owned(), |state| format!("{state:?}"))
+    }
+
+    fn events(&self, state: Option<&InitState>, _now: OffsetDateTime) -> Vec<InitEvent> {
+        let mut events = Vec::new();
+        for name in [None, Some("Acme")] {
+            for secret in [None, Some("s3cret")] {
+                for interactive in [false, true] {
+                    events.push(InitEvent::Begin {
+                        context: init_context(name, secret, interactive),
+                    });
+                }
+            }
+        }
+        for config_exists in [false, true] {
+            for account in [false, true] {
+                events.push(InitEvent::Inspected {
+                    config_exists,
+                    account,
+                });
+            }
+        }
+        for services in [false, true] {
+            for secret in [false, true] {
+                events.push(InitEvent::HealthChecked(Ok(health(services, secret))));
+            }
+        }
+        events.extend([
+            InitEvent::SecretEntered(" ".to_owned()),
+            InitEvent::SecretEntered("s3cret".to_owned()),
+            InitEvent::AccountSignedIn(Ok(())),
+            InitEvent::AccountSignedIn(Err("no".to_owned())),
+            InitEvent::NameEntered(" ".to_owned()),
+            InitEvent::NameEntered("Acme".to_owned()),
+            InitEvent::Granted(Ok("grant".to_owned())),
+            InitEvent::Granted(Err("no".to_owned())),
+            InitEvent::SignedIn(Ok(())),
+            InitEvent::SignedIn(Err("no".to_owned())),
+            InitEvent::ConfigExported(Ok("tenant:\n  name: Acme\n".to_owned())),
+            InitEvent::Written(Ok(())),
+            InitEvent::Written(Err("no".to_owned())),
+        ]);
+        for administrator in ["nope", "ada@example.com"] {
+            events.push(genesis(
+                GenesisProvider::Mattrax,
+                AdministratorBy::Email,
+                administrator,
+            ));
+            events.push(genesis(oidc(), AdministratorBy::Email, administrator));
+        }
+        if let Some(InitState::Creating {
+            tenant_id: requested,
+            ..
+        }) = state
+        {
+            events.push(InitEvent::TenantCreated(Ok(tenant_with(requested.clone()))));
+            events.push(InitEvent::TenantCreated(Ok(tenant_with(tenant_id()))));
+        }
+        events
+    }
+
+    fn label(&self, event: &InitEvent) -> String {
+        match event {
+            InitEvent::TenantCreated(Ok(tenant)) => format!("TenantCreated({})", tenant.id),
+            other => other.kind().to_owned(),
+        }
+    }
+
+    fn step(&self, stepped: &Stepped<'_, Init>) -> Result<(), String> {
+        let Ok(next) = stepped.outcome else {
+            return Ok(());
+        };
+        if let (
+            Some(InitState::Creating { tenant_id, .. }),
+            Some(InitState::SigningIn { tenant_id: got, .. }),
+        ) = (stepped.from, next.state.as_ref())
+            && got != tenant_id
+        {
+            return Err(format!("created {got} but asked for {tenant_id}"));
+        }
+        if let Some(InitState::Creating { tenant_id, .. }) = next.state.as_ref() {
+            if let Some(InitState::Granting {
+                tenant_id: granted, ..
+            }) = stepped.from
+                && granted != tenant_id
+            {
+                return Err(format!("granted {granted} but created {tenant_id}"));
+            }
+            for effect in &next.effects {
+                if let InitEffect::CreateTenant {
+                    tenant_id: sent, ..
+                } = effect
+                    && sent != tenant_id
+                {
+                    return Err(format!("asked to create {sent} while creating {tenant_id}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn answers(&self, effect: &InitEffect) -> Vec<InitEvent> {
+        match effect {
+            InitEffect::Inspect { .. } => vec![inspected(false), inspected(true)],
+            InitEffect::CheckHealth { .. } => Vec::new(),
+            InitEffect::SignInAccount => vec![InitEvent::AccountSignedIn(Ok(()))],
+            InitEffect::PromptSecret => vec![InitEvent::SecretEntered("s3cret".to_owned())],
+            InitEffect::PromptName => vec![InitEvent::NameEntered("Acme".to_owned())],
+            InitEffect::PromptGenesis { .. } => {
+                vec![genesis(oidc(), AdministratorBy::Email, "ada@example.com")]
+            }
+            InitEffect::RequestServicesGrant { .. } => {
+                vec![InitEvent::Granted(Ok("grant".to_owned()))]
+            }
+            InitEffect::CreateTenant { tenant_id, .. } => {
+                vec![InitEvent::TenantCreated(Ok(tenant_with(tenant_id.clone())))]
+            }
+            InitEffect::SignInToTenant { .. } => vec![InitEvent::SignedIn(Ok(()))],
+            InitEffect::ExportConfig { .. } => vec![InitEvent::ConfigExported(Ok(
+                "tenant:\n  name: Acme\n".to_owned(),
+            ))],
+            InitEffect::WriteConfig { .. } => vec![InitEvent::Written(Ok(()))],
+        }
+    }
+
+    fn terminal(&self, state: Option<&InitState>) -> bool {
+        matches!(state, Some(InitState::Done))
+    }
+}
+
+#[test]
+fn init_refuses_a_created_tenant_with_another_id() {
+    let mut coverage = Coverage::new::<Init>();
+    let (state, _) = init_after_health(
+        init_context(Some("Acme"), Some("s3cret"), true),
+        inspected(false),
+        health(false, true),
+        &mut coverage,
+    )
+    .expect("the genesis is asked for");
+    let (state, _) = step::<Init>(
+        state.as_ref(),
+        genesis(oidc(), AdministratorBy::Email, "ada@example.com"),
+        &cx_at(0),
+        &mut coverage,
+    );
+    let refused = run::<Init>(
+        state.as_ref(),
+        InitEvent::TenantCreated(Ok(tenant_with(tenant_id()))),
+        &cx_at(0),
+    );
+    assert!(
+        matches!(refused, Err(InitError::Failed(message)) if message.contains("instead of the requested")),
+    );
+}
+
+#[test]
+fn init_is_exhaustively_checked() {
+    let report =
+        explore(&InitSpec, Limits::default()).unwrap_or_else(|violation| panic!("{violation}"));
+    assert!(report.exhausted);
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
 }

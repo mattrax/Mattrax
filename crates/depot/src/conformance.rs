@@ -1593,19 +1593,6 @@ async fn test_device_actions(depot: &dyn Depot) {
         "delivered action",
     );
     assert_eq!(delivered_action.delivered_at, Some(deliver_now));
-    match ok(depot
-        .device_action_cancel(
-            &tenant,
-            &device_id,
-            "act-wipe-2",
-            deliver_now.add_seconds(1),
-        )
-        .await)
-    {
-        DeviceActionCancelOutcome::InvalidState(_) => {}
-        other => panic!("expected InvalidState after delivery, got {other:?}"),
-    }
-
     let ack_now = now.add_seconds(5);
     let acknowledged = some(
         ok(depot
@@ -1635,6 +1622,14 @@ async fn test_device_actions(depot: &dyn Depot) {
         "acknowledged action",
     );
     assert_eq!(acked_action.acknowledged_at, Some(ack_now));
+
+    match ok(depot
+        .device_action_cancel(&tenant, &device_id, "act-wipe-2", ack_now.add_seconds(1))
+        .await)
+    {
+        DeviceActionCancelOutcome::InvalidState(_) => {}
+        other => panic!("expected InvalidState after acknowledgement, got {other:?}"),
+    }
 
     let complete_now = now.add_seconds(6);
     let completed = some(
@@ -2154,7 +2149,7 @@ async fn test_device_actions(depot: &dyn Depot) {
         .await);
     let next = some(
         ok(depot
-            .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(1))
+            .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(1), false)
             .await),
         "apple command next",
     );
@@ -2213,7 +2208,7 @@ async fn test_device_actions(depot: &dyn Depot) {
         })
         .await);
     ok(depot
-        .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(4))
+        .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(4), false)
         .await);
     assert!(ok(depot
         .apple_command_complete(
@@ -2271,7 +2266,7 @@ async fn test_device_actions(depot: &dyn Depot) {
     ));
     assert!(
         ok(depot
-            .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(8))
+            .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(8), false)
             .await)
         .is_none()
     );
@@ -2910,6 +2905,7 @@ async fn test_apple(depot: &dyn Depot) {
     test_apple_ca_certs(depot).await;
     test_apple_commands(depot).await;
     test_apple_command_not_now(depot).await;
+    test_apple_command_cancel_after_delivery(depot).await;
     test_apple_apns_requests(depot).await;
     test_apple_purge(depot).await;
 }
@@ -3747,7 +3743,9 @@ async fn test_apple_commands(depot: &dyn Depot) {
 
     let now2 = now.add_minutes(1);
     let delivered = some(
-        ok(depot.apple_command_next(&tenant, device_id, now2).await),
+        ok(depot
+            .apple_command_next(&tenant, device_id, now2, false)
+            .await),
         "first delivered command",
     );
     assert_eq!(delivered.id, "apple-cmd-1");
@@ -3755,12 +3753,11 @@ async fn test_apple_commands(depot: &dyn Depot) {
     assert_eq!(delivered.delivered_at, Some(now2));
     assert_eq!(delivered.acknowledged_at, None);
     assert_eq!(
-        ok(depot.apple_command_next(&tenant, device_id, now2).await).map(|command| command.id),
-        Some("apple-cmd-2".to_owned())
-    );
-    assert_eq!(
-        ok(depot.apple_command_next(&tenant, device_id, now2).await),
-        None
+        ok(depot
+            .apple_command_next(&tenant, device_id, now2, false)
+            .await)
+        .map(|command| command.id),
+        Some("apple-cmd-1".to_owned())
     );
 
     let now3 = now.add_minutes(2);
@@ -3785,6 +3782,13 @@ async fn test_apple_commands(depot: &dyn Depot) {
     assert!(!ok(depot
         .apple_command_complete(&tenant, "missing", "acknowledged", None, now3)
         .await));
+    assert_eq!(
+        ok(depot
+            .apple_command_next(&tenant, device_id, now3, false)
+            .await)
+        .map(|command| command.id),
+        Some("apple-cmd-2".to_owned())
+    );
 
     let listed = ok(depot.apple_command_list(&tenant, device_id).await);
     assert_eq!(listed.len(), 3);
@@ -3848,7 +3852,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
 
     let delivered = some(
         ok(depot
-            .apple_command_next(&tenant, &device.id, now.add_seconds(1))
+            .apple_command_next(&tenant, &device.id, now.add_seconds(1), false)
             .await),
         "initial delivery",
     );
@@ -3888,7 +3892,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
 
     let redelivered = some(
         ok(depot
-            .apple_command_next(&tenant, &device.id, now.add_seconds(3))
+            .apple_command_next(&tenant, &device.id, now.add_seconds(3), false)
             .await),
         "redelivered command",
     );
@@ -3914,6 +3918,127 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
     assert_eq!(completed_action.acknowledged_at, Some(now.add_seconds(4)));
     assert_eq!(completed_action.completed_at, Some(now.add_seconds(4)));
     assert_eq!(completed_action.failed_at, None);
+}
+
+async fn test_apple_command_cancel_after_delivery(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Apple Command Cancel").await;
+    let actor = actor_for(email("apple-cancel-actor"));
+    let now = test_now();
+    let device = apple_authenticated(
+        depot,
+        AppleAuthenticateInput {
+            tenant_id: tenant.clone(),
+            new_device_id: "apple-cancel-device".to_owned(),
+            udid: "UDID-CANCEL".to_owned(),
+            certificate_id: "cert-cancel".to_owned(),
+            tenant_max_devices: None,
+            device_name: None,
+            model: None,
+            model_identifier: None,
+            product_name: None,
+            os_version: None,
+            build_version: None,
+            serial_number: None,
+            now,
+        },
+    )
+    .await;
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-apple-late",
+                &device.id,
+                DevicePlatform::Apple,
+                "restart",
+                now,
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    ok(depot
+        .apple_command_queue(NewAppleCommand {
+            id: "act-apple-late".to_owned(),
+            tenant_id: tenant.clone(),
+            device_id: device.id.clone(),
+            user_id: None,
+            command_type: "restart".to_owned(),
+            payload: "{}".to_owned(),
+            created_at: now,
+        })
+        .await);
+    ok(depot
+        .apple_command_next(&tenant, &device.id, now.add_seconds(1), false)
+        .await);
+    assert!(ok(depot
+        .apple_command_complete(
+            &tenant,
+            "act-apple-late",
+            "NotNow",
+            Some("[]"),
+            now.add_seconds(2),
+        )
+        .await));
+    assert!(
+        ok(depot
+            .apple_command_next(&tenant, &device.id, now.add_seconds(3), true)
+            .await)
+        .is_none()
+    );
+    let resent = some(
+        ok(depot
+            .apple_command_next(&tenant, &device.id, now.add_seconds(4), false)
+            .await),
+        "resent after NotNow",
+    );
+    assert_eq!(resent.id, "act-apple-late");
+    assert_eq!(resent.state, crate::AppleCommandStatus::Delivered);
+
+    assert!(matches!(
+        ok(depot
+            .device_action_cancel(&tenant, &device.id, "act-apple-late", now.add_seconds(5))
+            .await),
+        DeviceActionCancelOutcome::Cancelled(_)
+    ));
+    let cancelled = some(
+        ok(depot
+            .device_action_get(&tenant, &device.id, "act-apple-late")
+            .await),
+        "cancelled action",
+    );
+    assert_eq!(cancelled.cancelled_at, Some(now.add_seconds(5)));
+    let command = some(
+        ok(depot.apple_command_list(&tenant, &device.id).await)
+            .into_iter()
+            .find(|command| command.id == "act-apple-late"),
+        "cancelled command",
+    );
+    assert_eq!(command.state, crate::AppleCommandStatus::Done);
+    assert!(
+        ok(depot
+            .apple_command_next(&tenant, &device.id, now.add_seconds(6), false)
+            .await)
+        .is_none()
+    );
+
+    assert!(ok(depot
+        .apple_command_complete(
+            &tenant,
+            "act-apple-late",
+            "Acknowledged",
+            Some("{}"),
+            now.add_seconds(7),
+        )
+        .await));
+    let healed = some(
+        ok(depot
+            .device_action_get(&tenant, &device.id, "act-apple-late")
+            .await),
+        "healed action",
+    );
+    assert_eq!(healed.completed_at, Some(now.add_seconds(7)));
+    assert_eq!(healed.cancelled_at, Some(now.add_seconds(5)));
 }
 
 async fn test_apple_apns_requests(depot: &dyn Depot) {

@@ -70,6 +70,7 @@ pub struct GenesisAnswer {
 }
 
 #[derive(Clone, Kind)]
+#[cfg_attr(test, derive(Debug))]
 pub enum InitState {
     Inspecting {
         context: InitContext,
@@ -99,6 +100,7 @@ pub enum InitState {
     },
     Creating {
         context: InitContext,
+        tenant_id: TenantId,
     },
     SigningIn {
         context: InitContext,
@@ -475,6 +477,7 @@ impl Machine for Init {
                         Ok(Next::new(
                             Some(InitState::Creating {
                                 context: plan.context.clone(),
+                                tenant_id: tenant_id.clone(),
                             }),
                             vec![InitEffect::CreateTenant {
                                 server: plan.context.server.clone(),
@@ -500,6 +503,7 @@ impl Machine for Init {
                 Ok(Next::new(
                     Some(InitState::Creating {
                         context: context.clone(),
+                        tenant_id: tenant_id.clone(),
                     }),
                     vec![InitEffect::CreateTenant {
                         server: context.server.clone(),
@@ -510,10 +514,17 @@ impl Machine for Init {
                     }],
                 ))
             }
-            (Some(InitState::Creating { context }), InitEvent::TenantCreated(result)) => {
-                let tenant_id = result
-                    .map_err(|error| create_error(&context.server, error))?
-                    .id;
+            (
+                Some(InitState::Creating { context, tenant_id }),
+                InitEvent::TenantCreated(result),
+            ) => {
+                let created = result.map_err(|error| create_error(&context.server, error))?;
+                if created.id != *tenant_id {
+                    return failed(format!(
+                        "{} created tenant {} instead of the requested {}",
+                        context.server, created.id, tenant_id
+                    ));
+                }
                 Ok(Next::new(
                     Some(InitState::SigningIn {
                         context: context.clone(),
@@ -521,7 +532,7 @@ impl Machine for Init {
                     }),
                     vec![InitEffect::SignInToTenant {
                         server: context.server.clone(),
-                        tenant_id,
+                        tenant_id: tenant_id.clone(),
                     }],
                 ))
             }

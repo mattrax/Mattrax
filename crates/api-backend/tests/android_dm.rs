@@ -574,7 +574,7 @@ async fn a_device_cannot_acknowledge_another_devices_commands() {
 }
 
 #[tokio::test]
-async fn only_undelivered_actions_can_be_cancelled() {
+async fn only_unacknowledged_actions_can_be_cancelled() {
     let server = TestServer::builder().fake_oidc().build().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let restart = queued(&server, &tenant, &device, json!({ "type": "restart" })).await;
@@ -596,9 +596,42 @@ async fn only_undelivered_actions_can_be_cancelled() {
 
     let lock = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
     sync_with_acks(&server, &device, vec![]).await;
-    cancel(&server, &tenant, &device, &lock)
+    let delivered = cancel(&server, &tenant, &device, &lock)
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(delivered["state"], "cancelled");
+
+    let restart = queued(&server, &tenant, &device, json!({ "type": "restart" })).await;
+    sync_with_acks(&server, &device, vec![]).await;
+    sync_with_acks(
+        &server,
+        &device,
+        vec![(restart.clone(), CommandOutcome::Received, None)],
+    )
+    .await;
+    cancel(&server, &tenant, &device, &restart)
         .await
         .assert_error(StatusCode::CONFLICT, "action-already-delivered");
+
+    let failing = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
+    sync_with_acks(&server, &device, vec![]).await;
+    sync_with_acks(
+        &server,
+        &device,
+        vec![(failing.clone(), CommandOutcome::Received, None)],
+    )
+    .await;
+    sync_with_acks(
+        &server,
+        &device,
+        vec![(failing.clone(), CommandOutcome::Failed, Some("busy"))],
+    )
+    .await;
+    cancel(&server, &tenant, &device, &failing)
+        .await
+        .assert_error(StatusCode::CONFLICT, "action-not-cancellable");
+
     cancel(&server, &tenant, &device, "act_unknown")
         .await
         .assert_error(StatusCode::NOT_FOUND, "action-not-found");
