@@ -8,4 +8,6 @@ mod diagnostic;
 mod node;
 
 pub use diagnostic::{Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span};
-pub use node::{MapEntry, Node, NodeKind, parse_document, pointer_span, serde_error_span};
+pub use node::{
+    ByteSpans, MapEntry, Node, NodeKind, parse_document, pointer_span, serde_error_span,
+};

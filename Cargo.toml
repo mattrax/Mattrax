@@ -9,6 +9,7 @@ members = [
     "crates/config",
     "crates/config-schema",
     "crates/definitions",
+    "crates/policy",
     "crates/source",
     "crates/api-backend",
     "crates/depot",
@@ -50,6 +51,7 @@ mttx-client = { path = "crates/client" }
 mttx-config = { path = "crates/config" }
 mttx-config-schema = { path = "crates/config-schema" }
 mttx-definitions = { path = "crates/definitions" }
+mttx-policy = { path = "crates/policy" }
 mttx-depot = { path = "crates/depot" }
 mttx-domain = { path = "crates/domain" }
 mttx-egress = { path = "crates/egress" }

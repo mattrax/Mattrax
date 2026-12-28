@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mttx_config::{Asset, AssetFile, DiskFiles, resolve};
+use mttx_config::{Asset, AssetFile, DefinitionSourceSpec, DiskFiles, resolve};
 use mttx_domain::{SecretInfo, SecretName, SecretVersion, Sha256, TenantId, Timestamp};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -1201,4 +1201,104 @@ fn a_configuration_must_grant_an_administrator_through_a_sign_in_provider() {
         codes(&resolve(&path, &DiskFiles).expect_err("no administrator")),
         ["sign-in-admin-required"]
     );
+}
+
+fn definitions_config(definitions: &str) -> String {
+    format!(
+        "tenant:\n  name: Acme\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\ndefinitions:\n{definitions}"
+    )
+}
+
+#[test]
+fn definition_sources_keep_their_specs_and_resolve_paths_from_the_file_that_lists_them() {
+    let dir = TempDir::new();
+    let path = dir.write(
+        "nested/mattrax.yaml",
+        definitions_config(
+            "  - github: mattrax/configurations@1.0.0\n  - git: https://github.com/acme/mdm-definitions\n    rev: v2.0.1\n    path: definitions\n  - path: definitions/acme\n",
+        ),
+    );
+
+    let resolved = resolve(&path, &DiskFiles).expect("config should resolve");
+
+    let specs = &resolved.definition_specs;
+    assert_eq!(specs.len(), 3);
+    assert_eq!(
+        specs[0].spec,
+        DefinitionSourceSpec::Github {
+            github: "mattrax/configurations@1.0.0".to_owned()
+        }
+    );
+    assert_eq!(
+        specs[1].spec,
+        DefinitionSourceSpec::Git {
+            git: "https://github.com/acme/mdm-definitions".to_owned(),
+            rev: "v2.0.1".to_owned(),
+            path: Some("definitions".to_owned()),
+        }
+    );
+    assert_eq!(
+        specs[2].spec,
+        DefinitionSourceSpec::Path {
+            path: "definitions/acme".to_owned()
+        }
+    );
+    assert!(specs.iter().all(|site| site.base == dir.path("nested")));
+    assert!(resolved.config.definitions.is_empty());
+}
+
+#[test]
+fn a_github_definition_source_must_name_an_exact_semantic_version() {
+    let dir = TempDir::new();
+    for (index, spec) in [
+        "mattrax/configurations@1.0",
+        "mattrax/configurations@v1.0.0",
+        "mattrax/configurations",
+        "configurations@1.0.0",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = dir.write(
+            &format!("case-{index}.yaml"),
+            definitions_config(&format!("  - github: {spec}\n")),
+        );
+        let diagnostics = resolve(&path, &DiskFiles).expect_err(spec);
+        assert_eq!(codes(&diagnostics), ["schema"], "{spec}");
+        assert!(diagnostics.render().contains("MAJOR.MINOR.PATCH"), "{spec}");
+    }
+}
+
+#[test]
+fn a_git_definition_source_needs_a_revision_and_no_unknown_keys() {
+    let dir = TempDir::new();
+    let missing_rev = dir.write(
+        "missing-rev.yaml",
+        definitions_config("  - git: https://github.com/acme/mdm-definitions\n"),
+    );
+    let diagnostics = resolve(&missing_rev, &DiskFiles).expect_err("no rev");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+    assert!(diagnostics.render().contains("path: <directory>"));
+
+    let unknown_key = dir.write(
+        "unknown-key.yaml",
+        definitions_config("  - path: definitions\n    rev: v1\n"),
+    );
+    let diagnostics = resolve(&unknown_key, &DiskFiles).expect_err("unknown key");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+}
+
+#[test]
+fn only_one_file_in_an_extends_chain_may_list_definitions() {
+    let dir = TempDir::new();
+    dir.write(
+        "base.yaml",
+        definitions_config("  - path: definitions/base\n"),
+    );
+    let path = dir.write(
+        "mattrax.yaml",
+        "extends: ./base.yaml\ndefinitions:\n  - path: definitions/child\n",
+    );
+    let diagnostics = resolve(&path, &DiskFiles).expect_err("two lists");
+    assert!(codes(&diagnostics).contains(&"extends-conflict".to_owned()));
 }

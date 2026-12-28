@@ -155,6 +155,28 @@ impl<'a> SourceMap<'a> {
     }
 }
 
+/// Spans for byte offsets into a source text, for formats that index bytes
+/// rather than characters.
+pub struct ByteSpans<'a> {
+    map: SourceMap<'a>,
+}
+
+impl<'a> ByteSpans<'a> {
+    pub fn new(file: &'a Path, source: &'a str) -> Self {
+        Self {
+            map: SourceMap::new(file, source),
+        }
+    }
+
+    pub fn span(&self, start: usize, end: usize) -> Span {
+        Span::new(
+            self.map.file,
+            self.map.position(start),
+            self.map.position(end),
+        )
+    }
+}
+
 /// Parse a YAML or JSON document into the span-carrying node tree.
 ///
 /// JSON is a subset of YAML's flow syntax, so one parser handles both. The

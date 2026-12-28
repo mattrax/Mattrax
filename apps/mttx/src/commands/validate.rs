@@ -11,7 +11,9 @@ use mttx_api::TenantPath;
 use mttx_client::deployment;
 use mttx_config::{Resolved, ResolvedConfig};
 
-use super::{Configured, Kind, Node, block_on, print_config_warnings, selected_config};
+use super::{
+    Configured, Kind, Node, block_on, print_config_warnings, selected_config_with_definitions,
+};
 use crate::error::{Error, Reported, Usage};
 
 pub const COMMAND: Node = Node {
@@ -34,9 +36,17 @@ fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> 
         }
     }
 
-    let (path, resolved) = selected_config()?;
+    let (path, resolved, sources) = selected_config_with_definitions(offline)?;
     print_config_warnings(&resolved);
     print_hints(&resolved);
+    for source in &sources {
+        println!(
+            "definitions: {} {} ({} definitions)",
+            source.manifest.name,
+            source.manifest.version,
+            source.definitions.len()
+        );
+    }
 
     if offline {
         println!("warning: --offline: skipping secret checks");

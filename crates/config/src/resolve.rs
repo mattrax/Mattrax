@@ -9,8 +9,9 @@ use serde_json::Value;
 
 use crate::files::ConfigFiles;
 use mttx_config_schema::{
-    ASSET_POINTERS, AndroidPolicy, ApplePolicy, ApplePolicyContent, AssetFile, PolicyEntry,
-    PolicySource, PolicySpec, ResolvedConfig, ServerContext, SourceConfig, is_image,
+    ASSET_POINTERS, AndroidPolicy, ApplePolicy, ApplePolicyContent, AssetFile,
+    DefinitionSourceSpec, PolicyEntry, PolicySource, PolicySpec, ResolvedConfig, ServerContext,
+    SourceConfig, is_image,
 };
 use mttx_domain::Issue;
 use mttx_source::{Diagnostic, Diagnostics, SourceFile, Span};
@@ -39,15 +40,26 @@ pub struct AssetPath {
     pub file: AssetFile,
 }
 
+/// A definition source as a configuration lists it, and the directory its `path` resolves from:
+/// the directory of the file that lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefinitionSpecSite {
+    pub spec: DefinitionSourceSpec,
+    pub base: PathBuf,
+}
+
 /// A successfully resolved configuration and the facts discovered on the way.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resolved {
-    /// The validated configuration document.
+    /// The validated configuration document. Its definition bundles are attached by the client
+    /// before it is deployed, so `config.definitions` is empty until then.
     pub config: ResolvedConfig,
     /// Every secret reference in the document, in source order.
     pub secret_refs: Vec<SecretRefSite>,
     /// Unique binary assets referenced by the document, with their local source paths.
     pub asset_paths: Vec<AssetPath>,
+    /// Definition sources the configuration lists, to be fetched or read and bundled.
+    pub definition_specs: Vec<DefinitionSpecSite>,
     /// All files consulted during resolution, for rendering diagnostics later.
     pub sources: Vec<SourceFile>,
     /// Non-blocking warnings discovered while resolving.
@@ -126,6 +138,7 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
         let mut path_stack = Vec::new();
         let resolved_node = resolver.resolve_tags(root, &mut path_stack);
         let policy_spans = policy_entry_spans(&resolved_node);
+        let mut definition_specs = Vec::new();
 
         let mut conversion_diagnostics = Vec::new();
         if let Some(value) = resolved_node.to_json(&mut conversion_diagnostics) {
@@ -133,9 +146,12 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
             match deserialize_source(value) {
                 Ok(source) => {
                     let policies = resolver.load_policies(source.policies, &policy_spans);
+                    definition_specs =
+                        resolver.definition_specs(source.definitions, &resolved_node);
                     let parsed = ResolvedConfig {
                         tenant: source.tenant,
                         policies,
+                        definitions: Vec::new(),
                     };
                     let issues = parsed.validate(&ServerContext::Unknown).map_or_else(
                         |issues| issues,
@@ -162,6 +178,9 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
                     if let Some(help) = plain_only_help(&path, &inner_message) {
                         diagnostic = diagnostic.with_help(help);
                     }
+                    if let Some(help) = definition_help(&path) {
+                        diagnostic = diagnostic.with_help(help);
+                    }
                     resolver.diagnostics.push(diagnostic);
                 }
             }
@@ -176,6 +195,7 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
                 config,
                 secret_refs: resolver.secret_refs,
                 asset_paths: resolver.asset_paths,
+                definition_specs,
                 sources: resolver.sources,
                 warnings: resolver.warnings,
             });
@@ -311,6 +331,18 @@ fn schema_code(path: &serde_path_to_error::Path) -> &'static str {
     }
 }
 
+/// The help for a `definitions:` entry that matches none of the forms.
+fn definition_help(path: &serde_path_to_error::Path) -> Option<&'static str> {
+    let mut segments = path.iter();
+    let in_definitions = matches!(
+        segments.next(),
+        Some(serde_path_to_error::Segment::Map { key }) if key == "definitions"
+    );
+    in_definitions.then_some(
+        "each entry is `github: owner/repo@MAJOR.MINOR.PATCH`, `git: <url>` with `rev: <tag or commit>`, or `path: <directory>`",
+    )
+}
+
 /// The location of each `policies:` entry, in order, before the entries are read.
 fn policy_entry_spans(root: &Node) -> Vec<Span> {
     let NodeKind::Map(entries) = &root.kind else {
@@ -348,6 +380,31 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
+    /// Checks each definition source in `definitions:`. Its `path` resolves from the file that lists it.
+    fn definition_specs(
+        &mut self,
+        specs: Vec<DefinitionSourceSpec>,
+        root: &Node,
+    ) -> Vec<DefinitionSpecSite> {
+        let mut sites = Vec::with_capacity(specs.len());
+        for (index, spec) in specs.into_iter().enumerate() {
+            let span = pointer_span(root, &format!("/definitions/{index}"))
+                .unwrap_or_else(|| root.span.clone());
+            if let Some(problem) = spec.problem() {
+                self.diagnostics
+                    .push(Diagnostic::new("schema", problem, span));
+                continue;
+            }
+            let base = span
+                .file
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .to_path_buf();
+            sites.push(DefinitionSpecSite { spec, base });
+        }
+        sites
+    }
+
     /// Load each policy file listed in `policies:`. `spans` locate the entries in
     /// order, so a path resolves from the file that listed it.
     fn load_policies(&mut self, specs: Vec<PolicySpec>, spans: &[Span]) -> Vec<PolicyEntry> {

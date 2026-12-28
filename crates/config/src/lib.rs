@@ -12,8 +12,9 @@ pub use files::{CONFIG_NAMES, ConfigFiles, DiskFiles, discover};
 pub use mttx_config_schema::{
     AccessEntry, AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AndroidPolicy,
     AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, Asset, AssetFile, ClaimValue,
-    ConfigSecretRef, OidcConfig, PolicyEntry, PolicyPlatform, Provider, ResolvedConfig, SamlConfig,
-    ServerContext, Support, TenantConfig, Text,
+    ConfigSecretRef, DefinitionSource, DefinitionSourceSpec, GithubSource, OidcConfig, PolicyEntry,
+    PolicyPlatform, Provider, ResolvedConfig, SamlConfig, ServerContext, Support, TenantConfig,
+    Text, parse_github,
 };
 pub use mttx_source::{Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span};
-pub use resolve::{AssetPath, Resolved, SecretRefSite, resolve};
+pub use resolve::{AssetPath, DefinitionSpecSite, Resolved, SecretRefSite, resolve};

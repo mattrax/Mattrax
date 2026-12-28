@@ -15,6 +15,7 @@ use mttx_domain::{
 };
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use specta::Type;
 
 /// The fields whose value is an `Asset`, as JSON pointer segments. A `$file` at one of
@@ -38,6 +39,8 @@ pub struct SourceConfig {
     pub tenant: TenantConfig,
     #[serde(default)]
     pub policies: Vec<PolicySpec>,
+    #[serde(default)]
+    pub definitions: Vec<DefinitionSourceSpec>,
 }
 
 /// One entry in a source file's `policies:` list: a file path, or an object with the path
@@ -112,6 +115,92 @@ impl<'de> Deserialize<'de> for PolicySpec {
     }
 }
 
+/// One entry in a source file's `definitions:` list: a definition source to fetch or read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DefinitionSourceSpec {
+    /// A GitHub release asset, written `owner/repo@MAJOR.MINOR.PATCH`.
+    Github { github: String },
+    /// A git repository at an exact tag or commit, with the definitions in `path`.
+    Git {
+        git: String,
+        rev: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    /// A local directory, relative to the file that lists it.
+    Path { path: String },
+}
+
+impl DefinitionSourceSpec {
+    /// Why the spec can't be used, or `None` when it can.
+    pub fn problem(&self) -> Option<String> {
+        match self {
+            Self::Github { github } => parse_github(github).err(),
+            Self::Git { git, rev, .. } => {
+                if git.trim().is_empty() {
+                    Some("`git` must be a repository URL".to_owned())
+                } else if rev.trim().is_empty() {
+                    Some("`rev` must be an exact tag or commit".to_owned())
+                } else {
+                    None
+                }
+            }
+            Self::Path { path } => path
+                .trim()
+                .is_empty()
+                .then(|| "`path` must name a directory".to_owned()),
+        }
+    }
+}
+
+/// A GitHub release of a definition source, parsed from `owner/repo@version`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubSource {
+    pub owner: String,
+    pub repo: String,
+    pub version: semver::Version,
+}
+
+/// Parses `owner/repo@MAJOR.MINOR.PATCH`, the form a `github` definition source takes.
+pub fn parse_github(text: &str) -> Result<GithubSource, String> {
+    let shape = "write `owner/repo@MAJOR.MINOR.PATCH`, such as `mattrax/configurations@1.0.0`";
+    let (repository, version) = text
+        .split_once('@')
+        .ok_or_else(|| format!("`{text}` has no version; {shape}"))?;
+    let (owner, repo) = repository
+        .split_once('/')
+        .ok_or_else(|| format!("`{repository}` is not owner/repo; {shape}"))?;
+    if !is_github_name(owner) || !is_github_name(repo) {
+        return Err(format!("`{repository}` is not owner/repo; {shape}"));
+    }
+    let version = semver::Version::parse(version).map_err(|error| {
+        format!("`{version}` is not an exact semantic version ({error}); {shape}")
+    })?;
+    Ok(GithubSource {
+        owner: owner.to_owned(),
+        repo: repo.to_owned(),
+        version,
+    })
+}
+
+fn is_github_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+}
+
+/// A definition source a configuration uses, with the processed bundle the CLI uploads for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct DefinitionSource {
+    /// Where the definitions came from.
+    pub spec: DefinitionSourceSpec,
+    /// The processed JSON bundle, stored by content hash.
+    pub bundle: Asset,
+}
+
 /// The root of a resolved tenant configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
@@ -120,6 +209,9 @@ pub struct ResolvedConfig {
     /// Device management policies referenced by the configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<PolicyEntry>,
+    /// Definition sources the configuration lists, each with its bundle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub definitions: Vec<DefinitionSource>,
 }
 
 /// The server a configuration is validated for.
@@ -358,6 +450,7 @@ impl ResolvedConfig {
         let Self {
             tenant,
             policies: _,
+            definitions,
         } = self;
         let TenantConfig {
             id: _,
@@ -421,7 +514,31 @@ impl ResolvedConfig {
                 references.text(client_secret, format!("{base}/oidc/client_secret"));
             }
         }
+        for (index, source) in definitions.iter().enumerate() {
+            references.file(&source.bundle.file, format!("/definitions/{index}/bundle"));
+        }
         references
+    }
+
+    /// The configuration as a source file lists it: definitions as the specs they were written
+    /// as, without the bundles the CLI uploads.
+    pub fn to_source_value(&self) -> Result<Value, serde_json::Error> {
+        let mut value = serde_json::to_value(self)?;
+        if let Value::Object(map) = &mut value {
+            map.remove("definitions");
+            if !self.definitions.is_empty() {
+                map.insert(
+                    "definitions".to_owned(),
+                    serde_json::to_value(
+                        self.definitions
+                            .iter()
+                            .map(|source| &source.spec)
+                            .collect::<Vec<_>>(),
+                    )?,
+                );
+            }
+        }
+        Ok(value)
     }
 
     /// Check rules the types alone cannot express. The CLI reports these
@@ -1273,7 +1390,7 @@ pub struct AndroidPolicy {
     pub source: PolicySource,
     /// Described as an object of arbitrary JSON values; its fields are checked
     /// by `android-dm-policy` when the configuration is loaded.
-    #[specta(type = serde_json::Map<String, serde_json::Value>)]
+    #[specta(type = serde_json::Map<String, Value>)]
     pub document: android_dm_policy::PolicyDocument,
     #[serde(default = "default_true")]
     pub validate: bool,
@@ -1359,7 +1476,19 @@ mod tests {
                 max_session_age: None,
             });
         }
+        let mut definitions = Vec::new();
+        for _ in 0..choices.pick(3) {
+            definitions.push(DefinitionSource {
+                spec: DefinitionSourceSpec::Path {
+                    path: "definitions".to_owned(),
+                },
+                bundle: Asset {
+                    file: choices.file(),
+                },
+            });
+        }
         let mut config = base();
+        config.definitions = definitions;
         config.tenant.icon = icon;
         config.tenant.management_host = management_host;
         config.tenant.support = support;
@@ -1385,6 +1514,7 @@ mod tests {
                 apple: None,
             },
             policies: Vec::new(),
+            definitions: Vec::new(),
         }
     }
 
@@ -1533,10 +1663,37 @@ mod tests {
                 validate: choices.present(),
             })
             .collect();
-        let source = SourceConfig { tenant, policies };
+        let definitions = (0..choices.pick(3))
+            .map(|index| match choices.pick(3) {
+                0 => DefinitionSourceSpec::Github {
+                    github: format!("mattrax/configurations@1.{index}.0"),
+                },
+                1 => DefinitionSourceSpec::Git {
+                    git: "https://example.com/acme.git".to_owned(),
+                    rev: "v2.0.1".to_owned(),
+                    path: choices.present().then(|| "definitions".to_owned()),
+                },
+                _ => DefinitionSourceSpec::Path {
+                    path: format!("definitions/{index}"),
+                },
+            })
+            .collect();
+        let source = SourceConfig {
+            tenant,
+            policies,
+            definitions,
+        };
         let json = serde_json::to_value(&source).expect("serialize");
         let back: SourceConfig = serde_json::from_value(json).expect("deserialize");
         assert_eq!(back, source);
+    }
+
+    #[tear_pbt::test]
+    fn github_definition_sources_take_exactly_a_semantic_version(major: u8, minor: u8, patch: u8) {
+        let version = format!("{major}.{minor}.{patch}");
+        let parsed = parse_github(&format!("mattrax/configurations@{version}")).expect("valid");
+        assert_eq!(parsed.version.to_string(), version);
+        assert!(parse_github(&format!("mattrax/configurations@v{version}")).is_err());
     }
 
     #[tear_pbt::test]

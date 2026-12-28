@@ -1685,6 +1685,7 @@ dependencies = [
  "mttx-version",
  "rpassword",
  "rustls",
+ "semver",
  "serde_json",
  "tear-pbt",
  "tokio",
@@ -1796,6 +1797,7 @@ dependencies = [
  "mttx-api-backend",
  "mttx-config",
  "mttx-config-schema",
+ "mttx-definitions",
  "mttx-domain",
  "mttx-egress",
  "mttx-machine",
@@ -1833,6 +1835,7 @@ dependencies = [
  "apple-dm-policy",
  "base64",
  "mttx-domain",
+ "semver",
  "serde",
  "serde_json",
  "specta",
@@ -1918,6 +1921,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "mttx-policy"
+version = "0.0.0"
+dependencies = [
+ "apple-certs",
+ "apple-dm-policy",
+ "base64",
+ "mttx-definitions",
+ "mttx-domain",
+ "mttx-source",
+ "plist",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tear-pbt",
+ "webpki-root-certs",
 ]
 
 [[package]]
@@ -2763,6 +2786,12 @@ dependencies = [
  "untrusted",
  "windows-link",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rpassword"
