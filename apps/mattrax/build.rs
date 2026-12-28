@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_methods,
-    reason = "a build script reads Cargo's build environment (PROFILE and MATTRAX_SKIP_WEB_BUILD), which is not a server setting"
+    reason = "a build script reads Cargo's build environment (debug assertions and MATTRAX_SKIP_WEB_BUILD), which is not a server setting"
 )]
 
 use std::env;
@@ -11,9 +11,6 @@ use std::process::Command;
 /// stale frontend. Release builds embed `web/dist` and expect the UI to have
 /// been built beforehand (mirroring the release workflow).
 fn build_web_ui(manifest_dir: &Path) {
-    if env::var("PROFILE").is_ok_and(|profile| profile != "debug") {
-        return;
-    }
     if env::var_os("MATTRAX_SKIP_WEB_BUILD").is_some() {
         return;
     }
@@ -60,7 +57,12 @@ fn build_web_ui(manifest_dir: &Path) {
 }
 
 fn main() {
-    build_web_ui(Path::new(env!("CARGO_MANIFEST_DIR")));
+    println!("cargo:rerun-if-env-changed=MATTRAX_SKIP_WEB_BUILD");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() {
+        build_web_ui(manifest_dir);
+        return;
+    }
     if let Err(error) = ruse_static_build::bundle!(web, "web/dist") {
         panic!(
             "could not bundle the web UI: {error} (run `pnpm --filter @mattrax/web build` to build it)"

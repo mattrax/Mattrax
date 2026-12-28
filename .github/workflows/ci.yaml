@@ -34,9 +34,116 @@ env:
 
 jobs:
 
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      rust: ${{ steps.areas.outputs.rust }}
+      web: ${{ steps.areas.outputs.web }}
+      landing: ${{ steps.areas.outputs.landing }}
+      lint: ${{ steps.areas.outputs.lint }}
+      editor: ${{ steps.areas.outputs.editor }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Resolve changed areas
+        id: areas
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ] || [ -z "${BASE:-}" ] || [ -z "${HEAD:-}" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; then
+            rust=true
+            editor=true
+            web=true
+            landing=true
+            lint=true
+          else
+            rust=false
+            editor=false
+            web=false
+            landing=false
+            lint=false
+            while IFS= read -r path; do
+              case "$path" in
+                .github/workflows/*|.github/scripts/*)
+                  rust=true
+                  editor=true
+                  web=true
+                  landing=true
+                  lint=true
+                  ;;
+                README.md|AGENTS.md|LICENSE|.gitignore|.gitattributes|.env.example|.zed/*|.github/*)
+                  ;;
+                Cargo.toml|.cargo/*|clippy.toml|rust-toolchain*)
+                  rust=true
+                  editor=true
+                  ;;
+                Cargo.lock)
+                  rust=true
+                  ;;
+                crates/android-dm-policy/*|crates/api/*|crates/apple-certs/*|crates/apple-dm-policy/*|crates/client/*|crates/config/*|crates/config-schema/*|crates/definitions/*|crates/domain/*|crates/egress/*|crates/machine/*|crates/machine-derive/*|crates/policy/*|crates/source/*)
+                  rust=true
+                  editor=true
+                  ;;
+                crates/*)
+                  rust=true
+                  ;;
+                apps/mattrax/Cargo.toml|apps/mattrax/build.rs|apps/mattrax/src/*|apps/mattrax/tests/*|apps/mattraxd/*|apps/mttx/*)
+                  rust=true
+                  ;;
+                apps/editor/*)
+                  editor=true
+                  ;;
+                package.json|pnpm-lock.yaml|pnpm-workspace.yaml|vite.config.ts|packages/*)
+                  web=true
+                  landing=true
+                  lint=true
+                  ;;
+                apps/mattrax/web/*)
+                  web=true
+                  lint=true
+                  ;;
+                apps/landing/*|docs/*)
+                  landing=true
+                  lint=true
+                  ;;
+                tests/*)
+                  lint=true
+                  ;;
+                *)
+                  rust=true
+                  editor=true
+                  web=true
+                  landing=true
+                  lint=true
+                  ;;
+              esac
+            done < <(git diff --name-only "$BASE...$HEAD")
+          fi
+          {
+            echo "rust=$rust"
+            echo "web=$web"
+            echo "landing=$landing"
+            echo "lint=$lint"
+            echo "editor=$editor"
+          } >> "$GITHUB_OUTPUT"
+
   # Runs in parallel with the other checks; never blocks the deploy.
   lint:
     name: Lint
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -72,6 +179,8 @@ jobs:
 
   landing:
     name: Landing
+    needs: changes
+    if: needs.changes.outputs.landing == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -194,42 +303,19 @@ jobs:
         continue-on-error: true
         run: node apps/landing/scripts/indexnow.mjs submit
 
-  check:
-    name: Check
+  web:
+    name: Web
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    services:
-      mysql:
-        image: mysql:8
-        env:
-          MYSQL_ROOT_PASSWORD: root
-          MYSQL_DATABASE: mattrax_test
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=20
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
-        with:
-          docker: false
-          apt: false
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install Rust
-        id: rust
-        background: true
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
-          rustup default "$RUST_TOOLCHAIN"
-          rustup target add wasm32-unknown-unknown
 
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -257,18 +343,55 @@ jobs:
           git add --intent-to-add packages/api
           git diff --exit-code -- packages/api
 
-      - name: Wait for Rust
-        wait: rust
-
       - parallel:
-          - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-            with:
-              shared-key: check
-              save-if: ${{ github.event_name != 'pull_request' }}
           - name: Typecheck web UI
             run: pnpm typecheck
           - name: Build web UI
             run: pnpm build
+
+  check:
+    name: Check
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MATTRAX_SKIP_WEB_BUILD: "1"
+    services:
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: mattrax_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+        with:
+          docker: false
+          apt: false
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - parallel:
           - name: Format
@@ -307,6 +430,8 @@ jobs:
   # The editor is its own Cargo workspace (apps/editor), so the root checks don't cover it.
   editor:
     name: Editor
+    needs: changes
+    if: needs.changes.outputs.editor == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
