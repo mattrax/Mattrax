@@ -91,13 +91,13 @@ pub enum Term {
     Secret(SecretName),
     /// The request's client address is in this address or range.
     Ip(IpNet),
-    /// The client's country code, ignoring case.
+    /// The client's country code, ignoring ASCII case.
     Country(String),
     /// The event happened at or after this time.
     After(Timestamp),
     /// The event happened at or before this time.
     Before(Timestamp),
-    /// The event's summary contains this text, ignoring case.
+    /// The event's summary contains this text, ignoring ASCII case.
     Text(String),
 }
 
@@ -159,7 +159,7 @@ impl Type for KindPattern {
     }
 }
 
-/// Text that matches an email address, where `*` matches any run of characters. Matching ignores case.
+/// Text that matches an email address, where `*` matches any run of characters. Matching ignores ASCII case.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct Pattern(String);
@@ -177,7 +177,7 @@ impl Pattern {
 
     /// Whether `text` matches the pattern.
     pub fn matches(&self, text: &str) -> bool {
-        glob(&self.0.to_lowercase(), &text.to_lowercase())
+        glob(&self.0.to_ascii_lowercase(), &text.to_ascii_lowercase())
     }
 }
 
@@ -293,7 +293,10 @@ impl Term {
                 .is_some_and(|actual| eq_ignore_case(actual, country)),
             Self::After(at) => event.at >= *at,
             Self::Before(at) => event.at <= *at,
-            Self::Text(text) => event.summary.to_lowercase().contains(&text.to_lowercase()),
+            Self::Text(text) => event
+                .summary
+                .to_ascii_lowercase()
+                .contains(&text.to_ascii_lowercase()),
         }
     }
 }

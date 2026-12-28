@@ -20,6 +20,7 @@ macro_rules! expect {
 
 mod actions;
 mod apple;
+mod audit;
 #[path = "../common/mod.rs"]
 mod common;
 mod concurrency;
@@ -167,6 +168,7 @@ pub async fn run(depot: &Depot) {
     test_apple(depot).await;
     test_server_key_state(depot).await;
     test_ephemeral_values(depot).await;
+    audit::run(depot).await;
     concurrency::run(depot).await;
 }
 
@@ -210,6 +212,7 @@ fn plan(force: bool, domain: Option<&str>) -> ActivationPlan {
         domain: domain.map(str::to_owned),
         management_host: None,
         warnings: Vec::new(),
+        audit_retention_days: 90,
     }
 }
 

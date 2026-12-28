@@ -469,6 +469,7 @@ impl TestServer {
                     domain: None,
                     management_host: None,
                     warnings: Vec::new(),
+                    audit_retention_days: mttx_config_schema::DEFAULT_AUDIT_RETENTION_DAYS,
                 },
             )
             .await

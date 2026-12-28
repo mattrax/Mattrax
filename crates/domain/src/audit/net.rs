@@ -123,6 +123,19 @@ impl IpNet {
         mask(IpAddress(self.network).to_bytes16(), bits) == mask(address.to_bytes16(), bits)
     }
 
+    /// The first and last of the 16 bytes an address in the range can have, as the audit log stores
+    /// addresses. An address is in the range exactly when its bytes fall between them.
+    pub fn bounds16(self) -> ([u8; 16], [u8; 16]) {
+        let bits = mapped_prefix(self.network, self.prefix);
+        let first = mask(IpAddress(self.network).to_bytes16(), bits);
+        let keep = mask([0xff; 16], bits);
+        let mut last = [0u8; 16];
+        for (index, byte) in last.iter_mut().enumerate() {
+            *byte = first[index] | !keep[index];
+        }
+        (first, last)
+    }
+
     /// The network address.
     pub fn network(self) -> IpAddr {
         self.network
@@ -232,6 +245,36 @@ mod tests {
         let prefix = prefix % (full_length(addr) + 1);
         let net = IpNet::new(addr, prefix).expect("prefix within the family");
         assert_eq!(IpNet::parse(&net.to_string()), Ok(net));
+    }
+
+    #[tear_pbt::test]
+    fn a_range_bounds_hold_exactly_the_addresses_it_contains(
+        bits: u128,
+        v4: bool,
+        prefix: u8,
+        other: u128,
+        inside: bool,
+    ) {
+        let addr = address(bits, v4);
+        let net =
+            IpNet::new(addr, prefix % (full_length(addr) + 1)).expect("prefix within the family");
+        let host_bits = u32::from(full_length(addr) - net.prefix());
+        let host = if host_bits == 0 {
+            0
+        } else {
+            u128::MAX >> (128 - host_bits)
+        };
+        let candidate = if inside {
+            address(bits ^ (other & host), v4)
+        } else {
+            address(other, v4)
+        };
+        let (first, last) = net.bounds16();
+        let bytes = IpAddress::new(candidate).to_bytes16();
+        assert_eq!(
+            first <= bytes && bytes <= last,
+            net.contains(IpAddress::new(candidate))
+        );
     }
 
     #[tear_pbt::test]

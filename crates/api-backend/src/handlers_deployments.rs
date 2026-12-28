@@ -665,6 +665,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 domain,
                 management_host,
                 warnings,
+                audit_retention_days: mttx_config_schema::audit_retention_days(&target.config.tenant),
             };
             match state
                 .depot

@@ -1114,6 +1114,7 @@ impl Depot {
                 domain,
                 management_host,
                 warnings: planned_warnings,
+                audit_retention_days,
             } = plan;
             let mut tx = begin_tx(&self.pool).await?;
             if !self.lock_live_tenant(&mut tx, tenant).await? {
@@ -1178,12 +1179,15 @@ impl Depot {
                 }
             }
 
-            mttx_sql::query("UPDATE tenants SET domain = ?, management_host = ? WHERE id = ?")
-                .bind(domain.as_deref())
-                .bind(management_host.as_deref())
-                .bind(tenant)
-                .execute(&mut tx)
-                .await?;
+            mttx_sql::query(
+                "UPDATE tenants SET domain = ?, management_host = ?, audit_retention_days = ? WHERE id = ?",
+            )
+            .bind(domain.as_deref())
+            .bind(management_host.as_deref())
+            .bind(i64::from(audit_retention_days))
+            .bind(tenant)
+            .execute(&mut tx)
+            .await?;
             append_activation(&mut tx, tenant, &id, approved_by, now).await?;
             wake_android_devices(&mut tx, tenant, now).await?;
             let activations = activations_of(&mut tx, tenant, std::slice::from_ref(&id))

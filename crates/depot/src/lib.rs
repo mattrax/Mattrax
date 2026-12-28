@@ -22,7 +22,7 @@ pub mod machines;
 pub use lifecycle::CommandState;
 pub mod sql;
 
-pub use engine::Depot;
+pub use engine::{AuditCursor, AuditPage, Depot};
 mod engine;
 
 pub use actions::{
@@ -331,6 +331,8 @@ pub struct ActivationPlan {
     /// Warnings the caller found about this change. They block the activation
     /// like a deployment's own warnings, until `force` acknowledges them.
     pub warnings: Vec<Issue>,
+    /// How many days the tenant keeps its audit events, from its configuration.
+    pub audit_retention_days: u32,
 }
 
 /// The outcome of approving a deployment.
