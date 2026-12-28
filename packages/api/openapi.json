@@ -18192,7 +18192,7 @@
         "tags": [
           "Internal"
         ],
-        "x-internal": true
+        "x-mattrax-internal": true
       },
       "post": {
         "description": "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
@@ -18304,7 +18304,7 @@
         "tags": [
           "Internal"
         ],
-        "x-internal": true
+        "x-mattrax-internal": true
       }
     },
     "/internal/auth/sso/start": {
@@ -18417,7 +18417,7 @@
         "tags": [
           "Internal"
         ],
-        "x-internal": true
+        "x-mattrax-internal": true
       }
     },
     "/oauth/device_authorization": {

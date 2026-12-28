@@ -479,7 +479,7 @@ async fn sign_in_protocol_is_its_own_group_and_internal_routes_are_marked() {
         ("/internal/auth/approvals/{approval}", "post"),
     ] {
         assert_eq!(
-            document["paths"][path][method]["x-internal"],
+            document["paths"][path][method]["x-mattrax-internal"],
             json!(true),
             "{path}"
         );
@@ -496,11 +496,11 @@ async fn public_document_leaves_out_internal_operations() {
     assert!(
         visible
             .iter()
-            .all(|operation| operation["x-internal"] != json!(true))
+            .all(|operation| operation["x-mattrax-internal"] != json!(true))
     );
     let expected = each_operation(&document)
         .into_iter()
-        .filter(|operation| operation["x-internal"] != json!(true))
+        .filter(|operation| operation["x-mattrax-internal"] != json!(true))
         .count();
     assert_eq!(visible.len(), expected);
     assert!(
