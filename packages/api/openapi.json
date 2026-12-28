@@ -950,6 +950,18 @@
         "title": "AssetFile",
         "type": "object"
       },
+      "AuditConfig": {
+        "additionalProperties": false,
+        "description": "The `audit:` block: how long the tenant's audit log keeps events.",
+        "properties": {
+          "retention": {
+            "description": "How long audit events are kept, such as `90d`. Default `90d`, from `1d` to `3650d`.",
+            "type": "string"
+          }
+        },
+        "title": "AuditConfig",
+        "type": "object"
+      },
       "CancelDeviceActionError": {
         "anyOf": [
           {
@@ -13203,6 +13215,10 @@
           },
           "apple": {
             "$ref": "#/components/schemas/AppleConfig"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/AuditConfig",
+            "description": "Audit log settings."
           },
           "domain": {
             "type": "string"
