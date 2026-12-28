@@ -232,16 +232,10 @@ pub(super) async fn enroll_profile_response(
         }
     };
     let permissions = context.access.permissions(&authenticated);
-    let may_enroll = permissions.iter().any(|permission| {
-        matches!(
-            permission,
-            Permission::DevicesSelfEnroll | Permission::DevicesManage
-        )
-    });
     let may_manage = permissions
         .iter()
         .any(|permission| *permission == Permission::DevicesManage);
-    if !may_enroll {
+    if !mttx_domain::may_enroll(&permissions) {
         return problem(
             StatusCode::FORBIDDEN,
             "not-granted",

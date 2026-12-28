@@ -1871,35 +1871,6 @@ export type DownloadTarget = {
 };
 
 /**
- * EnrollmentInfo
- *
- * What an enrollment URL offers. Returned without signing in.
- */
-export type EnrollmentInfo = {
-    /**
-     * Whether Android enrollment is enabled in the tenant's active deployment.
-     */
-    android: boolean;
-    /**
-     * Base64url SHA-256 pin of the server's management key, which the Mattrax
-     * app checks before enrolling. Present when Android enrollment is enabled.
-     */
-    android_key_pin: string | null;
-    /**
-     * Whether Apple enrollment is enabled in the tenant's active deployment.
-     */
-    apple: boolean;
-    /**
-     * Sign-in options for the tenant.
-     */
-    providers: Array<SignInProvider>;
-    /**
-     * The tenant the enrollment is for.
-     */
-    tenant: TenantBranding;
-};
-
-/**
  * FileInfo
  *
  * A stored file.
@@ -2327,18 +2298,18 @@ export type GetDomainsError = {
  */
 export type GetEnrollmentError = {
     code: 'enrollment-not-found';
-    detail?: string;
+    detail: string;
 } | {
     code: 'tenant-not-found';
-    detail?: string;
+    detail: string;
 } | {
     code: 'internal-error';
-    detail?: string;
+    detail: string;
 } | {
     code: 'http-error';
-    detail?: string;
+    detail: string;
 } | {
-    code: string;
+    code: 'Unrecognised';
 };
 
 /**
@@ -3538,7 +3509,7 @@ export type SignInProtocol = 'saml' | 'oidc';
  */
 export type SignInProvider = {
     /**
-     * `mattrax` for Mattrax SSO, or the tenant provider's `id`. Sent as `provider` in `POST /auth/sso/start`.
+     * `mattrax` for Mattrax SSO, or the tenant provider's `id`.
      */
     id: string;
     /**
@@ -3815,6 +3786,28 @@ export type TenantCreation = {
 };
 
 /**
+ * TenantEnrollment
+ *
+ * The platforms devices can enroll on in a tenant. Returned only to a signed-in
+ * caller who may enroll devices there.
+ */
+export type TenantEnrollment = {
+    /**
+     * Whether Android enrollment is enabled in the tenant's active deployment.
+     */
+    android: boolean;
+    /**
+     * Base64url SHA-256 pin of the server's management key, which the Mattrax
+     * app checks before enrolling. Present when Android enrollment is enabled.
+     */
+    android_key_pin: string | null;
+    /**
+     * Whether Apple enrollment is enabled in the tenant's active deployment.
+     */
+    apple: boolean;
+};
+
+/**
  * TenantEntry
  *
  * A tenant the caller can reach, with what the caller may do in it.
@@ -4066,107 +4059,6 @@ export type WindowsPolicyContent = {
     bytes: string;
 };
 
-export type GetApprovalData = {
-    body?: never;
-    path: {
-        approval: string;
-    };
-    query?: never;
-    url: '/api/v1/auth/approvals/{approval}';
-};
-
-export type GetApprovalErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     */
-    400: DecodeError;
-    /**
-     * - `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.
-     */
-    401: GetApprovalError;
-    /**
-     * - `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again.
-     */
-    404: GetApprovalError;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: GetApprovalError;
-};
-
-export type GetApprovalError2 = GetApprovalErrors[keyof GetApprovalErrors];
-
-export type GetApprovalResponses = {
-    /**
-     * The approval.
-     */
-    200: ApprovalContext;
-};
-
-export type GetApprovalResponse = GetApprovalResponses[keyof GetApprovalResponses];
-
-export type PostApprovalData = {
-    body: ApprovalDecision;
-    path: {
-        approval: string;
-    };
-    query?: never;
-    url: '/api/v1/auth/approvals/{approval}';
-};
-
-export type PostApprovalErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     *
-     * - `approval-not-signed-in` — Sign in before approving: the approval has no signed-in identity yet.
-     */
-    400: DecodeError;
-    /**
-     * - `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.
-     * - `approval-binding` — The approval must be decided from the browser that signed in to it. Sign in in this browser first.
-     * - `approval-invalid` — The approval can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.
-     */
-    401: PostApprovalError;
-    /**
-     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the approval was refused. Decide it from the server's own origin.
-     * - `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.
-     * - `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission.
-     */
-    403: PostApprovalError;
-    /**
-     * - `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again.
-     */
-    404: PostApprovalError;
-    /**
-     * - `approval-changed` — The approval changed while it was being decided. Reload it and decide again.
-     * - `approval-finished` — The approval was already decided. Start a new device sign-in if the device still needs one.
-     */
-    409: PostApprovalError;
-    /**
-     * The request body is larger than its limit.
-     */
-    413: unknown;
-    /**
-     * The request body is not `application/json`.
-     */
-    415: unknown;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: PostApprovalError;
-};
-
-export type PostApprovalError2 = PostApprovalErrors[keyof PostApprovalErrors];
-
-export type PostApprovalResponses = {
-    /**
-     * The decision.
-     */
-    200: ApprovalState;
-};
-
-export type PostApprovalResponse = PostApprovalResponses[keyof PostApprovalResponses];
-
 export type GetAuthProvidersData = {
     body?: never;
     path?: never;
@@ -4215,7 +4107,7 @@ export type DeleteSessionData = {
 export type DeleteSessionErrors = {
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: DeleteSessionError;
@@ -4256,7 +4148,7 @@ export type GetSessionErrors = {
     /**
      * - `session-required` — This endpoint needs a session, and the request had none. Sign in first.
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetSessionError;
@@ -4285,42 +4177,6 @@ export type GetSessionResponses = {
 };
 
 export type GetSessionResponse = GetSessionResponses[keyof GetSessionResponses];
-
-export type GetEnrollmentData = {
-    body?: never;
-    path: {
-        tenant: string;
-    };
-    query?: never;
-    url: '/api/v1/enrollments/{tenant}';
-};
-
-export type GetEnrollmentErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     */
-    400: DecodeError;
-    /**
-     * - `enrollment-not-found` — No tenant uses this enrollment URL. The URL may have been rotated; ask an administrator for the current one.
-     * - `tenant-not-found` — The tenant behind this enrollment URL no longer exists. Ask an administrator for the current URL.
-     */
-    404: GetEnrollmentError;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: GetEnrollmentError;
-};
-
-export type GetEnrollmentError2 = GetEnrollmentErrors[keyof GetEnrollmentErrors];
-
-export type GetEnrollmentResponses = {
-    /**
-     * The enrollment's tenant and options.
-     */
-    200: EnrollmentInfo;
-};
-
-export type GetEnrollmentResponse = GetEnrollmentResponses[keyof GetEnrollmentResponses];
 
 export type GetHealthData = {
     body?: never;
@@ -4366,7 +4222,7 @@ export type ListTenantsErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: ListTenantsError;
@@ -4474,7 +4330,7 @@ export type DeleteTenantErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: DeleteTenantError;
@@ -4529,7 +4385,7 @@ export type GetTenantErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetTenantError;
@@ -4584,7 +4440,7 @@ export type GetAppleApnsErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetAppleApnsError;
@@ -4639,7 +4495,7 @@ export type ImportAppleApnsCertificateErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: ImportAppleApnsCertificateError;
@@ -4713,7 +4569,7 @@ export type StartAppleApnsRequestErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: StartAppleApnsRequestError;
@@ -4787,7 +4643,7 @@ export type ListDeploymentsErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: ListDeploymentsError;
@@ -4842,7 +4698,7 @@ export type CreateDeploymentErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: CreateDeploymentError;
@@ -4912,7 +4768,7 @@ export type GetDeploymentErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetDeploymentError;
@@ -4969,7 +4825,7 @@ export type ApproveDeploymentErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: ApproveDeploymentError;
@@ -5042,7 +4898,7 @@ export type CommitDeploymentErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: CommitDeploymentError;
@@ -5111,7 +4967,7 @@ export type GetDeploymentConfigErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetDeploymentConfigError;
@@ -5168,7 +5024,7 @@ export type CreateDeploymentDownloadsErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: CreateDeploymentDownloadsError;
@@ -5234,7 +5090,7 @@ export type RefreshDeploymentUploadsErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: RefreshDeploymentUploadsError;
@@ -5320,7 +5176,7 @@ export type ListDevicesErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: ListDevicesError;
@@ -5376,7 +5232,7 @@ export type DeleteDeviceErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: DeleteDeviceError;
@@ -5437,7 +5293,7 @@ export type GetDeviceErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetDeviceError;
@@ -5508,7 +5364,7 @@ export type ListDeviceActionsErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: ListDeviceActionsError;
@@ -5565,7 +5421,7 @@ export type CreateDeviceActionErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: CreateDeviceActionError;
@@ -5636,7 +5492,7 @@ export type CancelDeviceActionErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: CancelDeviceActionError;
@@ -5700,7 +5556,7 @@ export type GetDeviceActionErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetDeviceActionError;
@@ -5757,7 +5613,7 @@ export type GetDomainsErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetDomainsError;
@@ -5819,7 +5675,7 @@ export type GetDomainStatusErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetDomainStatusError;
@@ -5856,6 +5712,33 @@ export type GetDomainStatusResponses = {
 
 export type GetDomainStatusResponse = GetDomainStatusResponses[keyof GetDomainStatusResponses];
 
+export type GetTenantEnrollmentData = {
+    body?: never;
+    path: {
+        tenant: string;
+    };
+    query?: never;
+    url: '/api/v1/tenants/{tenant}/enrollment';
+};
+
+export type GetTenantEnrollmentErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     */
+    400: DecodeError;
+};
+
+export type GetTenantEnrollmentError = GetTenantEnrollmentErrors[keyof GetTenantEnrollmentErrors];
+
+export type GetTenantEnrollmentResponses = {
+    /**
+     * The enrollment options.
+     */
+    200: TenantEnrollment;
+};
+
+export type GetTenantEnrollmentResponse = GetTenantEnrollmentResponses[keyof GetTenantEnrollmentResponses];
+
 export type RestoreTenantData = {
     body?: never;
     path: {
@@ -5874,7 +5757,7 @@ export type RestoreTenantErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: RestoreTenantError;
@@ -5942,7 +5825,7 @@ export type ListSecretsErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: ListSecretsError;
@@ -5998,7 +5881,7 @@ export type DeleteSecretErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: DeleteSecretError;
@@ -6055,7 +5938,7 @@ export type GetSecretErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: GetSecretError;
@@ -6112,7 +5995,7 @@ export type CreateSecretVersionErrors = {
     400: DecodeError;
     /**
      * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
      * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
      */
     401: CreateSecretVersionError;
@@ -6312,11 +6195,112 @@ export type GetSsoMetadataResponses = {
 
 export type GetSsoMetadataResponse = GetSsoMetadataResponses[keyof GetSsoMetadataResponses];
 
+export type GetApprovalData = {
+    body?: never;
+    path: {
+        approval: string;
+    };
+    query?: never;
+    url: '/internal/auth/approvals/{approval}';
+};
+
+export type GetApprovalErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     */
+    400: DecodeError;
+    /**
+     * - `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.
+     */
+    401: GetApprovalError;
+    /**
+     * - `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again.
+     */
+    404: GetApprovalError;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: GetApprovalError;
+};
+
+export type GetApprovalError2 = GetApprovalErrors[keyof GetApprovalErrors];
+
+export type GetApprovalResponses = {
+    /**
+     * The approval.
+     */
+    200: ApprovalContext;
+};
+
+export type GetApprovalResponse = GetApprovalResponses[keyof GetApprovalResponses];
+
+export type PostApprovalData = {
+    body: ApprovalDecision;
+    path: {
+        approval: string;
+    };
+    query?: never;
+    url: '/internal/auth/approvals/{approval}';
+};
+
+export type PostApprovalErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `approval-not-signed-in` — Sign in before approving: the approval has no signed-in identity yet.
+     */
+    400: DecodeError;
+    /**
+     * - `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.
+     * - `approval-binding` — The approval must be decided from the browser that signed in to it. Sign in in this browser first.
+     * - `approval-invalid` — The approval can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.
+     */
+    401: PostApprovalError;
+    /**
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the approval was refused. Decide it from the server's own origin.
+     * - `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.
+     * - `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission.
+     */
+    403: PostApprovalError;
+    /**
+     * - `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again.
+     */
+    404: PostApprovalError;
+    /**
+     * - `approval-changed` — The approval changed while it was being decided. Reload it and decide again.
+     * - `approval-finished` — The approval was already decided. Start a new device sign-in if the device still needs one.
+     */
+    409: PostApprovalError;
+    /**
+     * The request body is larger than its limit.
+     */
+    413: unknown;
+    /**
+     * The request body is not `application/json`.
+     */
+    415: unknown;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: PostApprovalError;
+};
+
+export type PostApprovalError2 = PostApprovalErrors[keyof PostApprovalErrors];
+
+export type PostApprovalResponses = {
+    /**
+     * The decision.
+     */
+    200: ApprovalState;
+};
+
+export type PostApprovalResponse = PostApprovalResponses[keyof PostApprovalResponses];
+
 export type PostSsoStartData = {
     body: SsoStartRequest;
     path?: never;
     query?: never;
-    url: '/auth/sso/start';
+    url: '/internal/auth/sso/start';
 };
 
 export type PostSsoStartErrors = {

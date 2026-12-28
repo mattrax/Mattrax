@@ -82,6 +82,16 @@ pub fn is_administrator(permissions: &PermissionSet) -> bool {
         .any(|permission| *permission != Permission::DevicesSelfEnroll)
 }
 
+/// Whether a set may enroll devices: `devices:self-enroll` or `devices:manage`.
+pub fn may_enroll(permissions: &PermissionSet) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission,
+            Permission::DevicesSelfEnroll | Permission::DevicesManage
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

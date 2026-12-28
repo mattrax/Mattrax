@@ -4,7 +4,7 @@ export const RENEW_COOLDOWN_MS = 60_000;
 
 const SIGN_IN_PAGES = [/^\/login(\/|$)/, /^\/approvals\//, /^\/enroll\//, /^\/error$/];
 
-/** The `/auth/sso/start` fields that sign an expired session in again, or null when the page must not redirect. */
+/** The `/internal/auth/sso/start` fields that sign an expired session in again, or null when the page must not redirect. */
 export function renewFields(input: {
   status: number;
   code: string | undefined;

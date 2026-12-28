@@ -17,8 +17,10 @@ use mttx_depot::Depot;
 use mttx_egress::ReqwestEgress;
 use mttx_storage::Storage;
 use ruse::{
-    Body, Compression, ErasedEndpoint, Router, ServerFuture, ServerLayer, ServerRequest, StatusCode,
+    Body, Compression, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, ServerFuture,
+    ServerLayer, ServerRequest, StatusCode, status,
 };
+use ruse_openapi::OpenAPI;
 use ruse_static::{ConditionalHeaders, EntityHeaders, StaticAssets};
 
 use super::{Command, print_command_help};
@@ -41,6 +43,14 @@ pub const COMMAND: Command = Command {
 /// from the edge while the ETag stays authoritative.
 const SHARED_REVALIDATE_CACHE: &str =
     "public, max-age=0, s-maxage=60, stale-while-revalidate=86400, stale-if-error=86400";
+
+/// The OpenAPI documents and their Scalar pages, which are the responses that may be shared.
+const SPEC_PATHS: [&str; 4] = [
+    "/api/docs",
+    "/api/docs/internal",
+    "/api/openapi.json",
+    "/api/openapi.internal.json",
+];
 
 /// Answers a tenant's own hostname with its device routes only: anything else is a
 /// `404`, so the admin UI and API exist on the public host alone.
@@ -71,6 +81,58 @@ impl ServerLayer for TenantHosts {
         Box::pin(async {
             http::Response::builder()
                 .status(StatusCode::NOT_FOUND)
+                .header(http::header::CACHE_CONTROL, "no-store")
+                .body(Body::empty())
+                .unwrap_or_else(|_| http::Response::new(Body::empty()))
+        })
+    }
+}
+
+/// The public docs page, which shows the internal operations in development builds too.
+const PUBLIC_DOCS_PATH: &str = "/api/docs";
+
+/// The page with every operation, which `/api/docs?internal` redirects to.
+const INTERNAL_DOCS_PATH: &str = "/api/docs/internal";
+
+/// The document the public docs page reads. Development builds read the full
+/// document, so the page shows internal operations there.
+fn public_docs_spec_url(development: bool) -> &'static str {
+    if development {
+        "/api/openapi.internal.json"
+    } else {
+        "/api/openapi.json"
+    }
+}
+
+/// Whether a request asks the public docs page for the internal reference: it
+/// has an `internal` query key, whatever its value.
+fn asks_for_internal_docs(path: &str, query: Option<&str>) -> bool {
+    path == PUBLIC_DOCS_PATH
+        && query.is_some_and(|query| {
+            query
+                .split('&')
+                .any(|pair| pair.split_once('=').map_or(pair, |(key, _)| key) == "internal")
+        })
+}
+
+/// Sends `/api/docs?internal` to the internal docs page. The redirect is never
+/// shared-cacheable, so the edge can't serve it for a plain `/api/docs`.
+struct InternalDocsRedirect;
+
+impl ServerLayer for InternalDocsRedirect {
+    fn wrap(
+        &self,
+        _endpoint: Option<&ErasedEndpoint>,
+        request: &ServerRequest,
+        next: ServerFuture,
+    ) -> ServerFuture {
+        if !asks_for_internal_docs(request.uri().path(), request.uri().query()) {
+            return next;
+        }
+        Box::pin(async {
+            http::Response::builder()
+                .status(StatusCode::TEMPORARY_REDIRECT)
+                .header(http::header::LOCATION, INTERNAL_DOCS_PATH)
                 .header(http::header::CACHE_CONTROL, "no-store")
                 .body(Body::empty())
                 .unwrap_or_else(|_| http::Response::new(Body::empty()))
@@ -110,7 +172,7 @@ impl ServerLayer for SecurityHeaders {
                         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'",
                     )
                 });
-            if path == "/api/docs" || path == "/api/openapi.json" {
+            if SPEC_PATHS.contains(&path.as_str()) {
                 headers.insert(
                     http::header::CACHE_CONTROL,
                     http::HeaderValue::from_static(SHARED_REVALIDATE_CACHE),
@@ -132,6 +194,7 @@ fn static_assets() -> StaticAssets {
         .exclude_prefix("/oauth")
         .exclude_prefix("/auth")
         .exclude_prefix("/mdm")
+        .exclude_prefix("/internal")
 }
 
 /// The web UI's document with its runtime configuration embedded.
@@ -255,6 +318,46 @@ fn conditional_headers(headers: &http::HeaderMap) -> ConditionalHeaders {
     }
 }
 
+/// Serves an OpenAPI document at `path` under its own operation `id`, revalidating it by `ETag` as the
+/// generated document endpoint does.
+fn spec_endpoint(id: &'static str, path: &'static str, spec: ruse_openapi::Spec) -> ErasedEndpoint {
+    let bytes = Arc::new(
+        serde_json::to_vec(spec.as_value()).expect("a generated document is always serializable"),
+    );
+    let etag = ruse_static::etag(bytes.as_slice());
+    Endpoint::<Input, Response<status::Code<200>, Body>>::get(id, path)
+        .annotate(OpenAPI::Exclude(true))
+        .responses(Response::<status::Code<200>, Body>::new().content_type("application/json"))
+        .handle(move |request| {
+            let not_modified = EntityHeaders::new(etag.clone())
+                .matches(&conditional_headers(&request.raw().headers));
+            let bytes = Arc::clone(&bytes);
+            let etag = etag.clone();
+            async move {
+                let mut response = http::Response::new(if not_modified {
+                    Body::empty()
+                } else {
+                    Body::from(bytes.to_vec())
+                });
+                if not_modified {
+                    *response.status_mut() = StatusCode::NOT_MODIFIED;
+                }
+                let headers = response.headers_mut();
+                headers.insert(
+                    http::header::ETAG,
+                    http::HeaderValue::from_str(&etag).expect("an ETag is a valid header value"),
+                );
+                if !not_modified {
+                    headers.insert(
+                        http::header::CONTENT_TYPE,
+                        http::HeaderValue::from_static("application/json"),
+                    );
+                }
+                Ok(Responses::raw(response))
+            }
+        })
+}
+
 fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
     if let Some(arg) = parser.next()? {
         match arg {
@@ -352,6 +455,7 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         .layer(ruse_tracing::Tracing::new())
         .layer(SecurityHeaders)
         .layer(Compression::new())
+        .layer(InternalDocsRedirect)
         .layer(TenantHosts(state.hosts().clone()));
 
     let spec = ruse_openapi::generate(
@@ -359,12 +463,35 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         ruse_openapi::Info::new("Mattrax", mttx_version::version!()),
     )
     .map_err(|error| format!("could not generate the OpenAPI document: {error}"))?;
+    let public_spec = ruse_openapi::generate(
+        &app_router(Arc::clone(&state))
+            .annotate(OpenAPI::Transform(mttx_api::openapi::hide_internal)),
+        ruse_openapi::Info::new("Mattrax", mttx_version::version!()),
+    )
+    .map_err(|error| format!("could not generate the public OpenAPI document: {error}"))?;
 
     let mut router = router
-        .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
+        .with(spec_endpoint(
+            "getOpenApiDocument",
+            "/api/openapi.json",
+            public_spec,
+        ))
+        .with(spec_endpoint(
+            "getInternalOpenApiDocument",
+            "/api/openapi.internal.json",
+            spec,
+        ))
         .merge(
-            ruse_openapi::scalar::Docs::new("/api/docs", "/api/openapi.json")
-                .title("Mattrax API Reference")
+            ruse_openapi::scalar::Docs::new(
+                PUBLIC_DOCS_PATH,
+                public_docs_spec_url(cfg!(debug_assertions)),
+            )
+            .title("Mattrax API Reference")
+            .router(),
+        )
+        .merge(
+            ruse_openapi::scalar::Docs::new(INTERNAL_DOCS_PATH, "/api/openapi.internal.json")
+                .title("Mattrax Internal API Reference")
                 .router(),
         );
     let android_state = Arc::clone(&state);

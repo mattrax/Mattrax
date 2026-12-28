@@ -75,16 +75,22 @@ pub fn root_auth_router(state: Arc<ApiState>) -> Router {
         .into_router()
 }
 
+/// The routes for the web UI this server ships, which have no stability promise. Mounted at `/internal`.
+pub fn internal_router(state: Arc<ApiState>) -> Router {
+    Api::<mttx_api::V1>::new()
+        .group(handlers_auth::internal_auth(Arc::clone(&state)))
+        .group(handlers_files::blobs(state))
+        .into_router()
+}
+
 pub fn router(state: Arc<ApiState>) -> Router {
     Api::<mttx_api::V1>::new()
         .group(handlers_tenants::tenants(Arc::clone(&state)))
         .group(handlers_secrets::secrets(Arc::clone(&state)))
-        .group(handlers_files::blobs(Arc::clone(&state)))
         .group(handlers_deployments::deployments(Arc::clone(&state)))
         .group(handlers_domains::domains(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))
         .group(handlers_auth::auth(Arc::clone(&state)))
-        .group(enrollment::enrollments(Arc::clone(&state)))
         .group(apple_admin::apple(Arc::clone(&state)))
         .group(system::system(state))
         .into_router()

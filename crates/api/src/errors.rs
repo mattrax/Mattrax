@@ -78,7 +78,7 @@ macro_rules! endpoint_error {
         endpoint_error!(@classes $name [$($rest)*] [
             $($entries)*
             "unauthorized" => Unauthorized {} @ 401 : "The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.",
-            "session-expired" => SessionExpired { tenant: Option<TenantId>, provider: Option<String> } @ 401 : "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "session-expired" => SessionExpired { tenant: Option<TenantId>, provider: Option<String> } @ 401 : "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "session-revoked" => SessionRevoked {} @ 401 : "The session was signed out or revoked, for example from another device. Sign in again.",
             "origin-mismatch" => OriginMismatch {} @ 403 : "The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.",
             "session-refreshing" => SessionRefreshing {} @ 503 : "Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.",

@@ -70,7 +70,7 @@ async fn sign_in(
     email: &str,
 ) -> TestResponse {
     let started = server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": provider, "tenant": tenant, "return_to": "/" }))
         .send()
@@ -164,7 +164,7 @@ async fn a_saml_response_must_finish_in_the_browser_that_started_it_and_is_accep
     server.activate_config(&tenant.id, &config).await;
 
     let started = server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": "acme-saml", "tenant": tenant.id, "return_to": "/" }))
         .send()
@@ -356,7 +356,7 @@ async fn the_acs_the_identity_provider_posts_to_is_served_by_this_server() {
     );
     server.activate_config(&tenant.id, &config).await;
     let started = server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": "acme-saml", "tenant": tenant.id, "return_to": "/" }))
         .send()

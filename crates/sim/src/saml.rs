@@ -668,7 +668,7 @@ impl World {
             .browser(
                 replica,
                 Method::POST,
-                "/auth/sso/start",
+                "/internal/auth/sso/start",
                 &[("origin", PUBLIC_URL.to_owned())],
                 Some(json!({
                     "provider": PROVIDER_ID,

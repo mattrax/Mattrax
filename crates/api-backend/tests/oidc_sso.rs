@@ -26,7 +26,7 @@ fn builder(fake: &OidcIssuer) -> TestServerBuilder {
 
 async fn start(server: &TestServer) -> TestResponse {
     server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": "mattrax", "return_to": "/" }))
         .send()
@@ -86,7 +86,7 @@ async fn the_sign_in_page_form_post_signs_a_browser_in() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let started = server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .form(&[("provider", "mattrax"), ("return_to", "/")])
         .send()
@@ -252,7 +252,7 @@ async fn any_mattrax_account_signs_in_without_a_tenant_and_an_unverified_email_d
 async fn mattrax_sign_in_is_unavailable_with_cloud_services_off() {
     let server = TestServer::builder().services_off().build().await;
     server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": "mattrax", "return_to": "/" }))
         .send()

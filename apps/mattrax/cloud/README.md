@@ -21,7 +21,8 @@ partway because of access:
   `MATTRAX_SECRET_KEY` and `MATTRAX_TENANT_CREATORS` (see "Mattrax Cloud (hosted)" in
   `docs/self-hosting.md`)
 - AWS credentials for the `mattrax` profile (`aws sso login --profile mattrax`)
-  and read access to the distribution
+  and read access to the distribution, unless `--skip-cloudfront` is passed,
+  which also skips the invalidation
 
 It then builds the web UI and the aarch64 server, copies the binary and
 `mattrax@.service` to the server, and starts a new `mattrax@<revision>.service`
@@ -160,7 +161,8 @@ never be shared-cacheable. `mattrax serve` enforces this: every response gets
 a shared-cacheable `Cache-Control` are:
 
 - hashed `/assets/*` files and `/api/docs/scalar.js`, `immutable` for a year
-- the web UI's HTML, `/api/docs` and `/api/openapi.json`, with
+- the web UI's HTML, `/api/docs`, `/api/docs/internal`, `/api/openapi.json` and
+  `/api/openapi.internal.json`, with
   `public, max-age=0, s-maxage=60, stale-while-revalidate=86400, stale-if-error=86400`,
   so browsers revalidate against the edge and the edge refreshes from the server
   every minute

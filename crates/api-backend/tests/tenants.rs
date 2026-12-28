@@ -104,13 +104,21 @@ async fn a_setup_secret_creates_the_tenant_its_genesis_configuration_describes()
             .any(|permission| permission == "deployments:approve")
     );
     assert_eq!(view["warnings"], json!([]));
-    let enrollment = server
-        .get(format!("/api/v1/enrollments/{tenant_id}"))
+    let providers = server
+        .get(format!("/api/v1/auth/providers?tenant={tenant_id}"))
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(enrollment["tenant"]["name"], json!("Acme"));
+    assert_eq!(providers["tenant"]["name"], json!("Acme"));
+    server
+        .get_as(
+            format!("/api/v1/tenants/{tenant_id}/enrollment"),
+            &credential,
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
 }
 
 #[tokio::test]

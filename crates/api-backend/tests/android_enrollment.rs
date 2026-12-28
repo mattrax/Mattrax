@@ -37,17 +37,18 @@ async fn tenant_with_limit(server: &TestServer, max_devices: u32) -> TestTenant 
 }
 
 #[tokio::test]
-async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
+async fn the_enrollment_options_offer_android_and_its_key_pin_to_the_tenant_admin() {
     let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
-    let token = tenant.id.to_string();
     let info = server
-        .get(format!("/api/v1/enrollments/{token}"))
+        .get_as(
+            format!("/api/v1/tenants/{}/enrollment", tenant.id),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(info["tenant"]["name"], json!("Acme"));
     assert_eq!(info["android"], json!(true));
     assert_eq!(info["apple"], json!(false));
     let key = server.state.management_key.info().await.unwrap();
@@ -55,11 +56,6 @@ async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
         info["android_key_pin"],
         json!(envelope::spki_pin_b64(&key.public_key_spki_b64).unwrap())
     );
-    server
-        .get("/api/v1/enrollments/tnt_00000000000000000000000000")
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "enrollment-not-found");
 }
 
 async fn discover(server: &TestServer, query: &str) -> mttx_testkit::MdmResponse {
@@ -77,7 +73,7 @@ async fn the_enrollment_url_token_discovers_the_server_key_and_the_tenants_mode(
     server.deploy(&tenant, &config).await;
     let token = tenant.id.to_string();
     let info = server
-        .get(format!("/api/v1/enrollments/{token}"))
+        .get_as(format!("/api/v1/tenants/{token}/enrollment"), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -126,7 +122,10 @@ async fn discovery_refuses_unknown_tokens_disabled_tenants_and_ambiguous_queries
         .await
         .assert_error(StatusCode::CONFLICT, "android-enrollment-disabled");
     let info = server
-        .get(format!("/api/v1/enrollments/{disabled_token}"))
+        .get_as(
+            format!("/api/v1/tenants/{disabled_token}/enrollment"),
+            &disabled.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)

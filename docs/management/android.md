@@ -101,7 +101,7 @@ Anyone with `devices:manage` can also see it in the dashboard. Share it with the
 
 ### Enroll a device
 
-1. Open the enrollment URL on the device, or scan its QR code, and choose Android. The page opens the Mattrax app.
+1. Open the enrollment URL on the device, or scan its QR code. Sign in with your work account, choose Android, and the page opens the Mattrax app.
 2. The app shows a short code and an **Open in browser** button.
 3. In the browser, sign in with your work account. The page shows the device's model and the organisation's name, and says what is being approved.
 4. Type the code shown on the device. If you're allowed to, choose **My device** or **Shared device (no user)**, then approve.

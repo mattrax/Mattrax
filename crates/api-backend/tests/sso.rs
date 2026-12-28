@@ -42,7 +42,7 @@ async fn begin(
     return_to: &str,
 ) -> mttx_testkit::TestResponse {
     server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": provider, "tenant": tenant, "return_to": return_to }))
         .send()
@@ -79,7 +79,7 @@ async fn sign_in_return_paths_must_stay_on_this_server() {
         "/\\evil.example",
     ] {
         let response = server
-            .post("/auth/sso/start")
+            .post("/internal/auth/sso/start")
             .header("origin", PUBLIC_URL)
             .json(json!({ "provider": "mattrax", "tenant": tenant.id, "return_to": return_to }))
             .send()
@@ -97,7 +97,7 @@ async fn form_posted_sign_ins_are_checked_like_json_ones() {
         let tenant = tenant.id.to_string();
         async move {
             server
-                .post("/auth/sso/start")
+                .post("/internal/auth/sso/start")
                 .header("origin", PUBLIC_URL)
                 .form(&[
                     ("provider", provider.as_str()),
@@ -115,7 +115,7 @@ async fn form_posted_sign_ins_are_checked_like_json_ones() {
         .await
         .assert_error(StatusCode::NOT_FOUND, "provider-not-found");
     server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .form(&[("provider", "tenant-provider"), ("return_to", "/")])
         .send()
@@ -200,7 +200,7 @@ async fn a_tenant_offers_mattrax_only_when_an_access_entry_names_it() {
         let server = &server;
         async move {
             server
-                .post("/auth/sso/start")
+                .post("/internal/auth/sso/start")
                 .header("origin", PUBLIC_URL)
                 .json(json!({ "provider": "mattrax", "tenant": tenant, "return_to": "/" }))
                 .send()

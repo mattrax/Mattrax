@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use mttx_domain::{Actor, Email, Permission, PermissionSet, Timestamp};
+use mttx_domain::{Actor, Email, Permission, PermissionSet, Timestamp, may_enroll};
 use ruse::middleware::list::{Cons, Nil};
 use ruse::security::{ApiKey, ApiKeyIn, ApiKeyName, Bearer, Name};
 use ruse::{ApiDef, Middleware};
@@ -52,6 +52,17 @@ impl Requirement for Admin {
             .any(|permission| *permission != Permission::DevicesSelfEnroll)
             .then_some(())
             .ok_or(Denied::SelfEnrollOnly)
+    }
+}
+
+/// Enrolling devices in the tenant: `devices:self-enroll` or `devices:manage`.
+pub struct Enroll;
+
+impl Requirement for Enroll {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        may_enroll(granted)
+            .then_some(())
+            .ok_or(Denied::Missing(Permission::DevicesSelfEnroll))
     }
 }
 
@@ -313,7 +324,7 @@ macro_rules! api_client {
         use $crate::__ruse::security::Redacted;
         use $crate::access::{
             Admin, ApnsRead, ApnsWrite, DeploymentsApprove, DeploymentsRead, DeploymentsWrite,
-            DevicesManage, DevicesRead, DevicesSelfEnroll, InTenant, Restore, SecretsRead,
+            DevicesManage, DevicesRead, DevicesSelfEnroll, Enroll, InTenant, Restore, SecretsRead,
             SecretsWrite, Session, TenantsWrite,
         };
         let empty = || Redacted::new(String::new());
@@ -331,6 +342,7 @@ macro_rules! api_client {
             .authenticate::<InTenant<DevicesManage>>(tenant_credentials())
             .authenticate::<InTenant<DevicesRead>>(tenant_credentials())
             .authenticate::<InTenant<DevicesSelfEnroll>>(tenant_credentials())
+            .authenticate::<InTenant<Enroll>>(tenant_credentials())
             .authenticate::<InTenant<SecretsRead>>(tenant_credentials())
             .authenticate::<InTenant<SecretsWrite>>(tenant_credentials())
             .authenticate::<InTenant<TenantsWrite>>(tenant_credentials())

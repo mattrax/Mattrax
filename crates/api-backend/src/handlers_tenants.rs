@@ -35,6 +35,7 @@ pub fn tenants(state: Arc<ApiState>) -> Group<Tenants> {
         .with(list_tenants(Arc::clone(&state)))
         .with(create_tenant(Arc::clone(&state)))
         .with(get_tenant(Arc::clone(&state)))
+        .with(crate::enrollment::tenant_enrollment(Arc::clone(&state)))
         .with(delete_tenant(Arc::clone(&state)))
         .with(restore_tenant(state))
 }

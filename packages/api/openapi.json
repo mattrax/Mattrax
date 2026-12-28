@@ -733,7 +733,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -1114,7 +1114,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -1533,7 +1533,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -1898,7 +1898,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -2251,7 +2251,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -2578,7 +2578,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -2847,7 +2847,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -3562,7 +3562,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -3830,7 +3830,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -4001,7 +4001,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -4246,7 +4246,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -5905,51 +5905,6 @@
         "title": "DownloadTarget",
         "type": "object"
       },
-      "EnrollmentInfo": {
-        "additionalProperties": false,
-        "description": "What an enrollment URL offers. Returned without signing in.",
-        "properties": {
-          "android": {
-            "description": "Whether Android enrollment is enabled in the tenant's active deployment.",
-            "type": "boolean"
-          },
-          "android_key_pin": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Base64url SHA-256 pin of the server's management key, which the Mattrax\napp checks before enrolling. Present when Android enrollment is enabled."
-          },
-          "apple": {
-            "description": "Whether Apple enrollment is enabled in the tenant's active deployment.",
-            "type": "boolean"
-          },
-          "providers": {
-            "description": "Sign-in options for the tenant.",
-            "items": {
-              "$ref": "#/components/schemas/SignInProvider"
-            },
-            "type": "array"
-          },
-          "tenant": {
-            "$ref": "#/components/schemas/TenantBranding",
-            "description": "The tenant the enrollment is for."
-          }
-        },
-        "required": [
-          "tenant",
-          "providers",
-          "android",
-          "android_key_pin",
-          "apple"
-        ],
-        "title": "EnrollmentInfo",
-        "type": "object"
-      },
       "FileInfo": {
         "additionalProperties": false,
         "description": "A stored file.",
@@ -6072,7 +6027,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -6503,7 +6458,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -6770,7 +6725,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -7053,7 +7008,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -7321,7 +7276,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -7594,7 +7549,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -7845,7 +7800,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -7996,7 +7951,8 @@
         "title": "GetDomainsError"
       },
       "GetEnrollmentError": {
-        "anyOf": [
+        "description": "A typed error response, decoded by its `code`.",
+        "oneOf": [
           {
             "additionalProperties": false,
             "description": "No tenant uses this enrollment URL. The URL may have been rotated; ask an administrator for the current one.",
@@ -8009,7 +7965,8 @@
               }
             },
             "required": [
-              "code"
+              "code",
+              "detail"
             ],
             "type": "object"
           },
@@ -8025,7 +7982,8 @@
               }
             },
             "required": [
-              "code"
+              "code",
+              "detail"
             ],
             "type": "object"
           },
@@ -8041,7 +7999,8 @@
               }
             },
             "required": [
-              "code"
+              "code",
+              "detail"
             ],
             "type": "object"
           },
@@ -8057,7 +8016,8 @@
               }
             },
             "required": [
-              "code"
+              "code",
+              "detail"
             ],
             "type": "object"
           },
@@ -8066,15 +8026,7 @@
             "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
             "properties": {
               "code": {
-                "not": {
-                  "enum": [
-                    "enrollment-not-found",
-                    "http-error",
-                    "internal-error",
-                    "tenant-not-found"
-                  ]
-                },
-                "type": "string"
+                "const": "Unrecognised"
               }
             },
             "required": [
@@ -8083,7 +8035,6 @@
             "type": "object"
           }
         ],
-        "description": "A typed error response, decoded by its `code`.",
         "title": "GetEnrollmentError"
       },
       "GetSecretError": {
@@ -8202,7 +8153,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -8389,7 +8340,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -8970,7 +8921,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -9351,7 +9302,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -9676,7 +9627,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -9958,7 +9909,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -10226,7 +10177,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -10477,7 +10428,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -10665,7 +10616,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -11913,7 +11864,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -12225,7 +12176,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -12676,7 +12627,7 @@
         "description": "One way to sign in.",
         "properties": {
           "id": {
-            "description": "`mattrax` for Mattrax SSO, or the tenant provider's `id`. Sent as `provider` in `POST /auth/sso/start`.",
+            "description": "`mattrax` for Mattrax SSO, or the tenant provider's `id`.",
             "type": "string"
           },
           "identity": {
@@ -12918,7 +12869,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
             "properties": {
               "code": {
                 "const": "session-expired"
@@ -13333,6 +13284,38 @@
           "secret"
         ],
         "title": "TenantCreation",
+        "type": "object"
+      },
+      "TenantEnrollment": {
+        "additionalProperties": false,
+        "description": "The platforms devices can enroll on in a tenant. Returned only to a signed-in\ncaller who may enroll devices there.",
+        "properties": {
+          "android": {
+            "description": "Whether Android enrollment is enabled in the tenant's active deployment.",
+            "type": "boolean"
+          },
+          "android_key_pin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Base64url SHA-256 pin of the server's management key, which the Mattrax\napp checks before enrolling. Present when Android enrollment is enabled."
+          },
+          "apple": {
+            "description": "Whether Apple enrollment is enabled in the tenant's active deployment.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "android",
+          "android_key_pin",
+          "apple"
+        ],
+        "title": "TenantEnrollment",
         "type": "object"
       },
       "TenantEntry": {
@@ -13981,189 +13964,6 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/v1/auth/approvals/{approval}": {
-      "get": {
-        "description": "Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
-        "operationId": "getApproval",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "approval",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovalContext"
-                }
-              }
-            },
-            "description": "The approval."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecodeError"
-                }
-              }
-            },
-            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry."
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetApprovalError"
-                }
-              }
-            },
-            "description": "- `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again."
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetApprovalError"
-                }
-              }
-            },
-            "description": "- `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again."
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetApprovalError"
-                }
-              }
-            },
-            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
-          }
-        },
-        "summary": "Get an approval",
-        "tags": [
-          "Auth"
-        ]
-      },
-      "post": {
-        "description": "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
-        "operationId": "postApproval",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "approval",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApprovalDecision"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovalState"
-                }
-              }
-            },
-            "description": "The decision."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecodeError"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `approval-not-signed-in` — Sign in before approving: the approval has no signed-in identity yet."
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.\n- `approval-binding` — The approval must be decided from the browser that signed in to it. Sign in in this browser first.\n- `approval-invalid` — The approval can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place."
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the approval was refused. Decide it from the server's own origin.\n- `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.\n- `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission."
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again."
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `approval-changed` — The approval changed while it was being decided. Reload it and decide again.\n- `approval-finished` — The approval was already decided. Start a new device sign-in if the device still needs one."
-          },
-          "413": {
-            "description": "The request body is larger than its limit."
-          },
-          "415": {
-            "description": "The request body is not `application/json`."
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
-          }
-        },
-        "summary": "Approve or deny an approval",
-        "tags": [
-          "Auth"
-        ]
-      }
-    },
     "/api/v1/auth/providers": {
       "get": {
         "description": "Lists the ways to sign in to a tenant, or without a tenant (`mattrax` when Cloud Services is on). Tenant token providers aren't listed. Each provider carries its identity key.",
@@ -14243,7 +14043,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -14311,7 +14111,7 @@
                 }
               }
             },
-            "description": "- `session-required` — This endpoint needs a session, and the request had none. Sign in first.\n- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `session-required` — This endpoint needs a session, and the request had none. Sign in first.\n- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -14355,68 +14155,6 @@
         "summary": "Get the current session",
         "tags": [
           "Auth"
-        ]
-      }
-    },
-    "/api/v1/enrollments/{tenant}": {
-      "get": {
-        "description": "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown or deleted tenant.",
-        "operationId": "getEnrollment",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EnrollmentInfo"
-                }
-              }
-            },
-            "description": "The enrollment's tenant and options."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecodeError"
-                }
-              }
-            },
-            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry."
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetEnrollmentError"
-                }
-              }
-            },
-            "description": "- `enrollment-not-found` — No tenant uses this enrollment URL. The URL may have been rotated; ask an administrator for the current one.\n- `tenant-not-found` — The tenant behind this enrollment URL no longer exists. Ask an administrator for the current URL."
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetEnrollmentError"
-                }
-              }
-            },
-            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
-          }
-        },
-        "summary": "Get an enrollment URL",
-        "tags": [
-          "Enrollment"
         ]
       }
     },
@@ -14496,7 +14234,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -14697,7 +14435,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -14803,7 +14541,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -14911,7 +14649,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -15029,7 +14767,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -15173,7 +14911,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -15306,7 +15044,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -15422,7 +15160,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -15554,7 +15292,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -15680,7 +15418,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -15812,7 +15550,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -15953,7 +15691,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -16079,7 +15817,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -16201,7 +15939,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -16374,7 +16112,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -16483,7 +16221,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -16607,7 +16345,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -16751,7 +16489,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -16875,7 +16613,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -17015,7 +16753,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -17147,7 +16885,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -17255,7 +16993,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -17380,7 +17118,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -17440,6 +17178,59 @@
         ]
       }
     },
+    "/api/v1/tenants/{tenant}/enrollment": {
+      "get": {
+        "description": "Returns the platforms enrollment is enabled on in the tenant's active deployment, and the Android key pin. Needs `devices:self-enroll` or `devices:manage`.",
+        "operationId": "getTenantEnrollment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantEnrollment"
+                }
+              }
+            },
+            "description": "The enrollment options."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "dpopToken": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Get enrollment options",
+        "tags": [
+          "Tenants"
+        ]
+      }
+    },
     "/api/v1/tenants/{tenant}/restore": {
       "post": {
         "description": "Restores a soft-deleted tenant under its last active configuration, before its `restore_by` time.",
@@ -17488,7 +17279,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -17625,7 +17416,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -17734,7 +17525,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -17848,7 +17639,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -17974,7 +17765,7 @@
                 }
               }
             },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
           },
           "403": {
             "content": {
@@ -18151,7 +17942,7 @@
         },
         "summary": "Receive a SAML response",
         "tags": [
-          "Auth"
+          "Protocol"
         ]
       }
     },
@@ -18291,7 +18082,7 @@
         },
         "summary": "Receive an OpenID Connect response",
         "tags": [
-          "Auth"
+          "Protocol"
         ]
       }
     },
@@ -18327,11 +18118,196 @@
         },
         "summary": "Get SAML service provider metadata",
         "tags": [
-          "Auth"
+          "Protocol"
         ]
       }
     },
-    "/auth/sso/start": {
+    "/internal/auth/approvals/{approval}": {
+      "get": {
+        "description": "Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
+        "operationId": "getApproval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalContext"
+                }
+              }
+            },
+            "description": "The approval."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetApprovalError"
+                }
+              }
+            },
+            "description": "- `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetApprovalError"
+                }
+              }
+            },
+            "description": "- `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetApprovalError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          }
+        },
+        "summary": "Get an approval",
+        "tags": [
+          "Internal"
+        ],
+        "x-internal": true
+      },
+      "post": {
+        "description": "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
+        "operationId": "postApproval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalState"
+                }
+              }
+            },
+            "description": "The decision."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostApprovalError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `approval-not-signed-in` — Sign in before approving: the approval has no signed-in identity yet."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostApprovalError"
+                }
+              }
+            },
+            "description": "- `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.\n- `approval-binding` — The approval must be decided from the browser that signed in to it. Sign in in this browser first.\n- `approval-invalid` — The approval can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostApprovalError"
+                }
+              }
+            },
+            "description": "- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the approval was refused. Decide it from the server's own origin.\n- `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.\n- `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostApprovalError"
+                }
+              }
+            },
+            "description": "- `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostApprovalError"
+                }
+              }
+            },
+            "description": "- `approval-changed` — The approval changed while it was being decided. Reload it and decide again.\n- `approval-finished` — The approval was already decided. Start a new device sign-in if the device still needs one."
+          },
+          "413": {
+            "description": "The request body is larger than its limit."
+          },
+          "415": {
+            "description": "The request body is not `application/json`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostApprovalError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          }
+        },
+        "summary": "Approve or deny an approval",
+        "tags": [
+          "Internal"
+        ],
+        "x-internal": true
+      }
+    },
+    "/internal/auth/sso/start": {
       "post": {
         "description": "Redirects the browser to the identity provider. Takes the HTML form the sign-in page posts, or the same fields as JSON. Requires a same-origin `Origin` header, so a cross-site page can't start a sign-in.",
         "operationId": "postSsoStart",
@@ -18439,8 +18415,9 @@
         },
         "summary": "Start a sign-in",
         "tags": [
-          "Auth"
-        ]
+          "Internal"
+        ],
+        "x-internal": true
       }
     },
     "/oauth/device_authorization": {
@@ -18594,12 +18571,8 @@
       "name": "Devices"
     },
     {
-      "description": "Sign-in options, sessions and approvals.",
+      "description": "Sign-in options and sessions.",
       "name": "Auth"
-    },
-    {
-      "description": "Enrollment URLs for devices.",
-      "name": "Enrollment"
     },
     {
       "description": "Apple MDM push certificate linking and certificate status.",
@@ -18608,6 +18581,14 @@
     {
       "description": "Server health and status.",
       "name": "System"
+    },
+    {
+      "description": "Web UI routes with no stability promise: starting a sign-in and deciding approvals.",
+      "name": "Internal"
+    },
+    {
+      "description": "Sign-in protocol endpoints identity providers call. Register these URLs with each identity provider.",
+      "name": "Protocol"
     },
     {
       "description": "The device-code grant for mttx.",

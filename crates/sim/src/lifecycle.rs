@@ -820,7 +820,7 @@ impl World {
         self.browser(
             replica,
             Method::POST,
-            "/auth/sso/start",
+            "/internal/auth/sso/start",
             &[("origin", PUBLIC_URL.to_owned())],
             Some(self.sso_start_body(None, None)),
         )

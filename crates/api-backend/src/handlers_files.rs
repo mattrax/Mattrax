@@ -432,7 +432,7 @@ async fn part_upload(
             )
             .map_err(|error| format!("sign part token: {error}"))?;
             (
-                format!("{}/api/v1/blobs/{token}", state.base_url()),
+                format!("{}/internal/blobs/{token}", state.base_url()),
                 BTreeMap::new(),
             )
         }
@@ -478,7 +478,7 @@ async fn single_target(
             )
             .map_err(|error| format!("sign upload token: {error}"))?;
             (
-                format!("{}/api/v1/blobs/{token}", state.base_url()),
+                format!("{}/internal/blobs/{token}", state.base_url()),
                 BTreeMap::new(),
             )
         }
@@ -519,7 +519,7 @@ pub(crate) async fn download_url(
                 },
             )
             .map_err(|error| format!("sign download token: {error}"))?;
-            format!("{}/api/v1/blobs/{token}", state.base_url())
+            format!("{}/internal/blobs/{token}", state.base_url())
         }
     };
     Ok(DownloadTarget {

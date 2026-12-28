@@ -64,7 +64,7 @@ async fn sign_in(
     verified: bool,
 ) -> TestResponse {
     let start = server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": "mattrax", "return_to": "/", "approval": approval }))
         .send()
@@ -91,7 +91,7 @@ async fn decide(
     code: &str,
 ) -> TestResponse {
     let mut request = server
-        .post(format!("/api/v1/auth/approvals/{approval}"))
+        .post(format!("/internal/auth/approvals/{approval}"))
         .json(json!({ "decision": decision, "user_code": code }));
     if let Some(cookie) = cookie {
         request = request.header("cookie", format!("{APPROVAL_COOKIE}={cookie}"));
@@ -177,7 +177,7 @@ async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in
     let server = builder(&fake).build().await;
     let body = start_device(&server, None).await;
     let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
-    let page = format!("/api/v1/auth/approvals/{id}");
+    let page = format!("/internal/auth/approvals/{id}");
 
     let before = server
         .get(page.clone())
@@ -259,7 +259,7 @@ async fn approving_needs_the_signed_in_browser_its_origin_and_the_typed_code() {
     assert!(polled.json_value().get("access_token").is_none());
 
     server
-        .get(format!("/api/v1/auth/approvals/{id}"))
+        .get(format!("/internal/auth/approvals/{id}"))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");
@@ -337,7 +337,7 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
 
     let start = server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": "mattrax", "return_to": "/", "approval": id }))
         .send()
@@ -395,7 +395,7 @@ async fn approvals_expire_ten_minutes_after_they_start() {
 
     clock.advance(601);
     server
-        .get(format!("/api/v1/auth/approvals/{id}"))
+        .get(format!("/internal/auth/approvals/{id}"))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");

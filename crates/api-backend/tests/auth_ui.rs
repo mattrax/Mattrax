@@ -95,13 +95,13 @@ async fn sign_in_starts_and_approval_decisions_need_the_origin_even_with_a_cooki
     let start = json!({ "provider": "mattrax", "return_to": "/" });
 
     server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .json(&start)
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("cookie", &cookie)
         .header("origin", "https://evil.example")
         .json(&start)
@@ -109,7 +109,7 @@ async fn sign_in_starts_and_approval_decisions_need_the_origin_even_with_a_cooki
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .post("/api/v1/auth/approvals/anything")
+        .post("/internal/auth/approvals/anything")
         .header("cookie", &cookie)
         .json(json!({ "decision": "approve", "user_code": "ABCD" }))
         .send()
@@ -122,20 +122,20 @@ async fn form_posted_sign_in_starts_need_the_origin_too() {
     let server = TestServer::builder().build().await;
     let fields = [("provider", "mattrax"), ("return_to", "/")];
     server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .form(&fields)
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", "https://evil.example")
         .form(&fields)
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .post("/auth/sso/start")
+        .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .header("content-type", "text/plain")
         .body("provider=server&return_to=/")

@@ -458,7 +458,7 @@ impl TestServer {
             .as_ref()
             .expect("build the server with fake_oidc() to approve enrollments");
         let start = self
-            .post("/auth/sso/start")
+            .post("/internal/auth/sso/start")
             .header("origin", PUBLIC_URL)
             .json(json!({ "provider": "mattrax", "return_to": "/", "approval": approval }))
             .send()
@@ -480,7 +480,7 @@ impl TestServer {
             .await
             .assert_status(StatusCode::SEE_OTHER);
         let approval_cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
-        self.post(format!("/api/v1/auth/approvals/{approval}"))
+        self.post(format!("/internal/auth/approvals/{approval}"))
             .header("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}"))
             .header("origin", PUBLIC_URL)
             .json(json!({ "decision": "approve", "user_code": user_code, "ownership": ownership }))
