@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["apps/editor"]
 members = [
     "apps/mattrax",
     "apps/mattraxd",
@@ -8,6 +9,9 @@ members = [
     "crates/client",
     "crates/config",
     "crates/config-schema",
+    "crates/definitions",
+    "crates/policy",
+    "crates/source",
     "crates/api-backend",
     "crates/depot",
     "crates/sql",
@@ -47,11 +51,14 @@ mttx-aws = { path = "crates/aws" }
 mttx-client = { path = "crates/client" }
 mttx-config = { path = "crates/config" }
 mttx-config-schema = { path = "crates/config-schema" }
+mttx-definitions = { path = "crates/definitions" }
+mttx-policy = { path = "crates/policy" }
 mttx-depot = { path = "crates/depot" }
 mttx-domain = { path = "crates/domain" }
 mttx-egress = { path = "crates/egress" }
 mttx-machine = { path = "crates/machine" }
 mttx-sql = { path = "crates/sql" }
+mttx-source = { path = "crates/source" }
 mttx-storage = { path = "crates/storage" }
 mttx-storage-fs = { path = "crates/storage-fs" }
 mttx-storage-s3 = { path = "crates/storage-s3" }

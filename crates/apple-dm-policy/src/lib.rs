@@ -149,11 +149,22 @@ impl VersionConstraint {
     }
 
     pub fn matches(&self, version: &str) -> bool {
-        let Some(actual) = parse_version(version) else {
-            return false;
-        };
+        parse_version(version).is_some_and(|actual| self.holds(&actual))
+    }
+
+    /// Whether some version strictly below `version` satisfies the constraint.
+    pub fn admits_below(&self, version: &str) -> bool {
+        self.admits_beside(version, true)
+    }
+
+    /// Whether some version at or above `version` satisfies the constraint.
+    pub fn admits_at_or_above(&self, version: &str) -> bool {
+        self.admits_beside(version, false)
+    }
+
+    fn holds(&self, actual: &[u64]) -> bool {
         self.clauses.iter().all(|(operator, expected)| {
-            let ordering = compare_versions(&actual, expected);
+            let ordering = compare_versions(actual, expected);
             match operator {
                 Operator::Eq => ordering == std::cmp::Ordering::Equal,
                 Operator::Ne => ordering != std::cmp::Ordering::Equal,
@@ -163,6 +174,55 @@ impl VersionConstraint {
                 Operator::Lt => ordering == std::cmp::Ordering::Less,
             }
         })
+    }
+
+    /// Whether a version on one side of `version` satisfies the constraint. The
+    /// constraint's versions and `version` split the line into points and gaps;
+    /// membership is the same everywhere inside one of them, and every gap holds
+    /// a witness, so one candidate per piece on that side decides the question.
+    fn admits_beside(&self, version: &str, below: bool) -> bool {
+        let Some(target) = parse_version(version) else {
+            return false;
+        };
+        let mut points: Vec<Vec<u64>> = self
+            .clauses
+            .iter()
+            .map(|(_, expected)| expected.clone())
+            .collect();
+        points.push(target.clone());
+        points.sort_by(|a, b| compare_versions(a, b));
+        points.dedup_by(|a, b| compare_versions(a.as_slice(), b.as_slice()).is_eq());
+        let beside = |point: &[u64]| {
+            let ordering = compare_versions(point, &target);
+            if below {
+                ordering == std::cmp::Ordering::Less
+            } else {
+                ordering != std::cmp::Ordering::Less
+            }
+        };
+        let mut candidates: Vec<Vec<u64>> = points
+            .iter()
+            .filter(|point| beside(point))
+            .cloned()
+            .collect();
+        for pair in points.windows(2) {
+            let (low, high) = (&pair[0], &pair[1]);
+            let inside = if below {
+                compare_versions(high, &target) != std::cmp::Ordering::Greater
+            } else {
+                compare_versions(low, &target) != std::cmp::Ordering::Less
+            };
+            if inside {
+                candidates.push(between(low, high));
+            }
+        }
+        let edge = if below {
+            points.first().and_then(|lowest| below_witness(lowest))
+        } else {
+            points.last().map(|highest| above_witness(highest))
+        };
+        candidates.extend(edge);
+        candidates.iter().any(|candidate| self.holds(candidate))
     }
 }
 
@@ -215,6 +275,30 @@ fn parse_version(value: &str) -> Option<Vec<u64>> {
         parts.push(digits.parse::<u64>().ok()?);
     }
     Some(parts)
+}
+
+/// A version strictly between `low` and `high`, which must be distinct.
+fn between(low: &[u64], high: &[u64]) -> Vec<u64> {
+    let width = low.len().max(high.len()) + 1;
+    let mut witness = low.to_vec();
+    witness.resize(width, 0);
+    witness.push(1);
+    witness
+}
+
+/// A version strictly below `point`, when one exists.
+fn below_witness(point: &[u64]) -> Option<Vec<u64>> {
+    let index = point.iter().position(|part| *part > 0)?;
+    let mut witness = point[..index].to_vec();
+    witness.push(point[index] - 1);
+    Some(witness)
+}
+
+/// A version strictly above `point`.
+fn above_witness(point: &[u64]) -> Vec<u64> {
+    let mut witness = point.to_vec();
+    witness.push(1);
+    witness
 }
 
 fn compare_versions(left: &[u64], right: &[u64]) -> std::cmp::Ordering {
@@ -290,6 +374,9 @@ impl DeviceFacts {
 #[serde(rename_all = "snake_case")]
 pub enum ApplePolicyKind {
     Profile,
+    /// An Apple profile written as YAML. Its bytes are the YAML text until the
+    /// server compiles them into a configuration profile.
+    YamlProfile,
     Declaration,
     Certificate,
 }
@@ -735,6 +822,13 @@ pub fn compile_policy(
             let asset = make_asset(asset_id, "application/pem", Some(asset_declaration));
             (declaration, Some(asset))
         }
+        ApplePolicyKind::YamlProfile => {
+            return Err(vec![Issue::error(
+                "internal-error",
+                "",
+                "a YAML profile must be compiled into a configuration profile before it is compiled into a declaration",
+            )]);
+        }
         ApplePolicyKind::Declaration => {
             let source_doc = validate_declaration(bytes).map_err(|issue| vec![issue])?;
             let declaration = make_declaration(identifier, &source_doc.ty, source_doc.payload, &[]);
@@ -896,6 +990,57 @@ mod tests {
             constraint.matches(&actual),
             expected,
             "{actual} against {constraint}"
+        );
+    }
+
+    fn small_versions() -> Vec<Vec<u64>> {
+        let mut versions = Vec::new();
+        for length in 1..=3u32 {
+            for index in 0..8usize.pow(length) {
+                versions.push(
+                    (0..length)
+                        .map(|digit| ((index / 8usize.pow(digit)) % 8) as u64)
+                        .collect(),
+                );
+            }
+        }
+        versions
+    }
+
+    #[tear_pbt::test]
+    fn admits_beside_matches_brute_force(bytes: Vec<u8>) {
+        if bytes.len() < 5 {
+            return;
+        }
+        let target: Vec<u64> = bytes[..2].iter().map(|part| u64::from(part % 4)).collect();
+        let clauses: Vec<(usize, u8, u8)> = clauses_from(&bytes[2..])
+            .into_iter()
+            .map(|(operator, major, minor)| (operator, major % 4, minor % 4))
+            .collect();
+        let constraint = VersionConstraint::parse(&constraint_text(&clauses)).expect("valid");
+        let rendered = target
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        let versions = small_versions();
+        let below = versions.iter().any(|version| {
+            compare_versions(version, &target) == std::cmp::Ordering::Less
+                && constraint.holds(version)
+        });
+        let at_or_above = versions.iter().any(|version| {
+            compare_versions(version, &target) != std::cmp::Ordering::Less
+                && constraint.holds(version)
+        });
+        assert_eq!(
+            constraint.admits_below(&rendered),
+            below,
+            "below {rendered} for {constraint}"
+        );
+        assert_eq!(
+            constraint.admits_at_or_above(&rendered),
+            at_or_above,
+            "at or above {rendered} for {constraint}"
         );
     }
 

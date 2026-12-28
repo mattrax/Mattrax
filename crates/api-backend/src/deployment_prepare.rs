@@ -5,8 +5,11 @@ use std::collections::BTreeMap;
 
 use mttx_api::{Issue, Problem};
 use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
+use mttx_definitions::Source;
 use mttx_depot::SecretRejection;
 use mttx_domain::{FileInfo, SecretRef, Sha256, TenantId};
+use mttx_policy::{Catalog, Invalid, Lint};
+use mttx_source::Diagnostic;
 use ruse::{Errors, StatusCode};
 
 use crate::android_deploy::{
@@ -15,8 +18,12 @@ use crate::android_deploy::{
 use crate::apple_deploy::{PreparedApple, prepare_apple_compilation, store_apple_compilation};
 use crate::auth::{internal, invalid_config, problem_with};
 use crate::handlers_deployments::{management_host_of, split_validation};
+use crate::handlers_files::{finalize_uploads, missing_in_storage};
 use crate::http_util::OrInternal as _;
-use crate::state::{ApiState, config_key};
+use crate::state::{ApiState, config_key, file_key};
+use crate::windows_deploy::{
+    PreparedWindows, prepare_windows_compilation, store_windows_compilation,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -34,11 +41,20 @@ pub(crate) struct Prepared {
     pub warnings: Vec<Issue>,
     /// Each secret reference the configuration uses, with the pointer that names it.
     pub secrets: BTreeMap<SecretRef, String>,
-    pub files: Vec<FileInfo>,
     /// `None` when the configuration has no Android policies.
     pub android: Option<PreparedCompilation>,
     /// `None` for genesis, which may not use Apple policies.
     pub apple: Option<PreparedApple>,
+    /// `None` when the configuration has no Windows policies.
+    pub windows: Option<PreparedWindows>,
+}
+
+/// The content-addressed bundles a deployment records.
+#[derive(Default)]
+pub(crate) struct Bundles {
+    pub android_manifest: Option<Sha256>,
+    pub apple_bundle: Option<Sha256>,
+    pub windows_bundle: Option<Sha256>,
 }
 
 /// Validates a configuration and compiles it for the given stage. Refusals are
@@ -60,9 +76,17 @@ pub(crate) async fn prepare(
             format!("configuration is for tenant {configured}, not {tenant}"),
         ));
     }
-    let (errors, warnings) = split_validation(&config, &state.server_context());
+    let (errors, mut warnings) = split_validation(&config, &state.server_context());
     issues.extend(errors);
     let references = config.references();
+    let files: Vec<FileInfo> = references
+        .files
+        .iter()
+        .map(|(file, _)| FileInfo {
+            sha256: file.sha256.clone(),
+            size: file.size,
+        })
+        .collect();
     if stage == Stage::Genesis {
         issues.extend(references.secrets.iter().map(|(reference, pointer)| Issue::error("genesis-secret", pointer.clone(), format!(
                 "the genesis configuration can't reference secret '{}'; deploy it after creating the tenant",
@@ -78,6 +102,40 @@ pub(crate) async fn prepare(
     }
     if !issues.is_empty() {
         return Err(invalid_config(issues));
+    }
+
+    finalize_uploads(state, tenant, &files).await?;
+    let unresolved = missing_in_storage(state, tenant, &files)
+        .await
+        .map_err(internal)?;
+    if !unresolved.is_empty() {
+        let issues = unresolved
+            .iter()
+            .map(|file| {
+                Issue::error(
+                    "missing-file",
+                    String::new(),
+                    format!(
+                        "file {} ({} bytes) has not been uploaded",
+                        file.sha256, file.size
+                    ),
+                )
+            })
+            .collect();
+        let list = unresolved
+            .iter()
+            .map(|file| file.sha256.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(problem_with(
+            Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "missing-files",
+                format!("the configuration references missing files: {list}"),
+            )
+            .with_issues(issues),
+            &[],
+        ));
     }
 
     if stage == Stage::Existing && needs_apns(&config) {
@@ -103,6 +161,11 @@ pub(crate) async fn prepare(
         }
     }
 
+    let catalog = load_catalog(state, tenant, &config)
+        .await
+        .map_err(invalid_config)?;
+    let now = state.now().unix_timestamp();
+
     let android = if config.has_policies(PolicyPlatform::Android) {
         Some(
             prepare_android_compilation(state, tenant, &config)
@@ -118,13 +181,24 @@ pub(crate) async fn prepare(
                 .hosts()
                 .management_origin_for(tenant, management_host_of(&config).as_deref());
             Some(
-                prepare_apple_compilation(state, tenant, &config, &origin)
+                prepare_apple_compilation(state, tenant, &config, &origin, &catalog, now)
                     .await
                     .map_err(invalid_config)?,
             )
         }
         Stage::Genesis => None,
     };
+    let windows = if config.has_policies(PolicyPlatform::Windows) {
+        Some(prepare_windows_compilation(&config, &catalog, now).map_err(invalid_config)?)
+    } else {
+        None
+    };
+    if let Some(apple) = &apple {
+        warnings.extend(apple.warnings.iter().cloned());
+    }
+    if let Some(windows) = &windows {
+        warnings.extend(windows.warnings.iter().cloned());
+    }
 
     let bytes = serde_json::to_vec(&config)
         .map_err(|error| internal(format!("encode configuration: {error}")))?;
@@ -135,27 +209,107 @@ pub(crate) async fn prepare(
         sha,
         warnings,
         secrets: references.secrets.into_iter().collect(),
-        files: references
-            .files
-            .into_iter()
-            .map(|(file, _)| FileInfo {
-                sha256: file.sha256,
-                size: file.size,
-            })
-            .collect(),
         android,
         apple,
+        windows,
     })
+}
+
+/// Loads the definition sources a configuration uses, in the order it lists them. A bundle
+/// that is missing or doesn't load refuses the configuration.
+async fn load_catalog(
+    state: &ApiState,
+    tenant: &TenantId,
+    config: &ResolvedConfig,
+) -> Result<Catalog, Vec<Issue>> {
+    let mut sources: Vec<Source> = Vec::with_capacity(config.definitions.len());
+    for (index, definition) in config.definitions.iter().enumerate() {
+        let pointer = format!("/definitions/{index}/bundle");
+        let file = &definition.bundle.file;
+        let bytes = state
+            .storage
+            .get(&file_key(tenant, &file.sha256))
+            .await
+            .map_err(|error| {
+                vec![Issue::error(
+                    "internal-error",
+                    pointer.clone(),
+                    format!("read definitions {}: {error}", file.sha256),
+                )]
+            })?
+            .ok_or_else(|| {
+                vec![Issue::error(
+                    "missing-file",
+                    pointer.clone(),
+                    format!("definitions bundle {} is missing from storage", file.sha256),
+                )]
+            })?;
+        let source = mttx_definitions::load_bundle(&bytes)
+            .map_err(|message| vec![Issue::error("definition-bundle-invalid", pointer, message)])?;
+        sources.push(source);
+    }
+    Ok(Catalog::new(sources))
+}
+
+/// The validity errors a policy's parse diagnostics become, at `pointer`.
+pub(crate) fn parse_issues(
+    pointer: &str,
+    source: &str,
+    diagnostics: Vec<Diagnostic>,
+) -> Vec<Issue> {
+    diagnostics
+        .into_iter()
+        .map(|diagnostic| {
+            Issue::error(
+                "policy-parse",
+                pointer,
+                format!("{source}: {}", diagnostic.issue.message),
+            )
+        })
+        .collect()
+}
+
+/// The validity errors a policy that doesn't compile becomes, at `pointer`.
+pub(crate) fn invalid_issues(pointer: &str, source: &str, invalids: Vec<Invalid>) -> Vec<Issue> {
+    invalids
+        .into_iter()
+        .map(|invalid| {
+            Issue::error(
+                "policy-schema",
+                format!("{pointer}{}", invalid.pointer),
+                format!("{source}: {}", invalid.message),
+            )
+        })
+        .collect()
+}
+
+/// The warnings a policy's lints become, for the policy at `index`.
+pub(crate) fn lint_issues(index: usize, source: &str, lints: Vec<Lint>) -> Vec<Issue> {
+    lints
+        .into_iter()
+        .map(|lint| {
+            let detail = if lint.pointer.is_empty() {
+                lint.message
+            } else {
+                format!("{}: {}", lint.pointer, lint.message)
+            };
+            Issue::warning(
+                lint.code,
+                format!("/policies/{index}"),
+                format!("{source}: {detail}"),
+            )
+        })
+        .collect()
 }
 
 /// Stores the configuration and its compilations. Every write is content-addressed,
 /// so a refused or abandoned deployment leaves nothing that a later one can't reuse.
-/// Returns the Android manifest and Apple bundle hashes the deployment records.
+/// Returns the bundle hashes the deployment records.
 pub(crate) async fn persist(
     state: &ApiState,
     tenant: &TenantId,
     prepared: &Prepared,
-) -> Result<(Option<Sha256>, Option<Sha256>), Errors<()>> {
+) -> Result<Bundles, Errors<()>> {
     state
         .storage
         .put(&config_key(tenant, &prepared.sha), &prepared.bytes)
@@ -176,7 +330,17 @@ pub(crate) async fn persist(
             .or_internal()?,
         None => None,
     };
-    Ok((android_manifest, apple_bundle))
+    let windows_bundle = match &prepared.windows {
+        Some(windows) => store_windows_compilation(state, tenant, windows)
+            .await
+            .or_internal()?,
+        None => None,
+    };
+    Ok(Bundles {
+        android_manifest,
+        apple_bundle,
+        windows_bundle,
+    })
 }
 
 /// Apple policies and enrollment need an APNs certificate.

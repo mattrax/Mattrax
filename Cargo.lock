@@ -714,6 +714,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
+name = "dyn-clone"
+version = "1.0.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
 name = "ecdsa"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1671,12 +1677,16 @@ dependencies = [
  "mttx-api",
  "mttx-client",
  "mttx-config",
+ "mttx-definitions",
  "mttx-domain",
  "mttx-egress",
  "mttx-machine",
+ "mttx-policy",
+ "mttx-source",
  "mttx-version",
  "rpassword",
  "rustls",
+ "semver",
  "serde_json",
  "tear-pbt",
  "tokio",
@@ -1723,11 +1733,14 @@ dependencies = [
  "jsonwebtoken",
  "mttx-api",
  "mttx-config-schema",
+ "mttx-definitions",
  "mttx-depot",
  "mttx-domain",
  "mttx-egress",
  "mttx-machine",
+ "mttx-policy",
  "mttx-services-sdk",
+ "mttx-source",
  "mttx-storage",
  "mttx-storage-fs",
  "mttx-testkit",
@@ -1788,6 +1801,7 @@ dependencies = [
  "mttx-api-backend",
  "mttx-config",
  "mttx-config-schema",
+ "mttx-definitions",
  "mttx-domain",
  "mttx-egress",
  "mttx-machine",
@@ -1808,11 +1822,11 @@ name = "mttx-config"
 version = "0.0.0"
 dependencies = [
  "android-dm-policy",
- "annotate-snippets",
  "apple-dm-policy",
  "mttx-config-schema",
  "mttx-domain",
- "saphyr",
+ "mttx-policy",
+ "mttx-source",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -1825,10 +1839,27 @@ dependencies = [
  "android-dm-policy",
  "apple-dm-policy",
  "base64",
+ "mttx-definitions",
  "mttx-domain",
+ "schemars",
+ "semver",
  "serde",
  "serde_json",
  "specta",
+ "tear-pbt",
+]
+
+[[package]]
+name = "mttx-definitions"
+version = "0.0.0"
+dependencies = [
+ "mttx-source",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "serde_path_to_error",
  "tear-pbt",
 ]
 
@@ -1900,6 +1931,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mttx-policy"
+version = "0.0.0"
+dependencies = [
+ "apple-certs",
+ "apple-dm-policy",
+ "base64",
+ "mttx-definitions",
+ "mttx-domain",
+ "mttx-source",
+ "plist",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tear-pbt",
+ "webpki-root-certs",
+]
+
+[[package]]
 name = "mttx-services-sdk"
 version = "0.0.0"
 dependencies = [
@@ -1952,6 +2003,17 @@ dependencies = [
  "time",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "mttx-source"
+version = "0.0.0"
+dependencies = [
+ "annotate-snippets",
+ "mttx-domain",
+ "saphyr",
+ "serde_json",
+ "serde_path_to_error",
 ]
 
 [[package]]
@@ -2620,6 +2682,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ref-cast"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
+dependencies = [
+ "ref-cast-impl",
+]
+
+[[package]]
+name = "ref-cast-impl"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2711,6 +2793,12 @@ dependencies = [
  "untrusted",
  "windows-link",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rpassword"
@@ -3086,6 +3174,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
+name = "schemars"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
+dependencies = [
+ "dyn-clone",
+ "ref-cast",
+ "schemars_derive",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "schemars_derive"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_derive_internals",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3175,6 +3288,17 @@ name = "serde_derive"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_derive_internals"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -277,7 +277,7 @@ export type ApplePolicyContent = {
 /**
  * ApplePolicyKind
  */
-export type ApplePolicyKind = 'profile' | 'declaration' | 'certificate';
+export type ApplePolicyKind = 'profile' | 'yaml_profile' | 'declaration' | 'certificate';
 
 /**
  * ApprovalChoice
@@ -1041,6 +1041,37 @@ export type DeclarationState = 'inactive' | 'active' | 'applied' | 'failed' | 'u
 export type DecodeError = {
     location: 'path' | 'query' | 'headers' | 'body';
     message: string;
+};
+
+/**
+ * DefinitionSource
+ *
+ * A definition source a configuration uses, with the processed bundle the CLI uploads for it.
+ */
+export type DefinitionSource = {
+    /**
+     * The processed JSON bundle, stored by content hash.
+     */
+    bundle: Asset;
+    /**
+     * Where the definitions came from.
+     */
+    spec: DefinitionSourceSpec;
+};
+
+/**
+ * DefinitionSourceSpec
+ *
+ * One entry in a source file's `definitions:` list: a definition source to fetch or read.
+ */
+export type DefinitionSourceSpec = {
+    github: string;
+} | {
+    git: string;
+    path?: string;
+    rev: string;
+} | {
+    path: string;
 };
 
 /**
@@ -3008,7 +3039,7 @@ export type PolicyConditions = {
  *
  * One entry in `policies:`.
  */
-export type PolicyEntry = AndroidPolicy | ApplePolicy;
+export type PolicyEntry = AndroidPolicy | ApplePolicy | WindowsPolicy;
 
 /**
  * PolicySource
@@ -3221,6 +3252,10 @@ export type Provider = {
  * The root of a resolved tenant configuration.
  */
 export type ResolvedConfig = {
+    /**
+     * Definition sources the configuration lists, each with its bundle.
+     */
+    definitions?: Array<DefinitionSource>;
     /**
      * Device management policies referenced by the configuration.
      */
@@ -3947,6 +3982,40 @@ export type Value = null | boolean | number | number | number | string | Array<V
  * so a value of this type always has at least one well-formed clause.
  */
 export type VersionConstraint = string;
+
+/**
+ * WindowsPolicy
+ *
+ * One Windows policy loaded from a file and embedded in the resolved
+ * configuration. The server compiles it into SyncML or a declared configuration
+ * document when a deployment is created.
+ */
+export type WindowsPolicy = {
+    /**
+     * Path relative to the config root; stable identity.
+     */
+    source: PolicySource;
+    /**
+     * Whether Mattrax checks the file before it is deployed.
+     */
+    validate?: boolean;
+    /**
+     * The policy bytes, validated against the Windows definitions when they are compiled.
+     */
+    windows: WindowsPolicyContent;
+};
+
+/**
+ * WindowsPolicyContent
+ *
+ * Validated Windows policy bytes.
+ */
+export type WindowsPolicyContent = {
+    /**
+     * The policy bytes, encoded as base64 in JSON.
+     */
+    bytes: string;
+};
 
 export type GetApprovalData = {
     body?: never;

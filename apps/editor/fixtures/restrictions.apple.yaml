@@ -1,0 +1,10 @@
+name: Restrictions fixture
+description: Deliberate problems for the editor to show
+organization: Mattrax
+scope: device
+payloads:
+  - type: com.apple.applicationaccess
+    name: Restrictions
+    settings:
+      allowCamer: false
+      allowAirDrop: true

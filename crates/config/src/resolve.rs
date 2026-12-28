@@ -7,15 +7,26 @@ use mttx_domain::{SecretInfo, SecretName, SecretRef, SecretVersion, Sha256};
 use serde::de::IntoDeserializer;
 use serde_json::Value;
 
-use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
 use crate::files::ConfigFiles;
 use mttx_config_schema::{
-    ASSET_POINTERS, AndroidPolicy, ApplePolicy, ApplePolicyContent, AssetFile, PolicyEntry,
-    PolicySource, PolicySpec, ResolvedConfig, ServerContext, SourceConfig, is_image,
+    ASSET_POINTERS, AndroidPolicy, ApplePolicy, ApplePolicyContent, AssetFile,
+    DefinitionSourceSpec, PolicyEntry, PolicySource, PolicySpec, ResolvedConfig, ServerContext,
+    SourceConfig, WindowsPolicy, WindowsPolicyContent, is_image,
 };
 use mttx_domain::Issue;
+use mttx_policy::{
+    Catalog, DocumentKind, Invalid, compile_apple_yaml, compile_windows, parse_policy,
+};
+use mttx_source::{Diagnostic, Diagnostics, SourceFile, Span};
 
-use crate::node::{MapEntry, Node, NodeKind, parse_document};
+use mttx_source::{MapEntry, Node, NodeKind, parse_document, pointer_span, serde_error_span};
+
+/// What a policy entry's file is, once its entry and extension are read.
+enum PolicyKind {
+    Android,
+    Windows,
+    Apple(apple_dm_policy::ApplePolicyKind),
+}
 
 /// A secret reference found while resolving, with the location it appeared at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,15 +50,28 @@ pub struct AssetPath {
     pub file: AssetFile,
 }
 
+/// A definition source as a configuration lists it, and the directory its `path` resolves from:
+/// the directory of the file that lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefinitionSpecSite {
+    pub spec: DefinitionSourceSpec,
+    pub base: PathBuf,
+}
+
 /// A successfully resolved configuration and the facts discovered on the way.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resolved {
-    /// The validated configuration document.
+    /// The validated configuration document. Its definition bundles are attached by the client
+    /// before it is deployed, so `config.definitions` is empty until then.
     pub config: ResolvedConfig,
+    /// The local path of each policy in `config.policies`, in the same order.
+    pub policy_paths: Vec<PathBuf>,
     /// Every secret reference in the document, in source order.
     pub secret_refs: Vec<SecretRefSite>,
     /// Unique binary assets referenced by the document, with their local source paths.
     pub asset_paths: Vec<AssetPath>,
+    /// Definition sources the configuration lists, to be fetched or read and bundled.
+    pub definition_specs: Vec<DefinitionSpecSite>,
     /// All files consulted during resolution, for rendering diagnostics later.
     pub sources: Vec<SourceFile>,
     /// Non-blocking warnings discovered while resolving.
@@ -121,21 +145,27 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
 
     let merged = resolver.resolve_file(path, None);
     let mut config = None;
+    let mut policy_paths = Vec::new();
 
     if let Some(root) = merged {
         let mut path_stack = Vec::new();
         let resolved_node = resolver.resolve_tags(root, &mut path_stack);
         let policy_spans = policy_entry_spans(&resolved_node);
+        let mut definition_specs = Vec::new();
 
         let mut conversion_diagnostics = Vec::new();
         if let Some(value) = resolved_node.to_json(&mut conversion_diagnostics) {
             resolver.diagnostics.extend(conversion_diagnostics);
             match deserialize_source(value) {
                 Ok(source) => {
-                    let policies = resolver.load_policies(source.policies, &policy_spans);
+                    let (policies, paths) = resolver.load_policies(source.policies, &policy_spans);
+                    policy_paths = paths;
+                    definition_specs =
+                        resolver.definition_specs(source.definitions, &resolved_node);
                     let parsed = ResolvedConfig {
                         tenant: source.tenant,
                         policies,
+                        definitions: Vec::new(),
                     };
                     let issues = parsed.validate(&ServerContext::Unknown).map_or_else(
                         |issues| issues,
@@ -157,10 +187,12 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
                     let path = error.path().clone();
                     let inner_message = error.inner().to_string();
                     let message = error.to_string();
-                    let span = find_error_span(&resolved_node, &path, &inner_message)
-                        .unwrap_or_else(|| resolved_node.span.clone());
+                    let span = serde_error_span(&resolved_node, &path, &inner_message);
                     let mut diagnostic = Diagnostic::new(schema_code(&path), message, span);
                     if let Some(help) = plain_only_help(&path, &inner_message) {
+                        diagnostic = diagnostic.with_help(help);
+                    }
+                    if let Some(help) = definition_help(&path) {
                         diagnostic = diagnostic.with_help(help);
                     }
                     resolver.diagnostics.push(diagnostic);
@@ -175,8 +207,10 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
         {
             return Ok(Resolved {
                 config,
+                policy_paths,
                 secret_refs: resolver.secret_refs,
                 asset_paths: resolver.asset_paths,
+                definition_specs,
                 sources: resolver.sources,
                 warnings: resolver.warnings,
             });
@@ -312,6 +346,18 @@ fn schema_code(path: &serde_path_to_error::Path) -> &'static str {
     }
 }
 
+/// The help for a `definitions:` entry that matches none of the forms.
+fn definition_help(path: &serde_path_to_error::Path) -> Option<&'static str> {
+    let mut segments = path.iter();
+    let in_definitions = matches!(
+        segments.next(),
+        Some(serde_path_to_error::Segment::Map { key }) if key == "definitions"
+    );
+    in_definitions.then_some(
+        "each entry is `github: owner/repo@MAJOR.MINOR.PATCH`, `git: <url>` with `rev: <tag or commit>`, or `path: <directory>`",
+    )
+}
+
 /// The location of each `policies:` entry, in order, before the entries are read.
 fn policy_entry_spans(root: &Node) -> Vec<Span> {
     let NodeKind::Map(entries) = &root.kind else {
@@ -336,103 +382,6 @@ fn plain_only_help(path: &serde_path_to_error::Path, inner_message: &str) -> Opt
         .then(|| format!("`{key}` is plain text; only `client_secret` takes a secret reference"))
 }
 
-fn find_error_span(
-    root: &Node,
-    path: &serde_path_to_error::Path,
-    inner_message: &str,
-) -> Option<Span> {
-    let mut current = root;
-    let mut last_span = root.span.clone();
-
-    for segment in path {
-        match segment {
-            serde_path_to_error::Segment::Seq { index } => {
-                if let NodeKind::Seq(items) = &current.kind {
-                    if let Some(item) = items.get(*index) {
-                        current = item;
-                        last_span = item.span.clone();
-                    } else {
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            }
-            serde_path_to_error::Segment::Map { key } => {
-                if let NodeKind::Map(entries) = &current.kind {
-                    let Some(entry) = entries.iter().find(|entry| &entry.key == key) else {
-                        break;
-                    };
-                    // Remember the key as a fallback so "unknown field" errors
-                    // can point at the key itself.
-                    let key_span = entry.key_span.clone();
-                    current = &entry.value;
-                    last_span = entry.value.span.clone();
-                    if inner_message.contains("unknown field") && inner_message.contains(key) {
-                        return Some(key_span);
-                    }
-                } else {
-                    break;
-                }
-            }
-            serde_path_to_error::Segment::Enum { .. } | serde_path_to_error::Segment::Unknown => {}
-        }
-    }
-
-    if let Some(field) = backticked_field(inner_message) {
-        if let Some(entry) = map_entry(current, field) {
-            return Some(entry.key_span.clone());
-        }
-        if let Some(entry) = map_entry(root, field) {
-            return Some(entry.key_span.clone());
-        }
-    }
-
-    Some(last_span)
-}
-
-/// The span of the node a JSON pointer refers to, or of its closest ancestor.
-fn pointer_span(root: &Node, pointer: &str) -> Option<Span> {
-    let mut current = root;
-    for segment in pointer.split('/').skip(1) {
-        let segment = segment.replace("~1", "/").replace("~0", "~");
-        let next = match &current.kind {
-            NodeKind::Map(entries) => entries
-                .iter()
-                .find(|entry| entry.key == segment)
-                .map(|entry| &entry.value),
-            NodeKind::Seq(items) => segment
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| items.get(index)),
-            _ => None,
-        };
-        match next {
-            Some(node) => current = node,
-            None => break,
-        }
-    }
-    Some(current.span.clone())
-}
-
-fn backticked_field(message: &str) -> Option<&str> {
-    if !message.contains("unknown field") && !message.contains("missing field") {
-        return None;
-    }
-    let start = message.find('`')? + 1;
-    let rest = &message[start..];
-    let end = rest.find('`')?;
-    Some(&rest[..end])
-}
-
-fn map_entry<'a>(node: &'a Node, key: &str) -> Option<&'a MapEntry> {
-    match &node.kind {
-        NodeKind::Map(entries) => entries.iter().find(|entry| entry.key == key),
-        NodeKind::Tagged { value, .. } => map_entry(value, key),
-        _ => None,
-    }
-}
-
 struct Resolver<'a> {
     files: &'a dyn ConfigFiles,
     diagnostics: Vec<Diagnostic>,
@@ -446,9 +395,38 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
+    /// Checks each definition source in `definitions:`. Its `path` resolves from the file that lists it.
+    fn definition_specs(
+        &mut self,
+        specs: Vec<DefinitionSourceSpec>,
+        root: &Node,
+    ) -> Vec<DefinitionSpecSite> {
+        let mut sites = Vec::with_capacity(specs.len());
+        for (index, spec) in specs.into_iter().enumerate() {
+            let span = pointer_span(root, &format!("/definitions/{index}"))
+                .unwrap_or_else(|| root.span.clone());
+            if let Some(problem) = spec.problem() {
+                self.diagnostics
+                    .push(Diagnostic::new("schema", problem, span));
+                continue;
+            }
+            let base = span
+                .file
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .to_path_buf();
+            sites.push(DefinitionSpecSite { spec, base });
+        }
+        sites
+    }
+
     /// Load each policy file listed in `policies:`. `spans` locate the entries in
     /// order, so a path resolves from the file that listed it.
-    fn load_policies(&mut self, specs: Vec<PolicySpec>, spans: &[Span]) -> Vec<PolicyEntry> {
+    fn load_policies(
+        &mut self,
+        specs: Vec<PolicySpec>,
+        spans: &[Span],
+    ) -> (Vec<PolicyEntry>, Vec<PathBuf>) {
         let root_dir = self
             .root_path
             .parent()
@@ -457,8 +435,12 @@ impl Resolver<'_> {
         specs
             .into_iter()
             .zip(spans)
-            .filter_map(|(spec, span)| self.load_policy(spec, span, &root_dir))
-            .collect()
+            .filter_map(|(spec, span)| {
+                let path = policy_path(&spec.path, span);
+                self.load_policy(spec, span, &root_dir)
+                    .map(|entry| (entry, path))
+            })
+            .unzip()
     }
 
     fn policy_source_key(
@@ -495,30 +477,23 @@ impl Resolver<'_> {
         } = spec;
         // Like `extends` and `!File`, policy paths resolve from the file that lists them, which
         // may be an extended file in another directory.
-        let base = entry_span
-            .file
-            .parent()
-            .unwrap_or_else(|| Path::new(""))
-            .to_path_buf();
-        let joined = if Path::new(&raw_path).is_absolute() || base.as_os_str().is_empty() {
-            PathBuf::from(&raw_path)
-        } else {
-            base.join(&raw_path)
-        };
+        let joined = policy_path(&raw_path, entry_span);
         let source = policy_source(&joined, root_dir, &raw_path);
-        let extension = joined
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase());
 
-        // `None` is an Android policy, which is classified by its contents.
-        let kind = match (explicit_kind, extension.as_deref()) {
-            (Some(kind), _) => Some(kind),
-            (None, Some("yaml" | "yml" | "json")) => None,
-            (None, Some("mobileconfig" | "plist")) => {
-                Some(apple_dm_policy::ApplePolicyKind::Profile)
+        let classified = match (DocumentKind::from_path(&joined), explicit_kind) {
+            (Some(DocumentKind::WindowsPolicy), _) => PolicyKind::Windows,
+            (_, Some(kind)) => PolicyKind::Apple(kind),
+            (Some(DocumentKind::AppleProfile), None) => {
+                PolicyKind::Apple(apple_dm_policy::ApplePolicyKind::Profile)
             }
-            (None, _) => {
+            (Some(DocumentKind::AppleYaml), None) => {
+                PolicyKind::Apple(apple_dm_policy::ApplePolicyKind::YamlProfile)
+            }
+            (Some(DocumentKind::AppleDeclaration), None) => {
+                PolicyKind::Apple(apple_dm_policy::ApplePolicyKind::Declaration)
+            }
+            (Some(DocumentKind::AndroidPolicy), None) => PolicyKind::Android,
+            (None, None) => {
                 self.diagnostics.push(
                     Diagnostic::new(
                         "policy-unclassified",
@@ -548,56 +523,110 @@ impl Resolver<'_> {
             }
         };
 
-        let Some(kind) = kind else {
-            let contents = match String::from_utf8(bytes) {
-                Ok(contents) => contents,
-                Err(_) => {
-                    self.diagnostics.push(Diagnostic::new(
-                        "non-utf8",
-                        format!("policy `{raw_path}` is not valid UTF-8"),
-                        entry_span.clone(),
-                    ));
-                    return None;
-                }
-            };
-            if !self.sources.iter().any(|existing| existing.path == joined) {
-                self.sources
-                    .push(SourceFile::new(joined.clone(), contents.clone()));
-            }
-            let json = extension.as_deref() == Some("json");
-            let document = match android_dm_policy::PolicyDocument::parse(&contents, json) {
-                Ok(document) => {
-                    if let Err(issues) = document.validate() {
-                        for issue in issues {
-                            self.diagnostics.push(prefixed_diagnostic(
-                                &raw_path,
-                                issue,
-                                entry_span.clone(),
-                            ));
-                        }
+        let kind = match classified {
+            PolicyKind::Android => {
+                let contents = match String::from_utf8(bytes) {
+                    Ok(contents) => contents,
+                    Err(_) => {
+                        self.diagnostics.push(Diagnostic::new(
+                            "non-utf8",
+                            format!("policy `{raw_path}` is not valid UTF-8"),
+                            entry_span.clone(),
+                        ));
                         return None;
                     }
-                    document
+                };
+                if !self.sources.iter().any(|existing| existing.path == joined) {
+                    self.sources
+                        .push(SourceFile::new(joined.clone(), contents.clone()));
                 }
-                Err(issue) => {
-                    self.diagnostics.push(prefixed_diagnostic(
-                        &raw_path,
-                        issue,
+                let json = joined
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+                let document = match android_dm_policy::PolicyDocument::parse(&contents, json) {
+                    Ok(document) => {
+                        if let Err(issues) = document.validate() {
+                            for issue in issues {
+                                self.diagnostics.push(prefixed_diagnostic(
+                                    &raw_path,
+                                    issue,
+                                    entry_span.clone(),
+                                ));
+                            }
+                            return None;
+                        }
+                        document
+                    }
+                    Err(issue) => {
+                        self.diagnostics.push(prefixed_diagnostic(
+                            &raw_path,
+                            issue,
+                            entry_span.clone(),
+                        ));
+                        return None;
+                    }
+                };
+                let source = self.policy_source_key(
+                    document.id.clone().unwrap_or(source),
+                    entry_span,
+                    &raw_path,
+                )?;
+                return Some(PolicyEntry::Android(AndroidPolicy {
+                    source,
+                    document,
+                    validate,
+                }));
+            }
+            PolicyKind::Windows => {
+                if explicit_kind.is_some() {
+                    self.diagnostics.push(Diagnostic::new(
+                        "policy-invalid-kind",
+                        format!("{raw_path}: `kind` only applies to Apple policies"),
                         entry_span.clone(),
                     ));
                     return None;
                 }
-            };
-            let source = self.policy_source_key(
-                document.id.clone().unwrap_or(source),
-                entry_span,
-                &raw_path,
-            )?;
-            return Some(PolicyEntry::Android(AndroidPolicy {
-                source,
-                document,
-                validate,
-            }));
+                if send_raw {
+                    self.diagnostics.push(Diagnostic::new(
+                        "policy-invalid-kind",
+                        format!("{raw_path}: `raw` only applies to Apple profiles"),
+                        entry_span.clone(),
+                    ));
+                    return None;
+                }
+                if conditions.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "policy-invalid-condition",
+                            format!("{raw_path}: conditions are only supported for Apple policies for now"),
+                            entry_span.clone(),
+                        )
+                        .with_help("remove `conditions`; the policy applies to every Windows device it is deployed to"),
+                    );
+                    return None;
+                }
+                if validate
+                    && !self.check_document(
+                        DocumentKind::WindowsPolicy,
+                        &joined,
+                        &raw_path,
+                        &bytes,
+                        entry_span,
+                        |document| {
+                            compile_windows(document, &Catalog::default(), "check").map(drop)
+                        },
+                    )
+                {
+                    return None;
+                }
+                let source = self.policy_source_key(source, entry_span, &raw_path)?;
+                return Some(PolicyEntry::Windows(WindowsPolicy {
+                    source,
+                    windows: WindowsPolicyContent { bytes },
+                    validate,
+                }));
+            }
+            PolicyKind::Apple(kind) => kind,
         };
 
         match kind {
@@ -626,6 +655,30 @@ impl Resolver<'_> {
                             return None;
                         }
                     }
+                }
+            }
+            apple_dm_policy::ApplePolicyKind::YamlProfile => {
+                if send_raw {
+                    self.diagnostics.push(Diagnostic::new(
+                        "policy-invalid-kind",
+                        format!("{raw_path}: `raw` doesn't apply to YAML profiles, which are compiled into a profile"),
+                        entry_span.clone(),
+                    ));
+                    return None;
+                }
+                if validate
+                    && !self.check_document(
+                        DocumentKind::AppleYaml,
+                        &joined,
+                        &raw_path,
+                        &bytes,
+                        entry_span,
+                        |document| {
+                            compile_apple_yaml(document, &Catalog::default(), "check").map(drop)
+                        },
+                    )
+                {
+                    return None;
                 }
             }
             apple_dm_policy::ApplePolicyKind::Declaration => {
@@ -659,6 +712,44 @@ impl Resolver<'_> {
             content: ApplePolicyContent::from_bytes(bytes),
             validate,
         }))
+    }
+
+    /// Parses a YAML or Windows policy and compiles it without definitions, reporting every
+    /// structural problem at its place in the file. Whether the policy matches the definitions
+    /// is checked by the server when it is deployed. Returns whether the policy is valid.
+    fn check_document(
+        &mut self,
+        kind: DocumentKind,
+        path: &Path,
+        raw_path: &str,
+        bytes: &[u8],
+        entry_span: &Span,
+        compile: impl FnOnce(&Node) -> Result<(), Vec<Invalid>>,
+    ) -> bool {
+        if !self.sources.iter().any(|existing| existing.path == path) {
+            self.sources.push(SourceFile::new(
+                path.to_path_buf(),
+                String::from_utf8_lossy(bytes).into_owned(),
+            ));
+        }
+        let document = match parse_policy(kind, path, bytes, 0) {
+            Ok(parsed) => parsed.document,
+            Err(diagnostics) => {
+                self.diagnostics.extend(diagnostics);
+                return false;
+            }
+        };
+        let Err(problems) = compile(&document) else {
+            return true;
+        };
+        for problem in problems {
+            let span =
+                pointer_span(&document, &problem.pointer).unwrap_or_else(|| entry_span.clone());
+            let issue = Issue::error("policy-schema", problem.pointer, problem.message);
+            self.diagnostics
+                .push(prefixed_diagnostic(raw_path, issue, span));
+        }
+        false
     }
 
     fn resolve_file(&mut self, path: &Path, include_span: Option<Span>) -> Option<Node> {
@@ -1148,6 +1239,20 @@ fn extract_extends(root: &mut Node, diagnostics: &mut Vec<Diagnostic>) -> Vec<(S
 }
 
 /// The policy's path relative to the configuration root, used as its stable identity.
+/// The local path of a policy file: a relative path resolves from the file that lists it.
+fn policy_path(raw_path: &str, entry_span: &Span) -> PathBuf {
+    let base = entry_span
+        .file
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .to_path_buf();
+    if Path::new(raw_path).is_absolute() || base.as_os_str().is_empty() {
+        PathBuf::from(raw_path)
+    } else {
+        base.join(raw_path)
+    }
+}
+
 fn policy_source(joined: &Path, root_dir: &Path, raw: &str) -> String {
     let normalized = normalize_lexically(joined);
     let relative = if root_dir.as_os_str().is_empty() {

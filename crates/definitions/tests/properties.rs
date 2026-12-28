@@ -1,0 +1,431 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use mttx_definitions::{
+    Allowance, AndroidMode, AndroidSupport, AppleSupport, Availability, Choice, Definition,
+    DefinitionKind, MANIFEST_FILE, Manifest, Scope, Setting, Source, ValueType, WindowsAccess,
+    WindowsEdition, WindowsFormat, WindowsNode, WindowsSupport, bundle, check_definition,
+    check_source, load, load_bundle,
+};
+use mttx_source::SourceFile;
+use serde_json::json;
+
+const TEXTS: &[&str] = &[
+    "Allows camera",
+    "Plain text",
+    "Colon: inside",
+    "# not a comment",
+    "Quote \"here\" and 'there'",
+    "Unicode é",
+];
+const KINDS: &[DefinitionKind] = &[
+    DefinitionKind::ApplePayload,
+    DefinitionKind::AppleDeclaration,
+    DefinitionKind::WindowsCsp,
+    DefinitionKind::AndroidSetting,
+    DefinitionKind::AndroidAppConfig,
+    DefinitionKind::MattraxConfig,
+];
+const SCALARS: &[ValueType] = &[
+    ValueType::Bool,
+    ValueType::Int,
+    ValueType::Real,
+    ValueType::String,
+    ValueType::Data,
+    ValueType::Date,
+    ValueType::Any,
+];
+const CONTAINERS: &[ValueType] = &[ValueType::Array, ValueType::Dict];
+const WORDS: &[&str] = &["alpha", "beta", "gamma"];
+
+struct Input<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Input<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    fn byte(&mut self) -> u8 {
+        let byte = self.bytes.get(self.at).copied().unwrap_or(0);
+        self.at += 1;
+        byte
+    }
+
+    fn flag(&mut self) -> bool {
+        self.byte() % 2 == 0
+    }
+
+    fn below(&mut self, bound: u8) -> u8 {
+        self.byte() % bound
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[usize::from(self.byte()) % items.len()]
+    }
+
+    fn subset<T: Copy>(&mut self, items: &[T]) -> Vec<T> {
+        items.iter().copied().filter(|_| self.flag()).collect()
+    }
+
+    fn text(&mut self) -> Option<String> {
+        self.flag().then(|| self.pick(TEXTS).to_owned())
+    }
+}
+
+fn source(input: &mut Input<'_>) -> Source {
+    let mut version = format!(
+        "{}.{}.{}",
+        input.below(10),
+        input.below(10),
+        input.below(10)
+    );
+    if input.flag() {
+        version.push_str("-rc.1");
+    }
+    let manifest = Manifest {
+        format: 1,
+        name: input
+            .pick(&["example", "mattrax/configurations"])
+            .to_owned(),
+        version,
+        description: input.text(),
+    };
+    let count = input.below(5);
+    let definitions = (0..count).map(|index| definition(input, index)).collect();
+    Source {
+        manifest,
+        definitions,
+    }
+}
+
+fn definition(input: &mut Input<'_>, index: u8) -> Definition {
+    let kind = input.pick(KINDS);
+    let availability = availability(input, kind);
+    let windowed = kind == DefinitionKind::WindowsCsp;
+    let settings = settings(input, &availability, windowed, 0);
+    Definition {
+        id: format!("gen/{index}"),
+        kind,
+        target: format!("target.{index}"),
+        title: format!("Definition {index}"),
+        description: input.text(),
+        documentation: input.flag().then(|| format!("https://example.com/{index}")),
+        availability,
+        settings,
+    }
+}
+
+fn availability(input: &mut Input<'_>, kind: DefinitionKind) -> Availability {
+    let mut availability = Availability::default();
+    if !input.flag() {
+        return availability;
+    }
+    match kind {
+        DefinitionKind::ApplePayload | DefinitionKind::AppleDeclaration => {
+            availability.ios = Some(apple_support(input));
+            if input.flag() {
+                availability.macos = Some(apple_support(input));
+            }
+        }
+        DefinitionKind::WindowsCsp => availability.windows = Some(windows_support(input)),
+        DefinitionKind::AndroidSetting | DefinitionKind::AndroidAppConfig => {
+            availability.android = Some(android_support(input));
+        }
+        DefinitionKind::MattraxConfig => {}
+    }
+    availability
+}
+
+fn apple_support(input: &mut Input<'_>) -> AppleSupport {
+    AppleSupport {
+        supported: true,
+        introduced: input.flag().then(|| format!("14.{}", input.below(10))),
+        deprecated: input.flag().then_some("17.0".to_owned()),
+        removed: input.flag().then_some("18.0".to_owned()),
+        supervised: input.flag(),
+        automated_enrollment: input.flag(),
+        user_approved: input.flag(),
+        scopes: input.subset(&[Scope::Device, Scope::User]),
+        user_enrollment: input.flag().then(|| {
+            input.pick(&[
+                Allowance::Allowed,
+                Allowance::Forbidden,
+                Allowance::Required,
+            ])
+        }),
+        shared_ipad: None,
+    }
+}
+
+fn windows_support(input: &mut Input<'_>) -> WindowsSupport {
+    WindowsSupport {
+        supported: true,
+        introduced: input
+            .flag()
+            .then(|| format!("10.0.{}", 19041 + u32::from(input.byte()))),
+        deprecated: input.flag().then_some("10.0.22631".to_owned()),
+        removed: None,
+        editions: input.subset(&[
+            WindowsEdition::Home,
+            WindowsEdition::Pro,
+            WindowsEdition::Enterprise,
+            WindowsEdition::Education,
+        ]),
+        scopes: input.subset(&[Scope::Device, Scope::User]),
+    }
+}
+
+fn android_support(input: &mut Input<'_>) -> AndroidSupport {
+    AndroidSupport {
+        supported: true,
+        introduced: input.flag().then(|| 26 + u32::from(input.below(5))),
+        deprecated: input.flag().then_some(33),
+        removed: input.flag().then_some(35),
+        modes: input.subset(&[AndroidMode::WorkProfile, AndroidMode::DeviceOwner]),
+        scopes: input.subset(&[Scope::Device, Scope::User]),
+    }
+}
+
+fn settings(
+    input: &mut Input<'_>,
+    availability: &Availability,
+    windowed: bool,
+    depth: u8,
+) -> Vec<Setting> {
+    let count = input.below(4);
+    (0..count)
+        .map(|index| {
+            let mut setting = new_setting(input, availability, depth);
+            setting.key = format!("k{index}");
+            if windowed {
+                setting.windows = Some(windows_node(input, setting.value_type));
+            }
+            setting
+        })
+        .collect()
+}
+
+fn new_setting(input: &mut Input<'_>, availability: &Availability, depth: u8) -> Setting {
+    let value_type = if depth < 2 && input.flag() {
+        input.pick(CONTAINERS)
+    } else {
+        input.pick(SCALARS)
+    };
+    let mut setting = Setting {
+        key: String::new(),
+        value_type,
+        title: input.text(),
+        description: input.text(),
+        required: input.flag(),
+        default: None,
+        min: None,
+        max: None,
+        min_length: None,
+        max_length: None,
+        pattern: None,
+        values: Vec::new(),
+        items: None,
+        settings: Vec::new(),
+        windows: None,
+        availability: if input.flag() {
+            availability.clone()
+        } else {
+            Availability::default()
+        },
+    };
+    match value_type {
+        ValueType::Bool => {
+            if input.flag() {
+                setting.default = Some(json!(input.flag()));
+            }
+        }
+        ValueType::Int => {
+            let low = i32::from(input.byte()) - 100;
+            let high = low + i32::from(input.below(50));
+            setting.min = Some(f64::from(low));
+            setting.max = Some(f64::from(high));
+            let bounds = if high > low {
+                vec![low, high]
+            } else {
+                vec![low]
+            };
+            if input.flag() {
+                setting.values = bounds
+                    .into_iter()
+                    .map(|value| Choice {
+                        value: json!(value),
+                        title: input.text(),
+                    })
+                    .collect();
+            }
+            setting.default = match setting.values.first() {
+                Some(choice) => Some(choice.value.clone()),
+                None => input
+                    .flag()
+                    .then(|| json!(low + (i32::from(input.below(50)) % (high - low + 1)))),
+            };
+        }
+        ValueType::Real => {
+            let low = f64::from(input.byte()) / 2.0 - 50.0;
+            let high = low + f64::from(input.below(40)) / 2.0;
+            setting.min = Some(low);
+            setting.max = Some(high);
+            let bounds = if high > low {
+                vec![low, high]
+            } else {
+                vec![low]
+            };
+            if input.flag() {
+                setting.values = bounds
+                    .into_iter()
+                    .map(|value| Choice {
+                        value: json!(value),
+                        title: None,
+                    })
+                    .collect();
+            }
+            setting.default = match setting.values.first() {
+                Some(choice) => Some(choice.value.clone()),
+                None => input.flag().then(|| json!(low)),
+            };
+        }
+        ValueType::String => {
+            setting.values = input
+                .subset(WORDS)
+                .into_iter()
+                .map(|word| Choice {
+                    value: json!(word),
+                    title: None,
+                })
+                .collect();
+            if input.flag() {
+                setting.pattern = Some("^[a-z]+$".to_owned());
+            }
+            if input.flag() {
+                setting.min_length = Some(1);
+            }
+            if input.flag() {
+                setting.max_length = Some(5);
+            }
+            setting.default = match setting.values.first() {
+                Some(choice) => Some(choice.value.clone()),
+                None => input.flag().then(|| json!("beta")),
+            };
+        }
+        ValueType::Data => {
+            if input.flag() {
+                setting.min_length = Some(1);
+            }
+            if input.flag() {
+                setting.max_length = Some(64);
+            }
+        }
+        ValueType::Date => {}
+        ValueType::Any => {
+            if input.flag() {
+                setting.default = Some(json!({ "enabled": true }));
+            }
+        }
+        ValueType::Array => {
+            if input.flag() {
+                setting.min_length = Some(1);
+            }
+            if input.flag() {
+                setting.max_length = Some(4);
+            }
+            setting.items = Some(Box::new(new_setting(input, availability, depth + 1)));
+        }
+        ValueType::Dict => {
+            setting.settings = settings(input, availability, false, depth + 1);
+        }
+    }
+    setting
+}
+
+fn windows_node(input: &mut Input<'_>, value_type: ValueType) -> WindowsNode {
+    let format = match value_type {
+        ValueType::Int => WindowsFormat::Int,
+        ValueType::Bool => WindowsFormat::Bool,
+        ValueType::Real => WindowsFormat::Float,
+        ValueType::Data => WindowsFormat::B64,
+        ValueType::Date => WindowsFormat::Chr,
+        ValueType::Any => WindowsFormat::Null,
+        ValueType::String | ValueType::Array | ValueType::Dict => {
+            input.pick(&[WindowsFormat::Chr, WindowsFormat::Xml])
+        }
+    };
+    WindowsNode {
+        format,
+        access: input.subset(&[
+            WindowsAccess::Add,
+            WindowsAccess::Get,
+            WindowsAccess::Replace,
+            WindowsAccess::Delete,
+            WindowsAccess::Exec,
+        ]),
+    }
+}
+
+fn assert_valid(source: &Source) {
+    for definition in &source.definitions {
+        let problems = check_definition(definition);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+    let problems = check_source(&source.manifest, &source.definitions);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+fn directory(source: &Source) -> Vec<SourceFile> {
+    let mut files = vec![SourceFile::new(
+        MANIFEST_FILE,
+        serde_norway::to_string(&source.manifest).unwrap(),
+    )];
+    for (index, definition) in source.definitions.iter().enumerate() {
+        files.push(SourceFile::new(
+            format!("definitions/{index}.yaml"),
+            serde_norway::to_string(definition).unwrap(),
+        ));
+    }
+    files
+}
+
+#[tear_pbt::test]
+fn directory_form_round_trips(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    assert_valid(&source);
+    let loaded = load(directory(&source));
+    assert!(
+        loaded.diagnostics.is_empty(),
+        "{}",
+        loaded.diagnostics.render()
+    );
+    assert_eq!(loaded.source, Some(source));
+}
+
+#[tear_pbt::test]
+fn bundle_round_trips(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    assert_valid(&source);
+    assert_eq!(load_bundle(&bundle(&source)), Ok(source));
+}
+
+#[tear_pbt::test]
+fn load_never_panics_on_arbitrary_text(bytes: Vec<u8>) {
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let files = directory(&source(&mut Input::new(&bytes)));
+
+    let mut with_text_manifest = files.clone();
+    with_text_manifest[0] = SourceFile::new(MANIFEST_FILE, text.clone());
+    let _ = load(with_text_manifest);
+
+    let mut with_text_definition = files;
+    with_text_definition.push(SourceFile::new("definitions/text.yaml", text));
+    let _ = load(with_text_definition);
+}
+
+#[tear_pbt::test]
+fn load_bundle_never_panics_on_arbitrary_bytes(bytes: Vec<u8>) {
+    let _ = load_bundle(&bytes);
+}

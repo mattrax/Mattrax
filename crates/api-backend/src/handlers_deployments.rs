@@ -16,7 +16,6 @@ use serde_json::Value;
 
 use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
 use crate::deployment_prepare::{Stage, invalid_secrets, persist, prepare};
-use crate::handlers_files::{finalize_uploads, missing_in_storage};
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
@@ -69,41 +68,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let CreateDeploymentRequest { config, message } = req.payload;
 
             let prepared = prepare(&state, &tenant, config, Stage::Existing).await?;
-            finalize_uploads(&state, &tenant, &prepared.files).await?;
-            let unresolved = missing_in_storage(&state, &tenant, &prepared.files)
-                .await
-                .map_err(internal)?;
-            if !unresolved.is_empty() {
-                let issues = unresolved
-                    .iter()
-                    .map(|file| {
-                        Issue::error(
-                            "missing-file",
-                            String::new(),
-                            format!(
-                                "file {} ({} bytes) has not been uploaded",
-                                file.sha256, file.size
-                            ),
-                        )
-                    })
-                    .collect();
-                let list = unresolved
-                    .iter()
-                    .map(|file| file.sha256.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(crate::auth::problem_with(
-                    mttx_api::Problem::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "missing-files",
-                        format!("the configuration references missing files: {list}"),
-                    )
-                    .with_issues(issues),
-                    &[],
-                ));
-            }
-
-            let (android_manifest, apple_bundle) = persist(&state, &tenant, &prepared).await?;
+            let bundles = persist(&state, &tenant, &prepared).await?;
             let result = state
                 .depot
                 .deployment_create(
@@ -112,8 +77,9 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         config: prepared.sha.clone(),
                         message,
                         secrets: prepared.secrets.keys().cloned().collect(),
-                        android_manifest,
-                        apple_bundle,
+                        android_manifest: bundles.android_manifest,
+                        apple_bundle: bundles.apple_bundle,
+                        windows_bundle: bundles.windows_bundle,
                         warnings: prepared.warnings.clone(),
                         policies: prepared
                             .android
@@ -230,10 +196,13 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 /// The deployment's configuration as the YAML a tenant repository holds: `tenant.id` and
-/// `tenant.server` are removed, since the client writes those. Optional and empty values are left
-/// out by the serialisation itself.
+/// `tenant.server` are removed, since the client writes those, and definition sources are written
+/// as their specs, without their bundles. Optional and empty values are left out by the
+/// serialisation itself.
 pub fn render_yaml(config: &ResolvedConfig) -> Result<Value, String> {
-    let mut value = serde_json::to_value(config).map_err(|error| error.to_string())?;
+    let mut value = config
+        .to_source_value()
+        .map_err(|error| error.to_string())?;
     if let Some(tenant) = value.get_mut("tenant").and_then(Value::as_object_mut) {
         tenant.remove("id");
         tenant.remove("server");
@@ -403,9 +372,10 @@ mod tests {
 
     use mttx_config_schema::{
         AccessEntry, AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AppleConfig,
-        AppleEnrollment, Provider, ResolvedConfig, SamlConfig, Support, Text,
+        AppleEnrollment, Asset, AssetFile, DefinitionSource, DefinitionSourceSpec, Provider,
+        ResolvedConfig, SamlConfig, Support, Text,
     };
-    use mttx_domain::{Email, TenantId};
+    use mttx_domain::{Email, Sha256, TenantId};
     use mttx_testkit::minimal_config;
 
     use super::render_yaml;
@@ -450,6 +420,36 @@ mod tests {
                 .insert("auditor".to_owned(), vec!["devices:manage".to_owned()]);
         }
         if on() {
+            config.definitions.push(DefinitionSource {
+                spec: DefinitionSourceSpec::Github {
+                    github: "mattrax/configurations@1.0.0".to_owned(),
+                },
+                bundle: Asset {
+                    file: AssetFile {
+                        sha256: Sha256::from_bytes(b"bundle"),
+                        size: 6,
+                        name: "definitions.json".to_owned(),
+                    },
+                },
+            });
+        }
+        if on() {
+            config.definitions.push(DefinitionSource {
+                spec: DefinitionSourceSpec::Git {
+                    git: "https://github.com/acme/mdm-definitions".to_owned(),
+                    rev: "v2.0.1".to_owned(),
+                    path: on().then(|| "definitions".to_owned()),
+                },
+                bundle: Asset {
+                    file: AssetFile {
+                        sha256: Sha256::from_bytes(b"checkout"),
+                        size: 8,
+                        name: "definitions.json".to_owned(),
+                    },
+                },
+            });
+        }
+        if on() {
             config.tenant.providers.push(Provider {
                 id: "idp".to_owned(),
                 name: on().then(|| Text::Plain("Corp".to_owned())),
@@ -481,7 +481,23 @@ mod tests {
         let mut on = || bits.next().is_some_and(|byte| byte % 2 == 1);
         let config = configuration(&mut on);
         let yaml = serde_norway::to_string(&render_yaml(&config).unwrap()).unwrap();
-        let mut parsed: ResolvedConfig = serde_norway::from_str(&yaml).unwrap();
+        let mut value: serde_json::Value = serde_norway::from_str(&yaml).unwrap();
+        let specs = value
+            .as_object_mut()
+            .unwrap()
+            .remove("definitions")
+            .unwrap_or_else(|| serde_json::json!([]));
+        let specs: Vec<DefinitionSourceSpec> = serde_json::from_value(specs).unwrap();
+        let mut parsed: ResolvedConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            specs,
+            config
+                .definitions
+                .iter()
+                .map(|source| source.spec.clone())
+                .collect::<Vec<_>>()
+        );
+        parsed.definitions = config.definitions.clone();
         parsed.tenant.id = config.tenant.id.clone();
         parsed.tenant.server = config.tenant.server.clone();
         assert_eq!(parsed, config);

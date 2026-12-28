@@ -76,7 +76,7 @@ async fn policies_are_described_as_objects() {
 
     assert_eq!(
         schemas["PolicyEntry"]["anyOf"].as_array().map(Vec::len),
-        Some(2)
+        Some(3)
     );
     assert_eq!(schemas["ApplePolicy"]["type"], "object");
     assert_eq!(schemas["AndroidPolicy"]["type"], "object");

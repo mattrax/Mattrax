@@ -20,7 +20,7 @@ fn the_exported_configuration_gains_the_tenant_id_and_server_after_its_tenant_bl
 
     assert_eq!(
         text,
-        "tenant:\n  id: tnt_01J0000000000000000000000Z\n  server: \"https://mdm.example\"\n  name: Acme\npolicies:\n  - kind: apple\n"
+        "tenant:\n  id: tnt_01J0000000000000000000000Z\n  server: \"https://mdm.example\"\n  name: Acme\npolicies:\n  - kind: apple\ndefinitions:\n  - github: mattrax/configurations@1.0.0-beta.1\n"
     );
 }
 

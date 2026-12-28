@@ -34,8 +34,11 @@ specta = { version = "2.0.0-rc.29", features = ["derive"] }
 mttx-api.workspace = true
 mttx-config-schema.workspace = true
 mttx-depot.workspace = true
+mttx-definitions.workspace = true
 mttx-domain.workspace = true
 mttx-egress.workspace = true
+mttx-policy.workspace = true
+mttx-source.workspace = true
 mttx-machine.workspace = true
 mttx-storage.workspace = true
 rand = "0.10"

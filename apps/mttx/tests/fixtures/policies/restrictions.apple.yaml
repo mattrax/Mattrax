@@ -1,0 +1,5 @@
+name: Restrictions
+payloads:
+  - type: com.apple.applicationaccess
+    settings:
+      allowCamra: false

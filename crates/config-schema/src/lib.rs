@@ -15,7 +15,13 @@ use mttx_domain::{
 };
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use specta::Type;
+
+#[cfg(feature = "schema")]
+mod definition;
+#[cfg(feature = "schema")]
+pub use definition::config_definition;
 
 /// The fields whose value is an `Asset`, as JSON pointer segments. A `$file` at one of
 /// these is a binary asset that must be an image; a `$file` anywhere else must be UTF-8 text.
@@ -34,10 +40,13 @@ pub fn is_image(bytes: &[u8]) -> bool {
 /// the resolver loads into `ResolvedConfig`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SourceConfig {
     pub tenant: TenantConfig,
     #[serde(default)]
     pub policies: Vec<PolicySpec>,
+    #[serde(default)]
+    pub definitions: Vec<DefinitionSourceSpec>,
 }
 
 /// One entry in a source file's `policies:` list: a file path, or an object with the path
@@ -58,13 +67,22 @@ pub struct PolicySpec {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct PolicyOptions {
     path: String,
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "crate::definition::apple_policy_kind_schema")
+    )]
     kind: Option<apple_dm_policy::ApplePolicyKind>,
     #[serde(default)]
     raw: bool,
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "crate::definition::apple_policy_conditions_schema")
+    )]
     conditions: Option<apple_dm_policy::PolicyConditions>,
     #[serde(default = "default_true")]
     validate: bool,
@@ -72,6 +90,18 @@ struct PolicyOptions {
 
 fn default_true() -> bool {
     true
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for PolicySpec {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PolicySpec".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let options = generator.subschema_for::<PolicyOptions>();
+        schemars::json_schema!({"anyOf": [{"type": "string"}, options]})
+    }
 }
 
 impl<'de> Deserialize<'de> for PolicySpec {
@@ -112,6 +142,93 @@ impl<'de> Deserialize<'de> for PolicySpec {
     }
 }
 
+/// One entry in a source file's `definitions:` list: a definition source to fetch or read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(untagged, deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum DefinitionSourceSpec {
+    /// A GitHub release asset, written `owner/repo@MAJOR.MINOR.PATCH`.
+    Github { github: String },
+    /// A git repository at an exact tag or commit, with the definitions in `path`.
+    Git {
+        git: String,
+        rev: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    /// A local directory, relative to the file that lists it.
+    Path { path: String },
+}
+
+impl DefinitionSourceSpec {
+    /// Why the spec can't be used, or `None` when it can.
+    pub fn problem(&self) -> Option<String> {
+        match self {
+            Self::Github { github } => parse_github(github).err(),
+            Self::Git { git, rev, .. } => {
+                if git.trim().is_empty() {
+                    Some("`git` must be a repository URL".to_owned())
+                } else if rev.trim().is_empty() {
+                    Some("`rev` must be an exact tag or commit".to_owned())
+                } else {
+                    None
+                }
+            }
+            Self::Path { path } => path
+                .trim()
+                .is_empty()
+                .then(|| "`path` must name a directory".to_owned()),
+        }
+    }
+}
+
+/// A GitHub release of a definition source, parsed from `owner/repo@version`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubSource {
+    pub owner: String,
+    pub repo: String,
+    pub version: semver::Version,
+}
+
+/// Parses `owner/repo@MAJOR.MINOR.PATCH`, the form a `github` definition source takes.
+pub fn parse_github(text: &str) -> Result<GithubSource, String> {
+    let shape = "write `owner/repo@MAJOR.MINOR.PATCH`, such as `mattrax/configurations@1.0.0`";
+    let (repository, version) = text
+        .split_once('@')
+        .ok_or_else(|| format!("`{text}` has no version; {shape}"))?;
+    let (owner, repo) = repository
+        .split_once('/')
+        .ok_or_else(|| format!("`{repository}` is not owner/repo; {shape}"))?;
+    if !is_github_name(owner) || !is_github_name(repo) {
+        return Err(format!("`{repository}` is not owner/repo; {shape}"));
+    }
+    let version = semver::Version::parse(version).map_err(|error| {
+        format!("`{version}` is not an exact semantic version ({error}); {shape}")
+    })?;
+    Ok(GithubSource {
+        owner: owner.to_owned(),
+        repo: repo.to_owned(),
+        version,
+    })
+}
+
+fn is_github_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+}
+
+/// A definition source a configuration uses, with the processed bundle the CLI uploads for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct DefinitionSource {
+    /// Where the definitions came from.
+    pub spec: DefinitionSourceSpec,
+    /// The processed JSON bundle, stored by content hash.
+    pub bundle: Asset,
+}
+
 /// The root of a resolved tenant configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
@@ -120,6 +237,9 @@ pub struct ResolvedConfig {
     /// Device management policies referenced by the configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<PolicyEntry>,
+    /// Definition sources the configuration lists, each with its bundle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub definitions: Vec<DefinitionSource>,
 }
 
 /// The server a configuration is validated for.
@@ -358,6 +478,7 @@ impl ResolvedConfig {
         let Self {
             tenant,
             policies: _,
+            definitions,
         } = self;
         let TenantConfig {
             id: _,
@@ -421,7 +542,31 @@ impl ResolvedConfig {
                 references.text(client_secret, format!("{base}/oidc/client_secret"));
             }
         }
+        for (index, source) in definitions.iter().enumerate() {
+            references.file(&source.bundle.file, format!("/definitions/{index}/bundle"));
+        }
         references
+    }
+
+    /// The configuration as a source file lists it: definitions as the specs they were written
+    /// as, without the bundles the CLI uploads.
+    pub fn to_source_value(&self) -> Result<Value, serde_json::Error> {
+        let mut value = serde_json::to_value(self)?;
+        if let Value::Object(map) = &mut value {
+            map.remove("definitions");
+            if !self.definitions.is_empty() {
+                map.insert(
+                    "definitions".to_owned(),
+                    serde_json::to_value(
+                        self.definitions
+                            .iter()
+                            .map(|source| &source.spec)
+                            .collect::<Vec<_>>(),
+                    )?,
+                );
+            }
+        }
+        Ok(value)
     }
 
     /// Check rules the types alone cannot express. The CLI reports these
@@ -664,15 +809,6 @@ impl ResolvedConfig {
                     format!("two policies use the same source key '{source}'"),
                 );
             }
-            if let PolicyEntry::Android(policy) = entry
-                && !policy.validate
-            {
-                issue(
-                    "policy-validate-unsupported",
-                    format!("/policies/{index}/validate"),
-                    "`validate: false` is only supported for Apple policies; Android policies are compiled from their settings, which needs validation".to_owned(),
-                );
-            }
         }
 
         // Roles.
@@ -888,6 +1024,7 @@ pub struct ValidatedEntry<'a> {
 /// The `tenant.android:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AndroidConfig {
     /// Android enrollment settings. Enrollment is off when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -897,6 +1034,7 @@ pub struct AndroidConfig {
 /// The `tenant.android.enrollment:` block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AndroidEnrollment {
     /// How enrolled Android devices are managed. Defaults to `device_owner`.
     #[serde(default)]
@@ -906,6 +1044,7 @@ pub struct AndroidEnrollment {
 /// How an Android device is managed. The same modes as `android-dm-policy`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum AndroidEnrollmentMode {
     /// Mattrax manages the whole device.
     #[default]
@@ -917,6 +1056,7 @@ pub enum AndroidEnrollmentMode {
 /// The `tenant.apple:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AppleConfig {
     /// Apple enrollment settings. Enrollment is off when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -926,6 +1066,7 @@ pub struct AppleConfig {
 /// The `tenant.apple.enrollment:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AppleEnrollment {}
 
 /// A secret reference in its resolved JSON form: `{"$secret": "name", "version": 1}`.
@@ -949,6 +1090,7 @@ impl ConfigSecretRef {
 pub enum PolicyEntry {
     Android(AndroidPolicy),
     Apple(ApplePolicy),
+    Windows(WindowsPolicy),
 }
 
 /// The platform a policy targets.
@@ -956,6 +1098,7 @@ pub enum PolicyEntry {
 pub enum PolicyPlatform {
     Android,
     Apple,
+    Windows,
 }
 
 impl PolicyEntry {
@@ -964,6 +1107,7 @@ impl PolicyEntry {
         match self {
             Self::Android(policy) => &policy.source,
             Self::Apple(policy) => &policy.source,
+            Self::Windows(policy) => &policy.source,
         }
     }
 
@@ -971,6 +1115,7 @@ impl PolicyEntry {
         match self {
             Self::Android(_) => PolicyPlatform::Android,
             Self::Apple(_) => PolicyPlatform::Apple,
+            Self::Windows(_) => PolicyPlatform::Windows,
         }
     }
 }
@@ -1032,6 +1177,29 @@ pub struct ApplePolicy {
     pub validate: bool,
 }
 
+/// One Windows policy loaded from a file and embedded in the resolved
+/// configuration. The server compiles it into SyncML or a declared configuration
+/// document when a deployment is created.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct WindowsPolicy {
+    /// Path relative to the config root; stable identity.
+    pub source: PolicySource,
+    /// The policy bytes, validated against the Windows definitions when they are compiled.
+    pub windows: WindowsPolicyContent,
+    /// Whether Mattrax checks the file before it is deployed.
+    #[serde(default = "default_true")]
+    pub validate: bool,
+}
+
+/// Validated Windows policy bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct WindowsPolicyContent {
+    /// The policy bytes, encoded as base64 in JSON.
+    #[serde(with = "base64_bytes")]
+    #[specta(type = String)]
+    pub bytes: Vec<u8>,
+}
+
 /// Validated Apple policy bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ApplePolicyContent {
@@ -1065,9 +1233,11 @@ mod base64_bytes {
 /// The `tenant:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TenantConfig {
     /// The Mattrax tenant identifier. Optional while a repository is being set up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub id: Option<TenantId>,
     /// The Mattrax server URL. Omitted for Mattrax Cloud.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1077,6 +1247,7 @@ pub struct TenantConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Asset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub domain: Option<Domain>,
     /// Custom hostname for device management traffic, a subdomain of `domain` (or `domain` itself). Changing it strands Apple devices enrolled with the old one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1105,6 +1276,7 @@ pub struct TenantConfig {
 /// One entry in `tenant.providers`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Provider {
     /// Identifier for the provider, unique within the tenant. Access entries name it.
     pub id: String,
@@ -1125,6 +1297,7 @@ pub struct Provider {
 /// SAML settings. Give exactly one of the provider's metadata or its metadata URL.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SamlConfig {
     /// The provider's SAML metadata XML, with exactly one `EntityDescriptor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1137,6 +1310,7 @@ pub struct SamlConfig {
 /// OpenID Connect settings. Without `client_id` the provider is a token provider.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct OidcConfig {
     /// The provider's issuer URL, used for discovery.
     pub issuer: String,
@@ -1157,6 +1331,7 @@ pub struct OidcConfig {
 /// One entry in `tenant.access`: which people (or CI tokens) get which roles.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AccessEntry {
     /// A role to grant, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1183,6 +1358,7 @@ pub struct AccessEntry {
 /// A claim value an access entry requires.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ClaimValue {
     /// A string. Numbers can be written as strings too.
     Text(String),
@@ -1199,6 +1375,7 @@ pub enum ClaimValue {
 /// The `tenant.support:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Support {
     /// Name shown to users who need help.
     pub name: Text,
@@ -1209,13 +1386,16 @@ pub struct Support {
 /// A string field, which may be written inline or reference a secret version.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Text {
     /// A value written directly in the configuration.
     Plain(String),
     /// A reference to a secret version stored on the server.
     Secret {
         #[serde(rename = "$secret")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         name: SecretName,
+        #[cfg_attr(feature = "schema", schemars(with = "std::num::NonZeroU32"))]
         version: SecretVersion,
     },
 }
@@ -1246,6 +1426,7 @@ impl Text {
 /// A binary asset referenced by the configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Asset {
     /// The file metadata, stored under the reserved `$file` key.
     #[serde(rename = "$file")]
@@ -1255,7 +1436,9 @@ pub struct Asset {
 /// Metadata for an uploaded asset.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AssetFile {
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub sha256: Sha256,
     /// Size of the asset in bytes.
     pub size: u64,
@@ -1273,7 +1456,7 @@ pub struct AndroidPolicy {
     pub source: PolicySource,
     /// Described as an object of arbitrary JSON values; its fields are checked
     /// by `android-dm-policy` when the configuration is loaded.
-    #[specta(type = serde_json::Map<String, serde_json::Value>)]
+    #[specta(type = serde_json::Map<String, Value>)]
     pub document: android_dm_policy::PolicyDocument,
     #[serde(default = "default_true")]
     pub validate: bool,
@@ -1359,7 +1542,19 @@ mod tests {
                 max_session_age: None,
             });
         }
+        let mut definitions = Vec::new();
+        for _ in 0..choices.pick(3) {
+            definitions.push(DefinitionSource {
+                spec: DefinitionSourceSpec::Path {
+                    path: "definitions".to_owned(),
+                },
+                bundle: Asset {
+                    file: choices.file(),
+                },
+            });
+        }
         let mut config = base();
+        config.definitions = definitions;
         config.tenant.icon = icon;
         config.tenant.management_host = management_host;
         config.tenant.support = support;
@@ -1385,6 +1580,7 @@ mod tests {
                 apple: None,
             },
             policies: Vec::new(),
+            definitions: Vec::new(),
         }
     }
 
@@ -1533,10 +1729,37 @@ mod tests {
                 validate: choices.present(),
             })
             .collect();
-        let source = SourceConfig { tenant, policies };
+        let definitions = (0..choices.pick(3))
+            .map(|index| match choices.pick(3) {
+                0 => DefinitionSourceSpec::Github {
+                    github: format!("mattrax/configurations@1.{index}.0"),
+                },
+                1 => DefinitionSourceSpec::Git {
+                    git: "https://example.com/acme.git".to_owned(),
+                    rev: "v2.0.1".to_owned(),
+                    path: choices.present().then(|| "definitions".to_owned()),
+                },
+                _ => DefinitionSourceSpec::Path {
+                    path: format!("definitions/{index}"),
+                },
+            })
+            .collect();
+        let source = SourceConfig {
+            tenant,
+            policies,
+            definitions,
+        };
         let json = serde_json::to_value(&source).expect("serialize");
         let back: SourceConfig = serde_json::from_value(json).expect("deserialize");
         assert_eq!(back, source);
+    }
+
+    #[tear_pbt::test]
+    fn github_definition_sources_take_exactly_a_semantic_version(major: u8, minor: u8, patch: u8) {
+        let version = format!("{major}.{minor}.{patch}");
+        let parsed = parse_github(&format!("mattrax/configurations@{version}")).expect("valid");
+        assert_eq!(parsed.version.to_string(), version);
+        assert!(parse_github(&format!("mattrax/configurations@v{version}")).is_err());
     }
 
     #[tear_pbt::test]
@@ -1546,6 +1769,38 @@ mod tests {
         let object: PolicySpec = serde_json::from_value(json!({ "path": path })).expect("object");
         assert_eq!(bare, object);
         assert!(bare.validate);
+    }
+
+    #[tear_pbt::test]
+    fn policy_entries_deserialise_as_their_own_variant(bytes: Vec<u8>) {
+        let mut choices = Choices { bytes, next: 0 };
+        let source =
+            PolicySource::try_from(format!("policies/{}.yaml", choices.pick(3))).expect("source");
+        let content = vec![choices.pick(255), choices.pick(255)];
+        let kinds = [
+            apple_dm_policy::ApplePolicyKind::Profile,
+            apple_dm_policy::ApplePolicyKind::YamlProfile,
+            apple_dm_policy::ApplePolicyKind::Declaration,
+            apple_dm_policy::ApplePolicyKind::Certificate,
+        ];
+        let apple = PolicyEntry::Apple(ApplePolicy {
+            source: source.clone(),
+            kind: kinds[usize::from(choices.pick(4))],
+            raw: choices.present(),
+            conditions: None,
+            content: ApplePolicyContent::from_bytes(content.clone()),
+            validate: choices.present(),
+        });
+        let windows = PolicyEntry::Windows(WindowsPolicy {
+            source,
+            windows: WindowsPolicyContent { bytes: content },
+            validate: choices.present(),
+        });
+        for entry in [apple, windows] {
+            let json = serde_json::to_value(&entry).expect("serialize");
+            let back: PolicyEntry = serde_json::from_value(json).expect("deserialize");
+            assert_eq!(back, entry);
+        }
     }
 
     #[tear_pbt::test]

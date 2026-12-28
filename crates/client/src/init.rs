@@ -42,6 +42,10 @@ pub enum GenesisProvider {
     Oidc { issuer: String, client_id: String },
 }
 
+/// The definition sources a new configuration lists.
+pub const DEFAULT_DEFINITIONS: &str =
+    "definitions:\n  - github: mattrax/configurations@1.0.0-beta.1\n";
+
 /// The ID the genesis configuration gives an OpenID Connect provider.
 pub const GENESIS_OIDC_PROVIDER: &str = "sso";
 
@@ -116,9 +120,13 @@ pub fn render_config(
     if let Some(server) = server {
         out.push_str(&format!("  server: {}\n", serde_json::to_string(server)?));
     }
+    let has_definitions = rest.contains(&"definitions:");
     for line in rest {
         out.push_str(line);
         out.push('\n');
+    }
+    if !has_definitions {
+        out.push_str(DEFAULT_DEFINITIONS);
     }
     Ok(out)
 }

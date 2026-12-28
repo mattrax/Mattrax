@@ -16,6 +16,7 @@ http = "1"
 mttx-api.workspace = true
 mttx-config.workspace = true
 mttx-config-schema.workspace = true
+mttx-definitions.workspace = true
 mttx-domain.workspace = true
 mttx-egress.workspace = true
 keygu = "0.1.2"

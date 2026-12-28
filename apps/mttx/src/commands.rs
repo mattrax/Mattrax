@@ -22,10 +22,12 @@ use crate::error::{Error, Reported, Usage};
 
 mod apple;
 mod auth;
+mod definitions;
 mod deployment;
 mod devices;
 mod domains;
 mod init;
+mod lint;
 mod policies;
 mod secret;
 mod services;
@@ -76,6 +78,7 @@ const COMMANDS: &[Node] = &[
     domains::COMMAND,
     devices::COMMAND,
     policies::COMMAND,
+    definitions::COMMAND,
     version::COMMAND,
 ];
 
@@ -156,6 +159,22 @@ pub fn selected_config() -> Result<(std::path::PathBuf, Resolved), Error> {
     })?;
     let resolved = resolve_config(&path)?;
     Ok((path, resolved))
+}
+
+/// The selected configuration with its definition sources attached. With `offline`, sources
+/// come from the cache only.
+pub fn selected_config_with_definitions(
+    offline: bool,
+) -> Result<(std::path::PathBuf, Resolved, Vec<mttx_definitions::Source>), Error> {
+    let (path, mut resolved) = selected_config()?;
+    let context = crate::host::context()?;
+    let cache = crate::host::definitions_cache_dir()?;
+    let sources = block_on(async {
+        mttx_client::definitions::attach(&context, &mut resolved, &cache, offline)
+            .await
+            .map_err(crate::error::client)
+    })?;
+    Ok((path, resolved, sources))
 }
 
 /// The tenant a tenant-scoped command acts on and the server it lives on. The

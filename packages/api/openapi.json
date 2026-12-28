@@ -349,6 +349,10 @@
             "const": "profile"
           },
           {
+            "const": "yaml_profile",
+            "description": "An Apple profile written as YAML. Its bytes are the YAML text until the\nserver compiles them into a configuration profile."
+          },
+          {
             "const": "declaration"
           },
           {
@@ -3300,6 +3304,78 @@
           "location"
         ],
         "type": "object"
+      },
+      "DefinitionSource": {
+        "additionalProperties": false,
+        "description": "A definition source a configuration uses, with the processed bundle the CLI uploads for it.",
+        "properties": {
+          "bundle": {
+            "$ref": "#/components/schemas/Asset",
+            "description": "The processed JSON bundle, stored by content hash."
+          },
+          "spec": {
+            "$ref": "#/components/schemas/DefinitionSourceSpec",
+            "description": "Where the definitions came from."
+          }
+        },
+        "required": [
+          "spec",
+          "bundle"
+        ],
+        "title": "DefinitionSource",
+        "type": "object"
+      },
+      "DefinitionSourceSpec": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "A GitHub release asset, written `owner/repo@MAJOR.MINOR.PATCH`.",
+            "properties": {
+              "github": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "github"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A git repository at an exact tag or commit, with the definitions in `path`.",
+            "properties": {
+              "git": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "git",
+              "rev"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A local directory, relative to the file that lists it.",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "One entry in a source file's `definitions:` list: a definition source to fetch or read.",
+        "title": "DefinitionSourceSpec"
       },
       "DeleteDeviceError": {
         "anyOf": [
@@ -10784,6 +10860,9 @@
           },
           {
             "$ref": "#/components/schemas/ApplePolicy"
+          },
+          {
+            "$ref": "#/components/schemas/WindowsPolicy"
           }
         ],
         "description": "One entry in `policies:`.",
@@ -11660,6 +11739,13 @@
         "additionalProperties": false,
         "description": "The root of a resolved tenant configuration.",
         "properties": {
+          "definitions": {
+            "description": "Definition sources the configuration lists, each with its bundle.",
+            "items": {
+              "$ref": "#/components/schemas/DefinitionSource"
+            },
+            "type": "array"
+          },
           "policies": {
             "description": "Device management policies referenced by the configuration.",
             "items": {
@@ -13503,6 +13589,45 @@
         "description": "A version constraint such as `>= 14, < 18`. Parsed where it enters the system,\nso a value of this type always has at least one well-formed clause.",
         "title": "VersionConstraint",
         "type": "string"
+      },
+      "WindowsPolicy": {
+        "additionalProperties": false,
+        "description": "One Windows policy loaded from a file and embedded in the resolved\nconfiguration. The server compiles it into SyncML or a declared configuration\ndocument when a deployment is created.",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/PolicySource",
+            "description": "Path relative to the config root; stable identity."
+          },
+          "validate": {
+            "description": "Whether Mattrax checks the file before it is deployed.",
+            "type": "boolean"
+          },
+          "windows": {
+            "$ref": "#/components/schemas/WindowsPolicyContent",
+            "description": "The policy bytes, validated against the Windows definitions when they are compiled."
+          }
+        },
+        "required": [
+          "source",
+          "windows"
+        ],
+        "title": "WindowsPolicy",
+        "type": "object"
+      },
+      "WindowsPolicyContent": {
+        "additionalProperties": false,
+        "description": "Validated Windows policy bytes.",
+        "properties": {
+          "bytes": {
+            "description": "The policy bytes, encoded as base64 in JSON.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes"
+        ],
+        "title": "WindowsPolicyContent",
+        "type": "object"
       }
     },
     "securitySchemes": {

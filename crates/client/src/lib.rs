@@ -11,6 +11,7 @@ pub mod auth;
 pub mod client;
 pub mod context;
 pub mod credentials;
+pub mod definitions;
 pub mod deployment;
 pub mod dpop;
 pub mod error;

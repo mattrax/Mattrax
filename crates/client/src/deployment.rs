@@ -139,12 +139,14 @@ pub async fn export(
             version,
         })
         .await?;
-    let value = serde_json::to_value(&config)
+    let value = config
+        .to_source_value()
         .map_err(|error| Error::Other(format!("could not encode config: {error}")))?;
     let assets: BTreeMap<Sha256, AssetFile> = config
         .references()
         .files
         .into_iter()
+        .filter(|(_, pointer)| !pointer.starts_with("/definitions/"))
         .map(|(file, _)| (file.sha256.clone(), file))
         .collect();
 

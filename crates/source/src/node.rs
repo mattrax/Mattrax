@@ -155,13 +155,35 @@ impl<'a> SourceMap<'a> {
     }
 }
 
+/// Spans for byte offsets into a source text, for formats that index bytes
+/// rather than characters.
+pub struct ByteSpans<'a> {
+    map: SourceMap<'a>,
+}
+
+impl<'a> ByteSpans<'a> {
+    pub fn new(file: &'a Path, source: &'a str) -> Self {
+        Self {
+            map: SourceMap::new(file, source),
+        }
+    }
+
+    pub fn span(&self, start: usize, end: usize) -> Span {
+        Span::new(
+            self.map.file,
+            self.map.position(start),
+            self.map.position(end),
+        )
+    }
+}
+
 /// Parse a YAML or JSON document into the span-carrying node tree.
 ///
 /// JSON is a subset of YAML's flow syntax, so one parser handles both. The
 /// file extension is used by the caller only to choose how files are treated;
 /// both forms produce the same tags: YAML `!Tag` nodes and the reserved
 /// single-key objects `{"$tag": ...}`.
-pub(crate) fn parse_document(
+pub fn parse_document(
     file: &Path,
     source: &str,
     diagnostics: &mut Vec<Diagnostic>,
@@ -284,5 +306,104 @@ impl Converter<'_> {
             }
         };
         Node { kind, span }
+    }
+}
+
+/// The span of the node a JSON pointer refers to, or of its closest ancestor.
+pub fn pointer_span(root: &Node, pointer: &str) -> Option<Span> {
+    let mut current = root;
+    for segment in pointer.split('/').skip(1) {
+        let segment = segment.replace("~1", "/").replace("~0", "~");
+        let next = match &current.kind {
+            NodeKind::Map(entries) => entries
+                .iter()
+                .find(|entry| entry.key == segment)
+                .map(|entry| &entry.value),
+            NodeKind::Seq(items) => segment
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index)),
+            _ => None,
+        };
+        match next {
+            Some(node) => current = node,
+            None => break,
+        }
+    }
+    Some(current.span.clone())
+}
+
+/// The span a serde error at `path` is about: the unknown or missing key when
+/// the message names one, otherwise the deepest node on the path.
+pub fn serde_error_span(
+    root: &Node,
+    path: &serde_path_to_error::Path,
+    inner_message: &str,
+) -> Span {
+    let mut current = root;
+    let mut last_span = root.span.clone();
+
+    for segment in path {
+        match segment {
+            serde_path_to_error::Segment::Seq { index } => {
+                if let NodeKind::Seq(items) = &current.kind {
+                    if let Some(item) = items.get(*index) {
+                        current = item;
+                        last_span = item.span.clone();
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            serde_path_to_error::Segment::Map { key } => {
+                if let NodeKind::Map(entries) = &current.kind {
+                    let Some(entry) = entries.iter().find(|entry| &entry.key == key) else {
+                        break;
+                    };
+                    let key_span = entry.key_span.clone();
+                    current = &entry.value;
+                    last_span = entry.value.span.clone();
+                    if inner_message.starts_with("unknown field")
+                        && backticked_field(inner_message) == Some(key.as_str())
+                    {
+                        return key_span;
+                    }
+                } else {
+                    break;
+                }
+            }
+            serde_path_to_error::Segment::Enum { .. } | serde_path_to_error::Segment::Unknown => {}
+        }
+    }
+
+    if let Some(field) = backticked_field(inner_message) {
+        if let Some(entry) = map_entry(current, field) {
+            return entry.key_span.clone();
+        }
+        if let Some(entry) = map_entry(root, field) {
+            return entry.key_span.clone();
+        }
+    }
+
+    last_span
+}
+
+fn backticked_field(message: &str) -> Option<&str> {
+    if !message.contains("unknown field") && !message.contains("missing field") {
+        return None;
+    }
+    let start = message.find('`')? + 1;
+    let rest = &message[start..];
+    let end = rest.find('`')?;
+    Some(&rest[..end])
+}
+
+fn map_entry<'a>(node: &'a Node, key: &str) -> Option<&'a MapEntry> {
+    match &node.kind {
+        NodeKind::Map(entries) => entries.iter().find(|entry| entry.key == key),
+        NodeKind::Tagged { value, .. } => map_entry(value, key),
+        _ => None,
     }
 }

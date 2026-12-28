@@ -96,6 +96,7 @@ impl Depot {
                 android_manifest,
                 warnings,
                 apple_bundle,
+                windows_bundle,
                 policies,
             } = genesis;
             if !secrets.is_empty() {
@@ -133,8 +134,8 @@ impl Depot {
             mttx_sql::query(
                 "INSERT INTO deployments
             (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings,
-             android_manifest, apple_bundle)
-         VALUES (?, 1, NULL, ?, ?, ?, ?, ?, ?, ?)",
+             android_manifest, apple_bundle, windows_bundle)
+         VALUES (?, 1, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(config)
@@ -144,6 +145,7 @@ impl Depot {
             .bind(Json(warnings))
             .bind(android_manifest)
             .bind(apple_bundle)
+            .bind(windows_bundle)
             .execute(&mut tx)
             .await?;
             write_policy_mappings(&mut tx, &id, &policies).await?;

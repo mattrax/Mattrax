@@ -1,0 +1,38 @@
+id: apple/com.apple.applicationaccess
+kind: apple_payload
+target: com.apple.applicationaccess
+title: Restrictions
+description: Limits what the user can do on the device.
+documentation: https://developer.apple.com/documentation/devicemanagement/restrictions
+availability:
+  ios:
+    introduced: "7.0"
+  macos:
+    introduced: "10.9"
+settings:
+  - key: allowCamera
+    type: bool
+    title: Allow camera
+    default: true
+    availability:
+      ios:
+        introduced: "4.0"
+        supervised: true
+  - key: allowAccountModification
+    type: bool
+    title: Allow account modification
+    default: true
+    availability:
+      ios:
+        introduced: "7.0"
+        supervised: true
+  - key: allowAirDrop
+    type: bool
+    title: Allow AirDrop
+    default: true
+    availability:
+      ios:
+        introduced: "7.0"
+        supervised: true
+      macos:
+        introduced: "10.9"

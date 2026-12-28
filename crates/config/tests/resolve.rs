@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mttx_config::{Asset, AssetFile, DiskFiles, resolve};
+use mttx_config::{Asset, AssetFile, DefinitionSourceSpec, DiskFiles, resolve};
 use mttx_domain::{SecretInfo, SecretName, SecretVersion, Sha256, TenantId, Timestamp};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -680,9 +680,19 @@ fn validate_false_skips_apple_checks_and_is_rejected_for_android() {
         "android.yaml",
         format!("{access}  - path: policies/hello_android.yaml\n    validate: false\n"),
     );
-    let diagnostics =
-        resolve(&android_config, &DiskFiles).expect_err("Android policies must be validated");
-    assert!(first_code(&diagnostics, "policy-validate-unsupported"));
+    let resolved =
+        resolve(&android_config, &DiskFiles).expect("unvalidated Android policies resolve");
+    let android: Vec<_> = resolved
+        .config
+        .policies
+        .iter()
+        .filter_map(|entry| match entry {
+            mttx_config::PolicyEntry::Android(policy) => Some(policy),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(android.len(), 1);
+    assert!(!android[0].validate);
 }
 
 #[test]
@@ -1201,4 +1211,212 @@ fn a_configuration_must_grant_an_administrator_through_a_sign_in_provider() {
         codes(&resolve(&path, &DiskFiles).expect_err("no administrator")),
         ["sign-in-admin-required"]
     );
+}
+
+fn definitions_config(definitions: &str) -> String {
+    format!(
+        "tenant:\n  name: Acme\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\ndefinitions:\n{definitions}"
+    )
+}
+
+#[test]
+fn definition_sources_keep_their_specs_and_resolve_paths_from_the_file_that_lists_them() {
+    let dir = TempDir::new();
+    let path = dir.write(
+        "nested/mattrax.yaml",
+        definitions_config(
+            "  - github: mattrax/configurations@1.0.0\n  - git: https://github.com/acme/mdm-definitions\n    rev: v2.0.1\n    path: definitions\n  - path: definitions/acme\n",
+        ),
+    );
+
+    let resolved = resolve(&path, &DiskFiles).expect("config should resolve");
+
+    let specs = &resolved.definition_specs;
+    assert_eq!(specs.len(), 3);
+    assert_eq!(
+        specs[0].spec,
+        DefinitionSourceSpec::Github {
+            github: "mattrax/configurations@1.0.0".to_owned()
+        }
+    );
+    assert_eq!(
+        specs[1].spec,
+        DefinitionSourceSpec::Git {
+            git: "https://github.com/acme/mdm-definitions".to_owned(),
+            rev: "v2.0.1".to_owned(),
+            path: Some("definitions".to_owned()),
+        }
+    );
+    assert_eq!(
+        specs[2].spec,
+        DefinitionSourceSpec::Path {
+            path: "definitions/acme".to_owned()
+        }
+    );
+    assert!(specs.iter().all(|site| site.base == dir.path("nested")));
+    assert!(resolved.config.definitions.is_empty());
+}
+
+#[test]
+fn a_github_definition_source_must_name_an_exact_semantic_version() {
+    let dir = TempDir::new();
+    for (index, spec) in [
+        "mattrax/configurations@1.0",
+        "mattrax/configurations@v1.0.0",
+        "mattrax/configurations",
+        "configurations@1.0.0",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = dir.write(
+            &format!("case-{index}.yaml"),
+            definitions_config(&format!("  - github: {spec}\n")),
+        );
+        let diagnostics = resolve(&path, &DiskFiles).expect_err(spec);
+        assert_eq!(codes(&diagnostics), ["schema"], "{spec}");
+        assert!(diagnostics.render().contains("MAJOR.MINOR.PATCH"), "{spec}");
+    }
+}
+
+#[test]
+fn a_git_definition_source_needs_a_revision_and_no_unknown_keys() {
+    let dir = TempDir::new();
+    let missing_rev = dir.write(
+        "missing-rev.yaml",
+        definitions_config("  - git: https://github.com/acme/mdm-definitions\n"),
+    );
+    let diagnostics = resolve(&missing_rev, &DiskFiles).expect_err("no rev");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+    assert!(diagnostics.render().contains("path: <directory>"));
+
+    let unknown_key = dir.write(
+        "unknown-key.yaml",
+        definitions_config("  - path: definitions\n    rev: v1\n"),
+    );
+    let diagnostics = resolve(&unknown_key, &DiskFiles).expect_err("unknown key");
+    assert_eq!(codes(&diagnostics), ["schema"]);
+}
+
+#[test]
+fn only_one_file_in_an_extends_chain_may_list_definitions() {
+    let dir = TempDir::new();
+    dir.write(
+        "base.yaml",
+        definitions_config("  - path: definitions/base\n"),
+    );
+    let path = dir.write(
+        "mattrax.yaml",
+        "extends: ./base.yaml\ndefinitions:\n  - path: definitions/child\n",
+    );
+    let diagnostics = resolve(&path, &DiskFiles).expect_err("two lists");
+    assert!(codes(&diagnostics).contains(&"extends-conflict".to_owned()));
+}
+
+const APPLE_YAML_PROFILE: &str = "name: Wi-Fi\npayloads:\n  - type: com.apple.wifi.managed\n    name: Acme\n    settings:\n      SSID_STR: Acme\n";
+
+const WINDOWS_POLICY: &str = "scope: device\nsettings:\n  DeviceLock/MinDevicePasswordLength: 8\n";
+
+#[test]
+fn apple_yaml_profiles_and_windows_policies_resolve() {
+    let dir = TempDir::new();
+    dir.write("policies/wifi.apple.yaml", APPLE_YAML_PROFILE);
+    dir.write("policies/lock.windows.yaml", WINDOWS_POLICY);
+    let path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: Acme\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\npolicies:\n  - policies/wifi.apple.yaml\n  - policies/lock.windows.yaml\n",
+    );
+    let resolved = resolve(&path, &DiskFiles).expect("policies resolve");
+    let [
+        mttx_config::PolicyEntry::Apple(apple),
+        mttx_config::PolicyEntry::Windows(windows),
+    ] = resolved.config.policies.as_slice()
+    else {
+        panic!("expected an Apple and a Windows policy");
+    };
+    assert_eq!(apple.kind, apple_dm_policy::ApplePolicyKind::YamlProfile);
+    assert_eq!(apple.source.as_str(), "policies/wifi.apple.yaml");
+    assert_eq!(apple.content.bytes, APPLE_YAML_PROFILE.as_bytes());
+    assert_eq!(windows.source.as_str(), "policies/lock.windows.yaml");
+    assert_eq!(windows.windows.bytes, WINDOWS_POLICY.as_bytes());
+    assert!(
+        resolved
+            .config
+            .has_policies(mttx_config::PolicyPlatform::Windows)
+    );
+}
+
+#[test]
+fn structurally_invalid_apple_yaml_and_windows_policies_point_at_the_problem() {
+    let dir = TempDir::new();
+    dir.write(
+        "policies/bad.apple.yaml",
+        "name: Wi-Fi\ncolour: blue\npayloads:\n  - type: com.apple.wifi.managed\n",
+    );
+    dir.write(
+        "policies/bad.windows.yaml",
+        "scope: device\ncolour: blue\nsettings:\n  DeviceLock/MinDevicePasswordLength: 8\n",
+    );
+    for (entry, file) in [
+        ("policies/bad.apple.yaml", "policies/bad.apple.yaml"),
+        ("policies/bad.windows.yaml", "policies/bad.windows.yaml"),
+    ] {
+        let path = dir.write(
+            "mattrax.yaml",
+            format!("tenant:\n  name: Acme\npolicies:\n  - {entry}\n"),
+        );
+        let diagnostics = resolve(&path, &DiskFiles).expect_err("invalid policy must fail");
+        let schema = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.issue.code == "policy-schema")
+            .expect("policy-schema diagnostic");
+        assert_eq!(schema.primary.start.line, 2, "{entry}");
+        assert!(
+            schema.issue.message.contains("colour"),
+            "{}",
+            schema.issue.message
+        );
+        assert_eq!(schema.primary.file, dir.path(file));
+        assert!(diagnostics.render().contains("error[policy-schema]"));
+    }
+}
+
+#[test]
+fn windows_policies_reject_conditions_kind_and_raw() {
+    let dir = TempDir::new();
+    dir.write("policies/lock.windows.yaml", WINDOWS_POLICY);
+    let cases = [
+        (
+            "    conditions:\n      os: ios\n",
+            "policy-invalid-condition",
+        ),
+        ("    kind: profile\n", "policy-invalid-kind"),
+        ("    raw: true\n", "policy-invalid-kind"),
+    ];
+    for (index, (options, code)) in cases.into_iter().enumerate() {
+        let path = dir.write(
+            &format!("case-{index}.yaml"),
+            format!(
+                "tenant:\n  name: Acme\npolicies:\n  - path: policies/lock.windows.yaml\n{options}"
+            ),
+        );
+        let diagnostics = resolve(&path, &DiskFiles).expect_err(options);
+        assert!(
+            codes(&diagnostics).contains(&code.to_owned()),
+            "{options}: expected {code}, got {:?}",
+            codes(&diagnostics)
+        );
+    }
+}
+
+#[test]
+fn apple_yaml_profiles_reject_raw() {
+    let dir = TempDir::new();
+    dir.write("policies/wifi.apple.yaml", APPLE_YAML_PROFILE);
+    let path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: Acme\npolicies:\n  - path: policies/wifi.apple.yaml\n    raw: true\n",
+    );
+    let diagnostics = resolve(&path, &DiskFiles).expect_err("raw must be rejected");
+    assert!(codes(&diagnostics).contains(&"policy-invalid-kind".to_owned()));
 }

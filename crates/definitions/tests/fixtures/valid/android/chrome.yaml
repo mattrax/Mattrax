@@ -1,0 +1,28 @@
+id: android/com.android.chrome
+kind: android_app_config
+target: com.android.chrome
+title: Chrome
+description: Managed configuration for Chrome on Android.
+availability:
+  android:
+    introduced: 26
+    modes: [work_profile, device_owner]
+    scopes: [user]
+settings:
+  - key: SafeBrowsingProtectionLevel
+    type: string
+    title: Safe Browsing protection level
+    default: standard
+    values:
+      - value: disabled
+        title: Off
+      - value: standard
+        title: Standard
+      - value: enhanced
+        title: Enhanced
+  - key: URLBlocklist
+    type: array
+    title: Blocked URLs
+    max_length: 100
+    items:
+      type: string

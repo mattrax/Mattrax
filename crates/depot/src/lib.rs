@@ -103,6 +103,9 @@ pub struct NewDeployment {
     /// Content hash of the compiled Apple bundle, already written to storage;
     /// none when the configuration has no Apple policies.
     pub apple_bundle: Option<Sha256>,
+    /// Content hash of the compiled Windows bundle, already written to storage;
+    /// none when the configuration has no Windows policies.
+    pub windows_bundle: Option<Sha256>,
     /// Stable Android policy identity of each policy source key.
     pub policies: Vec<(String, PolicyId)>,
 }
@@ -117,6 +120,7 @@ impl NewDeployment {
             android_manifest: None,
             warnings: Vec::new(),
             apple_bundle: None,
+            windows_bundle: None,
             policies: Vec::new(),
         }
     }
@@ -173,6 +177,7 @@ pub struct DeploymentArtefacts {
     pub config: Sha256,
     pub android_manifest: Option<Sha256>,
     pub apple_bundle: Option<Sha256>,
+    pub windows_bundle: Option<Sha256>,
 }
 
 /// What an activation changes, computed by the caller before the transaction.

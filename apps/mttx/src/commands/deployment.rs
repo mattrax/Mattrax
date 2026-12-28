@@ -8,8 +8,8 @@ use lexopt::prelude::*;
 use mttx_domain::{DeploymentDetail, DeploymentState, DeploymentVersion};
 
 use super::{
-    Configured, Kind, Node, block_on, print_config_warnings, print_help, selected_config,
-    with_tenant,
+    Configured, Kind, Node, block_on, print_config_warnings, print_help,
+    selected_config_with_definitions, with_tenant,
 };
 use crate::error::{Error, Usage};
 use crate::prompt;
@@ -101,8 +101,9 @@ fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
     }
     let jobs = default_jobs(jobs)?;
 
-    let (path, resolved) = selected_config()?;
+    let (path, resolved, sources) = selected_config_with_definitions(false)?;
     print_config_warnings(&resolved);
+    super::lint::config(&resolved, sources)?.print();
     let Configured { tenant, server } = Configured::new(&path, &resolved)?;
 
     block_on(super::signed_in(&server, &tenant, true, async |client| {
