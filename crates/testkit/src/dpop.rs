@@ -24,6 +24,12 @@ impl DpopKey {
         }
     }
 
+    /// The private scalar, base64url without padding: the form a client keeps a
+    /// software DPoP key in. For presenting a testkit session from a client.
+    pub fn private_scalar(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.signing_key.to_bytes().as_slice())
+    }
+
     /// A key drawn from `entropy`, so a simulation can replay it.
     pub fn generate_from(entropy: &dyn mttx_domain::Entropy) -> Self {
         Self {

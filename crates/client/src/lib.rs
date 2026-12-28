@@ -7,6 +7,7 @@
 //! interaction stays in the application.
 
 pub mod account;
+pub mod audit;
 pub mod auth;
 pub mod client;
 pub mod context;
@@ -28,6 +29,7 @@ pub mod tenants;
 pub mod transfer;
 mod transport;
 
+pub use audit::AuditStream;
 pub use auth::{Stored, sign_out, sign_out_account};
 pub use client::{CLOUD_URL, Client, normalise_server};
 pub use context::{Context, GithubOidc};

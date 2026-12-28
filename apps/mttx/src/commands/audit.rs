@@ -1,8 +1,9 @@
 //! mttx audit: list and read the tenant's audit log.
 
+use futures_util::future::{Either, select};
 use lexopt::prelude::*;
-use mttx_api::{AuditQueryIssue, ListAuditEventsError};
-use mttx_client::CallError;
+use mttx_api::{AuditQueryIssue, ListAuditEventsError, StreamAuditEventsError};
+use mttx_client::{AuditStream, CallError};
 use mttx_domain::audit::{AuditActor, AuditEvent, RequestOrigin};
 use mttx_domain::{AuditEventId, Timestamp};
 
@@ -16,7 +17,7 @@ pub const COMMAND: Node = Node {
     about: "List and read the tenant's audit log",
     usage: "mttx audit <action>",
     kind: Kind::Group {
-        children: &[LIST, GET],
+        children: &[LIST, GET, TAIL],
         default: None,
     },
 };
@@ -35,7 +36,20 @@ const GET: Node = Node {
     kind: Kind::Leaf(get),
 };
 
+const TAIL: Node = Node {
+    name: "tail",
+    about: "Follow audit events as they are committed",
+    usage: "mttx audit tail [-q <query>] [--json]",
+    kind: Kind::Leaf(tail),
+};
+
 /// The examples are parsed by the query syntax's own parser in the tests, so they stay valid.
+const TAIL_EXAMPLES: [&str; 3] = [
+    "kind:device.* outcome:failure",
+    "actor.email:*@acme.com",
+    "device:dev_01K00000000000000000000000 -kind:device.sync",
+];
+
 const LIST_EXAMPLES: [&str; 3] = [
     "kind:deployment.* after:-24h",
     "outcome:failure actor.email:*@acme.com",
@@ -58,6 +72,77 @@ fn print_list_help(action: &Node) {
     }
     println!();
     println!("Docs: {DOCS}");
+}
+
+fn print_tail_help(action: &Node) {
+    print_help(action);
+    println!();
+    println!("Options:");
+    println!("  -q, --query <query>  Only events matching this filter");
+    println!("      --json           Print one JSON event per line");
+    println!("  -h, --help           Print help");
+    println!();
+    println!("Query examples:");
+    for example in TAIL_EXAMPLES {
+        println!("  mttx audit tail -q '{example}'");
+    }
+    println!();
+    println!("Exit status: 0 when stopped with Ctrl-C, 1 when the server ends the stream,");
+    println!("such as when the session is revoked.");
+    println!();
+    println!("Docs: {DOCS}");
+}
+
+fn tail(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
+    let mut query = None;
+    let mut json = false;
+    while let Some(arg) = parser.next()? {
+        match arg {
+            Short('h') | Long("help") => {
+                print_tail_help(action);
+                return Ok(());
+            }
+            Short('q') | Long("query") => query = Some(parser.value()?.string()?),
+            Long("json") => json = true,
+            arg => return Err(Usage::unexpected(arg).into()),
+        }
+    }
+    with_tenant(async |client, tenant| {
+        let stream = client.audit_stream(tenant, query.clone(), None);
+        if !json {
+            println!("{}", header());
+        }
+        follow(stream, json, query.as_deref()).await
+    })
+}
+
+/// Prints the events of `stream` until Ctrl-C, which ends the stream cleanly. Ctrl-C is
+/// polled first, so it is never starved by a busy stream.
+async fn follow(mut stream: AuditStream<'_>, json: bool, query: Option<&str>) -> Result<(), Error> {
+    let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
+    loop {
+        let next = std::pin::pin!(stream.next());
+        match select(interrupt.as_mut(), next).await {
+            Either::Left(_) => return Ok(()),
+            Either::Right((event, _)) => {
+                let event = event.map_err(|error| stream_error(query, error))?;
+                if json {
+                    println!("{}", serde_json::to_string(&event)?);
+                } else {
+                    println!("{}", row(&event));
+                }
+            }
+        }
+    }
+}
+
+fn stream_error(query: Option<&str>, error: CallError<StreamAuditEventsError>) -> Error {
+    if let CallError::Api(failure) = &error
+        && let StreamAuditEventsError::InvalidAuditQuery { query: issue, .. } = &failure.error
+    {
+        return msg(render_query_issue(query.unwrap_or_default(), issue));
+    }
+    crate::error::client(mttx_client::Error::from(error))
 }
 
 fn list(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
@@ -378,7 +463,7 @@ mod tests {
     #[test]
     fn the_help_examples_are_valid_queries() {
         let now = Timestamp::from_unix_timestamp(1_800_000_000).unwrap();
-        for example in LIST_EXAMPLES {
+        for example in LIST_EXAMPLES.into_iter().chain(TAIL_EXAMPLES) {
             let parsed = query::parse(example, now);
             assert!(parsed.is_ok(), "{example}: {parsed:?}");
         }

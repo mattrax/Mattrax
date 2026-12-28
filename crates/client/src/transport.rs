@@ -75,7 +75,11 @@ impl Transport for RuseTransport {
     }
 }
 
-fn apply_auth(request: &mut Request, auth: &Auth, context: &Context) -> Result<(), Error> {
+pub(crate) fn apply_auth(
+    request: &mut Request,
+    auth: &Auth,
+    context: &Context,
+) -> Result<(), Error> {
     match auth {
         Auth::None => {}
         Auth::Bearer(token) => {

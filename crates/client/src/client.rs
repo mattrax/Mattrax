@@ -24,6 +24,7 @@ use ruse::client::{Args, ClientError};
 use serde::de::DeserializeOwned;
 use url::Url;
 
+use crate::audit::AuditStream;
 use crate::context::{Context, GithubOidc};
 use crate::credentials::StoredCredential;
 use crate::dpop::DpopKey;
@@ -124,7 +125,7 @@ impl Client {
             .map(|(identity, credential)| (identity, credential))
     }
 
-    fn api_base(&self) -> String {
+    pub(crate) fn api_base(&self) -> String {
         format!("{}/api/v1", self.server)
     }
 
@@ -138,7 +139,7 @@ impl Client {
 
     /// The credential the next request presents: `MTTX_OIDC_TOKEN`, then the
     /// GitHub Actions token, then the stored session.
-    async fn current_auth(&self) -> Result<Auth, Error> {
+    pub(crate) async fn current_auth(&self) -> Result<Auth, Error> {
         if let Some(token) = &self.context.oidc_token {
             return Ok(Auth::Bearer(token.clone()));
         }
@@ -787,6 +788,23 @@ impl Client {
         .and_then(take)
     }
 
+    /// The tenant's audit events as the server commits them: from now on, or after
+    /// `last_event_id` when given. `query` filters them as in [`Client::audit_list`].
+    /// The stream connects when it is first read and reconnects on its own.
+    pub fn audit_stream<'a>(
+        &'a self,
+        tenant: &TenantId,
+        query: Option<String>,
+        last_event_id: Option<AuditEventId>,
+    ) -> AuditStream<'a> {
+        AuditStream::new(
+            self,
+            tenant.clone(),
+            query,
+            last_event_id.map(|id| id.to_string()),
+        )
+    }
+
     /// One audit event of the tenant.
     pub async fn audit_get(
         &self,
@@ -846,6 +864,27 @@ fn map_ruse_error<E: EndpointError + DeserializeOwned, L: ruse::ResponseSet>(
 
 /// A failed response as the endpoint's typed error. A body that isn't one of
 /// its errors becomes the endpoint's HTTP error, with the body as its detail.
+/// A failed stream request or stream failure, as the stream's typed error. A
+/// session that expired is an expired session; a problem the endpoint doesn't
+/// declare is reported by its code and detail.
+pub(crate) fn stream_failure(status: StatusCode, body: &[u8]) -> CallError<StreamAuditEventsError> {
+    if let Ok(error) = serde_json::from_slice::<StreamAuditEventsError>(body) {
+        return CallError::Api(Box::new(ApiFailure { status, error }));
+    }
+    match serde_json::from_slice::<Problem>(body) {
+        Ok(problem) if problem.code == "session-expired" => {
+            CallError::Other(Error::SessionExpired {
+                detail: problem.detail,
+            })
+        }
+        Ok(problem) => CallError::Other(Error::Other(format!(
+            "{}: {}",
+            problem.code, problem.detail
+        ))),
+        Err(_) => typed_failure(status, body),
+    }
+}
+
 fn typed_failure<E: EndpointError + DeserializeOwned>(
     status: StatusCode,
     body: &[u8],
