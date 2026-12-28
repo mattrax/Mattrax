@@ -29,6 +29,8 @@ use crate::device_actions::{
 };
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
+use mttx_api::Grant;
+use mttx_authz::Granted;
 
 pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
     Group::<Devices>::new()
@@ -454,9 +456,9 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
     CREATE_DEVICE_ACTION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &mttx_api::TenantCaller = req.provided.get();
-            let actor = caller.actor().clone();
-            let tenant = req.path.tenant.clone();
+            let grant: &Grant<DevicesManage> = req.provided.get();
+            let actor = grant.principal().actor().clone();
+            let tenant = grant.tenant().clone();
             let device_id = req.path.device.clone();
             let action_type = req.payload;
             let kind = action_type.kind();

@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    CREATE_SECRET_VERSION, CreateSecretVersionRequest, DELETE_SECRET, GET_SECRET, LIST_SECRETS,
-    ListState, SecretList, Secrets, SecretsRead, SecretsWrite,
+    CREATE_SECRET_VERSION, CreateSecretVersionRequest, DELETE_SECRET, GET_SECRET, Grant,
+    LIST_SECRETS, ListState, SecretList, Secrets, SecretsRead, SecretsWrite,
 };
+use mttx_authz::Granted;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
@@ -45,8 +46,8 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
     LIST_SECRETS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let tenant = &req.path.tenant;
-            let _caller: &mttx_api::TenantCaller = req.provided.get();
+            let grant: &Grant<SecretsRead> = req.provided.get();
+            let tenant = grant.tenant();
             let list_state = req.query.state.unwrap_or_default();
             let items = state
                 .depot
@@ -70,9 +71,9 @@ fn get_secret(state: Arc<ApiState>) -> Handled<Secrets> {
     GET_SECRET.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let tenant = req.path.tenant.clone();
+            let grant: &Grant<SecretsRead> = req.provided.get();
+            let tenant = grant.tenant().clone();
             let name = req.path.name.clone();
-            let _caller: &mttx_api::TenantCaller = req.provided.get();
             let detail = state
                 .depot
                 .secret_detail(&tenant, &name)
@@ -95,9 +96,9 @@ fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
     CREATE_SECRET_VERSION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let tenant = req.path.tenant.clone();
+            let grant: &Grant<SecretsWrite> = req.provided.get();
+            let tenant = grant.tenant().clone();
             let name = req.path.name.clone();
-            let caller: &mttx_api::TenantCaller = req.provided.get();
             let CreateSecretVersionRequest { value } = req.payload;
             if let Err(error) = validate_secret_value(&value) {
                 return Err(match error {
@@ -116,7 +117,7 @@ fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
             let envelope = state.crypto.encrypt(&tenant, &name, &value).or_internal()?;
             let info = state
                 .depot
-                .secret_create(&tenant, &name, &envelope, caller.actor())
+                .secret_create(&tenant, &name, &envelope, grant.principal().actor())
                 .await
                 .or_internal()?;
             Ok(Responses::new(info))
@@ -129,9 +130,9 @@ fn delete_secret(state: Arc<ApiState>) -> Handled<Secrets> {
     DELETE_SECRET.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let tenant = req.path.tenant.clone();
+            let grant: &Grant<SecretsWrite> = req.provided.get();
+            let tenant = grant.tenant().clone();
             let name = req.path.name.clone();
-            let _caller: &mttx_api::TenantCaller = req.provided.get();
             let deleted = state
                 .depot
                 .secret_delete(&tenant, &name)

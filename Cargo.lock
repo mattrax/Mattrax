@@ -1748,6 +1748,7 @@ dependencies = [
  "hyper-util",
  "jsonwebtoken",
  "mttx-api",
+ "mttx-authz",
  "mttx-config-schema",
  "mttx-definitions",
  "mttx-depot",

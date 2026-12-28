@@ -431,7 +431,7 @@ pub const DELETE_TENANT: OkRoute<
 pub const RESTORE_TENANT: OkRoute<
     Input<TenantPath>,
     Tenant,
-    With<Tenants, (InTenant<Restore<TenantsWrite>>,)>,
+    With<Tenants, (InDeletedTenant<TenantsWrite>,)>,
 > = described(
     Endpoint::post("restoreTenant", "/tenants/:tenant/restore"),
     "Restore a tenant",

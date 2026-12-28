@@ -5,8 +5,8 @@ use mttx_api::{
     CREATE_DEPLOYMENT_DOWNLOADS, CreateDeploymentDownloadsRequest,
     CreateDeploymentDownloadsResponse, CreateDeploymentRequest, DeploymentConfigBody,
     DeploymentList, DeploymentPath, DeploymentUploads, Deployments, DeploymentsApprove,
-    DeploymentsRead, DeploymentsWrite, DnsRecordType, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
-    LIST_DEPLOYMENTS, ListDeploymentsQuery, REFRESH_DEPLOYMENT_UPLOADS, TenantCaller,
+    DeploymentsRead, DeploymentsWrite, DnsRecordType, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Grant,
+    Issue, LIST_DEPLOYMENTS, ListDeploymentsQuery, REFRESH_DEPLOYMENT_UPLOADS,
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{
@@ -19,7 +19,7 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
-use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
+use crate::auth::{TenantLayer, caller_of, internal, problem, tenant_not_found};
 use crate::deployment_prepare::{
     Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
     store_config,
@@ -30,6 +30,7 @@ use crate::handlers_files::{
 };
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, config_key, object_key};
+use mttx_authz::Granted;
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
     Group::<Deployments>::new()
@@ -77,9 +78,9 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     CREATE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &TenantCaller = req.provided.get();
-            let actor = caller.actor().clone();
-            let tenant = req.path.tenant.clone();
+            let grant: &Grant<DeploymentsWrite> = req.provided.get();
+            let actor = grant.principal().actor().clone();
+            let tenant = grant.tenant().clone();
             let CreateDeploymentRequest { config, message } = req.payload;
 
             let checked = check(&state, &tenant, config, Stage::Existing)?;
@@ -601,9 +602,10 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     APPROVE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &TenantCaller = req.provided.get();
-            let actor = caller.actor().clone();
-            let DeploymentPath { tenant, deployment } = &req.path;
+            let grant: &Grant<DeploymentsApprove> = req.provided.get();
+            let actor = grant.principal().actor().clone();
+            let tenant = grant.tenant();
+            let DeploymentPath { deployment, .. } = &req.path;
             let ApproveDeploymentRequest { force } = req.payload;
             let current = state
                 .depot
@@ -650,9 +652,9 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .cached_access(&target)
                 .await
                 .map_err(|_| internal("the deployment's configuration does not compile"))?;
-            let approver = caller.caller();
-            if !access.accepts(approver, state.now())
-                || !access.permissions(approver).contains(&Permission::DeploymentsApprove)
+            let approver = caller_of(grant);
+            if !access.accepts(&approver, state.now())
+                || !access.permissions(&approver).contains(&Permission::DeploymentsApprove)
             {
                 return Err(problem(
                     StatusCode::CONFLICT,

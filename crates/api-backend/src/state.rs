@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use mttx_authz::Authority;
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{Depot, ObjectKind};
 use mttx_domain::{
@@ -99,6 +100,8 @@ pub struct ApiState {
     pub services: crate::services::Services,
     /// The peers whose forwarding headers are believed, and the location headers they set.
     pub origin: crate::origin::OriginSettings,
+    /// Mints the grants that tenant routes provide. Only the auth module uses it.
+    pub(crate) authority: Authority,
 }
 
 /// Device-management timings.
@@ -180,6 +183,7 @@ impl ApiState {
             mdm: MdmConfig::default(),
             services,
             origin: settings.origin.clone(),
+            authority: Authority::new(),
         }))
     }
 

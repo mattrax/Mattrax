@@ -1,20 +1,24 @@
 //! Request guards (parts 02 and 03): who a request is from, and what its
 //! tenant lets them do.
 //!
-//! Every credential is checked here. Handlers receive a `Caller` or a
-//! `TenantCaller` that only these layers construct.
+//! Every credential is checked here. Handlers receive a `Caller` or a `Grant`
+//! that only these layers mint.
 
 use std::marker::PhantomData;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use mttx_api::Problem;
-use mttx_api::access::{Caller, Denied, InTenant, Public, Requirement, Session, TenantCaller};
+use mttx_api::access::{Admin, Caller, InDeletedTenant, InTenant, Public, Session};
+use mttx_authz::{CallerIdentity, Denied, Grant, Granted, Identity, Requirement};
+use mttx_domain::audit::Credential;
 use mttx_domain::{PermissionSet, Tenant, TenantId};
-use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
+use ruse::{Body, Errors, LayerRequest, Next, PeerAddr, StatusCode};
 use serde::Serialize;
 
 use crate::access::CompiledAccess;
 use crate::http_util::build;
+use crate::origin::client_origin;
 use crate::sessions;
 use crate::state::ApiState;
 
@@ -178,6 +182,18 @@ pub enum Presented {
     Bearer(String),
 }
 
+impl Presented {
+    /// The credential the request presented, as the audit trail names it.
+    pub fn credential(&self) -> Credential {
+        match self {
+            Self::Cookie(_) => Credential::Cookie,
+            Self::Dpop { .. } => Credential::Dpop,
+            Self::MattraxToken { .. } => Credential::MattraxToken,
+            Self::Bearer(_) => Credential::Bearer,
+        }
+    }
+}
+
 /// Reads and checks the request's credential shape: the DPoP proof, the
 /// cookie's origin. Doesn't look the credential up.
 pub fn present(
@@ -253,22 +269,37 @@ impl ApiState {
         uri: &http::Uri,
         tenant: Option<&TenantContext>,
     ) -> Result<Caller, Errors<()>> {
+        self.authenticate_as(headers, method, uri, tenant)
+            .await
+            .map(|(caller, _)| caller)
+    }
+
+    /// Like `authenticate`, and also says how the credential was presented.
+    pub async fn authenticate_as(
+        &self,
+        headers: &http::HeaderMap,
+        method: &http::Method,
+        uri: &http::Uri,
+        tenant: Option<&TenantContext>,
+    ) -> Result<(Caller, Credential), Errors<()>> {
         let presented = present(self, headers, method, uri)?;
-        match presented {
-            Presented::Cookie(secret) => sessions::authenticate(self, &secret, None).await,
+        let credential = presented.credential();
+        let caller = match presented {
+            Presented::Cookie(secret) => sessions::authenticate(self, &secret, None).await?,
             Presented::Dpop { secret, jkt } => {
-                sessions::authenticate(self, &secret, Some(&jkt)).await
+                sessions::authenticate(self, &secret, Some(&jkt)).await?
             }
             Presented::MattraxToken { token, jkt } => {
-                sessions::mattrax_token(self, &token, &jkt).await
+                sessions::mattrax_token(self, &token, &jkt).await?
             }
             Presented::Bearer(token) => {
                 let context = tenant.ok_or_else(|| {
                     unauthorized("bearer tokens are only accepted by tenant routes")
                 })?;
-                sessions::bearer(self, context, &token).await
+                sessions::bearer(self, context, &token).await?
             }
-        }
+        };
+        Ok((caller, credential))
     }
 
     /// Loads a tenant and its active access rules. `include_deleted` finds
@@ -321,18 +352,22 @@ impl SessionLayer {
     }
 }
 
-/// Checks a tenant route's requirement: the credential, the tenant's rules for
-/// it, and the permissions it holds there.
-pub struct TenantLayer<R: Requirement> {
-    state: Arc<ApiState>,
-    _requirement: PhantomData<fn() -> R>,
+/// The parts of a request that authentication and origin read, copied out so no
+/// borrow of the request lives across an await.
+struct Incoming {
+    headers: http::HeaderMap,
+    method: http::Method,
+    uri: http::Uri,
+    peer: Option<IpAddr>,
 }
 
-impl<R: Requirement> TenantLayer<R> {
-    pub fn new(state: &Arc<ApiState>) -> Self {
+impl Incoming {
+    fn of(request: &LayerRequest) -> Self {
         Self {
-            state: Arc::clone(state),
-            _requirement: PhantomData,
+            headers: request.headers().clone(),
+            method: request.method().clone(),
+            uri: request.uri().clone(),
+            peer: request.peer_addr().map(|PeerAddr(addr)| addr.ip()),
         }
     }
 }
@@ -360,22 +395,13 @@ impl ruse::Layer for SessionLayer {
         request: LayerRequest,
         next: Next<Session>,
     ) -> Result<http::Response<Body>, Errors<()>> {
-        let (headers, method, uri) = parts(&request);
+        let incoming = Incoming::of(&request);
         let caller = self
             .state
-            .authenticate(&headers, &method, &uri, None)
+            .authenticate(&incoming.headers, &incoming.method, &incoming.uri, None)
             .await?;
         Ok(next.run(request, (caller,)).await)
     }
-}
-
-/// The request's headers, method and URI, copied out so no borrow of the request lives across an await.
-fn parts(request: &LayerRequest) -> (http::HeaderMap, http::Method, http::Uri) {
-    (
-        request.headers().clone(),
-        request.method().clone(),
-        request.uri().clone(),
-    )
 }
 
 fn tenant_from_path(request: &LayerRequest) -> Result<TenantId, Errors<()>> {
@@ -394,17 +420,30 @@ fn no_access(caller: &Caller) -> Errors<()> {
     }
 }
 
-/// Checks a request against one tenant: the credential, the tenant's rules
-/// for it, and the permissions it holds there.
-async fn tenant_caller(
+/// A request the tenant's rules admit: the identity it presented, and the
+/// permissions it holds in the tenant.
+struct Admitted {
+    identity: Identity,
+    permissions: PermissionSet,
+}
+
+/// Checks a request against one tenant: the credential, the tenant's rules for
+/// it, and the permissions it holds there. `include_deleted` finds a soft-deleted
+/// tenant too, for restore.
+async fn admit_tenant(
     state: &ApiState,
-    tenant: TenantId,
-    (headers, method, uri): (http::HeaderMap, http::Method, http::Uri),
+    tenant: &TenantId,
+    incoming: &Incoming,
     include_deleted: bool,
-) -> Result<(TenantCaller, PermissionSet), Errors<()>> {
-    let context = state.tenant_context(&tenant, include_deleted).await?;
-    let caller = state
-        .authenticate(&headers, &method, &uri, Some(&context))
+) -> Result<Admitted, Errors<()>> {
+    let context = state.tenant_context(tenant, include_deleted).await?;
+    let (caller, credential) = state
+        .authenticate_as(
+            &incoming.headers,
+            &incoming.method,
+            &incoming.uri,
+            Some(&context),
+        )
         .await?;
     if !context.access.accepts(&caller, state.now()) {
         return Err(tenant_session_expired(&context, &caller));
@@ -413,10 +452,49 @@ async fn tenant_caller(
     if permissions.is_empty() {
         return Err(no_access(&caller));
     }
-    Ok((
-        TenantCaller::__new(caller, permissions.clone()),
+    let origin = client_origin(incoming.peer, &incoming.headers, &state.origin);
+    let identity = Identity::new(
+        caller.identity().clone(),
+        credential,
+        caller.session().cloned(),
+        origin,
+    );
+    Ok(Admitted {
+        identity,
         permissions,
-    ))
+    })
+}
+
+/// Checks a tenant route's requirement against a live tenant, and provides the
+/// grant for it.
+pub struct TenantLayer<R: Requirement> {
+    state: Arc<ApiState>,
+    _requirement: PhantomData<fn() -> R>,
+}
+
+impl<R: Requirement> TenantLayer<R> {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            _requirement: PhantomData,
+        }
+    }
+}
+
+/// Checks a restore route's requirement against a soft-deleted tenant, and
+/// provides the grant for it.
+pub struct DeletedTenantLayer<R: Requirement> {
+    state: Arc<ApiState>,
+    _requirement: PhantomData<fn() -> R>,
+}
+
+impl<R: Requirement> DeletedTenantLayer<R> {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            _requirement: PhantomData,
+        }
+    }
 }
 
 impl<R: Requirement> ruse::Layer for TenantLayer<R> {
@@ -427,34 +505,83 @@ impl<R: Requirement> ruse::Layer for TenantLayer<R> {
         request: LayerRequest,
         next: Next<InTenant<R>>,
     ) -> Result<http::Response<Body>, Errors<()>> {
-        let (caller, permissions) = tenant_caller(
-            &self.state,
-            tenant_from_path(&request)?,
-            parts(&request),
-            R::INCLUDE_DELETED,
-        )
-        .await?;
-        R::check(&permissions).map_err(denied)?;
-        Ok(next.run(request, (caller,)).await)
+        let tenant = tenant_from_path(&request)?;
+        let incoming = Incoming::of(&request);
+        let admitted = admit_tenant(&self.state, &tenant, &incoming, false).await?;
+        let grant = self
+            .state
+            .authority
+            .tenant::<R>(admitted.identity, tenant, &admitted.permissions)
+            .map_err(denied)?;
+        Ok(next.run(request, (grant,)).await)
     }
 }
 
+impl<R: Requirement> ruse::Layer for DeletedTenantLayer<R> {
+    type Middleware = InDeletedTenant<R>;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<InDeletedTenant<R>>,
+    ) -> Result<http::Response<Body>, Errors<()>> {
+        let tenant = tenant_from_path(&request)?;
+        let incoming = Incoming::of(&request);
+        let admitted = admit_tenant(&self.state, &tenant, &incoming, true).await?;
+        let grant = self
+            .state
+            .authority
+            .deleted_tenant::<R>(admitted.identity, tenant, &admitted.permissions)
+            .map_err(denied)?;
+        Ok(next.run(request, (grant,)).await)
+    }
+}
+
+/// The problem for a requirement the caller doesn't meet.
 fn denied(reason: Denied) -> Errors<()> {
-    match reason {
-        Denied::SelfEnrollOnly => forbidden(
-            "insufficient-permission",
-            "this sign-in can only enroll its own devices in this tenant",
-        ),
-        Denied::Missing(permission) => forbidden(
-            "insufficient-permission",
-            format!(
-                "this sign-in lacks the '{}' permission in this tenant",
-                permission.name()
-            ),
-        ),
-    }
+    forbidden("insufficient-permission", denial_detail(&reason))
 }
 
+/// Why a requirement isn't met, in the words the API has always used. Administrator
+/// is the only requirement whose alternatives leave out `devices:self-enroll`, so its
+/// denial gets the self-enrollment message. Any other denial names the permission it
+/// lacks.
+fn denial_detail(reason: &Denied) -> String {
+    if reason.any_of().contains(&Admin::describe()) {
+        return "this sign-in can only enroll its own devices in this tenant".to_owned();
+    }
+    let lacking = reason.missing().first().copied().or_else(|| {
+        reason
+            .any_of()
+            .first()
+            .and_then(|alternatives| alternatives.first().copied())
+    });
+    format!(
+        "this sign-in lacks the '{}' permission in this tenant",
+        lacking.unwrap_or_default()
+    )
+}
+
+/// The caller a grant's principal is, for the access rules that take one.
+pub fn caller_of<R, S>(grant: &Grant<R, S>) -> Caller {
+    let principal = grant.principal();
+    Caller::__new(
+        CallerIdentity {
+            actor: principal.actor().clone(),
+            claims: principal.claims().clone(),
+        },
+        principal.session().cloned(),
+    )
+}
+
+impl ApiState {
+    /// The permissions a tenant route's grant holds in its tenant, under the
+    /// tenant's access rules now.
+    pub async fn held_permissions<R>(&self, grant: &Grant<R>) -> Result<PermissionSet, Errors<()>> {
+        let context = self.tenant_context(grant.tenant(), false).await?;
+        Ok(context.access.permissions(&caller_of(grant)))
+    }
+}
 /// Helper to turn a list of config issues into a 422 problem.
 pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<mttx_api::Issue>) -> Errors<L> {
     problem_with(
@@ -466,4 +593,29 @@ pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<mttx_api::Issue>) -> Err
         .with_issues(issues),
         &[],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use mttx_authz::{Enroll, Held, SecretsRead};
+    use mttx_domain::PermissionSet;
+
+    use super::*;
+
+    #[test]
+    fn denials_keep_the_details_the_api_has_always_given() {
+        let held = PermissionSet::default();
+        assert_eq!(
+            denial_detail(&<Admin as Requirement>::check(&Held(&held)).expect_err("denied")),
+            "this sign-in can only enroll its own devices in this tenant"
+        );
+        assert_eq!(
+            denial_detail(&<Enroll as Requirement>::check(&Held(&held)).expect_err("denied")),
+            "this sign-in lacks the 'devices:self-enroll' permission in this tenant"
+        );
+        assert_eq!(
+            denial_detail(&<SecretsRead as Requirement>::check(&Held(&held)).expect_err("denied")),
+            "this sign-in lacks the 'secrets:read' permission in this tenant"
+        );
+    }
 }

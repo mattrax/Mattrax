@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mttx_api::access::{Admin, Caller, Restore, TenantCaller, TenantsWrite};
+use mttx_api::access::{Admin, Caller, Grant, TenantsWrite};
 use mttx_api::{
     CREATE_TENANT, CreateTenantRequest, DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, ListState,
-    Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView, Tenants,
+    Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantView, Tenants,
 };
+use mttx_authz::Granted;
 use mttx_config_schema::{MATTRAX_PROVIDER, ResolvedConfig};
 use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
 use mttx_depot::{NewDeployment, NewTenant, TenantCreate};
@@ -18,8 +19,8 @@ use ruse_openapi::OpenAPI;
 use serde_json::json;
 
 use crate::auth::{
-    PublicLayer, SessionLayer, TenantLayer, internal, invalid_config, problem, problem_with,
-    tenant_not_found,
+    DeletedTenantLayer, PublicLayer, SessionLayer, TenantLayer, internal, invalid_config, problem,
+    problem_with, tenant_not_found,
 };
 use crate::creation::{self, Creator, GrantError, Screened, VerifiedGrant};
 use crate::deployment_prepare::{Stage, persist, prepare};
@@ -291,8 +292,8 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     GET_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &TenantCaller = req.provided.get();
-            let TenantPath { tenant } = &req.path;
+            let grant: &Grant<Admin> = req.provided.get();
+            let tenant = grant.tenant();
             let record = state
                 .depot
                 .tenant_get(tenant)
@@ -319,9 +320,10 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     Some(mttx_services_sdk::Allowance::Unlimited) | None => None,
                 },
             };
+            let permissions = state.held_permissions(grant).await?;
             Ok(Responses::new(TenantView {
                 tenant: record,
-                permissions: permission_names(caller.permissions().iter().copied()),
+                permissions: permission_names(permissions.iter().copied()),
                 warnings,
                 services,
             }))
@@ -373,7 +375,7 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
 }
 
 fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantLayer::<Restore<TenantsWrite>>::new(&state);
+    let layer = DeletedTenantLayer::<TenantsWrite>::new(&state);
     RESTORE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
