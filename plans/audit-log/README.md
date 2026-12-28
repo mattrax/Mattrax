@@ -21,8 +21,129 @@ The log records every change, administrator action, sign-in, sensitive read and 
 | Permission | New `audit:read`, granted by `administrator`. |
 | Reading the log | Reads of the audit log are not audited. |
 | Concept | "Audit event" is added to `AGENTS.md` Concepts. |
+| Authorization | Grants (type-level proofs) down to the depot, built before the audit storage; see "Authorization in the type system". |
 | Docs | New `docs/management/audit-log.md` (query syntax, event kinds); new env vars in `docs/self-hosting.md`. |
 
+## Authorization in the type system
+
+Planned before the audit depot work, and delivered in the same PR. Inspired by [dacquiri](https://github.com/resyncgg/dacquiri), but with no macros.
+
+### Why
+
+- **Callers carry too much.** A route names one requirement (`InTenant<SecretsWrite>`) and `TenantLayer<R>` checks it at runtime. The handler then gets a `TenantCaller` that holds every permission the caller has, plus a `TenantId` it can freely swap.
+- **The depot trusts its arguments.** Depot methods take raw `&TenantId` and `&Actor`. Nothing stops a read route from writing, a handler from acting on another tenant (IDOR), or an audit actor from being made up.
+- **The documented proofs don't exist.** `AGENTS.md` names proofs (`Authorized<P>`, `DeviceAuthenticated`, `System`) that are not in the code.
+
+### Decisions
+
+| Question | Decision |
+| --- | --- |
+| Enforcement depth | Down to the depot. Every tenant-scoped depot read and write takes the matching proof. The tenant and actor come from the proof, never from loose arguments. |
+| Resource binding | In v1, for devices, deployments and secrets: `Grant<P, On<Device>>`. |
+| Principals | One model for identities, devices and system tasks. |
+| Minting | Only the authority, which owns both the check and the mint, can create a proof. Tests use a feature-gated minter. |
+| Location | A generic crate in this repo (`crates/grant`), plus Mattrax bindings (`crates/authz`). Upstreaming to `ruse` (as `ruse-authz`) comes later. |
+| Composite requirements | Tuples mean all of; `AnyOf<(…)>` means any of; named markers stay. |
+| Macros | None. Tuple impls (up to 4) and `Implies` impls are written by hand. |
+| Sequencing | Authz first, then the audit depot and instrumentation, building on the proofs. One PR. |
+
+### Generic core: `crates/grant`
+
+No Mattrax types. The `ruse` glue sits behind a `ruse` feature.
+
+```rust
+/// A permission or capability, as a type.
+pub trait Capability: 'static { const NAME: &'static str; }
+
+/// What a route or operation demands, checked against a principal's set.
+pub trait Requirement<Set>: 'static { fn check(set: &Set) -> Result<(), Denied>; }
+// impls: every Capability, (A,), (A, B), (A, B, C), (A, B, C, D), AnyOf<(A, B)>, …
+
+/// `Self` being satisfied proves `Q` is satisfied. Reflexive impl plus hand-written impls.
+pub trait Implies<Q> {}
+// (A, B): Implies<A> + Implies<B>, …
+
+/// Proof that principal `P` satisfies `R` within `S`, issued by authority `B`.
+pub struct Grant<R, P, S, B> { principal: P, scope: S, _r: PhantomData<fn() -> (R, B)> }
+
+impl<R, P, S, B> Grant<R, P, S, B> {
+    pub fn principal(&self) -> &P;
+    pub fn scope(&self) -> &S;
+    /// A weaker view, e.g. `Grant<(DevicesRead, AuditRead)>` → `Grant<DevicesRead>`.
+    pub fn weaken<Q>(&self) -> Grant<Q, P, S, B> where R: Implies<Q>, P: Clone, S: Clone;
+    /// Narrow to one resource. The resource must belong to the grant's scope.
+    pub fn bind<T: Within<S>>(self, resource: T) -> Result<Grant<R, P, On<T, S>, B>, Mismatch>;
+}
+
+/// The only way to construct a `Grant<_, _, _, B>`.
+pub struct Minter<B>(PhantomData<B>);
+impl<B: Brand> Minter<B> { pub fn new(brand: B) -> Self; pub fn mint<R, P, S>(&self, principal: P, scope: S) -> Grant<R, P, S, B>; }
+pub trait Brand: 'static {}
+```
+
+A brand is a type with a private field, so only the crate that defines it can construct it. That is what restricts minting, with no macros and no `doc(hidden)` constructors.
+
+### Mattrax bindings: `crates/authz`
+
+- **Brand and alias:** `MattraxAuthority(())` is the brand. `pub type Grant<R, S = Tenant, P = Identity> = grant::Grant<R, P, S, MattraxAuthority>`.
+- **Capabilities:** the existing permission markers (`SecretsRead`, `DevicesManage`, `AuditRead`, …) move here as `Capability` impls. So do `Admin` and `Enroll`, and the `Implies` impls: `DevicesManage: Implies<Enroll>`, `DevicesSelfEnroll: Implies<Enroll>`.
+- **Principals:**
+  - `Identity`: actor, credential, session hint, request origin.
+  - `Device`: device ID, platform, request origin.
+  - `System`: the task name.
+- **Scopes:** `Tenant` (`TenantId`) and `DeletedTenant`. Restore's proof is a different type, so it can't be used on live tenants.
+- **`Authority`** is the only holder of the `Minter`. It owns all the checking logic, which moves out of `TenantLayer`:
+  - `Authority::tenant::<R>(caller, &context) -> Result<Grant<R>, Denied>`: evaluates `tenant.access`, checks `R`, and records `auth.access_denied` on failure (fail closed).
+  - `Authority::device(authenticated device) -> Grant<DeviceProtocol, On<Device>, Device>`: called after MDM, SCEP or envelope authentication.
+  - `Authority::system::<T>(&LeaseGuard) -> Grant<T, Tenant, System>`: minted only while a depot lease is held. Tasks that cover all tenants get `Grant<T, Server, System>`.
+  - `Authority::upgrade::<Q>(&Grant<R>) -> Result<Grant<Q>, Denied>`: a runtime refinement, e.g. approving with `force`. A denial is audited.
+- **Resource binding:** `Within<Tenant>` is implemented for `Device`, `DeploymentRecord` and `SecretInfo` by comparing their tenant. `depot.device_get(&grant, id)` already filters by the grant's tenant. Depot operations on a bound resource still filter by the grant's tenant, so a forged resource value can't cross tenants.
+- **Audit coupling:** every principal implements `AuditSource` (`fn audit_actor(&self) -> AuditActor`, `fn origin(&self) -> Option<&RequestOrigin>`). Depot writes build their audit event from the grant through pure constructors in `mttx_domain::audit`, so callers can't omit the event or forge the actor.
+- **Testing minter:** behind the `testing` feature, for tests and `crates/sim`. A CI check fails if the release `mattrax` binary's dependency graph enables it.
+
+### Route and handler level
+
+- **Routes provide grants.** `InTenant<R>` provides `(Grant<R>,)` instead of `TenantCaller`. The route type shows the requirement, and the handler's `req.provided.get::<Grant<R>>()` can only be that type.
+- **Composite requirements:** for example `InTenant<(DevicesRead, AuditRead)>`. The `api_client!` registration list is updated for each marker used.
+- **`Restore<P>`** becomes `InDeletedTenant<P>`, which provides `Grant<P, DeletedTenant>`.
+- **`TenantCaller` is removed.** The session-only `Caller` (no tenant) stays for `/api/auth/*` and tenant creation.
+
+### Depot level
+
+- **Every tenant-scoped method takes a grant instead of `&TenantId` and `&Actor`.** For example:
+  - `secret_create(&Grant<SecretsWrite>, name, envelope)`
+  - `secret_list(&Grant<SecretsRead>, …)`
+  - `device_action_create(&Grant<DevicesManage, On<Device>>, …)`
+  - `apple_checkin(&Grant<DeviceProtocol, On<Device>, Device>, …)`
+  - `purge_tenant(&Grant<Purge, Tenant, System>)`
+- **`depot` depends on `authz` and not the other way round.** `authz` gets tenant context through a small trait that `api-backend` implements.
+- **Unchanged:** tenant-independent methods (ephemeral values, leases, server key).
+
+### Tests
+
+- **Compile-fail tests** (`trybuild`, dev-only) for these mistakes:
+  - a read grant passed to a write operation
+  - minting outside `authz`
+  - a `DeletedTenant` grant used on a live tenant
+  - a device principal on an admin operation
+  - an unbound grant passed where `On<Device>` is required
+- **Property (`tear-pbt`):** for every declared `Implies<Q> for R` and every generated permission set, `R::check(set).is_ok()` implies `Q::check(set).is_ok()`. Every impl is listed once in a table the test iterates.
+- **Property:** `Authority::tenant` agrees with `CompiledAccess::permissions` plus `R::check` for generated access rules and callers.
+- **Sim:** every `auth.access_denied` event matches a request whose caller lacked the permission, and every successful mutation's audit actor is the request's caller.
+
+### AGENTS.md
+
+- Replace the Style section's references to proofs that don't exist with `Grant<R, S, P>`, `Authority`, `On<T>` and the brand rule.
+- Add the "Grant" concept next to "Audit event".
+
+### Revised execution order
+
+1. **Foundation:** audit domain types, filter, permission, retention. Already done or in progress.
+2. **Authz core:** `crates/grant` (generic) and `crates/authz` (bindings, `Authority`, principals, scopes), with compile-fail and property tests.
+3. **Depot migration plus audit storage, in parallel by area:** secrets, deployments and tenants, devices and actions, Apple, Android and Windows, purge and system. Each area switches to grants and writes its audit events in the same transaction. The `audit_events` migration, queries and retention land first, as a short serial step.
+4. **Handler migration plus request origin, in parallel by area:** layers provide grants, handlers use them, origin resolution goes in, and auth events are recorded.
+5. **API and SSE, CLI, web UI, sim properties, docs and `AGENTS.md`.**
+6. **Final check:** PR closing #1117, plus the pub/sub follow-up issue.
 ## 1. Event model (`crates/domain/src/audit/`)
 
 Pure core. Every type derives specta `Type`, so it reaches `@mattrax/api` (web) and `crates/client` (`mttx`) unchanged.
@@ -171,10 +292,4 @@ An audit page in the tenant:
 
 ## 11. Execution
 
-Implemented by Haiku subagents on branch `oscar/o/audit-log`, with review and checks (`cargo test`, clippy, bounded sim, web tests) between phases.
-
-1. **Foundation:** domain types, filter parser and its properties, permission, config knob.
-2. **In parallel:** depot (migration, write, query, purge, conformance) and request origin (`ruse-hyper` PR, git patch, resolver, env vars).
-3. **Instrumentation in parallel, by area:** admin handlers, Apple protocol, Windows and Android, auth, sensitive reads plus server-level events.
-4. **In parallel:** API and SSE, CLI, web UI, sim properties, docs and `AGENTS.md` concept.
-5. **Final check:** full CI-equivalent run, then a PR that closes #1117, plus the pub/sub follow-up issue.
+Implemented by Haiku subagents on branch `oscar/o/audit-log`. Follow the revised execution order under "Authorization in the type system". Review and checks (`cargo test`, clippy, bounded sim, web tests) run between phases.
