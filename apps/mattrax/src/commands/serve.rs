@@ -190,7 +190,11 @@ impl ServerLayer for SecurityHeaders {
 /// The built auth UI, served from disk in debug builds and embedded in release
 /// builds.
 fn static_assets() -> StaticAssets {
-    ruse_static::bundled!(web)
+    #[cfg(debug_assertions)]
+    let assets = StaticAssets::disk(concat!(env!("CARGO_MANIFEST_DIR"), "/web/dist"));
+    #[cfg(not(debug_assertions))]
+    let assets = ruse_static::bundled!(web);
+    assets
         .exclude_prefix("/oauth")
         .exclude_prefix("/auth")
         .exclude_prefix("/mdm")
