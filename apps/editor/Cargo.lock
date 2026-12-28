@@ -6343,51 +6343,6 @@ dependencies = [
 ]
 
 [[patch.unused]]
-name = "curve25519-dalek-derive"
-version = "0.1.1"
-source = "git+https://github.com/dalek-cryptography/curve25519-dalek?rev=0040d7b05578ea801be17184cf0017e4bc365f54#0040d7b05578ea801be17184cf0017e4bc365f54"
-
-[[patch.unused]]
-name = "mysql_async"
-version = "0.37.0"
-source = "git+https://github.com/blackbeam/mysql_async?rev=8c40a107b8371fe45d5cb1dfbe477d1ff1f91a71#8c40a107b8371fe45d5cb1dfbe477d1ff1f91a71"
-
-[[patch.unused]]
-name = "mysql_common"
-version = "0.38.2"
-source = "git+https://github.com/oscartbeaumont/rust_mysql_common?rev=3f427913750a44e44524baf898911f0787cbe412#3f427913750a44e44524baf898911f0787cbe412"
-
-[[patch.unused]]
-name = "nu-ansi-term"
-version = "0.50.3"
-source = "git+https://github.com/nushell/nu-ansi-term?rev=1881830e5c485b8bab473cb370a8b2ff4c0ae054#1881830e5c485b8bab473cb370a8b2ff4c0ae054"
-
-[[patch.unused]]
-name = "openidconnect"
-version = "4.1.0"
-source = "git+https://github.com/explodingcamera-contrib/openidconnect-rs?rev=c563e433d962#c563e433d962eb23b7f14d3e576b86bd360755fa"
-
-[[patch.unused]]
-name = "opentelemetry"
-version = "0.33.1"
-source = "git+https://github.com/scottgerring/opentelemetry-rust?rev=531005c4094cfbda27aa3749a20e487b660b5281#531005c4094cfbda27aa3749a20e487b660b5281"
-
-[[patch.unused]]
-name = "opentelemetry_sdk"
-version = "0.33.1"
-source = "git+https://github.com/scottgerring/opentelemetry-rust?rev=531005c4094cfbda27aa3749a20e487b660b5281#531005c4094cfbda27aa3749a20e487b660b5281"
-
-[[patch.unused]]
-name = "prost-derive"
-version = "0.14.6"
-source = "git+https://github.com/oscartbeaumont/prost?rev=f42641f11e9966f9f9ef13c3cb5ef246eedbf45c#f42641f11e9966f9f9ef13c3cb5ef246eedbf45c"
-
-[[patch.unused]]
-name = "saml"
-version = "0.1.0-alpha.6"
-source = "git+https://github.com/oscartbeaumont/saml?rev=531adbc3b9c4fd979073fb5a0ff3bf3bd4f7aaa8#531adbc3b9c4fd979073fb5a0ff3bf3bd4f7aaa8"
-
-[[patch.unused]]
 name = "sctk-adwaita"
 version = "0.10.1"
 source = "git+https://github.com/anomalyco/rune?rev=cfb58d28f7ac4e3633835bc3104ff0ae0c290b81#cfb58d28f7ac4e3633835bc3104ff0ae0c290b81"
