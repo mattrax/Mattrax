@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use mttx_machine::sim::Step as SimStep;
 use mttx_sim::{
@@ -29,21 +29,68 @@ fn budget() -> (u64, usize) {
     )
 }
 
+fn parallel_map<T, U>(items: &[T], map: impl Fn(&T) -> U + Sync + Send) -> Vec<U>
+where
+    T: Sync,
+    U: Send,
+{
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |value| value.get())
+        .min(items.len());
+    std::thread::scope(|scope| {
+        let map = &map;
+        let handles: Vec<_> = (0..workers)
+            .map(|worker| {
+                scope.spawn(move || {
+                    (worker..items.len())
+                        .step_by(workers)
+                        .map(|index| (index, map(&items[index])))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut indexed = handles
+            .into_iter()
+            .flat_map(|handle| match handle.join() {
+                Ok(indexed) => indexed,
+                Err(payload) => std::panic::resume_unwind(payload),
+            })
+            .collect::<Vec<_>>();
+        indexed.sort_by_key(|(index, _)| *index);
+        indexed.into_iter().map(|(_, value)| value).collect()
+    })
+}
+
 /// The coverage the recorded traces reach. They're part of every run, so a
 /// rare label can be pinned by a directed trace instead of luck.
-fn recorded_coverage() -> BTreeSet<&'static str> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("regressions");
-    let mut covered = BTreeSet::new();
-    for entry in std::fs::read_dir(&dir).expect("regressions directory exists") {
-        let path = entry.expect("directory entry").path();
-        if path.extension().is_none_or(|extension| extension != "json") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).expect("trace file reads");
+fn recorded_traces() -> (BTreeSet<&'static str>, Vec<String>) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("regressions");
+    let paths: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("regressions directory exists")
+        .map(|entry| entry.expect("directory entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .collect();
+    assert!(!paths.is_empty(), "no traces in {}", dir.display());
+    let runs = parallel_map(&paths, |path| {
+        let text = std::fs::read_to_string(path).expect("trace file reads");
         let trace: Recorded = serde_json::from_str(&text).expect("trace file parses");
-        covered.extend(trace.replay().coverage);
+        trace.replay()
+    });
+    let mut covered = BTreeSet::new();
+    let mut failures = Vec::new();
+    for (path, run) in paths.iter().zip(runs) {
+        if let Err(failure) = run.result {
+            failures.push(format!("{} no longer replays: {failure}", path.display()));
+        }
+        covered.extend(run.coverage);
     }
-    covered
+    (covered, failures)
 }
 
 /// Random trials, as actions and as choices through the machine simulator,
@@ -52,24 +99,34 @@ fn recorded_coverage() -> BTreeSet<&'static str> {
 #[test]
 fn random_trials_hold_every_property() {
     let (seeds, steps) = budget();
-    let mut covered = recorded_coverage();
-    covered.extend(choice_trials());
-    for seed in 0..seeds {
-        let run = explore(seed, steps);
-        covered.extend(run.coverage.iter().copied());
-        if let Err(failure) = run.result {
-            let actions = shrink(seed, &run.actions, failure.property);
+    let (mut covered, mut failures) = recorded_traces();
+    let (choice_coverage, choice_failures) = choice_trials();
+    covered.extend(choice_coverage);
+    failures.extend(choice_failures);
+    let seeds = (0..seeds).collect::<Vec<_>>();
+    let runs = parallel_map(&seeds, |seed| {
+        let run = explore(*seed, steps);
+        let failure = run.result.err().map(|failure| {
+            let actions = shrink(*seed, &run.actions, failure.property);
             let trace = Trace {
-                seed,
+                seed: *seed,
                 property: Some(failure.property.to_owned()),
                 actions,
             };
-            panic!(
+            format!(
                 "{failure}\nshrunk trace:\n{}",
                 serde_json::to_string_pretty(&trace).expect("trace serializes")
-            );
+            )
+        });
+        (run.coverage, failure)
+    });
+    for (coverage, failure) in runs {
+        covered.extend(coverage);
+        if let Some(failure) = failure {
+            failures.push(failure);
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     for label in mttx_sim::REQUIRED
         .iter()
         .copied()
@@ -85,26 +142,34 @@ fn random_trials_hold_every_property() {
 /// Random runs through the machine simulator: lost, copied, delayed, crashed
 /// and concurrent requests, timers and restarts, then healing and the
 /// liveness check. Returns the coverage they reached.
-fn choice_trials() -> BTreeSet<&'static str> {
+fn choice_trials() -> (BTreeSet<&'static str>, Vec<String>) {
     let seeds = std::env::var("MTTX_SIM_CHOICE_SEEDS")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(8u64);
-    let mut covered = BTreeSet::new();
-    for seed in 0..seeds {
-        let run = explore_choices(seed, u64::from(mttx_sim::tear::MAX_STEPS - 1));
-        covered.extend(run.coverage.iter().copied());
-        if let Err(failure) = run.result {
+    let seeds = (0..seeds).collect::<Vec<_>>();
+    let runs = parallel_map(&seeds, |seed| {
+        let run = explore_choices(*seed, u64::from(mttx_sim::tear::MAX_STEPS - 1));
+        let failure = run.result.err().map(|failure| {
             let property = property_of(&failure);
             let shrunk = shrink_choices(&failure.trace, &property);
-            panic!(
+            format!(
                 "{}\nshrunk choice trace:\n{}",
                 failure.reason,
                 serde_json::to_string_pretty(&shrunk).expect("trace serializes")
-            );
+            )
+        });
+        (run.coverage, failure)
+    });
+    let mut covered = BTreeSet::new();
+    let mut failures = Vec::new();
+    for (coverage, failure) in runs {
+        covered.extend(coverage);
+        if let Some(failure) = failure {
+            failures.push(failure);
         }
     }
-    covered
+    (covered, failures)
 }
 
 /// Runs the bounded search under tear when its CLI is on PATH, as in CI, then
