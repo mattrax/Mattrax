@@ -112,6 +112,27 @@ fn nested_unknown_field_is_reported_at_its_key_not_a_parent_named_in_the_message
 }
 
 #[test]
+fn a_platform_marked_unsupported_on_its_own_is_valid() {
+    let loaded = load(vec![
+        manifest(1),
+        SourceFile::new(
+            "definitions/a.yaml",
+            lines(&[
+                "id: apple/a",
+                "kind: apple_payload",
+                "target: com.example.a",
+                "title: A",
+                "availability:",
+                "  ios: { introduced: \"17.0\" }",
+                "  tvos: { supported: false }",
+            ]),
+        ),
+    ]);
+    assert_eq!(codes(&loaded), Vec::<String>::new());
+    assert!(loaded.source.is_some());
+}
+
+#[test]
 fn constraint_that_does_not_fit_the_type_is_reported_at_its_key() {
     let loaded = load(vec![
         manifest(1),

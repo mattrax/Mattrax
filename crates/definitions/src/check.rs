@@ -226,7 +226,13 @@ fn check_availability(
         };
         let pointer = format!("{pointer}/{platform}");
         check_platform(platform, kind, &pointer, problems);
-        if !support.supported && *support != AppleSupport::default() {
+        if !support.supported
+            && *support
+                != (AppleSupport {
+                    supported: false,
+                    ..AppleSupport::default()
+                })
+        {
             push_unsupported(&pointer, platform, problems);
         }
         let versions = parse_versions(
@@ -244,7 +250,13 @@ fn check_availability(
     if let Some(support) = &availability.windows {
         let pointer = format!("{pointer}/windows");
         check_platform("windows", kind, &pointer, problems);
-        if !support.supported && *support != WindowsSupport::default() {
+        if !support.supported
+            && *support
+                != (WindowsSupport {
+                    supported: false,
+                    ..WindowsSupport::default()
+                })
+        {
             push_unsupported(&pointer, "windows", problems);
         }
         let versions = parse_versions(
@@ -262,7 +274,13 @@ fn check_availability(
     if let Some(support) = &availability.android {
         let pointer = format!("{pointer}/android");
         check_platform("android", kind, &pointer, problems);
-        if !support.supported && *support != AndroidSupport::default() {
+        if !support.supported
+            && *support
+                != (AndroidSupport {
+                    supported: false,
+                    ..AndroidSupport::default()
+                })
+        {
             push_unsupported(&pointer, "android", problems);
         }
         let versions = [support.introduced, support.deprecated, support.removed]
