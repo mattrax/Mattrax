@@ -140,10 +140,51 @@ A brand is a type with a private field, so only the crate that defines it can co
 
 1. **Foundation:** audit domain types, filter, permission, retention. Already done or in progress.
 2. **Authz core:** `crates/grant` (generic) and `crates/authz` (bindings, `Authority`, principals, scopes), with compile-fail and property tests.
+2b. **Handoffs and API document order** (see "Handoffs and API document order").
 3. **Depot migration plus audit storage, in parallel by area:** secrets, deployments and tenants, devices and actions, Apple, Android and Windows, purge and system. Each area switches to grants and writes its audit events in the same transaction. The `audit_events` migration, queries and retention land first, as a short serial step.
 4. **Handler migration plus request origin, in parallel by area:** layers provide grants, handlers use them, origin resolution goes in, and auth events are recorded.
 5. **API and SSE, CLI, web UI, sim properties, docs and `AGENTS.md`.**
 6. **Final check:** PR closing #1117, plus the pub/sub follow-up issue.
+## Handoffs and API document order
+
+Planned during the audit log work and delivered in the same PR, as phase 2b: after `crates/authz`, before the depot migration.
+
+### Why
+
+- **"Approval" means two things.** Today it's both activating a deployment (`approveDeployment`, `mttx deployment approve`, `deployments:approve`) and confirming a code-based sign-in from `mttx` or an Android device (`getApproval`/`postApproval` at `/internal/auth/approvals/:approval`). The docs mix both meanings.
+- **The API document is out of order.** Its sidebar follows the order routes happen to be registered, so `Internal` lands in the middle, and a `System` group exists just for the health check.
+
+### Decisions
+
+| Question | Decision |
+| --- | --- |
+| Name | **Handoff**: `mttx` or an Android device hands its sign-in off to the person's browser, which confirms it with the code the device shows. "Approval" now only ever means deployment approval. |
+| Structure | `GET /internal/handoffs/:handoff`, `POST /internal/handoffs/:handoff/confirm` (body: `user_code`, `ownership`), `POST /internal/handoffs/:handoff/deny` (body: `user_code`). No `decision` enum. |
+| Rename depth | End to end. Compatibility redirects aren't needed, because the device-authorization response provides the URL. |
+| Concept | Add "Handoff" to the `AGENTS.md` Concepts. |
+| Sidebar | Tenants, Deployments, Secrets, Domains, Devices, Apple, Auth, OAuth, Protocol, then `GET /health` (untagged; the `System` group is removed), then `Internal` last. `Blobs` merges into `Internal`. |
+
+### Rename map
+
+- **API types and operations:**
+  - `ApprovalContext` becomes `HandoffContext`.
+  - `ApprovalSubject` becomes `HandoffSubject`.
+  - `ApprovalTenant` becomes `HandoffTenant`.
+  - `ApprovalPath { approval }` becomes `HandoffPath { handoff }`.
+  - `ApprovalDecision`, `ApprovalChoice` and `ApprovalState` are replaced by `ConfirmHandoffRequest { user_code, ownership }` and `DenyHandoffRequest { user_code }`. The responses are `HandoffOutcome` (`confirmed` | `denied`) or no content, whichever reads better in the generated client.
+  - Operations are `getHandoff`, `confirmHandoff` and `denyHandoff`, with matching error enums in `crates/api/src/errors.rs`.
+- **Server:** `approvals.rs` becomes `handoffs.rs` and `approval_machine.rs` becomes `handoff_machine.rs`, with machine and state names to match. The stored kind `approval/2` becomes `handoff/1`; in-flight requests are dropped, and they expire within 15 minutes anyway. The cookie `__Host-mattrax_approval` becomes `__Host-mattrax_handoff`.
+- **Web:** the route `/approvals/:id` becomes `/handoff/:id`, `routes/approval.tsx` becomes `routes/handoff.tsx`, plus the UI copy and the analytics event names and their tests.
+- **`mttx`:** the prompt becomes "Open this URL in your browser and confirm the sign-in". Anything else that says "approve" about sign-in changes too.
+- **Sim and tests:** actor, action and property names, and the recorded regressions if they name approvals (re-record them if the trace format depends on names).
+- **Docs:** reword `docs/management/android.md`, the guide's sign-in text and the OpenAPI descriptions. Check every `approv*` in `docs/` for which meaning it has.
+
+### OpenAPI order
+
+- **One transform sets the tag order.** It replaces `collapse_phase_twins` or sits beside it in `crates/api/src/openapi.rs`, and sets the order of the document's `tags` from one constant list. `/health` has no tag. An Internal-last test pins the order.
+- **`GET /health` moves out of the `System` group** and is registered without a group, keeping its summary and description. The `System` group is deleted.
+- **`Blobs` merges into the `Internal` group.**
+- **Check the result** in the Scalar UI (`/api/docs`): `Internal` at the bottom, `/health` just above it. Then regenerate `packages/api/openapi.json`.
 ## 1. Event model (`crates/domain/src/audit/`)
 
 Pure core. Every type derives specta `Type`, so it reaches `@mattrax/api` (web) and `crates/client` (`mttx`) unchanged.
