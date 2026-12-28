@@ -702,27 +702,25 @@ pub async fn record_signed_in(
     .await
 }
 
-/// Records that a verified sign-in was refused by the tenant's access rules.
+/// Records that a verified sign-in was refused by `tenant`'s access rules. The caller names the
+/// tenant it refused the identity for, which is the tenant even when the sign-in came through
+/// Mattrax SSO.
 pub async fn record_sign_in_refused(
     state: &ApiState,
+    tenant: &TenantId,
     sign_in: &SignIn,
     origin: Option<RequestOrigin>,
     reason: &str,
 ) -> Result<(), Errors<()>> {
-    let provider = sign_in.origin.provider_id().to_owned();
-    record_sign_in(
-        state,
-        sign_in,
-        origin,
-        Outcome::Denied {
-            reason: reason.to_owned(),
-        },
-        AuditData::AuthSignInFailed {
-            provider,
-            reason: reason.to_owned(),
-        },
-    )
-    .await
+    let actor = AuditActor::identity(&sign_in.identity.actor, Credential::Cookie, None);
+    let data = AuditData::AuthSignInFailed {
+        provider: sign_in.origin.provider_id().to_owned(),
+        reason: reason.to_owned(),
+    };
+    let outcome = Outcome::Denied {
+        reason: reason.to_owned(),
+    };
+    record(state, tenant.clone(), actor, origin, outcome, data).await
 }
 
 /// Why a requirement isn't met, in the words the API has always used. Administrator

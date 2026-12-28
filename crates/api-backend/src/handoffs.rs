@@ -274,7 +274,7 @@ pub async fn signed_in(
     if let Some(tenant) = handoff.base().subject.tenant() {
         let context = state.tenant_context(tenant, false).await?;
         if !sso::accepts_identity(&context.access, &sign_in.identity) {
-            record_sign_in_refused(state, &sign_in, origin, NOT_GRANTED).await?;
+            record_sign_in_refused(state, tenant, &sign_in, origin, NOT_GRANTED).await?;
             return Err(forbidden("not-granted", NOT_GRANTED));
         }
     }

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use http::{Method, StatusCode};
 use mttx_api_backend::access::Origin;
 use mttx_api_backend::crypto::SecretCrypto;
+use mttx_api_backend::origin::{OriginSettings, parse_location_headers, parse_trusted_proxies};
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_access};
@@ -47,10 +48,32 @@ pub struct TestServerBuilder {
     refused_puts: Option<&'static str>,
     management_url: Option<String>,
     trusted_domains: Vec<String>,
+    origin: OriginSettings,
+    local_identity_providers: bool,
     web: Arc<FakeWeb>,
 }
 
 impl TestServerBuilder {
+    /// Set `MATTRAX_TRUSTED_PROXIES`, such as `127.0.0.1`: the peers whose forwarding
+    /// headers are believed.
+    pub fn trusted_proxies(mut self, value: &str) -> Self {
+        self.origin.trusted_proxies = parse_trusted_proxies(value).expect("trusted proxies");
+        self
+    }
+
+    /// Set `MATTRAX_CLIENT_LOCATION_HEADERS`, such as `country=CF-IPCountry`.
+    pub fn client_location_headers(mut self, value: &str) -> Self {
+        self.origin.location_headers = parse_location_headers(value).expect("location headers");
+        self
+    }
+
+    /// Send tenant identity provider requests without the https and public-address checks, as a
+    /// debug server does, so a tenant's OIDC provider can be the loopback fake issuer.
+    pub fn local_identity_providers(mut self) -> Self {
+        self.local_identity_providers = true;
+        self
+    }
+
     /// Refuse, once armed, every upload whose key contains `fragment`.
     pub fn refuse_puts_to(mut self, fragment: &'static str) -> Self {
         self.refused_puts = Some(fragment);
@@ -173,10 +196,12 @@ impl TestServerBuilder {
                 .expect("a valid management URL template")
         });
         settings.trusted_domains = self.trusted_domains;
+        settings.origin = self.origin;
         settings.dns_url = DNS_URL.to_owned();
-        let inner: Arc<dyn Egress> = match &self.cloud {
-            Some(cloud) => Arc::new(cloud.clone()),
-            None => Arc::new(ReqwestEgress::new("mattrax-test").expect("egress")),
+        let inner: Arc<dyn Egress> = match (&self.cloud, self.local_identity_providers) {
+            (Some(cloud), _) => Arc::new(cloud.clone()),
+            (None, true) => Arc::new(ReqwestEgress::unrestricted("mattrax-test").expect("egress")),
+            (None, false) => Arc::new(ReqwestEgress::new("mattrax-test").expect("egress")),
         };
         let egress: Arc<dyn Egress> = Arc::new(WebEgress {
             web: Arc::clone(&self.web),
@@ -302,6 +327,8 @@ impl TestServer {
             refused_puts: None,
             management_url: None,
             trusted_domains: Vec::new(),
+            origin: OriginSettings::default(),
+            local_identity_providers: false,
             web: Arc::new(FakeWeb::default()),
         }
     }

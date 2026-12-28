@@ -12,9 +12,10 @@ use mttx_authz::{DeletedTenant, Granted};
 use mttx_config_schema::{MATTRAX_PROVIDER, ResolvedConfig};
 use mttx_depot::machines::tenant::Error as LifecycleError;
 use mttx_depot::{NewDeployment, NewTenant, TenantCreate};
+use mttx_domain::audit::RequestOrigin;
 use mttx_domain::{Actor, Permission, Tenant, TenantId, Timestamp};
 use ruse::response::Created;
-use ruse::{Errors, Group, Handled, Responses, StatusCode};
+use ruse::{Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::json;
 
@@ -25,6 +26,7 @@ use crate::auth::{
 use crate::creation::{self, Creator, GrantError, Screened, VerifiedGrant};
 use crate::deployment_prepare::{Stage, persist, prepare};
 use crate::http_util::OrInternal as _;
+use crate::origin::client_origin;
 use crate::services;
 use crate::state::ApiState;
 
@@ -79,6 +81,11 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     CREATE_TENANT.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let origin = client_origin(
+                req.peer_addr().map(|PeerAddr(addr)| addr.ip()),
+                &req.raw().headers,
+                &state.origin,
+            );
             let CreateTenantRequest {
                 tenant_id,
                 name,
@@ -143,7 +150,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 }
             };
 
-            match create_genesis(&state, &grant, &name, config).await? {
+            match create_genesis(&state, &grant, &name, config, origin).await? {
                 TenantCreated::Created(tenant) => Ok(Responses::new(tenant)),
                 TenantCreated::Exists { created_by } => {
                     existing_tenant(&state, &tenant_id, &created_by, &creator).await
@@ -231,6 +238,7 @@ pub(crate) async fn create_genesis(
     grant: &VerifiedGrant,
     name: &str,
     config: ResolvedConfig,
+    origin: Option<RequestOrigin>,
 ) -> Result<TenantCreated, Errors<()>> {
     let id = grant.tenant();
     let (checked, compilation) = prepare(state, id, config, Stage::Genesis).await?;
@@ -241,7 +249,7 @@ pub(crate) async fn create_genesis(
     let mattrax = state.mattrax_identity().unwrap_or_default();
     let creator = state
         .authority
-        .create_tenant(grant.identity(&mattrax), id.clone());
+        .create_tenant(grant.identity(&mattrax, origin), id.clone());
     let created = state
         .depot
         .tenant_create(

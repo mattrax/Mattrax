@@ -14,6 +14,7 @@ use mttx_api::{
     DevicePlatformDetails,
 };
 use mttx_depot::DeviceState;
+use mttx_domain::audit::{AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind};
 use mttx_testkit::{
     AppleCommand, AppleDevice, AppleTenant, FakeHttp, StatusCode, TestResponseExt, TestServer,
     eventually,
@@ -956,4 +957,58 @@ async fn device_action_list_filters_by_state_and_pages() {
     ];
     expected.sort();
     assert_eq!(seen, expected);
+}
+
+async fn pin_reads(server: &TestServer, apple: &AppleTenant) -> Vec<AuditEvent> {
+    server
+        .depot()
+        .audit_list(apple.id(), &AuditFilter::All, None, 500)
+        .await
+        .expect("audit list")
+        .items
+        .into_iter()
+        .filter(|event| event.data.kind() == AuditKind::DeviceActionPinRead)
+        .collect()
+}
+
+#[tokio::test]
+async fn revealing_a_lock_pin_is_recorded_and_an_action_without_one_is_not() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let mac = server
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
+        .await;
+    let phone = server
+        .apple_enrolled_device(&apple, "UDID-2", "iPhone", false)
+        .await;
+    let mac_lock = queue_action(&server, &apple, &mac, serde_json::json!({"type": "lock"})).await;
+    let phone_lock =
+        queue_action(&server, &apple, &phone, serde_json::json!({"type": "lock"})).await;
+
+    assert!(
+        get_action(&server, &apple, &mac, mac_lock.id.as_str())
+            .await
+            .pin
+            .is_some()
+    );
+    let reads = pin_reads(&server, &apple).await;
+    assert_eq!(reads.len(), 1);
+    let mac_id = mac.id().await;
+    assert!(matches!(
+        &reads[0].data,
+        AuditData::DeviceActionPinRead { device, action }
+            if device.to_string() == mac_id && action.to_string() == mac_lock.id.as_str()
+    ));
+    assert!(matches!(
+        &reads[0].actor,
+        AuditActor::Identity { subject, .. } if subject == apple.tenant.owner.as_str()
+    ));
+
+    assert_eq!(
+        get_action(&server, &apple, &phone, phone_lock.id.as_str())
+            .await
+            .pin,
+        None
+    );
+    assert_eq!(pin_reads(&server, &apple).await.len(), 1);
 }

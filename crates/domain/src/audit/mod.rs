@@ -708,6 +708,13 @@ audit_data! {
         /// The command that carried the action.
         action: CommandId,
     }
+    /// A device action's lock PIN was read, because the response revealed it.
+    "device_action.pin_read" DeviceActionPinRead {
+        /// The device.
+        device: DeviceId,
+        /// The command that carried the action.
+        action: CommandId,
+    }
     /// An APNs signing request was started.
     "apns.request_started" ApnsRequestStarted {}
     /// An APNs certificate was imported.
@@ -842,6 +849,7 @@ impl AuditData {
             | Self::DeviceDeclarationStatus { device, .. }
             | Self::DeviceSync { device, .. }
             | Self::DeviceActionCancelled { device, .. }
+            | Self::DeviceActionPinRead { device, .. }
             | Self::DeviceActionCreated { device, .. } => subjects.device = Some(device.clone()),
             Self::DeviceCommandDelivered {
                 device, command, ..
@@ -855,7 +863,8 @@ impl AuditData {
             _ => {}
         }
         if let Self::DeviceActionCreated { action, .. }
-        | Self::DeviceActionCancelled { action, .. } = self
+        | Self::DeviceActionCancelled { action, .. }
+        | Self::DeviceActionPinRead { action, .. } = self
         {
             subjects.command = Some(action.clone());
         }
@@ -1007,6 +1016,9 @@ fn describe(data: &AuditData) -> String {
         ),
         DeviceActionCancelled { device, action } => {
             format!("cancelled command {action} on device {device}")
+        }
+        DeviceActionPinRead { device, action } => {
+            format!("read the PIN of command {action} on device {device}")
         }
         ApnsRequestStarted {} => "started an APNs request".to_owned(),
         ApnsCertificateImported {
@@ -1330,6 +1342,10 @@ mod tests {
                 action_type,
             },
             AuditKind::DeviceActionCancelled => AuditData::DeviceActionCancelled {
+                device,
+                action: command,
+            },
+            AuditKind::DeviceActionPinRead => AuditData::DeviceActionPinRead {
                 device,
                 action: command,
             },

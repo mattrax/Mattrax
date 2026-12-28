@@ -8,7 +8,7 @@
 
 use http::StatusCode;
 use mttx_domain::Clock;
-use mttx_domain::audit::{AuditActor, AuditData, AuditFilter};
+use mttx_domain::audit::{AuditActor, AuditData, AuditFilter, AuditKind, Outcome};
 use mttx_testkit::TestClock;
 use mttx_testkit::{
     Credential, DpopKey, OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer,
@@ -328,6 +328,40 @@ async fn a_tenant_handoff_needs_a_grant_for_the_identity_that_signs_in() {
     sign_in(&server, &fake, &id, owner.as_str(), true)
         .await
         .assert_status(StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn a_mattrax_identity_a_tenant_handoff_refuses_is_recorded_as_a_failed_sign_in() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let tenant = server.tenant_named("Acme").await;
+    let body = start_device(&server, Some(tenant.id.to_string().as_str())).await;
+    let id = handoff_id(body["device_code"].as_str().unwrap()).to_owned();
+
+    let stranger = unique_email("stranger");
+    sign_in(&server, &fake, &id, stranger.as_str(), true)
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "not-granted");
+
+    let failed = server
+        .depot()
+        .audit_list(&tenant.id, &AuditFilter::All, None, 500)
+        .await
+        .expect("audit list")
+        .items
+        .into_iter()
+        .filter(|event| event.data.kind() == AuditKind::AuthSignInFailed)
+        .collect::<Vec<_>>();
+    assert_eq!(failed.len(), 1);
+    assert!(matches!(failed[0].outcome, Outcome::Denied { .. }));
+    assert!(matches!(
+        &failed[0].actor,
+        AuditActor::Identity { subject, .. } if subject == stranger.as_str()
+    ));
+    assert!(matches!(
+        &failed[0].data,
+        AuditData::AuthSignInFailed { provider, .. } if provider == "mattrax"
+    ));
 }
 
 #[tokio::test]

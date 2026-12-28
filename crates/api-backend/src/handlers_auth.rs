@@ -294,7 +294,7 @@ async fn finish(
     if let Some(tenant) = &signed.tenant {
         let context = state.tenant_context(tenant, false).await?;
         if !sso::accepts_identity(&context.access, &signed.sign_in.identity) {
-            record_sign_in_refused(state, &signed.sign_in, origin, NOT_GRANTED).await?;
+            record_sign_in_refused(state, tenant, &signed.sign_in, origin, NOT_GRANTED).await?;
             return Err(forbidden("not-granted", NOT_GRANTED));
         }
     }

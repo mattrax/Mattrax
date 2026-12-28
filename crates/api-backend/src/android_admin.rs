@@ -630,6 +630,13 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
                 ),
                 None => None,
             };
+            if pin.is_some() {
+                state
+                    .depot
+                    .device_action_pin_read(&bound, &record.id)
+                    .await
+                    .or_internal()?;
+            }
             Ok(Responses::new(record_to_api(&record, pin).or_internal()?))
         }
     })

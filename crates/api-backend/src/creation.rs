@@ -3,7 +3,7 @@
 //! creation grant signed by Mattrax Cloud Services.
 
 use mttx_authz::{CallerIdentity, Identity};
-use mttx_domain::audit::Credential;
+use mttx_domain::audit::{Credential, RequestOrigin};
 use mttx_domain::{Actor, Email, TenantId};
 use openidconnect::core::{CoreJsonWebKeySet, CoreJwsSigningAlgorithm};
 use serde_json::Value;
@@ -231,8 +231,8 @@ impl VerifiedGrant {
     }
 
     /// The principal the creation request acts as: a setup secret presents a bearer credential, and
-    /// a Mattrax account presents its Mattrax SSO token.
-    pub fn identity(&self, mattrax_identity: &str) -> Identity {
+    /// a Mattrax account presents its Mattrax SSO token. `origin` is where the request came from.
+    pub fn identity(&self, mattrax_identity: &str, origin: Option<RequestOrigin>) -> Identity {
         let credential = match &self.creator {
             Creator::Secret { .. } => Credential::Bearer,
             Creator::Account { .. } => Credential::MattraxToken,
@@ -244,7 +244,7 @@ impl VerifiedGrant {
             },
             credential,
             None,
-            None,
+            origin,
         )
     }
 

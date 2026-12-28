@@ -378,6 +378,27 @@ impl Depot {
         .await
     }
 
+    /// Records that the lock PIN of one of the bound device's actions was read, before the PIN is
+    /// returned. The read fails when the record can't be written.
+    pub async fn device_action_pin_read(
+        &self,
+        grant: &Grant<DevicesManage, On<Device, Tenant>>,
+        action: &CommandId,
+    ) -> Result<(), Error> {
+        op("record a device action PIN read", async {
+            let event = self.audit(
+                grant,
+                Outcome::Success,
+                AuditData::DeviceActionPinRead {
+                    device: grant.scope().resource().id.clone(),
+                    action: action.clone(),
+                },
+            );
+            self.audit_append(&event).await
+        })
+        .await
+    }
+
     /// The bound device's requested actions, oldest first. Internal commands, such as
     /// Apple's DeviceInformation query, are left out.
     pub async fn device_action_list(
