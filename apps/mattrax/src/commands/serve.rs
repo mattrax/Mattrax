@@ -478,8 +478,13 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
                     .body(Body::from("invalid request URI"))
                     .unwrap_or_else(|_| http::Response::new(Body::empty()));
             };
+            let peer = parts
+                .extensions
+                .get::<ruse::PeerAddr>()
+                .map(|ruse::PeerAddr(addr)| addr.ip());
             let bytes = body.collect().await.unwrap_or_default();
-            management::handle_request(&state, &parts.method, &uri, &parts.headers, bytes).await
+            management::handle_request(&state, &parts.method, &uri, &parts.headers, peer, bytes)
+                .await
         }
     });
     router = router.nest("/mdm/v1", android);

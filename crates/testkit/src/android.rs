@@ -3,6 +3,7 @@
 //! requests to the management routes.
 
 use crate::util::test_rng;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -253,11 +254,17 @@ pub struct MdmRequest<'a> {
     method: Method,
     path: String,
     device: Option<AndroidDevice>,
+    peer: Option<IpAddr>,
     body: Bytes,
 }
 
 impl MdmRequest<'_> {
     /// Authenticate the request with the device's application-layer envelope.
+    pub fn from_peer(mut self, peer: IpAddr) -> Self {
+        self.peer = Some(peer);
+        self
+    }
+
     pub fn device(mut self, device: &AndroidDevice) -> Self {
         self.device = Some(device.clone());
         self
@@ -322,6 +329,7 @@ impl MdmRequest<'_> {
             &self.method,
             &uri,
             &headers,
+            self.peer,
             body,
         )
         .await;
@@ -416,6 +424,7 @@ impl TestServer {
             method,
             path: path.into(),
             device: None,
+            peer: None,
             body: Bytes::new(),
         }
     }

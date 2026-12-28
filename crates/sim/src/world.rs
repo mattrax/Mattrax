@@ -2832,6 +2832,7 @@ impl World {
             &method,
             &uri,
             &headers,
+            None,
             body,
         )
         .await;

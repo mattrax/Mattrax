@@ -6,7 +6,7 @@ use super::*;
 use crate::auth::{DeviceGrant, device_grant, new_event_id};
 use mttx_authz::{Granted, audit_event};
 use mttx_depot::android::DeviceWake;
-use mttx_domain::audit::{AuditData, CheckinMessage, Outcome};
+use mttx_domain::audit::{AuditData, CheckinMessage, Outcome, RequestOrigin};
 use mttx_domain::{DevicePlatform, EntropyRng};
 
 /// An authenticated, decrypted device request.
@@ -21,6 +21,7 @@ pub(super) async fn authenticate_envelope(
     method: &str,
     path: &str,
     request: &EncryptedRequest,
+    origin: Option<RequestOrigin>,
 ) -> Result<AuthenticatedRequest, Response<RespBody>> {
     if request.v != envelope::ENVELOPE_VERSION {
         return Err(bad_request(
@@ -80,7 +81,7 @@ pub(super) async fn authenticate_envelope(
         device.id.clone(),
         DevicePlatform::Android,
         device.tenant_id.clone(),
-        None,
+        origin,
     );
     Ok(AuthenticatedRequest {
         grant,
@@ -116,6 +117,7 @@ async fn enveloped<Fut: Future<Output = ApiResult>>(
     method: &str,
     path: &str,
     body: &[u8],
+    origin: Option<RequestOrigin>,
     handle: impl FnOnce(DeviceGrant, Vec<u8>) -> Fut,
 ) -> Response<RespBody> {
     let request: EncryptedRequest = match decode_json(body) {
@@ -126,7 +128,7 @@ async fn enveloped<Fut: Future<Output = ApiResult>>(
         grant,
         payload,
         opened,
-    } = match authenticate_envelope(state, method, path, &request).await {
+    } = match authenticate_envelope(state, method, path, &request, origin).await {
         Ok(authenticated) => authenticated,
         Err(response) => return response,
     };
@@ -214,10 +216,16 @@ pub(super) async fn sync_device(
     method: &str,
     path: &str,
     body: &[u8],
+    origin: Option<RequestOrigin>,
 ) -> Response<RespBody> {
-    enveloped(state, method, path, body, |grant, payload| async move {
-        sync_inner(state, &grant, &payload).await
-    })
+    enveloped(
+        state,
+        method,
+        path,
+        body,
+        origin,
+        |grant, payload| async move { sync_inner(state, &grant, &payload).await },
+    )
     .await
 }
 
@@ -334,36 +342,44 @@ pub(super) async fn unenroll_notice(
     path: &str,
     body: &[u8],
     event: &'static str,
+    origin: Option<RequestOrigin>,
 ) -> Response<RespBody> {
-    enveloped(state, method, path, body, |grant, payload| async move {
-        let reason = if payload.is_empty() {
-            None
-        } else {
-            decode_json::<UnenrollNotice>(&payload)?.reason
-        };
-        let Some(unenrolled) = state
-            .depot
-            .device_unenrolled(
-                &grant,
-                CheckinMessage::AndroidEvent {
-                    event: event.to_owned(),
-                },
-                reason,
-                state.now(),
-            )
-            .await
-            .map_err(internal_error)?
-        else {
-            return Err(problem(
-                StatusCode::NOT_FOUND,
-                "device-not-found",
-                "device not found",
-            ));
-        };
-        Ok(ok(&UnenrollResponse {
-            state: unenrolled.state,
-        }))
-    })
+    enveloped(
+        state,
+        method,
+        path,
+        body,
+        origin,
+        |grant, payload| async move {
+            let reason = if payload.is_empty() {
+                None
+            } else {
+                decode_json::<UnenrollNotice>(&payload)?.reason
+            };
+            let Some(unenrolled) = state
+                .depot
+                .device_unenrolled(
+                    &grant,
+                    CheckinMessage::AndroidEvent {
+                        event: event.to_owned(),
+                    },
+                    reason,
+                    state.now(),
+                )
+                .await
+                .map_err(internal_error)?
+            else {
+                return Err(problem(
+                    StatusCode::NOT_FOUND,
+                    "device-not-found",
+                    "device not found",
+                ));
+            };
+            Ok(ok(&UnenrollResponse {
+                state: unenrolled.state,
+            }))
+        },
+    )
     .await
 }
 
@@ -372,6 +388,7 @@ pub(super) async fn events(
     method: &str,
     path: &str,
     headers: &http::HeaderMap,
+    origin: Option<RequestOrigin>,
 ) -> Response<RespBody> {
     let Some(header) = headers.get("x-mattrax-envelope") else {
         return unauthorized(
@@ -388,7 +405,7 @@ pub(super) async fn events(
     let Ok(request) = serde_json::from_slice::<EncryptedRequest>(&bytes) else {
         return bad_request("invalid-envelope", "invalid envelope JSON");
     };
-    let authenticated = match authenticate_envelope(state, method, path, &request).await {
+    let authenticated = match authenticate_envelope(state, method, path, &request, origin).await {
         Ok(authenticated) => authenticated,
         Err(response) => return response,
     };

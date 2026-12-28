@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ruse::{Body, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, status};
+use ruse::{Body, Endpoint, ErasedEndpoint, Input, PeerAddr, Response, Responses, Router, status};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 
 use crate::state::ApiState;
@@ -85,6 +85,7 @@ fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
                 &raw.method,
                 &raw.uri,
                 &raw.headers,
+                request.peer_addr().map(|PeerAddr(addr)| addr.ip()),
                 Default::default(),
             )
             .await;

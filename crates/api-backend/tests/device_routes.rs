@@ -51,6 +51,7 @@ async fn android_management_stream_requires_a_signed_envelope() {
         &Method::GET,
         &uri,
         &HeaderMap::new(),
+        None,
         Bytes::new(),
     )
     .await;

@@ -9,6 +9,7 @@ use android_dm_protocol::{
 };
 use mttx_config_schema::AndroidEnrollmentMode;
 use mttx_depot::{Android, Device, DeviceEnrollOutcome, DeviceState, NewDeviceEnrollment};
+use mttx_domain::audit::RequestOrigin;
 use mttx_domain::{DevicePlatform, Identifier as _, Tenant, TenantId};
 
 use super::*;
@@ -222,7 +223,12 @@ fn enrolled_android(device: &Device) -> Result<&Android, String> {
         .ok_or_else(|| "the device is not an Android device".to_owned())
 }
 
-pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResult {
+pub(super) async fn enroll_complete(
+    state: &ApiState,
+    raw_id: &str,
+    body: &[u8],
+    origin: Option<RequestOrigin>,
+) -> ApiResult {
     let enrollment_id = EnrollmentSessionId::parse(raw_id)
         .map_err(|error| bad_request("invalid-enrollment", error.to_string()))?;
     let request: EnrollmentCompleteRequest = serde_json::from_slice(body)
@@ -312,7 +318,7 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         DeviceId::generate(&*state.clock, &*state.entropy),
         DevicePlatform::Android,
         tenant.id.clone(),
-        None,
+        origin,
     );
     let outcome = state
         .depot

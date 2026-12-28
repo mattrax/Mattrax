@@ -9,6 +9,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::net::IpAddr;
+
 use android_dm_declarations::{DeclarationState, DeclarationStatus, Manifest, StatusReport};
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{CommandAck, CommandOutcome, MDM_PREFIX, ManifestChange, SyncResponse};
@@ -460,4 +462,30 @@ async fn a_sync_reporting_a_failed_declaration_records_the_failure() {
     assert_eq!(*applied as usize, manifest.declarations.len() - 1);
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].code.as_deref(), Some("policy_rejected"));
+}
+
+#[tokio::test]
+async fn a_check_in_records_the_address_the_device_connected_from() {
+    let server = TestServer::builder().fake_oidc().build().await;
+    let (tenant, device) = enrolled_device(&server).await;
+    let peer: IpAddr = "198.51.100.23".parse().unwrap();
+    server
+        .mdm_post(sync_path())
+        .from_peer(peer)
+        .device(&device)
+        .json(device.sync_request())
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+
+    let newest = server
+        .depot()
+        .audit_list(&tenant.id, &AuditFilter::All, None, 500)
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|event| event.data.kind() == AuditKind::DeviceSync)
+        .expect("a device.sync event");
+    assert_eq!(newest.origin.expect("an origin").ip.addr(), peer);
 }
