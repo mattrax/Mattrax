@@ -34,6 +34,7 @@ pub mod domain_connect;
 pub mod dpop;
 pub mod enrollment;
 pub mod fetch_cache;
+pub mod handlers_audit;
 pub mod handlers_auth;
 pub mod handlers_deployments;
 pub mod handlers_domains;
@@ -90,6 +91,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .group(handlers_deployments::deployments(Arc::clone(&state)))
         .group(handlers_domains::domains(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))
+        .group(handlers_audit::audit(Arc::clone(&state)))
         .group(handlers_auth::auth(Arc::clone(&state)))
         .group(apple_admin::apple(Arc::clone(&state)))
         .into_router()

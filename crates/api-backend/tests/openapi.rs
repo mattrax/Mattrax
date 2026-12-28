@@ -535,6 +535,7 @@ async fn tags_are_in_sidebar_order_with_internal_last() {
             "Secrets",
             "Domains",
             "Devices",
+            "Audit",
             "Apple",
             "Auth",
             "OAuth",
@@ -545,7 +546,7 @@ async fn tags_are_in_sidebar_order_with_internal_last() {
 
     let mut public = document.clone();
     mttx_api::openapi::hide_internal(&mut public);
-    assert_eq!(tag_names(&public), &tags[..9]);
+    assert_eq!(tag_names(&public), &tags[..10]);
 }
 
 #[tokio::test]

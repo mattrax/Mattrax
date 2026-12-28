@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::Issue;
+use crate::{AuditQueryIssue, Issue};
 use mttx_domain::TenantId;
 
 const PROBLEM_JSON: &str = "application/problem+json";
@@ -65,6 +65,12 @@ impl FieldIssues for Vec<Issue> {
 }
 
 impl<T> FieldIssues for Option<T> {
+    fn field_issues(&self) -> Option<&[Issue]> {
+        None
+    }
+}
+
+impl FieldIssues for AuditQueryIssue {
     fn field_issues(&self) -> Option<&[Issue]> {
         None
     }
@@ -342,6 +348,16 @@ endpoint_error!(CancelDeviceActionError [tenant] {
     "action-already-delivered" => ActionAlreadyDelivered {} @ 409 : "The device has received the action, so it can't be cancelled. Wait for its result instead.",
     "action-not-cancellable" => ActionNotCancellable {} @ 409 : "The action has already failed or been cancelled, so there is nothing to cancel.",
 });
+endpoint_error!(ListAuditEventsError [tenant] {
+    "invalid-audit-query" => InvalidAuditQuery { query: AuditQueryIssue } @ 400 : "The `q` filter isn't valid, so no events were listed. `query` gives the position of the problem and a suggestion when a spelling is close; fix the filter and retry.",
+    "invalid-cursor" => InvalidCursor {} @ 400 : "The `cursor` isn't one a previous page returned. Start again without a cursor.",
+});
+endpoint_error!(GetAuditEventError [tenant] {
+    "audit-event-not-found" => AuditEventNotFound {} @ 404 : "The tenant has no audit event with this ID. List the audit events to find it.",
+});
+endpoint_error!(StreamAuditEventsError [tenant] {
+    "invalid-audit-query" => InvalidAuditQuery { query: AuditQueryIssue } @ 400 : "The `q` filter isn't valid, so the stream wasn't started. `query` gives the position of the problem and a suggestion when a spelling is close; fix the filter and connect again.",
+});
 endpoint_error!(DeleteDeviceError [tenant] {
     "device-not-found" => DeviceNotFound {} @ 404 : "The tenant has no device with this ID, or it was already deleted. List the tenant's devices to find it.",
     "device-still-managed" => DeviceStillManaged {} @ 409 : "The device is still enrolled. Unenroll it with a device action, then delete it.",
@@ -556,6 +572,9 @@ error_operations! {
     "getDeviceAction" => GetDeviceActionError,
     "cancelDeviceAction" => CancelDeviceActionError,
     "deleteDevice" => DeleteDeviceError,
+    "listAuditEvents" => ListAuditEventsError,
+    "getAuditEvent" => GetAuditEventError,
+    "streamAuditEvents" => StreamAuditEventsError,
     "getAuthProviders" => GetAuthProvidersError,
     "postSsoStart" => PostSsoStartError,
     "getSsoCallback" => GetSsoCallbackError,

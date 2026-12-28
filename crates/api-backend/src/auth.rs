@@ -95,6 +95,10 @@ fn tenant_session_expired<L: ruse::ResponseSet>(
     context: &TenantContext,
     caller: &Caller,
 ) -> Errors<L> {
+    problem_with(tenant_session_expired_problem(context, caller), &[])
+}
+
+fn tenant_session_expired_problem(context: &TenantContext, caller: &Caller) -> Problem {
     let tenant = &context.tenant.id;
     let provider = caller.session().and_then(|_| {
         context
@@ -108,11 +112,12 @@ fn tenant_session_expired<L: ruse::ResponseSet>(
             })
             .map(|provider| provider.id().to_owned())
     });
-    session_expired(
+    Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "session-expired",
         "this sign-in has expired for this tenant; sign in again",
-        Some(tenant.clone()),
-        provider,
     )
+    .with_sign_in(Some(tenant.clone()), provider)
 }
 
 /// A 401 problem with a Bearer challenge.
@@ -320,23 +325,34 @@ impl ApiState {
         tenant: &TenantId,
         include_deleted: bool,
     ) -> Result<TenantContext, Errors<()>> {
+        self.load_tenant(tenant, include_deleted)
+            .await
+            .map_err(|problem| problem_with(*problem, &[]))
+    }
+
+    /// The same load as `tenant_context`, as the problem a stream ends with when it fails.
+    pub async fn load_tenant(
+        &self,
+        tenant: &TenantId,
+        include_deleted: bool,
+    ) -> Result<TenantContext, Box<Problem>> {
         let record = self
             .depot
             .tenant_record(tenant)
             .await
-            .map_err(internal)?
+            .map_err(internal_problem)?
             .map(|record| record.tenant)
-            .ok_or_else(tenant_not_found)?;
+            .ok_or_else(tenant_not_found_problem)?;
         if record.deleted_at.is_some() && !include_deleted {
-            return Err(tenant_not_found());
+            return Err(tenant_not_found_problem().into());
         }
         let access = match self
             .active_config_and_version(tenant)
             .await
-            .map_err(internal)?
+            .map_err(internal_problem)?
         {
             Some((config, _)) => self.cached_access(&config).await.map_err(|issues| {
-                internal(format!(
+                internal_problem(format!(
                     "{} issue(s) in the active configuration",
                     issues.len()
                 ))
@@ -348,6 +364,33 @@ impl ApiState {
             access,
         })
     }
+}
+
+pub fn internal_problem(error: impl std::fmt::Display) -> Problem {
+    Problem::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal-error",
+        error.to_string(),
+    )
+}
+
+fn tenant_not_found_problem() -> Problem {
+    Problem::new(
+        StatusCode::NOT_FOUND,
+        "tenant-not-found",
+        "tenant not found",
+    )
+}
+
+/// The session secret a request presented, which a stream re-checks on each poll. `None` for a
+/// Mattrax ID token or a bearer token, which carry no session.
+pub fn session_secret(headers: &http::HeaderMap) -> Option<String> {
+    let Some(value) = headers.get(http::header::AUTHORIZATION) else {
+        return cookie(headers, SESSION_COOKIE);
+    };
+    let (scheme, token) = value.to_str().ok()?.trim().split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("dpop") && !token.contains('.')).then(|| token.to_owned())
 }
 
 /// Signed-in sessions and tokens, without a tenant.
@@ -424,10 +467,22 @@ fn tenant_from_path(request: &LayerRequest) -> Result<TenantId, Errors<()>> {
 
 /// No entry of the tenant's access matches the caller.
 fn no_access(session: bool) -> Errors<()> {
+    problem_with(no_access_problem(session), &[])
+}
+
+fn no_access_problem(session: bool) -> Problem {
     if session {
-        forbidden("no-access", "this sign-in has no access to this tenant")
+        Problem::new(
+            StatusCode::FORBIDDEN,
+            "no-access",
+            "this sign-in has no access to this tenant",
+        )
     } else {
-        forbidden("not-allowed", "this token has no access to this tenant")
+        Problem::new(
+            StatusCode::FORBIDDEN,
+            "not-allowed",
+            "this token has no access to this tenant",
+        )
     }
 }
 
@@ -466,7 +521,8 @@ async fn admit_tenant(
         credential,
         caller.session().cloned(),
         origin,
-    );
+    )
+    .with_expiry(caller.expires_at());
     Ok(Admitted {
         identity,
         permissions,
@@ -755,14 +811,90 @@ fn denial_detail(reason: &Denied) -> String {
 
 /// The caller a grant's principal is, for the access rules that take one.
 pub fn caller_of<R, S>(grant: &Grant<R, S>) -> Caller {
-    let principal = grant.principal();
+    caller_of_identity(grant.principal())
+}
+
+fn caller_of_identity(identity: &Identity) -> Caller {
     Caller::__new(
         CallerIdentity {
-            actor: principal.actor().clone(),
-            claims: principal.claims().clone(),
+            actor: identity.actor().clone(),
+            claims: identity.claims().clone(),
         },
-        principal.session().cloned(),
+        identity.session().cloned(),
     )
+}
+
+/// Checks, on each poll of a stream, that the caller still holds `R` in `tenant`: the tenant is live, the
+/// session the stream opened with is still signed in, and the tenant's rules as they stand now admit the
+/// caller with `R`. Mints the grant when they do. A refusal is recorded as `auth.access_denied`, as a
+/// request's is, and the returned problem is what the stream ends with.
+///
+/// A stream doesn't verify its credential again. A DPoP proof is only fresh for a short time, so a stream
+/// that lives longer would be refused; the session record is checked instead.
+pub async fn stream_access<R: Requirement>(
+    state: &ApiState,
+    tenant: &TenantId,
+    identity: &Identity,
+    secret: Option<&str>,
+    path: &str,
+) -> Result<Grant<R>, Box<Problem>> {
+    if identity.is_expired_at(state.now()) {
+        return Err(Problem::new(
+            StatusCode::UNAUTHORIZED,
+            "token-expired",
+            "this token has expired",
+        )
+        .into());
+    }
+    let context = state.load_tenant(tenant, false).await?;
+    if let Some(secret) = secret
+        && !sessions::is_signed_in(state, secret)
+            .await
+            .map_err(internal_problem)?
+    {
+        return Err(Problem::new(
+            StatusCode::UNAUTHORIZED,
+            "session-revoked",
+            "this session has ended; sign in again",
+        )
+        .into());
+    }
+    let caller = caller_of_identity(identity);
+    if !context.access.accepts(&caller, state.now()) {
+        return Err(tenant_session_expired_problem(&context, &caller).into());
+    }
+    let permissions = context.access.permissions(&caller);
+    match state
+        .authority
+        .tenant::<R>(identity.clone(), tenant.clone(), &permissions)
+    {
+        Ok(grant) => Ok(grant),
+        Err(refusal) => {
+            let event = access_denied_event(
+                identity,
+                tenant.clone(),
+                new_event_id(state),
+                state.now(),
+                &refusal,
+                path,
+            );
+            state
+                .depot
+                .audit_append(&event)
+                .await
+                .map_err(internal_problem)?;
+            if permissions.is_empty() {
+                Err(no_access_problem(identity.session().is_some()).into())
+            } else {
+                Err(Problem::new(
+                    StatusCode::FORBIDDEN,
+                    "insufficient-permission",
+                    denial_detail(&refusal),
+                )
+                .into())
+            }
+        }
+    }
 }
 /// Helper to turn a list of config issues into a 422 problem.
 pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<mttx_api::Issue>) -> Errors<L> {

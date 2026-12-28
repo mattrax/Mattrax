@@ -640,6 +640,7 @@ impl Shared {
                 replica,
             }) as Arc<dyn mttx_egress::Egress>,
             spawner: Arc::clone(&self.background) as Arc<dyn mttx_api_backend::state::Spawner>,
+            sleeper: Arc::new(mttx_api_backend::state::TokioSleeper),
         };
         let mut settings = self.settings.clone();
         let services = services || self.config.provider == Provider::Mattrax;

@@ -21,6 +21,7 @@ use sha2::Digest as _;
 
 use crate::auth::Credential;
 use crate::oidc::OidcIssuer;
+use crate::polls::PollGate;
 use crate::util::minimal_config;
 use crate::web::{DNS_URL, FakeWeb, WebEgress};
 
@@ -207,8 +208,10 @@ impl TestServerBuilder {
             web: Arc::clone(&self.web),
             inner,
         });
+        let (polls, sleeper) = PollGate::new();
         let seams = Seams {
             clock: Arc::clone(&clock),
+            sleeper: Arc::new(sleeper),
             ..Seams::production(Arc::clone(&egress))
         };
         let entropy = Arc::clone(&seams.entropy);
@@ -259,6 +262,7 @@ impl TestServerBuilder {
             web: self.web,
             _connection: connection,
             staged: Mutex::new(BTreeMap::new()),
+            polls,
         }
     }
 }
@@ -287,6 +291,8 @@ pub struct TestServer {
     _connection: Option<Background>,
     /// The bytes of files a test has staged for a tenant, uploaded with the deployment that references them.
     pub(crate) staged: Mutex<BTreeMap<(TenantId, mttx_domain::Sha256), Vec<u8>>>,
+    /// Releases the polls of the server's audit streams, one at a time.
+    pub polls: PollGate,
 }
 
 struct Listening {

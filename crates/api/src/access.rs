@@ -143,9 +143,9 @@ macro_rules! api_client {
         use $crate::__ruse::one_of::{Three, Two};
         use $crate::__ruse::security::Redacted;
         use $crate::access::{
-            Admin, ApnsRead, ApnsWrite, DeploymentsApprove, DeploymentsRead, DeploymentsWrite,
-            DevicesManage, DevicesRead, DevicesSelfEnroll, Enroll, InDeletedTenant, InTenant,
-            SecretsRead, SecretsWrite, Session, TenantsWrite,
+            Admin, ApnsRead, ApnsWrite, AuditRead, DeploymentsApprove, DeploymentsRead,
+            DeploymentsWrite, DevicesManage, DevicesRead, DevicesSelfEnroll, Enroll,
+            InDeletedTenant, InTenant, SecretsRead, SecretsWrite, Session, TenantsWrite,
         };
         let empty = || Redacted::new(String::new());
         let session_credentials = || Two::A(empty());
@@ -156,6 +156,7 @@ macro_rules! api_client {
             .authenticate::<InTenant<Admin>>(tenant_credentials())
             .authenticate::<InTenant<ApnsRead>>(tenant_credentials())
             .authenticate::<InTenant<ApnsWrite>>(tenant_credentials())
+            .authenticate::<InTenant<AuditRead>>(tenant_credentials())
             .authenticate::<InTenant<DeploymentsApprove>>(tenant_credentials())
             .authenticate::<InTenant<DeploymentsRead>>(tenant_credentials())
             .authenticate::<InTenant<DeploymentsWrite>>(tenant_credentials())

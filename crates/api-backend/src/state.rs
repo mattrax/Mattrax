@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mttx_authz::Authority;
 use mttx_config_schema::ResolvedConfig;
@@ -50,6 +51,21 @@ impl Spawner for TokioSpawner {
     }
 }
 
+/// Waits for a duration. Production waits on the server's runtime; the test world releases each wait itself.
+pub trait Sleeper: Send + Sync + 'static {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+}
+
+/// Waits on the server's Tokio runtime.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TokioSleeper;
+
+impl Sleeper for TokioSleeper {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+}
+
 /// The injectable sources of time, randomness, outbound HTTP and background work.
 #[derive(Clone)]
 pub struct Seams {
@@ -57,6 +73,7 @@ pub struct Seams {
     pub entropy: Arc<dyn Entropy>,
     pub egress: Arc<dyn Egress>,
     pub spawner: Arc<dyn Spawner>,
+    pub sleeper: Arc<dyn Sleeper>,
 }
 
 impl Seams {
@@ -67,6 +84,7 @@ impl Seams {
             entropy: Arc::new(SystemEntropy),
             egress,
             spawner: Arc::new(TokioSpawner),
+            sleeper: Arc::new(TokioSleeper),
         }
     }
 }
@@ -80,6 +98,7 @@ pub struct ApiState {
     pub entropy: Arc<dyn Entropy>,
     pub egress: Arc<dyn Egress>,
     spawner: Arc<dyn Spawner>,
+    sleeper: Arc<dyn Sleeper>,
     pub crypto: SecretCrypto,
     public_url: String,
     hosts: Hosts,
@@ -169,6 +188,7 @@ impl ApiState {
             entropy: seams.entropy,
             egress: seams.egress,
             spawner: seams.spawner,
+            sleeper: seams.sleeper,
             crypto,
             public_url: settings.public_url.clone(),
             hosts: Hosts::from_settings(settings),
@@ -216,6 +236,11 @@ impl ApiState {
         F: Future<Output = ()> + Send + 'static,
     {
         self.spawner.spawn(Box::pin(task));
+    }
+
+    /// Returns a future that completes after `duration`, on the injected sleeper.
+    pub fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        self.sleeper.sleep(duration)
     }
 
     /// The server's public origin, the only base for signed and absolute URLs.

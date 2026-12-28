@@ -115,6 +115,16 @@ fn encode(session: &StoredSession) -> Result<Vec<u8>, Errors<()>> {
     serde_json::to_vec(session).map_err(internal)
 }
 
+/// Whether the session a secret names is still signed in: its record is stored and unexpired. Unlike
+/// `authenticate`, it checks nothing else, so a stream can call it on every poll.
+pub async fn is_signed_in(state: &ApiState, secret: &str) -> Result<bool, mttx_depot::Error> {
+    let record = state
+        .depot
+        .ephemeral_get(SESSION_KIND, &session_key(secret), state.now())
+        .await?;
+    Ok(record.is_some())
+}
+
 async fn load(state: &ApiState, key: &str) -> Result<Option<Held>, Errors<()>> {
     let Some(raw) = state
         .depot
@@ -518,7 +528,7 @@ pub async fn bearer(
                     .ok_or_else(|| unauthorized("the bearer token has no subject"))?
                     .to_owned();
                 let identity = identity_from_claims(identity_key, &subject, &claims);
-                return Ok(Caller::__new(identity, None));
+                return Ok(Caller::__new(identity, None).with_expiry(token_expiry(&claims)));
             }
             Err(BearerError::Unreachable(message)) => {
                 return Err(problem(
@@ -586,6 +596,7 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<C
             .ok_or_else(rejected)
     };
     let issued = time("iat")?;
+    let expires = time("exp")?;
     let now = state.now();
     Ok(Caller::__new(
         identity_from_claims(&mattrax.identity, subject, &claims),
@@ -593,5 +604,14 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<C
             key: None,
             claims_checked_at: issued.min(now),
         }),
-    ))
+    )
+    .with_expiry(Some(expires)))
+}
+
+/// The `exp` a verified token names, which ends its credential.
+fn token_expiry(claims: &Value) -> Option<Timestamp> {
+    claims
+        .get("exp")
+        .and_then(Value::as_i64)
+        .and_then(|seconds| Timestamp::from_unix_timestamp(seconds).ok())
 }

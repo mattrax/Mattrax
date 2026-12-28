@@ -12,12 +12,13 @@ use serde_json::{Map, Value, json};
 
 const SCHEMA_REF: &str = "#/components/schemas/";
 
-const TAG_ORDER: [&str; 10] = [
+const TAG_ORDER: [&str; 11] = [
     "Tenants",
     "Deployments",
     "Secrets",
     "Domains",
     "Devices",
+    "Audit",
     "Apple",
     "Auth",
     "OAuth",

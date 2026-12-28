@@ -37,13 +37,29 @@ pub struct SessionRef {
 pub struct Caller {
     identity: CallerIdentity,
     session: Option<SessionRef>,
+    expires_at: Option<Timestamp>,
 }
 
 impl Caller {
     /// Builds a caller from a verified identity and its session.
     #[doc(hidden)]
     pub fn __new(identity: CallerIdentity, session: Option<SessionRef>) -> Self {
-        Self { identity, session }
+        Self {
+            identity,
+            session,
+            expires_at: None,
+        }
+    }
+
+    /// Ends the credential at `expires_at`: a bearer or Mattrax SSO token's `exp`.
+    pub fn with_expiry(mut self, expires_at: Option<Timestamp>) -> Self {
+        self.expires_at = expires_at;
+        self
+    }
+
+    /// When the credential stops being valid, if it expires.
+    pub fn expires_at(&self) -> Option<Timestamp> {
+        self.expires_at
     }
 
     /// Who is calling: the identity the provider asserted.
@@ -77,6 +93,7 @@ pub struct Identity {
     claims: BTreeMap<String, serde_json::Value>,
     origin: Option<RequestOrigin>,
     permissions: PermissionSet,
+    expires_at: Option<Timestamp>,
 }
 
 impl Identity {
@@ -94,7 +111,24 @@ impl Identity {
             claims: identity.claims,
             origin,
             permissions: PermissionSet::new(),
+            expires_at: None,
         }
+    }
+
+    /// Ends the credential at `expires_at`, when it has one.
+    pub fn with_expiry(mut self, expires_at: Option<Timestamp>) -> Self {
+        self.expires_at = expires_at;
+        self
+    }
+
+    /// When the credential stops being valid, if it expires.
+    pub fn expires_at(&self) -> Option<Timestamp> {
+        self.expires_at
+    }
+
+    /// Whether the credential has expired by `now`: it stops at its `exp` instant.
+    pub fn is_expired_at(&self, now: Timestamp) -> bool {
+        self.expires_at.is_some_and(|expires_at| now >= expires_at)
     }
 
     /// The identity the provider asserted.

@@ -35,6 +35,7 @@ mod creator;
 mod dpop;
 mod fake_http;
 mod oidc;
+mod polls;
 mod response;
 mod saml;
 mod server;
@@ -60,6 +61,7 @@ pub use oidc::{
     CLIENT_SECRET, GithubActions, GithubJob, IssuerKeys, OidcIssuer, discovery, sign_test_token,
     test_jwks,
 };
+pub use polls::PollGate;
 pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
 pub use saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};

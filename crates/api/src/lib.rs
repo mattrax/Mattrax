@@ -9,15 +9,16 @@
 use std::collections::BTreeMap;
 
 use mttx_config_schema::ResolvedConfig;
+use mttx_domain::audit::AuditEvent;
 use mttx_domain::{
-    Actor, ApnsId, CertificateId, CommandId, Deployment, DeploymentDetail, DeploymentId, DeviceId,
-    DownloadTarget, FileInfo, SecretDetail, SecretInfo, SecretName, SecretVersionInfo, Sha256,
-    Tenant, TenantId, Timestamp, UploadTarget,
+    Actor, ApnsId, AuditEventId, CertificateId, CommandId, Deployment, DeploymentDetail,
+    DeploymentId, DeviceId, DownloadTarget, FileInfo, SecretDetail, SecretInfo, SecretName,
+    SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, UploadTarget,
 };
 use mttx_machine::StoredState;
 use ruse::{
     Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Representations, Response,
-    StatusCode, With, Yaml, codec, response,
+    Sse, StatusCode, With, Yaml, codec, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,9 @@ pub struct Problem {
     /// Problems with individual fields, or warnings that must be acknowledged. Present on `422` responses and on approval conflicts.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub issues: Option<Vec<Issue>>,
+    /// On `400 invalid-audit-query`, where the query stopped parsing. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub query: Option<AuditQueryIssue>,
     /// On `401 session-expired`, the tenant to sign in to again. Absent for `mattrax` outside a tenant.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tenant: Option<TenantId>,
@@ -93,6 +97,7 @@ impl Problem {
             detail: detail.into(),
             code,
             issues: None,
+            query: None,
             tenant: None,
             provider: None,
         }
@@ -100,6 +105,12 @@ impl Problem {
 
     pub fn with_issues(mut self, issues: Vec<Issue>) -> Self {
         self.issues = Some(issues);
+        self
+    }
+
+    /// Names where an audit query stopped parsing.
+    pub fn with_query(mut self, query: AuditQueryIssue) -> Self {
+        self.query = Some(query);
         self
     }
 
@@ -143,6 +154,8 @@ public_group!(Deployments, "Deployments", V1);
 public_group!(Domains, "Domains", V1);
 
 public_group!(Secrets, "Secrets", V1);
+
+public_group!(Audit, "Audit", V1);
 
 /// The state of one server dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1132,6 +1145,83 @@ pub const DELETE_DEVICE: NoContentRoute<
     "Remove a device",
     "Deletes a device record that is no longer managed, along with its actions, certificates and platform data.",
     "The device was removed.",
+);
+
+/// Path addressing one audit event of a tenant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AuditEventPath {
+    pub tenant: TenantId,
+    pub event: AuditEventId,
+}
+
+/// Filter and paging for listing audit events.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct ListAuditEventsQuery {
+    /// The filter, in the audit query syntax, such as `kind:device.* outcome:failure after:-24h`. Terms are ANDed; `OR`, parentheses and a leading `-` group and negate them. Empty matches every event.
+    pub q: Option<String>,
+    /// The `next_cursor` from the previous page.
+    pub cursor: Option<String>,
+    /// Maximum number of events to return, from 1 to 500. Defaults to 100; larger values are clamped to 500.
+    pub limit: Option<u32>,
+}
+
+/// A page of audit events, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AuditPage {
+    pub items: Vec<AuditEvent>,
+    /// Cursor for the next page. Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// The filter for an audit event stream.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct StreamAuditEventsQuery {
+    /// The filter, in the same syntax as listing. Empty streams every event.
+    pub q: Option<String>,
+}
+
+/// Where an audit query stopped parsing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AuditQueryIssue {
+    /// The byte offset in the query where the problem starts.
+    pub position: u32,
+    /// What is wrong with the query.
+    pub message: String,
+    /// The closest valid spelling, such as `kind` for `knd`.
+    pub suggestion: Option<String>,
+}
+
+pub const LIST_AUDIT_EVENTS: OkRoute<
+    Input<TenantPath, ListAuditEventsQuery>,
+    AuditPage,
+    With<Audit, (InTenant<AuditRead>,)>,
+> = described(
+    Endpoint::get("listAuditEvents", "/tenants/:tenant/audit"),
+    "List audit events",
+    "Lists the tenant's audit events, newest first. `q` filters them: `key:value` terms match fields such as `kind:device.*`, `outcome:failure`, `actor.email:*@acme.com`, `ip:10.0.0.0/8`, `country:AU`, `after:-24h`, `device:<id>` and `deployment:<id>`; a bare word matches the event's summary. Terms are ANDed, `OR` and parentheses group them, and `-` negates a term. An invalid query fails with `invalid-audit-query`, and `query` gives its position. Reads of the audit log are not recorded in it. The syntax and event kinds are at https://mattrax.app/docs/management/audit-log.",
+    "A page of audit events.",
+);
+
+pub const GET_AUDIT_EVENT: OkRoute<
+    Input<AuditEventPath>,
+    AuditEvent,
+    With<Audit, (InTenant<AuditRead>,)>,
+> = described(
+    Endpoint::get("getAuditEvent", "/tenants/:tenant/audit/:event"),
+    "Get an audit event",
+    "Returns one audit event of the tenant, with its actor, origin, outcome and the change it records. An event of another tenant is not found. See https://mattrax.app/docs/management/audit-log for the event kinds.",
+    "The audit event.",
+);
+
+pub const STREAM_AUDIT_EVENTS: OkRoute<
+    Input<TenantPath, StreamAuditEventsQuery>,
+    Sse<AuditEvent, Problem>,
+    With<Audit, (InTenant<AuditRead>,)>,
+> = described(
+    Endpoint::get("streamAuditEvents", "/tenants/:tenant/audit/stream"),
+    "Stream audit events",
+    "Streams the tenant's audit events matching `q` as server-sent events as they're committed. Each event's `id` is the audit event's ID. The stream polls the log about once a second and reads from 10 seconds behind the newest event it has sent, so an event committed late still arrives. A connection sends each event once, and remembers the events it sent only for that window, so an event committed more than 10 seconds after a later event can arrive after it. To resume, reconnect with `Last-Event-ID` set to the last event received: the events that sort after it are sent, from 10 seconds before it. An unknown ID starts the stream from 10 seconds ago. Access is checked on every poll against the tenant's current access rules, so a new activation that removes the caller's access ends the stream. A bearer or Mattrax SSO token ends it at its `exp`. When the caller loses access or its token expires, the stream ends with a `ruse/failure` event carrying the problem, such as `session-revoked`, `session-expired`, `token-expired`, `not-allowed`, `insufficient-permission` or `tenant-not-found`. An invalid `q` is refused with `invalid-audit-query` before the stream starts. Comment lines keep the connection open. The syntax is the same as listing; see https://mattrax.app/docs/management/audit-log.",
+    "The audit events as server-sent events.",
 );
 
 /// The platforms devices can enroll on in a tenant. Returned only to a signed-in
