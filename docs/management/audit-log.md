@@ -221,11 +221,21 @@ mttx audit tail -q 'device:dev_01JXK5 kind:device.*' --json | jq -c .
 
 | Command | Does |
 | --- | --- |
-| `mttx audit list [-q <query>] [--limit <n>] [--json]` | Lists events, newest first. The default output is a table. `--json` prints one event per line. |
-| `mttx audit get <id> [--json]` | Shows one event. |
-| `mttx audit tail [-q <query>] [--json]` | Follows new events as they're committed, until you stop it. `--json` prints one event per line, for agents and CI. |
+| `mttx audit list [-q <query>] [--limit <n>] [--all] [--json]` | Lists events, newest first, one page by default. `--all` reads every page. `--limit` is 1 to 500, default 100. The default output is a table. `--json` prints one event per line (NDJSON). |
+| `mttx audit get <id> [--json]` | Shows one event. `--json` prints it as one pretty-printed JSON object. |
+| `mttx audit tail [-q <query>] [--json]` | Follows new events as they're committed, until you press Ctrl-C. `--json` prints one event per line, for agents and CI. |
 
-`mttx audit tail` reconnects after a dropped connection and resumes from the last event it printed.
+Without `--all`, `list` prints a hint on stderr when more pages exist, so stdout stays clean for scripts.
+
+`mttx audit tail` reconnects after a dropped connection, with backoff, and resumes after the last event it printed. It doesn't replay events from before it started.
+
+A query the server can't parse is shown with a caret under the position where parsing stopped, and a suggestion when one is close.
+
+Exit codes:
+
+- `0`: success, or `tail` stopped with Ctrl-C.
+- `1`: a failure, such as an invalid query or a `tail` the server ended because the session was revoked. The problem's code and detail are printed.
+- `2`: a usage error, such as an unknown flag.
 
 ### API
 
@@ -272,7 +282,9 @@ curl -sSN -G "https://mdm.example.com/api/v1/tenants/$TENANT/audit/stream" \
 - **No event is sent twice on one connection.** Deduplication is per connection. Streams share no state, so each connection polls on its own, and this works across any number of server replicas.
 - **Events are delivered near real time, not instantly.** Expect up to about a second of delay.
 - **An invalid query is refused before the stream starts.** The server returns `400`.
-- **The stream ends when the caller loses access.** Removing `audit:read` from the caller ends its stream.
+- **The stream ends when the caller loses access.** Each poll checks the tenant's current access rules, so a deployment that removes the caller's `audit:read` ends the stream with `403`. Signing out ends a session's stream, and a stream opened with a token ends with `401 token-expired` when the token expires.
+- **Bursts don't stall the stream.** Each poll reads up to about 4,000 events, and continues straight away when more are waiting.
+- **An event that commits more than 10 seconds after a later event can be missed.** The overlap window covers ordinary commit delays.
 - **A new stream starts from now.** Resuming with `Last-Event-ID` picks up after the event you last received. To read older events, use the list endpoint.
 
 ## Retention
