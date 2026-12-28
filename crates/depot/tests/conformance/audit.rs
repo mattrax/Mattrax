@@ -780,10 +780,74 @@ async fn tenant_purge_removes_its_events(depot: &Depot) {
     assert_eq!(rows, 0);
 }
 
+/// Values longer than the query grammar's 2048-byte limit are filtered with the same terms the
+/// parser would build. The subject shares its first 191 characters with a near miss, which the
+/// prefix index cannot tell apart; a padded subject checks that equality is exact.
+async fn long_and_padded_actor_values_are_exact(depot: &Depot) {
+    let tenant = create_test_tenant(depot, "Long values").await;
+    let subject = format!("{}-end", "ab".repeat(2048));
+    let email = format!("{}@acme.test", "e".repeat(4086));
+    let near_subject = format!("{}-END", "ab".repeat(2048));
+    let padded = "trail ";
+    let long = actor_event(&tenant, &subject, Some(&email));
+    let near = actor_event(&tenant, &near_subject, None);
+    let spaced = actor_event(&tenant, padded, None);
+    for stored in [&long, &near, &spaced] {
+        ok(depot.audit_append(stored).await);
+    }
+    assert_eq!(subject.len(), 4100);
+    assert_eq!(email.len(), 4096);
+    let cases = [
+        (Term::ActorSubject(subject.clone()), vec![long.clone()]),
+        (Term::ActorSubject(near_subject), vec![near.clone()]),
+        (Term::ActorSubject("trail".to_owned()), vec![]),
+        (Term::ActorSubject(padded.to_owned()), vec![spaced]),
+        (
+            Term::Actor(subject.clone()),
+            vec![long.clone(), near.clone()],
+        ),
+        (
+            Term::ActorEmail(Pattern::parse(&email).expect("pattern")),
+            vec![long.clone()],
+        ),
+    ];
+    for (term, expected) in cases {
+        let page = ok(depot
+            .audit_list(&tenant, &AuditFilter::Term(term.clone()), None, 100)
+            .await);
+        assert_eq!(by_id(page.items), by_id(expected), "events for {term:?}");
+    }
+}
+
+fn by_id(mut events: Vec<AuditEvent>) -> Vec<AuditEvent> {
+    events.sort_by(|left, right| left.id.cmp(&right.id));
+    events
+}
+
+fn actor_event(tenant: &TenantId, subject: &str, email: Option<&str>) -> AuditEvent {
+    event(
+        tenant,
+        T0,
+        AuditActor::Identity {
+            provider: "oidc:idp".to_owned(),
+            subject: subject.to_owned(),
+            email: email.map(|email| Email::parse(email).expect("test email")),
+            credential: Credential::Dpop,
+            session: None,
+        },
+        None,
+        Outcome::Success,
+        AuditData::AuthSignedIn {
+            provider: "oidc:idp".to_owned(),
+        },
+    )
+}
+
 pub(crate) async fn run(depot: &Depot) {
     filters_agree_with_the_reference(depot).await;
     queries_agree_with_the_reference(depot).await;
     list_clamps_the_page_size(depot).await;
+    long_and_padded_actor_values_are_exact(depot).await;
     get_is_scoped_to_the_tenant(depot).await;
     since_is_ascending_and_inclusive(depot).await;
     session_first_use_is_true_once_per_tenant(depot).await;

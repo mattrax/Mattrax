@@ -100,3 +100,6 @@ apps/mattraxd/build/
 
 # Rust build output
 /target/
+
+# Property-test failure replays (tear writes them beside each crate)
+.tear-failures/
