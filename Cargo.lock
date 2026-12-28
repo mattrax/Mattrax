@@ -2873,8 +2873,7 @@ dependencies = [
 [[package]]
 name = "ruse"
 version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b15257212c6f5c2f48ab20a4ab66f87ecded13a0f51f0fabf56a75dba210f104"
+source = "git+https://github.com/specta-rs/ruse?rev=f06cf44f185900b378f0236e97b4272895f399f0#f06cf44f185900b378f0236e97b4272895f399f0"
 dependencies = [
  "base64",
  "brotli",
@@ -2896,8 +2895,7 @@ dependencies = [
 [[package]]
 name = "ruse-hyper"
 version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6df669a3081fc6c5f4cab65f68b03da0dda634495cb0409241b433a9c7038015"
+source = "git+https://github.com/specta-rs/ruse?rev=f06cf44f185900b378f0236e97b4272895f399f0#f06cf44f185900b378f0236e97b4272895f399f0"
 dependencies = [
  "futures-channel",
  "futures-core",
@@ -2913,8 +2911,7 @@ dependencies = [
 [[package]]
 name = "ruse-openapi"
 version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0946eda48199296fb1f0cdf34766fc751d437f8bb7bbbf72e09aa48f5d2f04fd"
+source = "git+https://github.com/specta-rs/ruse?rev=f06cf44f185900b378f0236e97b4272895f399f0#f06cf44f185900b378f0236e97b4272895f399f0"
 dependencies = [
  "ruse",
  "ruse-static",
@@ -2929,8 +2926,7 @@ dependencies = [
 [[package]]
 name = "ruse-restart"
 version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "786c78711f53718cb37cb9e1e7eac3c5b34942174ee2f5f9ff5aff12853b6f6c"
+source = "git+https://github.com/specta-rs/ruse?rev=f06cf44f185900b378f0236e97b4272895f399f0#f06cf44f185900b378f0236e97b4272895f399f0"
 dependencies = [
  "getrandom",
  "ruse-hyper",
@@ -2945,8 +2941,7 @@ dependencies = [
 [[package]]
 name = "ruse-static"
 version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a694dd6f321c9720dce48dfcbc67504ea334a8a5071a3ba834f39d4531566aca"
+source = "git+https://github.com/specta-rs/ruse?rev=f06cf44f185900b378f0236e97b4272895f399f0#f06cf44f185900b378f0236e97b4272895f399f0"
 dependencies = [
  "brotli-decompressor",
  "futures-core",
@@ -2960,14 +2955,12 @@ dependencies = [
 [[package]]
 name = "ruse-static-build"
 version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a90c9f75a231599494f81a84d74d6136a596c76deec5caf94c84f5c951aca1a"
+source = "git+https://github.com/specta-rs/ruse?rev=f06cf44f185900b378f0236e97b4272895f399f0#f06cf44f185900b378f0236e97b4272895f399f0"
 
 [[package]]
 name = "ruse-tracing"
 version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b87f1fbf00c7f2f69ec578d50de9a1fd4fe22d8074ec55a3e5ad2e9d9858f50c"
+source = "git+https://github.com/specta-rs/ruse?rev=f06cf44f185900b378f0236e97b4272895f399f0#f06cf44f185900b378f0236e97b4272895f399f0"
 dependencies = [
  "http",
  "ruse",

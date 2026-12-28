@@ -97,6 +97,8 @@ pub struct ApiState {
     pub mdm: MdmConfig,
     /// This replica's connection to Mattrax Cloud Services.
     pub services: crate::services::Services,
+    /// The peers whose forwarding headers are believed, and the location headers they set.
+    pub origin: crate::origin::OriginSettings,
 }
 
 /// Device-management timings.
@@ -177,6 +179,7 @@ impl ApiState {
             apns_url: settings.apns_url.clone(),
             mdm: MdmConfig::default(),
             services,
+            origin: settings.origin.clone(),
         }))
     }
 

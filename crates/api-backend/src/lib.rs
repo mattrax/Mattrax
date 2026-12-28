@@ -48,6 +48,7 @@ mod lease;
 pub mod management;
 pub mod management_key;
 pub mod oidc;
+pub mod origin;
 pub mod purge;
 pub mod services;
 pub mod sessions;

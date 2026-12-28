@@ -119,6 +119,14 @@ nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term", rev = "1881830
 rustls-platform-verifier = { git = "https://github.com/rustls/rustls-platform-verifier", rev = "3394da20674614b1d4b6f9c872e010d9cb3adb14" }
 # Upstream socket2 v0.6.7 allowing windows-sys 0.101; upstream PR #696 is based on 0.6.5 and #715 uses windows-link 0.2.
 socket2 = { git = "https://github.com/oscartbeaumont/socket2", rev = "3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3" }
+# Upstream PR specta-rs/ruse#40: expose the peer address.
+ruse = { git = "https://github.com/specta-rs/ruse", rev = "f06cf44f185900b378f0236e97b4272895f399f0" }
+ruse-hyper = { git = "https://github.com/specta-rs/ruse", rev = "f06cf44f185900b378f0236e97b4272895f399f0" }
+ruse-openapi = { git = "https://github.com/specta-rs/ruse", rev = "f06cf44f185900b378f0236e97b4272895f399f0" }
+ruse-restart = { git = "https://github.com/specta-rs/ruse", rev = "f06cf44f185900b378f0236e97b4272895f399f0" }
+ruse-static = { git = "https://github.com/specta-rs/ruse", rev = "f06cf44f185900b378f0236e97b4272895f399f0" }
+ruse-static-build = { git = "https://github.com/specta-rs/ruse", rev = "f06cf44f185900b378f0236e97b4272895f399f0" }
+ruse-tracing = { git = "https://github.com/specta-rs/ruse", rev = "f06cf44f185900b378f0236e97b4272895f399f0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
