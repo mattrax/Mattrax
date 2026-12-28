@@ -56,12 +56,16 @@ jobs:
           shared-key: mutants
           cache-bin: true
 
-      - name: Install cargo-mutants and tear
-        run: |
-          set -euo pipefail
-          cargo install --locked cargo-mutants --version "$CARGO_MUTANTS_VERSION"
-          cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_REV" tear-cli
-          tear --version
+      - parallel:
+          - name: Install cargo-mutants
+            uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+            with:
+              tool: cargo-mutants@${{ env.CARGO_MUTANTS_VERSION }}
+          - name: Install tear
+            run: |
+              set -euo pipefail
+              cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_REV" tear-cli
+              tear --version
 
       - name: Mutants
         # Each mutant's cargo build/test commands time out after 15 minutes.
