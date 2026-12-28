@@ -238,7 +238,7 @@ jobs:
           fi
 
       - if: matrix.tools != ''
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: ${{ matrix.tools }}
 
@@ -441,7 +441,7 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: cargo-ndk@4.1.2
 
