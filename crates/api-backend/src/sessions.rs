@@ -7,6 +7,9 @@ use std::collections::BTreeSet;
 use mttx_api::Problem;
 use mttx_api::access::{Caller, Identity, SessionKey, SessionRef};
 use mttx_depot::Expect;
+use mttx_domain::audit::{
+    AuditActor, AuditData, AuditEvent, Credential, Outcome, RequestOrigin, SessionHint,
+};
 use mttx_domain::{Actor, Email, Timestamp};
 use ruse::{Errors, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -16,8 +19,8 @@ use mttx_config_schema::MATTRAX_PROVIDER;
 
 use crate::access::{CompiledProvider, Origin};
 use crate::auth::{
-    TenantContext, internal, problem, problem_with, session_expired as expired, unauthorized,
-    unauthorized_code,
+    TenantContext, internal, new_event_id, problem, problem_with, session_expired as expired,
+    unauthorized, unauthorized_code,
 };
 use crate::crypto;
 use crate::oidc::{self, BearerError};
@@ -178,10 +181,46 @@ pub async fn create(
     Ok(secret)
 }
 
-/// Revokes the session under `key` by deleting it. Revoking one that has
-/// ended does nothing.
-pub async fn revoke(state: &ApiState, key: &str) -> Result<(), Errors<()>> {
-    write(state, key, Expect::Any, None).await?;
+/// Ends the session under `key`. The revocation records `auth.session_revoked` in the tenant
+/// its sign-in came through, in the same transaction as the deletion. A session from Mattrax SSO
+/// names no tenant, so its revocation is only traced. Revoking one that has ended does nothing.
+pub async fn revoke(
+    state: &ApiState,
+    key: &str,
+    origin: Option<RequestOrigin>,
+) -> Result<(), Errors<()>> {
+    let Some(held) = load(state, key).await? else {
+        return Ok(());
+    };
+    let sign_in = &held.session.sign_in;
+    let event = sign_in.origin.tenant().map(|tenant| {
+        let credential = if held.session.jkt.is_some() {
+            Credential::Dpop
+        } else {
+            Credential::Cookie
+        };
+        AuditEvent::new(
+            new_event_id(state),
+            tenant.clone(),
+            state.now(),
+            AuditActor::identity(
+                &sign_in.identity.actor,
+                credential,
+                Some(SessionHint::from_session_hash(key)),
+            ),
+            origin,
+            Outcome::Success,
+            AuditData::AuthSessionRevoked {},
+        )
+    });
+    if event.is_none() {
+        tracing::info!("session revoked without a tenant");
+    }
+    state
+        .depot
+        .ephemeral_delete_recorded(SESSION_KIND, key, state.now(), event.as_ref())
+        .await
+        .map_err(internal)?;
     Ok(())
 }
 

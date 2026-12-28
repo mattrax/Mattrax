@@ -3,7 +3,7 @@
 use mttx_domain::audit::{AuditActor, AuditData, AuditEvent, Outcome, RequestOrigin};
 use mttx_domain::{AuditEventId, TenantId, Timestamp};
 
-use crate::{AuditSource, MattraxAuthority, TenantScoped};
+use crate::{AuditSource, Denied, Identity, MattraxAuthority, TenantScoped};
 
 /// Reads a grant's tenant, audit actor and origin. Depot code takes the tenant
 /// and the actor from the grant, never from loose arguments.
@@ -79,4 +79,47 @@ where
         outcome,
         data,
     )
+}
+
+/// The event for a request a tenant refused: its caller is authenticated but lacks
+/// what the route needs. A refusal mints no grant, so the event is built from the
+/// identity the request presented. Attached to `tenant`.
+pub fn access_denied_event(
+    identity: &Identity,
+    tenant: TenantId,
+    id: AuditEventId,
+    at: Timestamp,
+    denied: &Denied,
+    path: &str,
+) -> AuditEvent {
+    let needed = describe_denial(denied);
+    AuditEvent::new(
+        id,
+        tenant,
+        at,
+        identity.audit_actor(),
+        identity.origin().cloned(),
+        Outcome::Denied {
+            reason: format!("lacks {needed}"),
+        },
+        AuditData::AuthAccessDenied {
+            permission: Some(needed),
+            path: path.to_owned(),
+        },
+    )
+}
+
+fn describe_denial(denied: &Denied) -> String {
+    denied
+        .missing()
+        .iter()
+        .map(|name| (*name).to_owned())
+        .chain(
+            denied
+                .any_of()
+                .iter()
+                .map(|group| format!("one of {}", group.join(" or "))),
+        )
+        .collect::<Vec<_>>()
+        .join(" and ")
 }

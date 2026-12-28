@@ -1,7 +1,7 @@
 //! The audit log: events recorded in the transaction of the change they describe, read
 //! back through compiled filters, and removed once they pass their tenant's retention.
 
-use mttx_authz::{AuditSource, Granted, TenantScoped, audit_event};
+use mttx_authz::{AuditSource, Grant, Granted, Purge, Server, System, TenantScoped, audit_event};
 use mttx_domain::audit::{AuditData, AuditEvent, AuditFilter, Outcome, SessionHint};
 use mttx_domain::{AuditEventId, Identifier, ParseError};
 
@@ -246,15 +246,16 @@ impl Depot {
         .await
     }
 
-    /// Marks a session as seen in a tenant. Returns `true` only for the first call for that
-    /// session and tenant, which is when the caller should log its first use.
+    /// Marks a session as seen in the event's tenant, and records `event` in the same
+    /// transaction. Returns `true` only for the first call for that session and tenant, which
+    /// is the only call that records the event.
     pub async fn audit_session_first_use(
         &self,
-        tenant: &TenantId,
         hint: &SessionHint,
-        now: Timestamp,
+        event: &AuditEvent,
     ) -> Result<bool, Error> {
         op("record audit session", async {
+            let mut tx = begin_tx(&self.pool).await?;
             let sql = format!(
                 "INSERT INTO audit_session_markers (tenant_id, session_hint, created_at) VALUES (?, ?, ?){}",
                 self.pool
@@ -262,19 +263,30 @@ impl Depot {
                     .insert_ignore("tenant_id, session_hint", "session_hint")
             );
             let inserted = mttx_sql::query(sql)
-                .bind(tenant)
+                .bind(&event.tenant)
                 .bind(hint.as_str())
-                .bind(now)
-                .execute(&self.pool)
+                .bind(event.at)
+                .execute(&mut tx)
                 .await?;
-            Ok(inserted.rows_affected() == 1)
+            let first = inserted.rows_affected() == 1;
+            if first {
+                insert_audit(&mut tx, event).await?;
+            }
+            tx.commit().await?;
+            Ok(first)
         })
         .await
     }
 
     /// Deletes events and session markers older than their tenant's `audit_retention_days`
     /// at `now`, at most `batch` rows in all, oldest tenants first. Returns the rows deleted.
-    pub async fn audit_purge_expired(&self, now: Timestamp, batch: u32) -> Result<u64, Error> {
+    /// Purging records no event.
+    pub async fn audit_purge_expired(
+        &self,
+        _grant: &Grant<Purge, Server, System>,
+        now: Timestamp,
+        batch: u32,
+    ) -> Result<u64, Error> {
         op("purge audit log", async {
             let tenants: Vec<(TenantId, i64)> =
                 mttx_sql::query("SELECT id, audit_retention_days FROM tenants")

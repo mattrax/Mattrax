@@ -15,13 +15,14 @@ use mttx_api::{
     SsoCallbackQuery, SsoStartRequest, TokenResponse,
 };
 use mttx_config_schema::MATTRAX_PROVIDER;
-use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
+use mttx_domain::audit::RequestOrigin;
+use ruse::{Body, Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::access::Origin;
 use crate::auth::{
-    PublicLayer, SESSION_COOKIE, SessionLayer, bad_request, cookie, forbidden, internal, problem,
-    unauthorized_code,
+    NOT_GRANTED, PublicLayer, SESSION_COOKIE, SessionLayer, bad_request, cookie, forbidden,
+    internal, problem, record_sign_in_refused, record_signed_in, unauthorized_code,
 };
 use crate::branding::tenant_branding;
 use crate::dpop;
@@ -29,6 +30,7 @@ use crate::handlers_files;
 use crate::handoff_machine::{CLI_TTL_SECONDS, Decision};
 use crate::handoffs::{self, HANDOFF_COOKIE};
 use crate::http_util::build;
+use crate::origin::client_origin;
 use crate::sessions;
 use crate::sso::{self, BINDING_COOKIE, SignedIn};
 use crate::state::ApiState;
@@ -118,6 +120,15 @@ fn require_origin(state: &ApiState, headers: &http::HeaderMap) -> Result<(), Err
             "this request must come from the server's own origin",
         ))
     }
+}
+
+/// Where a request came from, as the audit log records it.
+fn request_origin(
+    state: &ApiState,
+    peer: Option<PeerAddr>,
+    headers: &http::HeaderMap,
+) -> Option<RequestOrigin> {
+    client_origin(peer.map(|PeerAddr(addr)| addr.ip()), headers, &state.origin)
 }
 
 fn binding_secret(headers: &http::HeaderMap) -> Option<String> {
@@ -217,6 +228,7 @@ fn callback(state: Arc<ApiState>) -> Handled<Protocol> {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
+            let origin = request_origin(&state, req.peer_addr(), &headers);
             let query: SsoCallbackQuery = req.query;
             if let Some(error) = query.error {
                 return Err(unauthorized_code(
@@ -237,7 +249,7 @@ fn callback(state: Arc<ApiState>) -> Handled<Protocol> {
                 binding_secret(&headers).as_deref(),
             )
             .await?;
-            Ok(Responses::raw(finish(&state, signed).await?))
+            Ok(Responses::raw(finish(&state, signed, origin).await?))
         }
     })
 }
@@ -247,6 +259,7 @@ fn acs(state: Arc<ApiState>) -> Handled<Protocol> {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
+            let origin = request_origin(&state, req.peer_addr(), &headers);
             let bytes =
                 req.payload.collect().await.map_err(|_| {
                     bad_request("invalid-response", "could not read the SAML response")
@@ -261,28 +274,31 @@ fn acs(state: Arc<ApiState>) -> Handled<Protocol> {
                 bad_request("invalid-response", "the response has no SAMLResponse")
             })?;
             let signed = sso::acs(&state, relay, saml, binding_secret(&headers).as_deref()).await?;
-            Ok(Responses::raw(finish(&state, signed).await?))
+            Ok(Responses::raw(finish(&state, signed, origin).await?))
         }
     })
 }
 
 /// Turns a finished sign-in into its result: a handoff's signed-in state, or a session.
-async fn finish(state: &ApiState, signed: SignedIn) -> Result<http::Response<Body>, Errors<()>> {
+async fn finish(
+    state: &ApiState,
+    signed: SignedIn,
+    origin: Option<RequestOrigin>,
+) -> Result<http::Response<Body>, Errors<()>> {
     let clear = clear_cookie(BINDING_COOKIE, "None");
     if let Some(handoff) = signed.handoff.clone() {
-        let secret = handoffs::signed_in(state, &handoff, signed.sign_in).await?;
+        let secret = handoffs::signed_in(state, &handoff, signed.sign_in, origin).await?;
         let location = safe_location(state, &format!("/handoff/{handoff}"));
         return redirect(&location, &[clear, handoff_cookie(&secret)]);
     }
     if let Some(tenant) = &signed.tenant {
         let context = state.tenant_context(tenant, false).await?;
         if !sso::accepts_identity(&context.access, &signed.sign_in.identity) {
-            return Err(forbidden(
-                "not-granted",
-                "this sign-in isn't granted access to this tenant",
-            ));
+            record_sign_in_refused(state, &signed.sign_in, origin, NOT_GRANTED).await?;
+            return Err(forbidden("not-granted", NOT_GRANTED));
         }
     }
+    record_signed_in(state, &signed.sign_in, origin).await?;
     let secret = sessions::create(state, &signed.sign_in, None).await?;
     let location = safe_location(state, &signed.return_to);
     redirect(&location, &[session_cookie(&secret), clear])
@@ -326,9 +342,10 @@ fn delete_session(state: Arc<ApiState>) -> Handled<Auth> {
     DELETE_SESSION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let origin = request_origin(&state, req.peer_addr(), &req.raw().headers);
             let caller: &Caller = req.provided.get();
             if let Some(key) = caller.session().and_then(|session| session.key.as_ref()) {
-                sessions::revoke(&state, &key.0).await?;
+                sessions::revoke(&state, &key.0, origin).await?;
             }
             Ok(Responses::new(()))
         }
@@ -358,6 +375,7 @@ fn confirm_handoff(state: Arc<ApiState>) -> Handled<Internal> {
         async move {
             let headers = req.raw().headers.clone();
             require_origin(&state, &headers)?;
+            let origin = request_origin(&state, req.peer_addr(), &headers);
             let path: HandoffPath = req.path;
             let body: ConfirmHandoffRequest = req.payload;
             let outcome: HandoffOutcome = handoffs::decide(
@@ -367,6 +385,7 @@ fn confirm_handoff(state: Arc<ApiState>) -> Handled<Internal> {
                 Decision::Confirm,
                 &body.user_code,
                 body.ownership,
+                origin,
             )
             .await?;
             Ok(Responses::new(outcome))
@@ -380,6 +399,7 @@ fn deny_handoff(state: Arc<ApiState>) -> Handled<Internal> {
         async move {
             let headers = req.raw().headers.clone();
             require_origin(&state, &headers)?;
+            let origin = request_origin(&state, req.peer_addr(), &headers);
             let path: HandoffPath = req.path;
             let body: DenyHandoffRequest = req.payload;
             let outcome: HandoffOutcome = handoffs::decide(
@@ -389,6 +409,7 @@ fn deny_handoff(state: Arc<ApiState>) -> Handled<Internal> {
                 Decision::Deny,
                 &body.user_code,
                 None,
+                origin,
             )
             .await?;
             Ok(Responses::new(outcome))

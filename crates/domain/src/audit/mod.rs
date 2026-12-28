@@ -242,6 +242,16 @@ impl SystemTask {
     }
 }
 
+/// What a handoff was for: a CLI sign-in, or an Android device's enrollment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffKind {
+    /// A sign-in for `mttx`.
+    Cli,
+    /// The enrollment of an Android device.
+    Android,
+}
+
 /// Where a request came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct RequestOrigin {
@@ -749,6 +759,16 @@ audit_data! {
         /// The request's path.
         path: String,
     }
+    /// A handoff was confirmed in the browser.
+    "handoff.confirmed" HandoffConfirmed {
+        /// What the handoff was for.
+        handoff: HandoffKind,
+    }
+    /// A handoff was denied in the browser.
+    "handoff.denied" HandoffDenied {
+        /// What the handoff was for.
+        handoff: HandoffKind,
+    }
 }
 
 impl Serialize for AuditKind {
@@ -1018,6 +1038,8 @@ fn describe(data: &AuditData) -> String {
             permission: None,
             path,
         } => format!("requested {path}"),
+        HandoffConfirmed { handoff } => format!("confirmed {}", handoff_name(*handoff)),
+        HandoffDenied { handoff } => format!("denied {}", handoff_name(*handoff)),
     }
 }
 
@@ -1029,6 +1051,13 @@ pub(super) fn platform_name(platform: DevicePlatform) -> &'static str {
     match platform {
         DevicePlatform::Android => "android",
         DevicePlatform::Apple => "apple",
+    }
+}
+
+fn handoff_name(kind: HandoffKind) -> &'static str {
+    match kind {
+        HandoffKind::Cli => "the CLI sign-in",
+        HandoffKind::Android => "the Android enrollment",
     }
 }
 
@@ -1146,6 +1175,14 @@ mod tests {
             _ => Outcome::Denied {
                 reason: bag.other.clone(),
             },
+        }
+    }
+
+    fn handoff_from(bag: &Bag) -> HandoffKind {
+        if bag.flag {
+            HandoffKind::Cli
+        } else {
+            HandoffKind::Android
         }
     }
 
@@ -1320,6 +1357,12 @@ mod tests {
             AuditKind::AuthAccessDenied => AuditData::AuthAccessDenied {
                 permission: maybe,
                 path: other,
+            },
+            AuditKind::HandoffConfirmed => AuditData::HandoffConfirmed {
+                handoff: handoff_from(bag),
+            },
+            AuditKind::HandoffDenied => AuditData::HandoffDenied {
+                handoff: handoff_from(bag),
             },
         }
     }

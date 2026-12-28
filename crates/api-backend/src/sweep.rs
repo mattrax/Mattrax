@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use mttx_authz::Sweep;
+
 use crate::apple_push;
 use crate::lease;
 use crate::state::ApiState;
@@ -19,36 +21,26 @@ pub async fn run(state: Arc<ApiState>) {
     }
 }
 
+/// Re-pushes the Apple devices with due work. The sweep grant is minted inside the lease, and
+/// the pushes run while the lease is held.
 pub async fn run_once(state: &ApiState) {
-    match lease::try_acquire(
-        &state.depot,
-        &*state.clock,
-        &*state.entropy,
-        "sweep",
-        LEASE,
-        60,
-    )
-    .await
-    {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(error) => {
-            tracing::error!(%error, "sweep: could not take the lease");
-            return;
-        }
-    }
     let now = state.now();
     let cutoff = now.add_minutes(-PUSH_INTERVAL_MINUTES);
-    let due = match state.depot.apple_push_due(cutoff, LIMIT).await {
-        Ok(due) => due,
-        Err(error) => {
-            tracing::error!(%error, "sweep: could not list due Apple pushes");
-            return;
+    let swept = lease::while_held(state, "sweep", LEASE, 60, || async {
+        let grant = state.authority.system_server::<Sweep>();
+        let due = state
+            .depot
+            .apple_push_due(&grant, cutoff, LIMIT)
+            .await?;
+        for (tenant, device) in due {
+            if let Err(error) = apple_push::push_device(state, &tenant, &device).await {
+                tracing::debug!(%tenant, device = %device.id, %error, "sweep: Apple push was not delivered");
+            }
         }
-    };
-    for (tenant, device) in due {
-        if let Err(error) = apple_push::push_device(state, &tenant, &device).await {
-            tracing::debug!(%tenant, device = %device.id, %error, "sweep: Apple push was not delivered");
-        }
+        Ok::<(), mttx_depot::Error>(())
+    })
+    .await;
+    if let Err(error) = swept {
+        tracing::error!(%error, "sweep: could not run");
     }
 }

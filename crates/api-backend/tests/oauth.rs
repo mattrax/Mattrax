@@ -8,6 +8,7 @@
 
 use http::StatusCode;
 use mttx_domain::Clock;
+use mttx_domain::audit::{AuditActor, AuditData, AuditFilter};
 use mttx_testkit::TestClock;
 use mttx_testkit::{
     Credential, DpopKey, OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer,
@@ -327,6 +328,37 @@ async fn a_tenant_handoff_needs_a_grant_for_the_identity_that_signs_in() {
     sign_in(&server, &fake, &id, owner.as_str(), true)
         .await
         .assert_status(StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn a_tenant_handoff_confirmation_is_recorded_in_the_tenant() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let tenant = server.tenant_named("Acme").await;
+    let body = start_device(&server, Some(tenant.id.to_string().as_str())).await;
+    let user_code = body["user_code"].as_str().unwrap().to_owned();
+    let id = handoff_id(body["device_code"].as_str().unwrap()).to_owned();
+
+    let callback = sign_in(&server, &fake, &id, tenant.owner.as_str(), true).await;
+    let cookie = callback.cookie(HANDOFF_COOKIE).expect("handoff cookie");
+    decide(&server, &id, Some(&cookie), true, "confirm", &user_code)
+        .await
+        .assert_status(StatusCode::OK);
+
+    let confirmed: Vec<_> = server
+        .depot()
+        .audit_list(&tenant.id, &AuditFilter::All, None, 500)
+        .await
+        .expect("audit list")
+        .items
+        .into_iter()
+        .filter(|event| matches!(event.data, AuditData::HandoffConfirmed { .. }))
+        .collect();
+    assert_eq!(confirmed.len(), 1);
+    assert!(matches!(
+        &confirmed[0].actor,
+        AuditActor::Identity { subject, .. } if subject == tenant.owner.as_str()
+    ));
 }
 
 #[tokio::test]

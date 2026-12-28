@@ -1,6 +1,7 @@
 use super::*;
 use crate::device::{Apple, AppleFacts, Device, DeviceState, EnrolledUser, Platform};
 use crate::machines::device as machine;
+use mttx_authz::{Grant, Server, Sweep, System};
 
 pub(super) fn apple_fields(device: &mut Device) -> Result<&mut Apple, Error> {
     device
@@ -393,6 +394,7 @@ impl Depot {
     /// Apple devices with a due action or unenroll whose last push is older than cutoff.
     pub async fn apple_push_due(
         &self,
+        _grant: &Grant<Sweep, Server, System>,
         cutoff: Timestamp,
         limit: u32,
     ) -> Result<Vec<(TenantId, Device)>, Error> {

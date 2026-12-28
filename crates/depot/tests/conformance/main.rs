@@ -44,7 +44,7 @@ use ephemeral::*;
 use mttx_authz::{
     AllowanceRefresh, CallerIdentity, DeletedTenant, DeploymentsApprove, DeploymentsRead,
     DeploymentsWrite, DevicesManage, Grant, Identity, Purge, Requirement, SecretsRead,
-    SecretsWrite, Sweep, System, SystemCapability, Tenant, TenantsCreate, TenantsWrite,
+    SecretsWrite, Server, Sweep, System, SystemCapability, Tenant, TenantsCreate, TenantsWrite,
     testing::mint,
 };
 use mttx_domain::audit::Credential;
@@ -117,6 +117,16 @@ fn secret(name: &str) -> SecretName {
 }
 
 /// A grant for `actor` in `tenant`, minted without a check. The depot checks nothing itself, so a
+/// The grant a system purge runs under, for tests of the purge methods.
+fn purge_grant() -> Grant<Purge, Server, System> {
+    mint(
+        System {
+            task: mttx_domain::audit::SystemTask::Purge,
+        },
+        Server,
+    )
+}
+
 /// test needs a grant of the right shape, not a proof that the actor holds the permission.
 fn grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R> {
     mint(

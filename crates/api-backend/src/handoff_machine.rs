@@ -1,5 +1,6 @@
 use android_dm_policy::ManagementMode;
 use mttx_api::DeviceOwnership;
+use mttx_domain::audit::{AuditData, HandoffKind};
 use mttx_domain::{TenantId, Timestamp};
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,35 @@ impl HandoffState {
             | Self::Denied { base } => base,
         }
     }
+}
+
+/// A decision a browser made on a handoff, for the audit log: the handoff's tenant, the
+/// sign-in that decided it, and what the event says.
+pub struct Decided {
+    pub tenant: Option<TenantId>,
+    pub sign_in: SignIn,
+    pub data: AuditData,
+}
+
+/// The decision a transition made on a signed-in handoff, or `None` when it decided nothing.
+pub fn decided(from: &HandoffState, to: Option<&HandoffState>) -> Option<Decided> {
+    let HandoffState::SignedIn { base, sign_in, .. } = from else {
+        return None;
+    };
+    let handoff = match base.subject {
+        Subject::Cli { .. } => HandoffKind::Cli,
+        Subject::Android { .. } => HandoffKind::Android,
+    };
+    let data = match to? {
+        HandoffState::Confirmed { .. } => AuditData::HandoffConfirmed { handoff },
+        HandoffState::Denied { .. } => AuditData::HandoffDenied { handoff },
+        HandoffState::Pending { .. } | HandoffState::SignedIn { .. } => return None,
+    };
+    Some(Decided {
+        tenant: base.subject.tenant().cloned(),
+        sign_in: sign_in.clone(),
+        data,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2,10 +2,11 @@
 //! pages neither overlap nor skip, and retention, session markers and tenant purge hold.
 
 use mttx_depot::AuditCursor;
+use mttx_domain::Actor;
 use mttx_domain::audit::query::{KindPattern, Pattern, Term, parse};
 use mttx_domain::audit::{
-    AuditActor, AuditData, AuditEvent, AuditFilter, CommandStatus, Credential, IpAddress, IpNet,
-    Location, Outcome, OutcomeKind, RequestOrigin, SessionHint, SystemTask,
+    AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind, CommandStatus, Credential,
+    IpAddress, IpNet, Location, Outcome, OutcomeKind, RequestOrigin, SessionHint, SystemTask,
 };
 use mttx_domain::{
     AuditEventId, CommandId, DeploymentId, DeviceActionType, DeviceId, DevicePlatform, Email,
@@ -203,10 +204,7 @@ fn event_of(spec: &EventSpec, tenants: &[TenantId; 2]) -> AuditEvent {
 fn term_of(spec: &TermSpec) -> Term {
     let value = spec.value;
     match spec.field % 19 {
-        0 => Term::Kind(KindPattern::Exact(pick(
-            mttx_domain::audit::AuditKind::ALL,
-            value,
-        ))),
+        0 => Term::Kind(KindPattern::Exact(pick(AuditKind::ALL, value))),
         1 => Term::Kind(KindPattern::Prefix(pick(&KIND_PREFIXES, value).to_owned())),
         2 => Term::Outcome(pick(&OutcomeKind::ALL, value)),
         3 => Term::Actor(pick(&SUBJECTS, value).to_owned()),
@@ -662,16 +660,112 @@ async fn since_is_ascending_and_inclusive(depot: &Depot) {
     assert_eq!(got[0].at, from);
 }
 
+fn session_used(tenant: &TenantId, hint: &SessionHint, at: Timestamp) -> AuditEvent {
+    AuditEvent::new(
+        new_id::<AuditEventId>(),
+        tenant.clone(),
+        at,
+        AuditActor::identity(&test_actor(), Credential::Cookie, Some(hint.clone())),
+        None,
+        Outcome::Success,
+        AuditData::AuthSessionUsed {},
+    )
+}
+
+fn test_actor() -> Actor {
+    Actor {
+        provider: "oidc:test".to_owned(),
+        subject: "ada".to_owned(),
+        email: None,
+    }
+}
+
+async fn events_of(depot: &Depot, tenant: &TenantId, kind: AuditKind) -> Vec<AuditEvent> {
+    ok(depot.audit_list(tenant, &AuditFilter::All, None, 500).await)
+        .items
+        .into_iter()
+        .filter(|event| event.data.kind() == kind)
+        .collect()
+}
+
 async fn session_first_use_is_true_once_per_tenant(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Session A").await;
     let other = create_test_tenant(depot, "Session B").await;
     let hint = SessionHint::from_session_hash(&new_id::<TenantId>().to_string());
     let now = test_now();
-    assert!(ok(depot.audit_session_first_use(&tenant, &hint, now).await));
-    assert!(!ok(depot
-        .audit_session_first_use(&tenant, &hint, now)
+    assert!(ok(depot
+        .audit_session_first_use(&hint, &session_used(&tenant, &hint, now))
         .await));
-    assert!(ok(depot.audit_session_first_use(&other, &hint, now).await));
+    assert!(!ok(depot
+        .audit_session_first_use(&hint, &session_used(&tenant, &hint, now))
+        .await));
+    assert!(ok(depot
+        .audit_session_first_use(&hint, &session_used(&other, &hint, now))
+        .await));
+    assert_eq!(
+        events_of(depot, &tenant, AuditKind::AuthSessionUsed)
+            .await
+            .len(),
+        1
+    );
+    assert_eq!(
+        events_of(depot, &other, AuditKind::AuthSessionUsed)
+            .await
+            .len(),
+        1
+    );
+}
+
+async fn ephemeral_revocation_records_once_while_live(depot: &Depot) {
+    let tenant = create_test_tenant(depot, "Revoke A").await;
+    let now = test_now();
+    let key = new_id::<TenantId>().to_string();
+    let kind = "revoke-test";
+    assert!(ok(depot
+        .ephemeral_put(
+            kind,
+            &key,
+            Expect::Absent,
+            Some((b"session", now.add_seconds(600))),
+            now
+        )
+        .await));
+    let revoked = AuditEvent::new(
+        new_id::<AuditEventId>(),
+        tenant.clone(),
+        now,
+        AuditActor::identity(&test_actor(), Credential::Cookie, None),
+        None,
+        Outcome::Success,
+        AuditData::AuthSessionRevoked {},
+    );
+    let expired = now.add_seconds(601);
+    assert!(!ok(depot
+        .ephemeral_delete_recorded(kind, &key, expired, Some(&revoked))
+        .await));
+    assert!(
+        events_of(depot, &tenant, AuditKind::AuthSessionRevoked)
+            .await
+            .is_empty()
+    );
+    assert!(ok(depot
+        .ephemeral_delete_recorded(kind, &key, now, Some(&revoked))
+        .await));
+    assert_eq!(
+        events_of(depot, &tenant, AuditKind::AuthSessionRevoked)
+            .await
+            .len(),
+        1
+    );
+    assert!(!ok(depot
+        .ephemeral_delete_recorded(kind, &key, now, Some(&revoked))
+        .await));
+    assert_eq!(
+        events_of(depot, &tenant, AuditKind::AuthSessionRevoked)
+            .await
+            .len(),
+        1
+    );
 }
 
 async fn set_retention(depot: &Depot, tenant: &TenantId, days: i64) {
@@ -709,10 +803,14 @@ async fn retention_is_kept_per_tenant(depot: &Depot) {
         }
     }
     let hint = SessionHint::from_session_hash(&new_id::<TenantId>().to_string());
-    assert!(ok(depot.audit_session_first_use(&short, &hint, old).await));
-    assert!(ok(depot.audit_session_first_use(&long, &hint, old).await));
+    assert!(ok(depot
+        .audit_session_first_use(&hint, &session_used(&short, &hint, old))
+        .await));
+    assert!(ok(depot
+        .audit_session_first_use(&hint, &session_used(&long, &hint, old))
+        .await));
 
-    let purged = ok(depot.audit_purge_expired(now, 10_000).await);
+    let purged = ok(depot.audit_purge_expired(&purge_grant(), now, 10_000).await);
     assert!(purged >= 2, "purged {purged}");
     let short_left = ok(depot.audit_list(&short, &AuditFilter::All, None, 100).await);
     assert!(short_left.items.iter().any(|event| event.at == young));
@@ -720,8 +818,12 @@ async fn retention_is_kept_per_tenant(depot: &Depot) {
     let long_left = ok(depot.audit_list(&long, &AuditFilter::All, None, 100).await);
     assert!(long_left.items.iter().any(|event| event.at == old));
     assert!(long_left.items.iter().any(|event| event.at == young));
-    assert!(ok(depot.audit_session_first_use(&short, &hint, now).await));
-    assert!(!ok(depot.audit_session_first_use(&long, &hint, now).await));
+    assert!(ok(depot
+        .audit_session_first_use(&hint, &session_used(&short, &hint, now))
+        .await));
+    assert!(!ok(depot
+        .audit_session_first_use(&hint, &session_used(&long, &hint, now))
+        .await));
 }
 
 async fn activation_sets_the_retention(depot: &Depot) {
@@ -854,6 +956,7 @@ pub(crate) async fn run(depot: &Depot) {
     get_is_scoped_to_the_tenant(depot).await;
     since_is_ascending_and_inclusive(depot).await;
     session_first_use_is_true_once_per_tenant(depot).await;
+    ephemeral_revocation_records_once_while_live(depot).await;
     retention_is_kept_per_tenant(depot).await;
     activation_sets_the_retention(depot).await;
     tenant_purge_removes_its_events(depot).await;

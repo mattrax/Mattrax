@@ -132,7 +132,7 @@ pub(crate) async fn ephemeral_model_run(depot: &Depot, seed: u64) {
             }
             _ => {
                 let expired = stored.values().filter(|entry| entry.expires <= now).count() as u64;
-                assert!(ok(depot.ephemeral_purge(now).await) >= expired);
+                assert!(ok(depot.ephemeral_purge(&purge_grant(), now).await) >= expired);
                 stored.retain(|_, entry| entry.expires > now);
             }
         }

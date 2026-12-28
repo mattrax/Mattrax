@@ -11,16 +11,21 @@ use mttx_api::{
     HandoffTenant, PostOAuthTokenError, TokenResponse,
 };
 use mttx_depot::{EnrolledUser, Expect};
+use mttx_domain::audit::{AuditActor, Credential, Outcome, RequestOrigin};
 use mttx_domain::{EnrollmentSessionId, Identifier, Permission, TenantId, Timestamp};
 use mttx_machine::{Cx, Transition, run};
 use ruse::{Errors, StatusCode};
 
 use crate::access::CompiledAccess;
-use crate::auth::{bad_request, forbidden, internal, problem, unauthorized_code};
+use crate::auth::{
+    NOT_GRANTED, bad_request, forbidden, internal, problem, record, record_sign_in_refused,
+    record_signed_in, unauthorized_code,
+};
 use crate::crypto::{self, SecretCrypto};
 pub use crate::handoff_machine::AndroidDevice;
 use crate::handoff_machine::{
-    self, CLI_TTL_SECONDS, Decision, Event, Handoff, HandoffBase, HandoffState, Refusal, Subject,
+    self, CLI_TTL_SECONDS, Decided, Decision, Event, Handoff, HandoffBase, HandoffState, Refusal,
+    Subject,
 };
 use crate::sessions::{self, SignIn};
 use crate::sso;
@@ -248,7 +253,12 @@ pub async fn context(
     })
 }
 
-pub async fn signed_in(state: &ApiState, id: &str, sign_in: SignIn) -> Result<String, Errors<()>> {
+pub async fn signed_in(
+    state: &ApiState,
+    id: &str,
+    sign_in: SignIn,
+    origin: Option<RequestOrigin>,
+) -> Result<String, Errors<()>> {
     let (handoff, raw) = load_open(state, id).await?;
     let binding_secret = crypto::generate_secret(&*state.entropy);
     let entropy = HandoffEntropy(&*state.entropy);
@@ -264,12 +274,11 @@ pub async fn signed_in(state: &ApiState, id: &str, sign_in: SignIn) -> Result<St
     if let Some(tenant) = handoff.base().subject.tenant() {
         let context = state.tenant_context(tenant, false).await?;
         if !sso::accepts_identity(&context.access, &sign_in.identity) {
-            return Err(forbidden(
-                "not-granted",
-                "this sign-in isn't granted access to this tenant",
-            ));
+            record_sign_in_refused(state, &sign_in, origin, NOT_GRANTED).await?;
+            return Err(forbidden("not-granted", NOT_GRANTED));
         }
     }
+    record_signed_in(state, &sign_in, origin).await?;
     apply_transition(state, id, transition, Some(&raw)).await?;
     Ok(binding_secret)
 }
@@ -281,6 +290,7 @@ pub async fn decide(
     decision: Decision,
     typed_code: &str,
     ownership: Option<DeviceOwnership>,
+    origin: Option<RequestOrigin>,
 ) -> Result<HandoffOutcome, Errors<()>> {
     let (handoff, raw) = load_open(state, id).await?;
     let ownership = match &handoff {
@@ -307,6 +317,9 @@ pub async fn decide(
         &cx(state, &entropy),
     )
     .map_err(map_machine_error)?;
+    if let Some(decided) = handoff_machine::decided(&handoff, transition.to()) {
+        record_decision(state, decided, origin).await?;
+    }
     let denied = matches!(transition.to(), Some(HandoffState::Denied { .. }));
     apply_transition(state, id, transition, Some(&raw)).await?;
     if denied {
@@ -314,6 +327,21 @@ pub async fn decide(
     } else {
         Ok(HandoffOutcome::Confirmed)
     }
+}
+
+/// Records a browser decision on a handoff in the handoff's tenant. A CLI handoff that names no
+/// tenant is only traced.
+async fn record_decision(
+    state: &ApiState,
+    decided: Decided,
+    origin: Option<RequestOrigin>,
+) -> Result<(), Errors<()>> {
+    let Some(tenant) = decided.tenant else {
+        tracing::info!("handoff decision not attached to a tenant");
+        return Ok(());
+    };
+    let actor = AuditActor::identity(&decided.sign_in.identity.actor, Credential::Cookie, None);
+    record(state, tenant, actor, origin, Outcome::Success, decided.data).await
 }
 
 fn take_error(error: handoff_machine::Error) -> PostOAuthTokenError {
