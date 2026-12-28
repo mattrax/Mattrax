@@ -1,0 +1,21 @@
+[package]
+name = "mttx-definitions"
+description = "Policy definition format, loading and structural checks"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+mttx-source = { workspace = true }
+regex = "1"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_path_to_error = "0.1"
+
+[dev-dependencies]
+serde_norway = "0.9"
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }

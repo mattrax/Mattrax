@@ -1,0 +1,21 @@
+id: windows/policy-config-device-lock
+kind: windows_csp
+target: Policy/Config/DeviceLock
+title: Device lock
+description: Password rules for the device lock screen.
+documentation: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-devicelock
+availability:
+  windows:
+    introduced: "10.0.10240"
+    editions: [pro, enterprise, education]
+    scopes: [device]
+settings:
+  - key: MinDevicePasswordLength
+    type: int
+    title: Minimum password length
+    min: 0
+    max: 16
+    default: 4
+    windows:
+      format: int
+      access: [add, get, replace, delete]

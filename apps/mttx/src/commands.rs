@@ -22,6 +22,7 @@ use crate::error::{Error, Reported, Usage};
 
 mod apple;
 mod auth;
+mod definitions;
 mod deployment;
 mod devices;
 mod domains;
@@ -76,6 +77,7 @@ const COMMANDS: &[Node] = &[
     domains::COMMAND,
     devices::COMMAND,
     policies::COMMAND,
+    definitions::COMMAND,
     version::COMMAND,
 ];
 

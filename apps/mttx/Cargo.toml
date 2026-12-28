@@ -17,9 +17,11 @@ mttx-version.workspace = true
 mttx-api.workspace = true
 mttx-client.workspace = true
 mttx-config.workspace = true
+mttx-definitions.workspace = true
 mttx-domain.workspace = true
 mttx-egress.workspace = true
 mttx-machine.workspace = true
+mttx-source.workspace = true
 rpassword = "8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1"

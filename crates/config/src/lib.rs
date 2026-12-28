@@ -5,12 +5,9 @@
 //! object equivalents) resolved, and finally validated against the shared
 //! schema in `mttx-config-schema`.
 
-mod diagnostic;
 mod files;
-mod node;
 mod resolve;
 
-pub use diagnostic::{Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span};
 pub use files::{CONFIG_NAMES, ConfigFiles, DiskFiles, discover};
 pub use mttx_config_schema::{
     AccessEntry, AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AndroidPolicy,
@@ -18,4 +15,5 @@ pub use mttx_config_schema::{
     ConfigSecretRef, OidcConfig, PolicyEntry, PolicyPlatform, Provider, ResolvedConfig, SamlConfig,
     ServerContext, Support, TenantConfig, Text,
 };
+pub use mttx_source::{Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span};
 pub use resolve::{AssetPath, Resolved, SecretRefSite, resolve};

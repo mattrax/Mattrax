@@ -53,6 +53,9 @@ Open-source device management for Windows, Apple and Android, using each platfor
 - **Group**: set of devices or users; decides which policies and software apply.
 - **Condition**: rule on a policy entry, checked against device-reported facts (OS, version). Chooses what applies; never used for authorisation.
 - **Policy**: named set of device settings.
+- **Definition**: data describing something configurable (Apple payload or declaration, Windows CSP, Android setting or app configuration, Mattrax configuration): its settings, their types and constraints, docs, and where each applies (OS and version, supervised, enrollment, Windows edition, Android mode, device or user scope). Operating system and third-party app definitions are the same format.
+- **Definition source**: versioned set of definitions with a `definitions.yaml` manifest (format major, name, semver version), as a directory or a processed JSON bundle. `mattrax/configurations` publishes the default one.
+- **Lint**: a definition-based check on a policy that points at the problem and suggests a fix. Separate from validity (the file is in the correct format and compiles): lints never block saving or deploying, but approving a deployment with lints needs `force`.
 - **Software**: application to install.
 - **File**: binary asset referenced by configuration (installer, icon, certificate); stored by content hash.
 - **Secret**: sensitive value referenced as `!Secret name@version`; never in the repo; stored encrypted. Versions immutable; new deployments may only use the latest. Delete is soft; referenced versions kept until unused.

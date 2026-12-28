@@ -7,15 +7,15 @@ use mttx_domain::{SecretInfo, SecretName, SecretRef, SecretVersion, Sha256};
 use serde::de::IntoDeserializer;
 use serde_json::Value;
 
-use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
 use crate::files::ConfigFiles;
 use mttx_config_schema::{
     ASSET_POINTERS, AndroidPolicy, ApplePolicy, ApplePolicyContent, AssetFile, PolicyEntry,
     PolicySource, PolicySpec, ResolvedConfig, ServerContext, SourceConfig, is_image,
 };
 use mttx_domain::Issue;
+use mttx_source::{Diagnostic, Diagnostics, SourceFile, Span};
 
-use crate::node::{MapEntry, Node, NodeKind, parse_document};
+use mttx_source::{MapEntry, Node, NodeKind, parse_document, pointer_span, serde_error_span};
 
 /// A secret reference found while resolving, with the location it appeared at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,8 +157,7 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
                     let path = error.path().clone();
                     let inner_message = error.inner().to_string();
                     let message = error.to_string();
-                    let span = find_error_span(&resolved_node, &path, &inner_message)
-                        .unwrap_or_else(|| resolved_node.span.clone());
+                    let span = serde_error_span(&resolved_node, &path, &inner_message);
                     let mut diagnostic = Diagnostic::new(schema_code(&path), message, span);
                     if let Some(help) = plain_only_help(&path, &inner_message) {
                         diagnostic = diagnostic.with_help(help);
@@ -334,103 +333,6 @@ fn plain_only_help(path: &serde_path_to_error::Path, inner_message: &str) -> Opt
     let plain_only = matches!(key.as_str(), "issuer" | "client_id" | "audience" | "domain");
     (plain_only && inner_message.starts_with("invalid type: map"))
         .then(|| format!("`{key}` is plain text; only `client_secret` takes a secret reference"))
-}
-
-fn find_error_span(
-    root: &Node,
-    path: &serde_path_to_error::Path,
-    inner_message: &str,
-) -> Option<Span> {
-    let mut current = root;
-    let mut last_span = root.span.clone();
-
-    for segment in path {
-        match segment {
-            serde_path_to_error::Segment::Seq { index } => {
-                if let NodeKind::Seq(items) = &current.kind {
-                    if let Some(item) = items.get(*index) {
-                        current = item;
-                        last_span = item.span.clone();
-                    } else {
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            }
-            serde_path_to_error::Segment::Map { key } => {
-                if let NodeKind::Map(entries) = &current.kind {
-                    let Some(entry) = entries.iter().find(|entry| &entry.key == key) else {
-                        break;
-                    };
-                    // Remember the key as a fallback so "unknown field" errors
-                    // can point at the key itself.
-                    let key_span = entry.key_span.clone();
-                    current = &entry.value;
-                    last_span = entry.value.span.clone();
-                    if inner_message.contains("unknown field") && inner_message.contains(key) {
-                        return Some(key_span);
-                    }
-                } else {
-                    break;
-                }
-            }
-            serde_path_to_error::Segment::Enum { .. } | serde_path_to_error::Segment::Unknown => {}
-        }
-    }
-
-    if let Some(field) = backticked_field(inner_message) {
-        if let Some(entry) = map_entry(current, field) {
-            return Some(entry.key_span.clone());
-        }
-        if let Some(entry) = map_entry(root, field) {
-            return Some(entry.key_span.clone());
-        }
-    }
-
-    Some(last_span)
-}
-
-/// The span of the node a JSON pointer refers to, or of its closest ancestor.
-fn pointer_span(root: &Node, pointer: &str) -> Option<Span> {
-    let mut current = root;
-    for segment in pointer.split('/').skip(1) {
-        let segment = segment.replace("~1", "/").replace("~0", "~");
-        let next = match &current.kind {
-            NodeKind::Map(entries) => entries
-                .iter()
-                .find(|entry| entry.key == segment)
-                .map(|entry| &entry.value),
-            NodeKind::Seq(items) => segment
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| items.get(index)),
-            _ => None,
-        };
-        match next {
-            Some(node) => current = node,
-            None => break,
-        }
-    }
-    Some(current.span.clone())
-}
-
-fn backticked_field(message: &str) -> Option<&str> {
-    if !message.contains("unknown field") && !message.contains("missing field") {
-        return None;
-    }
-    let start = message.find('`')? + 1;
-    let rest = &message[start..];
-    let end = rest.find('`')?;
-    Some(&rest[..end])
-}
-
-fn map_entry<'a>(node: &'a Node, key: &str) -> Option<&'a MapEntry> {
-    match &node.kind {
-        NodeKind::Map(entries) => entries.iter().find(|entry| entry.key == key),
-        NodeKind::Tagged { value, .. } => map_entry(value, key),
-        _ => None,
-    }
 }
 
 struct Resolver<'a> {
