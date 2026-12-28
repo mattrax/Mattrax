@@ -12,10 +12,9 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     let secret2 = secret("secret-two");
     let info1 = ok(depot
         .secret_create(
-            &tenant_id,
+            &grant_as::<SecretsWrite>(&tenant_id, &actor_for(email("secret-author"))),
             &secret1,
             &envelope("cipher-1"),
-            &actor_for(email("secret-author")),
         )
         .await);
     assert_eq!(
@@ -24,10 +23,9 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     );
     ok(depot
         .secret_create(
-            &tenant_id,
+            &grant_as::<SecretsWrite>(&tenant_id, &actor_for(email("secret-author"))),
             &secret2,
             &envelope("cipher-2"),
-            &actor_for(email("secret-author")),
         )
         .await);
     let ref1 = SecretRef {

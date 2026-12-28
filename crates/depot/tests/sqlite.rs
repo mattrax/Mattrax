@@ -19,9 +19,13 @@ impl Clock for FixedClock {
 #[tokio::test]
 async fn time_dependent_operations_use_the_injected_clock() {
     let now = Timestamp::parse("2030-05-06T07:08:09Z").expect("parse timestamp");
-    let depot = Depot::connect("sqlite::memory:", Arc::new(FixedClock(now)))
-        .await
-        .expect("connect sqlite depot");
+    let depot = Depot::connect(
+        "sqlite::memory:",
+        Arc::new(FixedClock(now)),
+        Arc::new(mttx_domain::SystemEntropy),
+    )
+    .await
+    .expect("connect sqlite depot");
     let owner = Email::parse("clock@example.test").expect("parse email");
     let tenant: TenantId = new_id();
     depot
@@ -54,7 +58,7 @@ async fn time_dependent_operations_use_the_injected_clock() {
 async fn file_database_uses_wal_and_migrates_indexes() {
     let path = temp_database_path();
     let url = format!("sqlite://{}", path.display());
-    let depot = Depot::connect(&url, system_clock())
+    let depot = Depot::connect(&url, system_clock(), Arc::new(mttx_domain::SystemEntropy))
         .await
         .expect("connect file sqlite depot");
     let (journal_mode,): (String,) = mttx_sql::query("PRAGMA journal_mode")

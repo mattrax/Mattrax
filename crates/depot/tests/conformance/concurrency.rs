@@ -9,7 +9,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 
-use super::{create_tenant, deployment_of, genesis};
+use super::{create_tenant, deployment_of, genesis, grant_as};
+use mttx_authz::SecretsWrite;
 
 use super::actor_for;
 use android_dm_policy::ManagementMode;
@@ -265,8 +266,8 @@ async fn concurrent_secret_creates_get_distinct_versions(depot: &Depot) {
     let envelopes: Vec<_> = (0..RACERS)
         .map(|i| envelope(&format!("racer-{i}")))
         .collect();
-    let author = actor_for(email("secret-author"));
-    let results = race(|i| depot.secret_create(&tenant, &name, &envelopes[i], &author)).await;
+    let writer = grant_as::<SecretsWrite>(&tenant, &actor_for(email("secret-author")));
+    let results = race(|i| depot.secret_create(&writer, &name, &envelopes[i])).await;
     let mut versions: Vec<u32> = successes(results, "create secret")
         .into_iter()
         .map(|info| info.version.get())

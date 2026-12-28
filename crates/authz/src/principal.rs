@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use mttx_domain::audit::{AuditActor, Credential, RequestOrigin, SessionHint, SystemTask};
-use mttx_domain::{Actor, DeviceId, DevicePlatform, Email, Timestamp};
+use mttx_domain::{Actor, DeviceId, DevicePlatform, Email, PermissionSet, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// Who a provider says the caller is: its actor and the verified claims.
@@ -76,6 +76,7 @@ pub struct Identity {
     session: Option<SessionRef>,
     claims: BTreeMap<String, serde_json::Value>,
     origin: Option<RequestOrigin>,
+    permissions: PermissionSet,
 }
 
 impl Identity {
@@ -92,6 +93,7 @@ impl Identity {
             session,
             claims: identity.claims,
             origin,
+            permissions: PermissionSet::new(),
         }
     }
 
@@ -123,6 +125,18 @@ impl Identity {
     /// Where the request came from, when there was a request.
     pub fn origin(&self) -> Option<&RequestOrigin> {
         self.origin.as_ref()
+    }
+
+    /// The permissions the tenant's access rules gave this caller in the grant's tenant.
+    /// Empty until [`Authority`](crate::Authority) checks the identity into a grant.
+    pub fn permissions(&self) -> &PermissionSet {
+        &self.permissions
+    }
+
+    /// Records the permissions a check evaluated for this identity.
+    pub(crate) fn with_permissions(mut self, permissions: PermissionSet) -> Self {
+        self.permissions = permissions;
+        self
     }
 
     /// The short prefix of the session's key that audit events record, so events

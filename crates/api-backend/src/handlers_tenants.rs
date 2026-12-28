@@ -320,7 +320,7 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     Some(mttx_services_sdk::Allowance::Unlimited) | None => None,
                 },
             };
-            let permissions = state.held_permissions(grant).await?;
+            let permissions = grant.principal().permissions();
             Ok(Responses::new(TenantView {
                 tenant: record,
                 permissions: permission_names(permissions.iter().copied()),

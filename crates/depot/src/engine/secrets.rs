@@ -1,4 +1,6 @@
 use super::*;
+use mttx_authz::{Grant, Granted, SecretsRead, SecretsWrite};
+use mttx_domain::audit::{AuditData, Outcome};
 
 /// One secret's name, latest live version, latest version, first and last
 /// version times, and the deletion time when nothing is live.
@@ -14,15 +16,18 @@ type SecretListRow = (
 impl Depot {
     /// Append a new immutable version to a secret, numbering from 1 per name.
     /// Version numbers are never reused, because version rows are never removed.
+    /// The grant's identity is the version's author. The version and its
+    /// `secret.version_created` event commit together.
     pub async fn secret_create(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<SecretsWrite>,
         name: &SecretName,
         envelope: &Envelope,
-        created_by: &Actor,
     ) -> Result<SecretVersionInfo, Error> {
         op("create secret", async {
             let now = self.clock.now();
+            let tenant = grant.tenant();
+            let created_by = grant.principal().actor().clone();
             let envelope_bytes = serde_json::to_vec(envelope)?;
             let mut tx = begin_tx(&self.pool).await?;
             mttx_sql::query(format!(
@@ -49,15 +54,25 @@ impl Depot {
             .bind(version)
             .bind(envelope_bytes)
             .bind(now)
-            .bind(Json(created_by))
+            .bind(Json(&created_by))
             .execute(&mut tx)
+            .await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::SecretVersionCreated {
+                    name: name.clone(),
+                    version,
+                },
+            )
             .await?;
             tx.commit().await?;
             Ok(SecretVersionInfo {
                 name: name.clone(),
                 version,
                 created_at: now,
-                created_by: created_by.clone(),
+                created_by,
             })
         })
         .await
@@ -67,7 +82,7 @@ impl Depot {
     /// hidden unless `include_deleted` is set.
     pub async fn secret_list(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<SecretsRead>,
         include_deleted: bool,
     ) -> Result<Vec<SecretInfo>, Error> {
         op("list secrets", async {
@@ -84,7 +99,7 @@ impl Depot {
          GROUP BY name {having} ORDER BY name"
             );
             let rows: Vec<SecretListRow> = mttx_sql::query(sql.as_str())
-                .bind(tenant)
+                .bind(grant.tenant())
                 .fetch_all(&self.pool)
                 .await?;
             Ok(rows
@@ -110,10 +125,17 @@ impl Depot {
     }
 
     /// Soft-delete a secret. Versions still referenced by a deployment keep
-    /// their envelope; the others are cleared.
-    pub async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error> {
+    /// their envelope; the others are cleared. A delete that changes nothing
+    /// returns `false` and records no event; otherwise the `secret.deleted`
+    /// event commits with the delete.
+    pub async fn secret_delete(
+        &self,
+        grant: &Grant<SecretsWrite>,
+        name: &SecretName,
+    ) -> Result<bool, Error> {
         op("delete secret", async {
             let now = self.clock.now();
+            let tenant = grant.tenant();
             let mut tx = begin_tx(&self.pool).await?;
             let result = mttx_sql::query(
                 "UPDATE secret_versions SET deleted_at = ?
@@ -141,6 +163,13 @@ impl Depot {
             .bind(name)
             .execute(&mut tx)
             .await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::SecretDeleted { name: name.clone() },
+            )
+            .await?;
             tx.commit().await?;
             Ok(true)
         })
@@ -149,14 +178,16 @@ impl Depot {
 
     /// One secret with each of its versions, oldest first, and the deployments
     /// that reference each version. `None` when the name was never created.
+    /// The result is metadata only, so reading it records no event.
     pub async fn secret_detail(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<SecretsRead>,
         name: &SecretName,
     ) -> Result<Option<SecretDetail>, Error> {
         op("get secret", async {
+            let tenant = grant.tenant();
             let Some(secret) = self
-                .secret_list(tenant, true)
+                .secret_list(grant, true)
                 .await?
                 .into_iter()
                 .find(|secret| &secret.name == name)
@@ -207,9 +238,10 @@ impl Depot {
 
     /// The stored envelope for an exact secret version. `None` when the
     /// version does not exist or its envelope was cleared after deletion.
+    /// The envelope is encrypted, and no API returns it, so reading it records no event.
     pub async fn secret_version_get(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<SecretsRead>,
         name: &SecretName,
         version: u32,
     ) -> Result<Option<Envelope>, Error> {
@@ -218,7 +250,7 @@ impl Depot {
                 "SELECT envelope FROM secret_versions
          WHERE tenant_id = ? AND name = ? AND version = ?",
             )
-            .bind(tenant)
+            .bind(grant.tenant())
             .bind(name)
             .bind(i64::from(version))
             .fetch_optional(&self.pool)
@@ -231,6 +263,8 @@ impl Depot {
         .await
     }
 
+    /// The envelopes a deployment references, for building the configuration delivered to its
+    /// devices. Devices have no grant for secrets, so this stays keyed by tenant.
     pub async fn deployment_secrets(
         &self,
         tenant: &TenantId,

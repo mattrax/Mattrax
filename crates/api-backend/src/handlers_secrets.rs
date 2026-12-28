@@ -47,11 +47,10 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
         let state = Arc::clone(&state);
         async move {
             let grant: &Grant<SecretsRead> = req.provided.get();
-            let tenant = grant.tenant();
             let list_state = req.query.state.unwrap_or_default();
             let items = state
                 .depot
-                .secret_list(tenant, list_state != ListState::Active)
+                .secret_list(grant, list_state != ListState::Active)
                 .await
                 .or_internal()?
                 .into_iter()
@@ -72,11 +71,10 @@ fn get_secret(state: Arc<ApiState>) -> Handled<Secrets> {
         let state = Arc::clone(&state);
         async move {
             let grant: &Grant<SecretsRead> = req.provided.get();
-            let tenant = grant.tenant().clone();
             let name = req.path.name.clone();
             let detail = state
                 .depot
-                .secret_detail(&tenant, &name)
+                .secret_detail(grant, &name)
                 .await
                 .or_internal()?
                 .ok_or_else(|| {
@@ -117,7 +115,7 @@ fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
             let envelope = state.crypto.encrypt(&tenant, &name, &value).or_internal()?;
             let info = state
                 .depot
-                .secret_create(&tenant, &name, &envelope, grant.principal().actor())
+                .secret_create(grant, &name, &envelope)
                 .await
                 .or_internal()?;
             Ok(Responses::new(info))
@@ -131,11 +129,10 @@ fn delete_secret(state: Arc<ApiState>) -> Handled<Secrets> {
         let state = Arc::clone(&state);
         async move {
             let grant: &Grant<SecretsWrite> = req.provided.get();
-            let tenant = grant.tenant().clone();
             let name = req.path.name.clone();
             let deleted = state
                 .depot
-                .secret_delete(&tenant, &name)
+                .secret_delete(grant, &name)
                 .await
                 .or_internal()?;
             if deleted {

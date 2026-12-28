@@ -135,3 +135,9 @@ impl Device {
         }
     }
 }
+
+impl mttx_authz::Within<mttx_authz::Tenant> for Device {
+    fn within(&self, scope: &mttx_authz::Tenant) -> bool {
+        self.tenant_id == scope.id
+    }
+}

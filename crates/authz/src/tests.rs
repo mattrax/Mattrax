@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use grant::{AnyOf, Capability, Minter, Requirement};
-use mttx_domain::audit::{AuditActor, Credential, SessionHint, SystemTask};
+use mttx_domain::audit::{AuditActor, AuditData, Credential, Outcome, SessionHint, SystemTask};
 use mttx_domain::{
-    Actor, DeviceId, DevicePlatform, Permission, PermissionSet, TenantId, Timestamp,
+    Actor, AuditEventId, DeviceId, DevicePlatform, Permission, PermissionSet, SecretName, TenantId,
+    Timestamp,
 };
 
 use crate::implications::IMPLICATIONS;
@@ -49,6 +50,7 @@ fn agrees<R: Requirement>(permissions: &PermissionSet) {
             assert!(expected.is_ok());
             assert_eq!(proof.tenant(), &tenant());
             assert_eq!(proof.principal().actor(), &actor());
+            assert_eq!(proof.principal().permissions(), permissions);
         }
         Err(denied) => assert_eq!(expected, Err(denied)),
     }
@@ -101,9 +103,11 @@ fn a_tenant_grant_exists_exactly_when_the_requirement_holds(bits: u16) {
 #[tear_pbt::test]
 fn an_upgrade_exists_exactly_when_the_new_requirement_holds(bits: u16) {
     let permissions = permissions_from(bits);
-    let base: Grant<DevicesRead> =
-        Minter::new(MattraxAuthority(())).mint(identity(), Tenant { id: tenant() });
-    let upgraded = Authority::new().upgrade::<Enroll, _, _>(&base, &permissions);
+    let base: Grant<DevicesRead> = Minter::new(MattraxAuthority(())).mint(
+        identity().with_permissions(permissions.clone()),
+        Tenant { id: tenant() },
+    );
+    let upgraded = Authority::new().upgrade::<Enroll, _, _>(&base);
     assert_eq!(upgraded.is_ok(), Enroll::check(&Held(&permissions)).is_ok());
 }
 
@@ -187,4 +191,70 @@ fn an_identity_grant_records_the_hint_of_its_session() {
             Some(SessionHint::from_session_hash("0123456789abcdef")),
         )
     );
+}
+
+#[test]
+fn an_audit_event_takes_its_tenant_actor_and_origin_from_each_principal() {
+    let id = AuditEventId::from_label("aud-test");
+    let at = Timestamp::from_unix_timestamp(0).expect("in range");
+    let data = AuditData::SecretDeleted {
+        name: SecretName::parse("db-password").expect("valid name"),
+    };
+    let permissions: PermissionSet = [Permission::SecretsWrite].into_iter().collect();
+    let identity_grant = Authority::new()
+        .tenant::<SecretsWrite>(identity(), tenant(), &permissions)
+        .expect("holds secrets:write");
+    let device = DeviceId::from_label("dev-test");
+    let device_grant = Authority::new().device(
+        Device {
+            device: device.clone(),
+            platform: DevicePlatform::Apple,
+            origin: None,
+        },
+        tenant(),
+    );
+    let system_grant = Authority::new().system::<Purge>(tenant());
+
+    let from_identity = audit_event(
+        &identity_grant,
+        id.clone(),
+        at,
+        Outcome::Success,
+        data.clone(),
+    );
+    assert_eq!(from_identity.tenant, tenant());
+    assert_eq!(
+        from_identity.actor,
+        AuditActor::identity(&actor(), Credential::Cookie, None)
+    );
+    assert_eq!(from_identity.id, id);
+    assert_eq!(from_identity.at, at);
+    assert_eq!(from_identity.outcome, Outcome::Success);
+    assert_eq!(from_identity.data, data);
+
+    let from_device = audit_event(
+        &device_grant,
+        id.clone(),
+        at,
+        Outcome::Success,
+        data.clone(),
+    );
+    assert_eq!(from_device.tenant, tenant());
+    assert_eq!(
+        from_device.actor,
+        AuditActor::Device {
+            device,
+            platform: DevicePlatform::Apple,
+        }
+    );
+
+    let from_system = audit_event(&system_grant, id, at, Outcome::Success, data);
+    assert_eq!(from_system.tenant, tenant());
+    assert_eq!(
+        from_system.actor,
+        AuditActor::System {
+            task: SystemTask::Purge
+        }
+    );
+    assert_eq!(from_system.origin, None);
 }

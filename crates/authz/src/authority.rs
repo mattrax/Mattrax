@@ -15,9 +15,11 @@ use crate::{
 /// module. Nothing else may call [`Authority::new`]: whoever holds an authority
 /// can mint any grant, so depot and handler code takes grants as arguments.
 ///
-/// The permission set passed to the checking methods must be the one the
-/// tenant's access rules evaluated for this identity in this tenant. The
-/// authority checks the set it is given. It does not evaluate access itself.
+/// The permission set passed to [`tenant`](Self::tenant) and
+/// [`deleted_tenant`](Self::deleted_tenant) must be the one the tenant's access
+/// rules evaluated for this identity in this tenant. The authority checks the set
+/// it is given and stores it in the grant's identity, so [`upgrade`](Self::upgrade)
+/// checks the same set. It does not evaluate access itself.
 pub struct Authority {
     minter: Minter<MattraxAuthority>,
 }
@@ -43,8 +45,11 @@ impl Authority {
         tenant: TenantId,
         permissions: &PermissionSet,
     ) -> Result<Grant<R>, Denied> {
-        self.minter
-            .check_and_mint(&Held(permissions), identity, Tenant { id: tenant })
+        self.minter.check_and_mint(
+            &Held(permissions),
+            identity.with_permissions(permissions.clone()),
+            Tenant { id: tenant },
+        )
     }
 
     /// Like [`tenant`](Self::tenant), for a soft-deleted tenant.
@@ -54,8 +59,11 @@ impl Authority {
         tenant: TenantId,
         permissions: &PermissionSet,
     ) -> Result<Grant<R, DeletedTenant>, Denied> {
-        self.minter
-            .check_and_mint(&Held(permissions), identity, DeletedTenant { id: tenant })
+        self.minter.check_and_mint(
+            &Held(permissions),
+            identity.with_permissions(permissions.clone()),
+            DeletedTenant { id: tenant },
+        )
     }
 
     /// Mints the grant for a device that has authenticated over the device
@@ -81,15 +89,13 @@ impl Authority {
         self.minter.mint(System { task: C::TASK }, Server)
     }
 
-    /// Re-checks an existing grant's principal and scope against `Q`, for a
-    /// stronger requirement such as approving with `force`. `permissions` must be
-    /// the set `grant` was checked against.
+    /// Re-checks an identity grant against `Q`, for a stronger requirement such as
+    /// approving with `force`. It checks the permissions the grant was minted with.
     pub fn upgrade<Q: Requirement, R, S: Clone>(
         &self,
         grant: &Grant<R, S>,
-        permissions: &PermissionSet,
     ) -> Result<Grant<Q, S>, Denied> {
-        Q::check(&Held(permissions))?;
+        Q::check(&Held(grant.principal().permissions()))?;
         Ok(self
             .minter
             .mint(grant.principal().clone(), grant.scope().clone()))

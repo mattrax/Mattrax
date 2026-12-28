@@ -1,7 +1,7 @@
 //! Reading a Mattrax grant: the tenant it covers and the audit actor it records.
 
-use mttx_domain::TenantId;
-use mttx_domain::audit::{AuditActor, RequestOrigin};
+use mttx_domain::audit::{AuditActor, AuditData, AuditEvent, Outcome, RequestOrigin};
+use mttx_domain::{AuditEventId, TenantId, Timestamp};
 
 use crate::{AuditSource, MattraxAuthority, TenantScoped};
 
@@ -53,4 +53,30 @@ impl<R, P, S> Granted for grant::Grant<R, P, S, MattraxAuthority> {
     {
         self.principal().origin()
     }
+}
+
+/// The audit event for a change `grant` covers. The tenant, actor and origin come
+/// from the grant, so the caller supplies only the event's identifier, time,
+/// outcome and details. Pure: identifier and time are passed in.
+pub fn audit_event<G>(
+    grant: &G,
+    id: AuditEventId,
+    at: Timestamp,
+    outcome: Outcome,
+    data: AuditData,
+) -> AuditEvent
+where
+    G: Granted,
+    G::Principal: AuditSource,
+    G::Scope: TenantScoped,
+{
+    AuditEvent::new(
+        id,
+        grant.tenant().clone(),
+        at,
+        grant.actor(),
+        grant.origin().cloned(),
+        outcome,
+        data,
+    )
 }

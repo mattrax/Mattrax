@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use mttx_api::Problem;
 use mttx_api::access::{Admin, Caller, InDeletedTenant, InTenant, Public, Session};
-use mttx_authz::{CallerIdentity, Denied, Grant, Granted, Identity, Requirement};
+use mttx_authz::{CallerIdentity, Denied, Grant, Identity, Requirement};
 use mttx_domain::audit::Credential;
 use mttx_domain::{PermissionSet, Tenant, TenantId};
 use ruse::{Body, Errors, LayerRequest, Next, PeerAddr, StatusCode};
@@ -572,15 +572,6 @@ pub fn caller_of<R, S>(grant: &Grant<R, S>) -> Caller {
         },
         principal.session().cloned(),
     )
-}
-
-impl ApiState {
-    /// The permissions a tenant route's grant holds in its tenant, under the
-    /// tenant's access rules now.
-    pub async fn held_permissions<R>(&self, grant: &Grant<R>) -> Result<PermissionSet, Errors<()>> {
-        let context = self.tenant_context(grant.tenant(), false).await?;
-        Ok(context.access.permissions(&caller_of(grant)))
-    }
 }
 /// Helper to turn a list of config issues into a 422 problem.
 pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<mttx_api::Issue>) -> Errors<L> {

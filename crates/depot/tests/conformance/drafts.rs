@@ -146,7 +146,7 @@ async fn sqlite_draft_expiry() {
     const START: i64 = 1_800_000_000;
     const LIFETIME: i64 = 24 * 60 * 60;
     let clock = Arc::new(StepClock(std::sync::atomic::AtomicI64::new(START)));
-    let depot = Depot::connect("sqlite::memory:", clock.clone())
+    let depot = Depot::connect("sqlite::memory:", clock.clone(), Arc::new(SystemEntropy))
         .await
         .expect("connect sqlite depot");
     let owner = email("expiry-owner");
@@ -279,7 +279,7 @@ async fn sqlite_draft_expiry_frees_compiled_objects_once_unreferenced() {
     const START: i64 = 1_800_000_000;
     const LIFETIME: i64 = 24 * 60 * 60;
     let clock = Arc::new(StepClock(std::sync::atomic::AtomicI64::new(START)));
-    let depot = Depot::connect("sqlite::memory:", clock.clone())
+    let depot = Depot::connect("sqlite::memory:", clock.clone(), Arc::new(SystemEntropy))
         .await
         .expect("connect sqlite depot");
     let owner = email("compiled-owner");
@@ -355,7 +355,7 @@ async fn sqlite_pending_deletion_refuses_commit_until_cleared() {
     const START: i64 = 1_800_000_000;
     const LIFETIME: i64 = 24 * 60 * 60;
     let clock = Arc::new(StepClock(std::sync::atomic::AtomicI64::new(START)));
-    let depot = Depot::connect("sqlite::memory:", clock.clone())
+    let depot = Depot::connect("sqlite::memory:", clock.clone(), Arc::new(SystemEntropy))
         .await
         .expect("connect sqlite depot");
     let owner = email("pending-owner");

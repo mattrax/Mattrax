@@ -1899,6 +1899,7 @@ dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
  "android-dm-protocol",
+ "mttx-authz",
  "mttx-domain",
  "mttx-machine",
  "mttx-sql",

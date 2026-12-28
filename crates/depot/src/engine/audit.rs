@@ -1,8 +1,9 @@
 //! The audit log: events recorded in the transaction of the change they describe, read
 //! back through compiled filters, and removed once they pass their tenant's retention.
 
-use mttx_domain::audit::{AuditEvent, AuditFilter, SessionHint};
-use mttx_domain::{AuditEventId, ParseError};
+use mttx_authz::{AuditSource, Granted, TenantScoped, audit_event};
+use mttx_domain::audit::{AuditData, AuditEvent, AuditFilter, Outcome, SessionHint};
+use mttx_domain::{AuditEventId, Identifier, ParseError};
 
 use super::audit_sql::{self, INSERT_COLUMNS};
 use super::*;
@@ -110,6 +111,36 @@ const EXPIRING: [Expiring; 2] = [
 ];
 
 impl Depot {
+    /// The event for a change `grant` covers, stamped with the depot's clock and a new
+    /// identifier. The grant's principal is the actor and its tenant the event's tenant.
+    pub(crate) fn audit<G>(&self, grant: &G, outcome: Outcome, data: AuditData) -> AuditEvent
+    where
+        G: Granted,
+        G::Principal: AuditSource,
+        G::Scope: TenantScoped,
+    {
+        let id = AuditEventId::generate(&*self.clock, &*self.entropy);
+        audit_event(grant, id, self.clock.now(), outcome, data)
+    }
+
+    /// Records the event for a change inside the caller's transaction, so the event commits or
+    /// rolls back with the change it describes.
+    pub(crate) async fn record<G>(
+        &self,
+        tx: &mut Transaction,
+        grant: &G,
+        outcome: Outcome,
+        data: AuditData,
+    ) -> Result<(), Error>
+    where
+        G: Granted,
+        G::Principal: AuditSource,
+        G::Scope: TenantScoped,
+    {
+        let event = self.audit(grant, outcome, data);
+        insert_audit(tx, &event).await
+    }
+
     /// Appends an event that no other write records, such as a read or a check-in that changes nothing.
     pub async fn audit_append(&self, event: &AuditEvent) -> Result<(), Error> {
         op("append audit event", async {

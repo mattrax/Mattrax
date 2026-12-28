@@ -362,8 +362,14 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             }
             .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
             let seams = Seams::production(Arc::new(egress));
-            let depot =
-                Arc::new(Depot::connect(&settings.database_url, Arc::clone(&seams.clock)).await?);
+            let depot = Arc::new(
+                Depot::connect(
+                    &settings.database_url,
+                    Arc::clone(&seams.clock),
+                    Arc::clone(&seams.entropy),
+                )
+                .await?,
+            );
             let crypto = SecretCrypto::from_settings(&settings, Arc::clone(&seams.entropy))
                 .map_err(|error| format!("server configuration error: {error}"))?;
             let state = ApiState::new(&settings, storage, depot, crypto, seams).await?;

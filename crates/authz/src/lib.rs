@@ -73,7 +73,7 @@ pub use capability::{
     Sweep, SystemCapability, TenantsWrite,
 };
 pub use grant::{AnyOf, Capability, Denied, Implies, Mismatch, On, Requirement, Within};
-pub use granted::Granted;
+pub use granted::{Granted, audit_event};
 pub use principal::{
     AuditSource, Caller, CallerIdentity, Device, Identity, SessionKey, SessionRef, System,
 };

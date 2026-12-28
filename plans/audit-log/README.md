@@ -119,6 +119,18 @@ A brand is a type with a private field, so only the crate that defines it can co
 - **`depot` depends on `authz` and not the other way round.** `authz` gets tenant context through a small trait that `api-backend` implements.
 - **Unchanged:** tenant-independent methods (ephemeral values, leases, server key).
 
+#### Conventions for depot areas
+
+Each area follows these rules, so the conversions read the same.
+
+- **Method shapes.** Tenant-scoped methods take the grant the operation needs, never `&TenantId` or `&Actor`. Reads take `&Grant<XRead>`, writes take `&Grant<XWrite>` or the named capability (`secret_delete(&Grant<SecretsWrite>, name)`). The tenant is `grant.tenant()`. The audit actor is `grant.actor()`, which works for every principal. Identity grants also expose `grant.principal().actor()` for the sign-in's `Actor`, which is what the depot stores as a person.
+- **Grant types.** Require the narrowest permission the operation needs. Device-protocol methods take `Grant<DeviceProtocol, On<Device, Tenant>, Device>`, and system tasks take `Grant<Task, Tenant, System>` or `Grant<Task, Server, System>`.
+- **Resources.** A depot type that carries its tenant implements `Within<Tenant>` by comparing that field with the scope, as `Device` does. A type without a tenant field gets a loader that loads within `grant.tenant()` and binds the result. The area that first binds it adds the loader.
+- **Internal methods keep `&TenantId`** only where no grant exists on the path, such as a configuration read while delivering to a device. Name each one in its area's PR.
+- **Writes record in the transaction.** Each mutation calls `self.record(&mut tx, grant, Outcome::Success, AuditData::…)` after its change succeeds and before `tx.commit()`. A change that touches no rows returns before recording, so it records nothing. A failure returns before commit, so the event rolls back with the change.
+- **Read-only events fail closed.** A read or check-in that changes nothing appends `self.audit_append(&self.audit(grant, Outcome::Success, AuditData::…)).await?` before the response is sent. If the append fails, the request fails.
+- **Tests.** Conformance tests build grants with `grant_as::<R>(&tenant, &actor)`. That helper wraps `mttx_authz::testing::mint`, and the depot's dev-dependencies enable the `testing` feature. After each mutation, list the tenant's events with `audit_list(&tenant, &AuditFilter::All, None, 500)`, filter them to the area's kinds, and assert kind, tenant, `AuditActor::identity(&actor, Credential::Cookie, None)` and outcome. Also assert that a call that changes nothing adds no event.
+
 ### Tests
 
 - **Compile-fail tests** (`trybuild`, dev-only) for these mistakes:

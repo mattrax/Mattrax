@@ -743,6 +743,7 @@ impl World {
             Depot::connect_sqlite_same_thread_gated(
                 "sqlite::memory:",
                 Arc::clone(&clock),
+                Arc::clone(&entropy),
                 Arc::clone(&gate) as Arc<dyn mttx_sql::sqlite::CommitGate>,
             )
             .await

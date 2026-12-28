@@ -148,9 +148,13 @@ impl TestServerBuilder {
         let refusing_puts = self.refused_puts.map(|_| Arc::clone(&memory));
         let storage: Arc<dyn Storage> = memory;
         let depot: Arc<Depot> = Arc::new(
-            Depot::connect("sqlite::memory:", Arc::clone(&clock))
-                .await
-                .expect("sqlite depot"),
+            Depot::connect(
+                "sqlite::memory:",
+                Arc::clone(&clock),
+                Arc::new(mttx_domain::SystemEntropy),
+            )
+            .await
+            .expect("sqlite depot"),
         );
 
         let mut settings = Settings::for_tests(&public_url);

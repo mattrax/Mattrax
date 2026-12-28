@@ -41,6 +41,10 @@ use common::{deployment_of, genesis, new_id};
 use deployments::*;
 use devices::*;
 use ephemeral::*;
+use mttx_authz::{
+    CallerIdentity, Grant, Identity, Requirement, SecretsRead, SecretsWrite, Tenant, testing::mint,
+};
+use mttx_domain::audit::Credential;
 use secrets::*;
 use tenants::*;
 
@@ -109,6 +113,23 @@ fn secret(name: &str) -> SecretName {
     }
 }
 
+/// A grant for `actor` in `tenant`, minted without a check. The depot checks nothing itself, so a
+/// test needs a grant of the right shape, not a proof that the actor holds the permission.
+fn grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R> {
+    mint(
+        Identity::new(
+            CallerIdentity {
+                actor: actor.clone(),
+                claims: BTreeMap::new(),
+            },
+            Credential::Cookie,
+            None,
+            None,
+        ),
+        Tenant { id: tenant.clone() },
+    )
+}
+
 fn sha(tag: &str) -> Sha256 {
     Sha256::from_bytes(tag.as_bytes())
 }
@@ -155,6 +176,7 @@ pub async fn run(depot: &Depot) {
     drafts::test_drafts(depot).await;
     test_secret_versions_are_never_reused(depot).await;
     test_secret_detail(depot).await;
+    test_secret_mutations_record_audit_events(depot).await;
     test_android_policies_and_domains(depot).await;
     test_management_hosts(depot).await;
     test_android_device_enrollment(depot).await;
@@ -218,18 +240,26 @@ fn plan(force: bool, domain: Option<&str>) -> ActivationPlan {
 
 #[tokio::test]
 async fn sqlite_memory() {
-    let depot = Depot::connect("sqlite::memory:", common::system_clock())
-        .await
-        .expect("connect sqlite depot");
+    let depot = Depot::connect(
+        "sqlite::memory:",
+        common::system_clock(),
+        Arc::new(SystemEntropy),
+    )
+    .await
+    .expect("connect sqlite depot");
     run(&depot).await;
     purge_leaves_no_tenant_rows(&depot).await;
 }
 
 #[tokio::test]
 async fn sqlite_memory_same_thread() {
-    let depot = Depot::connect_sqlite_same_thread("sqlite::memory:", common::system_clock())
-        .await
-        .expect("connect same-thread sqlite depot");
+    let depot = Depot::connect_sqlite_same_thread(
+        "sqlite::memory:",
+        common::system_clock(),
+        Arc::new(SystemEntropy),
+    )
+    .await
+    .expect("connect same-thread sqlite depot");
     run(&depot).await;
     purge_leaves_no_tenant_rows(&depot).await;
 }
@@ -240,6 +270,7 @@ async fn sqlite_file() {
     let depot = Depot::connect(
         &format!("sqlite://{}", path.display()),
         common::system_clock(),
+        Arc::new(SystemEntropy),
     )
     .await
     .expect("connect file sqlite depot");
@@ -254,7 +285,7 @@ async fn mysql() {
         return;
     };
     let (url, database) = fresh_database(&url).await;
-    let depot = Depot::connect(&url, Arc::new(SystemClock))
+    let depot = Depot::connect(&url, Arc::new(SystemClock), Arc::new(SystemEntropy))
         .await
         .expect("connect mysql depot");
     run(&depot).await;

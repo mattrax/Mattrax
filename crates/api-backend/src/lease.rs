@@ -84,9 +84,13 @@ mod tests {
             Timestamp::from_unix_timestamp(1_800_000_000).unwrap(),
         ));
         let depot: Arc<Depot> = Arc::new(
-            Depot::connect("sqlite::memory:", Arc::new(SharedClock(Arc::clone(&at))))
-                .await
-                .unwrap(),
+            Depot::connect(
+                "sqlite::memory:",
+                Arc::new(SharedClock(Arc::clone(&at))),
+                Arc::new(SystemEntropy),
+            )
+            .await
+            .unwrap(),
         );
         let first_replica = SharedClock(Arc::clone(&at));
         let second_replica = SharedClock(Arc::clone(&at));
