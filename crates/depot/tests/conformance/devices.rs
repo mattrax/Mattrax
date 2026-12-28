@@ -322,7 +322,9 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
     let actor = actor_for(email("delete-actor"));
     let android = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     assert_eq!(
-        ok(depot.device_delete(&tenant, &android.id).await),
+        ok(depot
+            .device_delete(&bound_manage(depot, &tenant, &android.id).await)
+            .await),
         DeviceDeleteOutcome::StillManaged
     );
     let now = test_now();
@@ -342,18 +344,25 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
     ok(depot
         .device_unenrolled(&tenant, &android.id, now.add_seconds(1))
         .await);
+    let stale = bound_manage(depot, &tenant, &android.id).await;
     assert_eq!(
-        ok(depot.device_delete(&tenant, &android.id).await),
+        ok(depot.device_delete(&stale).await),
         DeviceDeleteOutcome::Deleted
     );
     assert_eq!(ok(depot.device_get(&tenant, &android.id).await), None);
     assert_eq!(
-        ok(depot.device_action_list(&tenant, &android.id).await),
+        ok(depot.device_command_list(&tenant, &android.id).await),
         Vec::new()
     );
     assert_eq!(
-        ok(depot.device_delete(&tenant, &android.id).await),
+        ok(depot.device_delete(&stale).await),
         DeviceDeleteOutcome::NotFound
+    );
+    assert!(
+        ok(depot
+            .device_bind(&grant_as::<DevicesManage>(&tenant, &actor), &android.id)
+            .await)
+        .is_none()
     );
 
     let enrolling = apple_authenticated(
@@ -376,7 +385,9 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
     )
     .await;
     assert_eq!(
-        ok(depot.device_delete(&tenant, &enrolling.id).await),
+        ok(depot
+            .device_delete(&bound_manage(depot, &tenant, &enrolling.id).await)
+            .await),
         DeviceDeleteOutcome::Deleted
     );
     assert_eq!(ok(depot.device_get(&tenant, &enrolling.id).await), None);
@@ -415,14 +426,18 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
         )
         .await);
     assert_eq!(
-        ok(depot.device_delete(&tenant, &apple.id).await),
+        ok(depot
+            .device_delete(&bound_manage(depot, &tenant, &apple.id).await)
+            .await),
         DeviceDeleteOutcome::StillManaged
     );
     ok(depot
         .apple_device_checkout(&tenant, &apple.id, now.add_seconds(2))
         .await);
     assert_eq!(
-        ok(depot.device_delete(&tenant, &apple.id).await),
+        ok(depot
+            .device_delete(&bound_manage(depot, &tenant, &apple.id).await)
+            .await),
         DeviceDeleteOutcome::Deleted
     );
     assert_eq!(ok(depot.device_get(&tenant, &apple.id).await), None);
@@ -486,8 +501,7 @@ pub(crate) async fn test_android_wake_sequence(depot: &Depot) {
         assert!(matches!(
             ok(depot
                 .device_action_cancel(
-                    &tenant,
-                    &device.id,
+                    &bound_manage(depot, &tenant, &device.id).await,
                     &CommandId::from_label(&id),
                     at.add_seconds(1)
                 )

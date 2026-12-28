@@ -43,8 +43,9 @@ use devices::*;
 use ephemeral::*;
 use mttx_authz::{
     AllowanceRefresh, CallerIdentity, DeletedTenant, DeploymentsApprove, DeploymentsRead,
-    DeploymentsWrite, Grant, Identity, Purge, Requirement, SecretsRead, SecretsWrite, Sweep,
-    System, SystemCapability, Tenant, TenantsCreate, TenantsWrite, testing::mint,
+    DeploymentsWrite, DevicesManage, Grant, Identity, Purge, Requirement, SecretsRead,
+    SecretsWrite, Sweep, System, SystemCapability, Tenant, TenantsCreate, TenantsWrite,
+    testing::mint,
 };
 use mttx_domain::audit::Credential;
 use secrets::*;
@@ -212,6 +213,7 @@ pub async fn run(depot: &Depot) {
     test_device_actions(depot).await;
     test_device_action_pages(depot).await;
     test_device_delete(depot).await;
+    test_device_admin_mutations_record_audit_events(depot).await;
     test_android_pki_state(depot).await;
     test_android_wake_sequence(depot).await;
     test_android_deployment_wakes(depot).await;

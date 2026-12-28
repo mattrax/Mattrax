@@ -379,14 +379,29 @@ impl World {
                 let Some(server_id) = device.server().map(|server| server.id.clone()) else {
                     continue;
                 };
-                let actions = depot
-                    .device_action_list(
-                        &row.id,
-                        &DeviceId::parse(&server_id)
-                            .map_err(|error| Failure::new("resync", error.to_string()))?,
-                    )
-                    .await
-                    .map_err(fail)?;
+                let device_id = DeviceId::parse(&server_id)
+                    .map_err(|error| Failure::new("resync", error.to_string()))?;
+                let reader = mttx_authz::testing::mint::<mttx_authz::DevicesRead, _, _>(
+                    mttx_authz::Identity::new(
+                        mttx_authz::CallerIdentity {
+                            actor: mttx_domain::Actor {
+                                provider: "sim".to_owned(),
+                                subject: "sim".to_owned(),
+                                email: None,
+                            },
+                            claims: std::collections::BTreeMap::new(),
+                        },
+                        mttx_domain::audit::Credential::Cookie,
+                        None,
+                        None,
+                    ),
+                    mttx_authz::Tenant { id: row.id.clone() },
+                );
+                let Some(bound) = depot.device_bind(&reader, &device_id).await.map_err(fail)?
+                else {
+                    continue;
+                };
+                let actions = depot.device_action_list(&bound).await.map_err(fail)?;
                 for action in actions {
                     let CommandKind::Action(kind) = action.action_type else {
                         continue;

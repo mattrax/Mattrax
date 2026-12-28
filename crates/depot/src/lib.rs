@@ -27,8 +27,8 @@ mod engine;
 
 pub use actions::{
     AppleStatus, DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
-    DeviceActionListFilter, DeviceActionPage, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, NewDeviceAction,
+    DeviceActionListFilter, DeviceActionPage, DeviceActionRecord, DeviceActionRequest,
+    DeviceDeleteOutcome, DevicePlatform, NewDeviceAction,
 };
 pub use admission::admit;
 pub use android::{

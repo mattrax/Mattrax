@@ -1,4 +1,58 @@
 use super::*;
+use mttx_authz::{DevicesManage, DevicesRead, Grant, On};
+use mttx_depot::DeviceActionRequest;
+use mttx_domain::DeviceActionType;
+use mttx_domain::audit::{
+    AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind, Credential, Outcome,
+};
+
+/// A read grant for the tenant, for admin reads that take the tenant rather than a device.
+pub(crate) fn tenant_read(tenant: &TenantId) -> Grant<DevicesRead> {
+    grant_as::<DevicesRead>(tenant, &actor_for(email("device-reader")))
+}
+
+/// A read grant bound to one device of the tenant, for admin reads of its actions.
+pub(crate) async fn bound_read(
+    depot: &Depot,
+    tenant: &TenantId,
+    device: &DeviceId,
+) -> Grant<DevicesRead, On<Device, Tenant>> {
+    some(
+        ok(depot.device_bind(&tenant_read(tenant), device).await),
+        "bound device",
+    )
+}
+
+/// A manage grant bound to one device of the tenant, for admin writes to it.
+pub(crate) async fn bound_manage(
+    depot: &Depot,
+    tenant: &TenantId,
+    device: &DeviceId,
+) -> Grant<DevicesManage, On<Device, Tenant>> {
+    let grant = grant_as::<DevicesManage>(tenant, &actor_for(email("device-manager")));
+    some(ok(depot.device_bind(&grant, device).await), "bound device")
+}
+
+pub(crate) fn admin_request(
+    id: &str,
+    action: DeviceActionType,
+    requested_at: Timestamp,
+) -> DeviceActionRequest {
+    DeviceActionRequest {
+        id: CommandId::from_label(id),
+        action,
+        parameters: "{}".to_owned(),
+        encrypted_secret: None,
+        requested_at,
+    }
+}
+
+pub(crate) fn device_events_of(events: Vec<AuditEvent>) -> Vec<AuditEvent> {
+    events
+        .into_iter()
+        .filter(|event| event.data.kind().as_str().starts_with("device"))
+        .collect()
+}
 
 pub(crate) async fn apple_search(depot: &Depot, tenant: &TenantId, search: &str) -> Vec<String> {
     ok(depot
@@ -87,12 +141,17 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(wipe.error, None);
     assert_eq!(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-wipe-1"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &device_id).await,
+                &CommandId::from_label("act-wipe-1")
+            )
             .await),
         Some(wipe.clone())
     );
     assert_eq!(
-        ok(depot.device_action_list(&tenant, &device_id).await),
+        ok(depot
+            .device_action_list(&bound_read(depot, &tenant, &device_id).await)
+            .await),
         vec![wipe.clone()]
     );
     let wake = device_wake(depot, &tenant, &device.id).await;
@@ -128,13 +187,13 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
 
     let cancel_now = now.add_seconds(2);
     let cancelled = expect!(depot
-        .device_action_cancel(&tenant, &device_id, &CommandId::from_label("act-wipe-1"), cancel_now), DeviceActionCancelOutcome::Cancelled(record) => record);
+        .device_action_cancel(
+&bound_manage(depot, &tenant, &device_id).await, &CommandId::from_label("act-wipe-1"), cancel_now), DeviceActionCancelOutcome::Cancelled(record) => record);
     assert_eq!(cancelled.cancelled_at, Some(cancel_now));
     assert_eq!(
         ok(depot
             .device_action_cancel(
-                &tenant,
-                &device_id,
+                &bound_manage(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-missing"),
                 cancel_now
             )
@@ -142,9 +201,10 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         DeviceActionCancelOutcome::NotFound
     );
     expect!(depot
-    .device_action_cancel(&tenant, &device_id, &CommandId::from_label("act-wipe-1"), cancel_now), DeviceActionCancelOutcome::InvalidState(record) => {
-        assert_eq!(record.cancelled_at, Some(cancel_now));
-    });
+        .device_action_cancel(
+    &bound_manage(depot, &tenant, &device_id).await, &CommandId::from_label("act-wipe-1"), cancel_now), DeviceActionCancelOutcome::InvalidState(record) => {
+            assert_eq!(record.cancelled_at, Some(cancel_now));
+        });
 
     let wipe_now = now.add_seconds(3);
     expect!(depot
@@ -184,7 +244,10 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(delivered.device.state, DeviceState::Enrolled);
     let delivered_action = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-wipe-2"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &device_id).await,
+                &CommandId::from_label("act-wipe-2"),
+            )
             .await),
         "delivered action",
     );
@@ -213,15 +276,17 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(acknowledged.device.state, DeviceState::Unenrolling);
     let acked_action = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-wipe-2"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &device_id).await,
+                &CommandId::from_label("act-wipe-2"),
+            )
             .await),
         "acknowledged action",
     );
     assert_eq!(acked_action.acknowledged_at, Some(ack_now));
     expect!(depot
         .device_action_cancel(
-            &tenant,
-            &device_id,
+&bound_manage(depot, &tenant, &device_id).await,
             &CommandId::from_label("act-wipe-2"),
             ack_now.add_seconds(1),
         ), DeviceActionCancelOutcome::InvalidState(_) => {});
@@ -257,20 +322,29 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(completed.device.state, DeviceState::Unenrolled);
     let completed_action = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-wipe-2"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &device_id).await,
+                &CommandId::from_label("act-wipe-2"),
+            )
             .await),
         "completed action",
     );
     assert_eq!(completed_action.completed_at, Some(complete_now));
     let lock_action = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-lock-1"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &device_id).await,
+                &CommandId::from_label("act-lock-1"),
+            )
             .await),
         "completed lock",
     );
     assert_eq!(lock_action.completed_at, Some(complete_now));
     assert_eq!(
-        ok(depot.device_action_list(&tenant, &device_id).await).len(),
+        ok(depot
+            .device_action_list(&bound_read(depot, &tenant, &device_id).await)
+            .await)
+        .len(),
         3
     );
 
@@ -332,8 +406,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let failed_action = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &failed_device_id,
+                &bound_read(depot, &tenant, &failed_device_id).await,
                 &CommandId::from_label("act-fail-1"),
             )
             .await),
@@ -387,8 +460,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let unsupported_action = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &failed_device_id,
+                &bound_read(depot, &tenant, &failed_device_id).await,
                 &CommandId::from_label("act-fail-2"),
             )
             .await),
@@ -441,8 +513,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let sync_action = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &sync_device_id,
+                &bound_read(depot, &tenant, &sync_device_id).await,
                 &CommandId::from_label("act-sync-1"),
             )
             .await),
@@ -470,8 +541,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let sync_action = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &sync_device_id,
+                &bound_read(depot, &tenant, &sync_device_id).await,
                 &CommandId::from_label("act-sync-1"),
             )
             .await),
@@ -601,8 +671,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let user_action = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &user_device_id,
+                &bound_read(depot, &tenant, &user_device_id).await,
                 &CommandId::from_label("act-user-1"),
             )
             .await),
@@ -708,7 +777,10 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(next.id, CommandId::from_label("act-apple-wipe"));
     let delivered_apple_action = some(
         ok(depot
-            .device_action_get(&tenant, &apple.id, &CommandId::from_label("act-apple-wipe"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &apple.id).await,
+                &CommandId::from_label("act-apple-wipe"),
+            )
             .await),
         "delivered apple action",
     );
@@ -731,7 +803,10 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     );
     let apple_action = some(
         ok(depot
-            .device_action_get(&tenant, &apple.id, &CommandId::from_label("act-apple-wipe"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &apple.id).await,
+                &CommandId::from_label("act-apple-wipe"),
+            )
             .await),
         "apple action",
     );
@@ -770,8 +845,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let apple_error = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &apple.id,
+                &bound_read(depot, &tenant, &apple.id).await,
                 &CommandId::from_label("act-apple-error"),
             )
             .await),
@@ -796,8 +870,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(matches!(
         ok(depot
             .device_action_cancel(
-                &tenant,
-                &apple.id,
+                &bound_manage(depot, &tenant, &apple.id).await,
                 &CommandId::from_label("act-apple-cancel"),
                 apple_now.add_seconds(7),
             )
@@ -849,17 +922,22 @@ pub(crate) async fn test_device_action_pages(depot: &Depot) {
 
     assert_eq!(
         ok(depot
-            .device_action_pending_counts(&tenant, std::slice::from_ref(&device_id))
+            .device_action_pending_counts(&tenant_read(&tenant), std::slice::from_ref(&device_id))
             .await),
         BTreeMap::from([(device_id.clone(), 2)])
     );
     assert_eq!(
         ok(depot
-            .device_action_pending_counts(&tenant, &[device_id.clone(), other_id])
+            .device_action_pending_counts(&tenant_read(&tenant), &[device_id.clone(), other_id])
             .await),
         BTreeMap::from([(device_id.clone(), 2)])
     );
-    assert!(ok(depot.device_action_pending_counts(&tenant, &[]).await).is_empty());
+    assert!(
+        ok(depot
+            .device_action_pending_counts(&tenant_read(&tenant), &[])
+            .await)
+        .is_empty()
+    );
 
     let page_filter = |state, cursor| DeviceActionListFilter {
         state,
@@ -867,7 +945,10 @@ pub(crate) async fn test_device_action_pages(depot: &Depot) {
         cursor,
     };
     let first = ok(depot
-        .device_action_page(&tenant, &device_id, page_filter(None, None))
+        .device_action_page(
+            &bound_read(depot, &tenant, &device_id).await,
+            page_filter(None, None),
+        )
         .await);
     assert_eq!(
         first
@@ -883,14 +964,13 @@ pub(crate) async fn test_device_action_pages(depot: &Depot) {
     let cursor_id = some(first.next_cursor.clone(), "next cursor");
     let cursor_action = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &cursor_id)
+            .device_action_get(&bound_read(depot, &tenant, &device_id).await, &cursor_id)
             .await),
         "cursor action",
     );
     let second = ok(depot
         .device_action_page(
-            &tenant,
-            &device_id,
+            &bound_read(depot, &tenant, &device_id).await,
             page_filter(
                 None,
                 Some(DeviceActionCursor {
@@ -912,8 +992,7 @@ pub(crate) async fn test_device_action_pages(depot: &Depot) {
 
     let completed_only = ok(depot
         .device_action_page(
-            &tenant,
-            &device_id,
+            &bound_read(depot, &tenant, &device_id).await,
             page_filter(Some(mttx_domain::DeviceActionState::Completed), None),
         )
         .await);
@@ -925,4 +1004,100 @@ pub(crate) async fn test_device_action_pages(depot: &Depot) {
             .collect::<Vec<_>>(),
         [CommandId::from_label("act-page-1")]
     );
+}
+
+/// Admin device mutations record one event each, attributed to the requester. A request that
+/// returns the pending action, a refused cancel, a refused delete and a delete of a missing
+/// device record nothing.
+pub(crate) async fn test_device_admin_mutations_record_audit_events(depot: &Depot) {
+    let tenant = create_test_tenant(depot, "Device admin audit").await;
+    let author = actor_for(email("device-admin-author"));
+    let manage = grant_as::<DevicesManage>(&tenant, &author);
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let doomed = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let bound = some(
+        ok(depot.device_bind(&manage, &device.id).await),
+        "bound device",
+    );
+    let bound_doomed = some(
+        ok(depot.device_bind(&manage, &doomed.id).await),
+        "bound doomed device",
+    );
+    let now = test_now();
+
+    assert!(
+        device_events_of(
+            ok(depot
+                .audit_list(&tenant, &AuditFilter::All, None, 500)
+                .await)
+            .items
+        )
+        .is_empty()
+    );
+    let wipe = expect!(depot.device_action_request(
+        &bound,
+        admin_request("act-admin-wipe", DeviceActionType::Wipe, now),
+    ), DeviceActionCreateOutcome::Created(record) => record);
+    assert_eq!(wipe.requested_by, Some(author.clone()));
+    expect!(depot.device_action_request(
+        &bound,
+        admin_request("act-admin-repeat", DeviceActionType::Wipe, now.add_seconds(1)),
+    ), DeviceActionCreateOutcome::AlreadyPending(record) => assert_eq!(record.id, wipe.id));
+    let wipe_id = CommandId::from_label("act-admin-wipe");
+    expect!(depot.device_action_cancel(&bound, &wipe_id, now.add_seconds(2)), DeviceActionCancelOutcome::Cancelled(_) => {});
+    expect!(depot.device_action_cancel(&bound, &wipe_id, now.add_seconds(3)), DeviceActionCancelOutcome::InvalidState(_) => {});
+    expect!(depot.device_action_cancel(
+        &bound,
+        &CommandId::from_label("act-admin-missing"),
+        now.add_seconds(3),
+    ), DeviceActionCancelOutcome::NotFound => {});
+    assert_eq!(
+        ok(depot.device_delete(&bound).await),
+        DeviceDeleteOutcome::StillManaged
+    );
+
+    expect!(depot.device_action_request(
+        &bound_doomed,
+        admin_request("act-admin-unenroll", DeviceActionType::Unenroll, now.add_seconds(4)),
+    ), DeviceActionCreateOutcome::Created(_) => {});
+    ok(depot
+        .device_unenrolled(&tenant, &doomed.id, now.add_seconds(5))
+        .await);
+    assert_eq!(
+        ok(depot.device_delete(&bound_doomed).await),
+        DeviceDeleteOutcome::Deleted
+    );
+    assert_eq!(
+        ok(depot.device_delete(&bound_doomed).await),
+        DeviceDeleteOutcome::NotFound
+    );
+
+    let events = device_events_of(
+        ok(depot
+            .audit_list(&tenant, &AuditFilter::All, None, 500)
+            .await)
+        .items,
+    );
+    let mut kinds: Vec<AuditKind> = events.iter().map(|event| event.data.kind()).collect();
+    kinds.sort();
+    let mut expected = vec![
+        AuditKind::DeviceActionCreated,
+        AuditKind::DeviceActionCreated,
+        AuditKind::DeviceActionCancelled,
+        AuditKind::DeviceDeleted,
+    ];
+    expected.sort();
+    assert_eq!(kinds, expected);
+    for event in &events {
+        assert_eq!(event.tenant, tenant);
+        assert_eq!(
+            event.actor,
+            AuditActor::identity(&author, Credential::Cookie, None)
+        );
+        assert_eq!(event.outcome, Outcome::Success);
+    }
+    assert!(events.iter().any(|event| matches!(
+        &event.data,
+        AuditData::DeviceDeleted { device: deleted } if *deleted == doomed.id
+    )));
 }

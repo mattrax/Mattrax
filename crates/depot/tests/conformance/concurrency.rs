@@ -9,7 +9,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 
-use super::{create_tenant, default_actor, deployment_of, genesis, grant_as, system_grant};
+use super::{
+    bound_read, create_tenant, default_actor, deployment_of, genesis, grant_as, system_grant,
+};
 use mttx_authz::{DeploymentsWrite, Purge, SecretsWrite, TenantsCreate, TenantsWrite};
 
 use super::actor_for;
@@ -299,7 +301,10 @@ async fn concurrent_action_creates_queue_one_action(depot: &Depot) {
     });
     assert_eq!(created, 1, "queued {created} identical pending actions");
     assert_eq!(
-        ok(depot.device_action_list(&tenant, &device_id).await).len(),
+        ok(depot
+            .device_action_list(&bound_read(depot, &tenant, &device_id).await)
+            .await)
+        .len(),
         1
     );
 }

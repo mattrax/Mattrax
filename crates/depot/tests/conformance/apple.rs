@@ -893,10 +893,12 @@ pub(crate) async fn test_apple_commands(depot: &Depot) {
             .await),
         DeviceActionCreateOutcome::Created(_)
     ));
-    let listed: Vec<CommandId> = ok(depot.device_action_list(&tenant, &device_id).await)
-        .into_iter()
-        .map(|action| action.id)
-        .collect();
+    let listed: Vec<CommandId> = ok(depot
+        .device_action_list(&bound_read(depot, &tenant, &device_id).await)
+        .await)
+    .into_iter()
+    .map(|action| action.id)
+    .collect();
     assert_eq!(
         listed,
         [
@@ -979,7 +981,10 @@ pub(crate) async fn test_apple_commands(depot: &Depot) {
 
     let done = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::from_label("apple-cmd-1"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &device_id).await,
+                &CommandId::from_label("apple-cmd-1"),
+            )
             .await),
         "finished command",
     );
@@ -988,7 +993,10 @@ pub(crate) async fn test_apple_commands(depot: &Depot) {
     assert_eq!(done.result, Some("{\"ok\":true}".to_owned()));
     let pending = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::from_label("apple-cmd-2"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &device_id).await,
+                &CommandId::from_label("apple-cmd-2"),
+            )
             .await),
         "pending command",
     );
@@ -1043,8 +1051,7 @@ pub(crate) async fn test_apple_command_not_now(depot: &Depot) {
     let deferred = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &device_id,
+                &bound_read(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-notnow"),
             )
             .await),
@@ -1081,8 +1088,7 @@ pub(crate) async fn test_apple_command_not_now(depot: &Depot) {
     let completed = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &device_id,
+                &bound_read(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-notnow"),
             )
             .await),
@@ -1128,8 +1134,7 @@ pub(crate) async fn test_apple_command_not_now(depot: &Depot) {
     assert!(matches!(
         ok(depot
             .device_action_cancel(
-                &tenant,
-                &device_id,
+                &bound_manage(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-notnow-cancel"),
                 now.add_seconds(8)
             )
@@ -1207,8 +1212,7 @@ pub(crate) async fn test_apple_command_cancel_after_delivery(depot: &Depot) {
     assert!(matches!(
         ok(depot
             .device_action_cancel(
-                &tenant,
-                &device_id,
+                &bound_manage(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-late"),
                 now.add_seconds(5),
             )
@@ -1218,8 +1222,7 @@ pub(crate) async fn test_apple_command_cancel_after_delivery(depot: &Depot) {
     let cancelled = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &device_id,
+                &bound_read(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-late"),
             )
             .await),
@@ -1250,8 +1253,7 @@ pub(crate) async fn test_apple_command_cancel_after_delivery(depot: &Depot) {
     let healed = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &device_id,
+                &bound_read(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-late"),
             )
             .await),

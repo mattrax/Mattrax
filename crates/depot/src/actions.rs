@@ -1,7 +1,7 @@
 //! Platform-neutral device actions.
 
 use android_dm_protocol::{CommandId, DeviceId};
-use mttx_domain::{Actor, CommandKind, DeviceActionState, TenantId, Timestamp};
+use mttx_domain::{Actor, CommandKind, DeviceActionState, DeviceActionType, TenantId, Timestamp};
 
 use crate::lifecycle::CommandState;
 
@@ -102,6 +102,17 @@ pub struct NewDeviceAction {
     pub encrypted_secret: Option<String>,
     pub requested_at: Timestamp,
     pub requested_by: Option<Actor>,
+}
+
+/// An action an administrator requests for one device. The tenant, device and requester
+/// come from the grant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceActionRequest {
+    pub id: CommandId,
+    pub action: DeviceActionType,
+    pub parameters: String,
+    pub encrypted_secret: Option<String>,
+    pub requested_at: Timestamp,
 }
 
 /// The outcome of creating a device action.

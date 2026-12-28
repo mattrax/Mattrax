@@ -8,6 +8,8 @@ use crate::machines::device_action::DeviceAction;
 use crate::machines::step;
 use crate::sql::sql_list;
 use android_dm_protocol::{Command, CommandId};
+use mttx_authz::{DevicesManage, DevicesRead, Grant, Granted, On, Requirement, Tenant};
+use mttx_domain::audit::{AuditData, Outcome};
 use mttx_domain::{CommandKind, DeviceActionKind};
 
 sql_row! {
@@ -445,6 +447,26 @@ impl Depot {
         .await
     }
 
+    /// The device with `id` in the grant's tenant, bound to the grant. `None` when the
+    /// tenant has no such device.
+    pub async fn device_bind<R: Requirement>(
+        &self,
+        grant: &Grant<R>,
+        id: &DeviceId,
+    ) -> Result<Option<Grant<R, On<Device, Tenant>>>, Error> {
+        op("bind device", async {
+            let Some(device) = load_device(&self.pool, grant.tenant(), id).await? else {
+                return Ok(None);
+            };
+            grant
+                .clone()
+                .bind(device)
+                .map(Some)
+                .map_err(|_| Error::data("device is outside the grant's tenant"))
+        })
+        .await
+    }
+
     /// The Android device that holds this public key in the tenant, if any.
     pub async fn device_by_key(
         &self,
@@ -519,7 +541,17 @@ impl Depot {
         .await
     }
 
-    /// One page across both platforms from the merged devices table.
+    /// One admin page of devices across both platforms, in the grant's tenant.
+    pub async fn device_list(
+        &self,
+        grant: &Grant<DevicesRead>,
+        filter: DeviceListFilter,
+    ) -> Result<DeviceListPage, Error> {
+        self.device_list_all(grant.tenant(), filter).await
+    }
+
+    /// One page across both platforms from the merged devices table. Used by the
+    /// device protocol and the push loop, which hold no grant.
     pub async fn device_list_all(
         &self,
         tenant: &TenantId,
@@ -649,13 +681,16 @@ impl Depot {
         .await
     }
 
-    /// Remove a device that is no longer managed and its dependent rows.
+    /// Remove a device that is no longer managed and its dependent rows. The
+    /// `device.deleted` event commits with the delete; a delete that removes nothing
+    /// records none.
     pub async fn device_delete(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &Grant<DevicesManage, On<Device, Tenant>>,
     ) -> Result<DeviceDeleteOutcome, Error> {
         op("delete device", async {
+            let tenant = grant.tenant();
+            let device_id = &grant.scope().resource().id;
             let mut tx = begin_tx(&self.pool).await?;
             let row: Option<(DevicePlatform, DeviceState)> = mttx_sql::query(
                 "SELECT platform, state FROM devices WHERE tenant_id = ? AND id = ?",
@@ -697,6 +732,15 @@ impl Depot {
             if result.rows_affected() == 0 {
                 return Ok(DeviceDeleteOutcome::NotFound);
             }
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceDeleted {
+                    device: device_id.clone(),
+                },
+            )
+            .await?;
             tx.commit().await?;
             Ok(DeviceDeleteOutcome::Deleted)
         })
