@@ -1575,6 +1575,7 @@ dependencies = [
  "dotenvy",
  "http",
  "lexopt",
+ "mttx-api",
  "mttx-api-backend",
  "mttx-depot",
  "mttx-egress",

@@ -8,12 +8,12 @@ use ruse_openapi::{ExternalDocs, OpenAPI};
 
 use crate::state::ApiState;
 use crate::{
-    apple_device, management, root_auth_router, router, tls, validate_access_control,
-    windows_discovery,
+    apple_device, internal_router, management, root_auth_router, router, tls,
+    validate_access_control, windows_discovery,
 };
 
-/// The API under `/api/v1`, the sign-in and OAuth routes at the root, the
-/// device protocols, discovery and the origin's redirect.
+/// The API under `/api/v1`, the web UI's routes under `/internal`, the sign-in and
+/// OAuth routes at the root, the device protocols, discovery and the origin's redirect.
 ///
 /// Routes that are not part of the admin API contract are excluded from the
 /// OpenAPI document. The server adds its own layers, documentation, static
@@ -21,6 +21,7 @@ use crate::{
 pub fn app_router(state: Arc<ApiState>) -> Router {
     let mut app = Router::new()
         .nest("/api/v1", router(Arc::clone(&state)))
+        .nest("/internal", internal_router(Arc::clone(&state)))
         .merge(root_auth_router(Arc::clone(&state)))
         .with(well_known(Arc::clone(&state)))
         .with(tls::ask_endpoint(Arc::clone(&state)))
@@ -50,6 +51,7 @@ pub fn app_router(state: Arc<ApiState>) -> Router {
 /// origin's redirect are public by design and authenticate in their handlers.
 pub fn validate_app_access(state: Arc<ApiState>) -> Result<(), String> {
     validate_access_control(&router(Arc::clone(&state)))?;
+    validate_access_control(&internal_router(Arc::clone(&state)))?;
     validate_access_control(&root_auth_router(state))
 }
 

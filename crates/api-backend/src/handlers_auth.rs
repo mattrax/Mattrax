@@ -1,6 +1,7 @@
 //! The Auth and OAuth routes (part 02): sign-in, sessions, approvals and the
 //! device-code grant. The sign-in protocol endpoints sit at the origin root;
-//! the JSON routes are mounted under `/api/v1`.
+//! the JSON routes are mounted under `/api/v1`, and the web UI's routes under
+//! `/internal`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -8,10 +9,10 @@ use std::sync::Arc;
 use mttx_api::{
     ApprovalContext, ApprovalDecision, ApprovalPath, ApprovalState, Auth, DELETE_SESSION,
     DeviceAuthorization, DeviceAuthorizationRequest, GET_APPROVAL, GET_AUTH_PROVIDERS, GET_SESSION,
-    GET_SSO_CALLBACK, GET_SSO_METADATA, OAuth, POST_APPROVAL, POST_OAUTH_DEVICE_AUTHORIZATION,
-    POST_OAUTH_TOKEN, POST_SSO_ACS, POST_SSO_START, PostOAuthTokenError, SessionInfo,
-    SignInProvidersQuery, SignInProvidersResponse, SsoCallbackQuery, SsoStartRequest,
-    TokenResponse,
+    GET_SSO_CALLBACK, GET_SSO_METADATA, Internal, OAuth, POST_APPROVAL,
+    POST_OAUTH_DEVICE_AUTHORIZATION, POST_OAUTH_TOKEN, POST_SSO_ACS, POST_SSO_START,
+    PostOAuthTokenError, Protocol, SessionInfo, SignInProvidersQuery, SignInProvidersResponse,
+    SsoCallbackQuery, SsoStartRequest, TokenResponse,
 };
 use mttx_config_schema::MATTRAX_PROVIDER;
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
@@ -32,27 +33,32 @@ use crate::sso::{self, BINDING_COOKIE, SignedIn};
 use crate::state::ApiState;
 use mttx_api::access::Caller;
 
-pub fn sso_protocol(state: Arc<ApiState>) -> Group<Auth> {
-    Group::<Auth>::new()
+pub fn sso_protocol(state: Arc<ApiState>) -> Group<Protocol> {
+    Group::<Protocol>::new()
         .annotate(OpenAPI::Description(
-            "Sign-in protocol endpoints for browsers and identity providers.",
+            "Sign-in protocol endpoints identity providers call. Register these URLs with each identity provider.",
         ))
-        .with(start_sign_in(Arc::clone(&state)))
         .with(callback(Arc::clone(&state)))
         .with(acs(Arc::clone(&state)))
         .with(metadata(state))
 }
 
-pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
-    Group::<Auth>::new()
+pub fn internal_auth(state: Arc<ApiState>) -> Group<Internal> {
+    Group::<Internal>::new()
         .annotate(OpenAPI::Description(
-            "Sign-in options, sessions and approvals.",
+            "Web UI routes with no stability promise: starting a sign-in and deciding approvals.",
         ))
-        .with(get_providers(Arc::clone(&state)))
-        .with(get_session(Arc::clone(&state)))
-        .with(delete_session(Arc::clone(&state)))
+        .with(start_sign_in(Arc::clone(&state)))
         .with(get_approval(Arc::clone(&state)))
         .with(post_approval(state))
+}
+
+pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
+    Group::<Auth>::new()
+        .annotate(OpenAPI::Description("Sign-in options and sessions."))
+        .with(get_providers(Arc::clone(&state)))
+        .with(get_session(Arc::clone(&state)))
+        .with(delete_session(state))
 }
 
 pub fn oauth(state: Arc<ApiState>) -> Group<OAuth> {
@@ -140,7 +146,7 @@ fn get_providers(state: Arc<ApiState>) -> Handled<Auth> {
     })
 }
 
-fn start_sign_in(state: Arc<ApiState>) -> Handled<Auth> {
+fn start_sign_in(state: Arc<ApiState>) -> Handled<Internal> {
     POST_SSO_START.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -201,7 +207,7 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Auth> {
     })
 }
 
-fn callback(state: Arc<ApiState>) -> Handled<Auth> {
+fn callback(state: Arc<ApiState>) -> Handled<Protocol> {
     GET_SSO_CALLBACK.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -231,7 +237,7 @@ fn callback(state: Arc<ApiState>) -> Handled<Auth> {
     })
 }
 
-fn acs(state: Arc<ApiState>) -> Handled<Auth> {
+fn acs(state: Arc<ApiState>) -> Handled<Protocol> {
     POST_SSO_ACS.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -281,7 +287,7 @@ fn safe_location(state: &ApiState, path: &str) -> String {
     format!("{}{path}", state.base_url().trim_end_matches('/'))
 }
 
-fn metadata(state: Arc<ApiState>) -> Handled<Auth> {
+fn metadata(state: Arc<ApiState>) -> Handled<Protocol> {
     GET_SSO_METADATA.handle_with((PublicLayer,), move |_req| {
         let state = Arc::clone(&state);
         async move {
@@ -324,7 +330,7 @@ fn delete_session(state: Arc<ApiState>) -> Handled<Auth> {
     })
 }
 
-fn get_approval(state: Arc<ApiState>) -> Handled<Auth> {
+fn get_approval(state: Arc<ApiState>) -> Handled<Internal> {
     GET_APPROVAL.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -341,7 +347,7 @@ fn get_approval(state: Arc<ApiState>) -> Handled<Auth> {
     })
 }
 
-fn post_approval(state: Arc<ApiState>) -> Handled<Auth> {
+fn post_approval(state: Arc<ApiState>) -> Handled<Internal> {
     POST_APPROVAL.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {

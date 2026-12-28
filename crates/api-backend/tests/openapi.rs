@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use mttx_api::operation_errors;
 use mttx_testkit::TestServer;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const TYPED_ERROR: &str = "A typed error response.";
 const DECODE_DEFAULT: &str = "The request could not be decoded.";
@@ -60,6 +60,7 @@ async fn internal_endpoints_are_excluded_from_openapi() {
         .keys()
         .filter(|path| {
             path.starts_with("/api/v1/blobs")
+                || path.starts_with("/internal/blobs")
                 || path.starts_with("/enroll")
                 || path.starts_with("/mdm")
         })
@@ -455,4 +456,59 @@ async fn device_action_type_is_referenced_by_request_and_response() {
         refs.contains(&reference),
         "DeviceAction does not reference {reference}"
     );
+}
+
+#[tokio::test]
+async fn sign_in_protocol_is_its_own_group_and_internal_routes_are_marked() {
+    let document = document().await;
+
+    for (path, method) in [
+        ("/auth/sso/callback", "get"),
+        ("/auth/sso/acs", "post"),
+        ("/auth/sso/metadata", "get"),
+    ] {
+        assert_eq!(
+            document["paths"][path][method]["tags"],
+            json!(["Protocol"]),
+            "{path}"
+        );
+    }
+    for (path, method) in [
+        ("/internal/auth/sso/start", "post"),
+        ("/internal/auth/approvals/{approval}", "get"),
+        ("/internal/auth/approvals/{approval}", "post"),
+    ] {
+        assert_eq!(
+            document["paths"][path][method]["x-internal"],
+            json!(true),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn public_document_leaves_out_internal_operations() {
+    let document = document().await;
+    let mut public = document.clone();
+    mttx_api::openapi::hide_internal(&mut public);
+
+    let visible = each_operation(&public);
+    assert!(
+        visible
+            .iter()
+            .all(|operation| operation["x-internal"] != json!(true))
+    );
+    let expected = each_operation(&document)
+        .into_iter()
+        .filter(|operation| operation["x-internal"] != json!(true))
+        .count();
+    assert_eq!(visible.len(), expected);
+    assert!(
+        public["paths"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|path| !path.starts_with("/internal"))
+    );
+    assert!(public["paths"]["/auth/sso/callback"]["get"].is_object());
 }

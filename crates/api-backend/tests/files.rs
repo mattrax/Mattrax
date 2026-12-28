@@ -395,12 +395,12 @@ async fn blob_tokens_only_allow_the_operation_they_were_signed_for() {
     )
     .unwrap();
     server
-        .get(format!("/api/v1/blobs/{multipart}"))
+        .get(format!("/internal/blobs/{multipart}"))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-blob-token");
     server
-        .put(format!("/api/v1/blobs/{multipart}"))
+        .put(format!("/internal/blobs/{multipart}"))
         .body(b"pending".to_vec())
         .send()
         .await
@@ -431,7 +431,7 @@ async fn tampered_or_garbage_blob_tokens_are_rejected() {
         "garbage".to_owned(),
     ] {
         server
-            .get(format!("/api/v1/blobs/{token}"))
+            .get(format!("/internal/blobs/{token}"))
             .send()
             .await
             .assert_error(StatusCode::FORBIDDEN, "invalid-blob-token");

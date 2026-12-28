@@ -892,7 +892,7 @@ impl World {
         }
     }
 
-    /// The body of `POST /auth/sso/start` through the people's provider:
+    /// The body of `POST /internal/auth/sso/start` through the people's provider:
     /// `mattrax`, or the `sso` provider of `tenant` (the home tenant when none
     /// is given).
     pub(crate) fn sso_start_body(&self, tenant: Option<&str>, approval: Option<&str>) -> Value {
@@ -1268,7 +1268,7 @@ impl World {
             .browser(
                 replica,
                 Method::POST,
-                "/auth/sso/start",
+                "/internal/auth/sso/start",
                 std::slice::from_ref(&origin),
                 Some(self.sso_start_body(tenant, Some(approval))),
             )
@@ -1332,7 +1332,7 @@ impl World {
             origin,
             ("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}")),
         ];
-        let path = format!("/api/v1/auth/approvals/{approval}");
+        let path = format!("/internal/auth/approvals/{approval}");
         let decide = |code: String| {
             let mut body = json!({ "decision": "approve", "user_code": code });
             if let Some(ownership) = device_user {

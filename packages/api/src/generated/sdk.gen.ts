@@ -19,32 +19,6 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 };
 
 /**
- * Get an approval
- *
- * Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.
- */
-export const getApproval = <ThrowOnError extends boolean = true>(options: Options<GetApprovalData, ThrowOnError>): RequestResult<GetApprovalResponses, GetApprovalErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetApprovalResponses, GetApprovalErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/auth/approvals/{approval}',
-    ...options
-});
-
-/**
- * Approve or deny an approval
- *
- * Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.
- */
-export const postApproval = <ThrowOnError extends boolean = true>(options: Options<PostApprovalData, ThrowOnError>): RequestResult<PostApprovalResponses, PostApprovalErrors, ThrowOnError, 'data'> => (options.client ?? client).post<PostApprovalResponses, PostApprovalErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/auth/approvals/{approval}',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-/**
  * List sign-in options
  *
  * Lists the ways to sign in to a tenant, or without a tenant (`mattrax` when Cloud Services is on). Tenant token providers aren't listed. Each provider carries its identity key.
@@ -756,13 +730,39 @@ export const getSsoMetadata = <ThrowOnError extends boolean = true>(options?: Op
 });
 
 /**
+ * Get an approval
+ *
+ * Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.
+ */
+export const getApproval = <ThrowOnError extends boolean = true>(options: Options<GetApprovalData, ThrowOnError>): RequestResult<GetApprovalResponses, GetApprovalErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetApprovalResponses, GetApprovalErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/internal/auth/approvals/{approval}',
+    ...options
+});
+
+/**
+ * Approve or deny an approval
+ *
+ * Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.
+ */
+export const postApproval = <ThrowOnError extends boolean = true>(options: Options<PostApprovalData, ThrowOnError>): RequestResult<PostApprovalResponses, PostApprovalErrors, ThrowOnError, 'data'> => (options.client ?? client).post<PostApprovalResponses, PostApprovalErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/internal/auth/approvals/{approval}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Start a sign-in
  *
  * Redirects the browser to the identity provider. Takes the HTML form the sign-in page posts, or the same fields as JSON. Requires a same-origin `Origin` header, so a cross-site page can't start a sign-in.
  */
 export const postSsoStart = <ThrowOnError extends boolean = true>(options: Options<PostSsoStartData, ThrowOnError>): RequestResult<PostSsoStartResponses, PostSsoStartErrors, ThrowOnError, 'data'> => (options.client ?? client).post<PostSsoStartResponses, PostSsoStartErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/auth/sso/start',
+    url: '/internal/auth/sso/start',
     ...options,
     headers: {
         'Content-Type': 'application/json',

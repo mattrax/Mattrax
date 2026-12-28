@@ -74,10 +74,10 @@ pub struct Problem {
     /// Problems with individual fields, or warnings that must be acknowledged. Present on `422` responses and on approval conflicts.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub issues: Option<Vec<Issue>>,
-    /// On `401 session-expired`, the tenant to send with `POST /auth/sso/start` to sign in again. Absent for `mattrax` outside a tenant.
+    /// On `401 session-expired`, the tenant to send with `POST /internal/auth/sso/start` to sign in again. Absent for `mattrax` outside a tenant.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tenant: Option<TenantId>,
-    /// On `401 session-expired`, the provider `id` to send with `POST /auth/sso/start` to sign in again: `mattrax` or a tenant provider's `id`. Absent when no provider can renew the session.
+    /// On `401 session-expired`, the provider `id` to send with `POST /internal/auth/sso/start` to sign in again: `mattrax` or a tenant provider's `id`. Absent when no provider can renew the session.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub provider: Option<String>,
 }
@@ -129,11 +129,18 @@ macro_rules! public_group {
     };
 }
 
+/// Marks an operation as internal: the public API document leaves it out.
+const INTERNAL_OPERATION: &str = r#"{"x-internal": true}"#;
+
 public_group!(System, "System", V1);
 
 public_group!(Tenants, "Tenants", V1);
 
 public_group!(Blobs, "Blobs", V1);
+
+public_group!(Internal, "Internal", V1);
+
+public_group!(Protocol, "Protocol", V1);
 
 public_group!(Deployments, "Deployments", V1);
 
@@ -1164,7 +1171,7 @@ pub enum SignInProtocol {
 /// One way to sign in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SignInProvider {
-    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`. Sent as `provider` in `POST /auth/sso/start`.
+    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`. Sent as `provider` in `POST /internal/auth/sso/start`.
     pub id: String,
     /// Name shown on the sign-in screen.
     pub name: String,
@@ -1363,15 +1370,16 @@ pub const GET_AUTH_PROVIDERS: OkRoute<
 pub const POST_SSO_START: OkRoute<
     Input<(), (), (), Accepts<SsoStartRequest, (codec::Form, codec::Json)>>,
     Body,
-    With<Auth, (Public,)>,
+    With<Internal, (Public,)>,
 > = described(
-    Endpoint::post("postSsoStart", "/auth/sso/start"),
+    Endpoint::post("postSsoStart", "/auth/sso/start")
+        .annotate(OpenAPI::Override(INTERNAL_OPERATION)),
     "Start a sign-in",
     "Redirects the browser to the identity provider. Takes the HTML form the sign-in page posts, or the same fields as JSON. Requires a same-origin `Origin` header, so a cross-site page can't start a sign-in.",
     "A redirect to the identity provider.",
 );
 
-pub const GET_SSO_CALLBACK: OkRoute<Input<(), SsoCallbackQuery>, Body, With<Auth, (Public,)>> =
+pub const GET_SSO_CALLBACK: OkRoute<Input<(), SsoCallbackQuery>, Body, With<Protocol, (Public,)>> =
     described(
         Endpoint::get("getSsoCallback", "/auth/sso/callback"),
         "Receive an OpenID Connect response",
@@ -1379,14 +1387,15 @@ pub const GET_SSO_CALLBACK: OkRoute<Input<(), SsoCallbackQuery>, Body, With<Auth
         "A redirect after signing in.",
     );
 
-pub const POST_SSO_ACS: OkRoute<Input<(), (), (), Body>, Body, With<Auth, (Public,)>> = described(
-    Endpoint::post("postSsoAcs", "/auth/sso/acs"),
-    "Receive a SAML response",
-    "SAML assertion consumer service. Verifies the signed response for a sign-in this server started, then redirects onwards.",
-    "A redirect after signing in.",
-);
+pub const POST_SSO_ACS: OkRoute<Input<(), (), (), Body>, Body, With<Protocol, (Public,)>> =
+    described(
+        Endpoint::post("postSsoAcs", "/auth/sso/acs"),
+        "Receive a SAML response",
+        "SAML assertion consumer service. Verifies the signed response for a sign-in this server started, then redirects onwards.",
+        "A redirect after signing in.",
+    );
 
-pub const GET_SSO_METADATA: OkRoute<Input, Body, With<Auth, (Public,)>> = described(
+pub const GET_SSO_METADATA: OkRoute<Input, Body, With<Protocol, (Public,)>> = described(
     Endpoint::get("getSsoMetadata", "/auth/sso/metadata"),
     "Get SAML service provider metadata",
     "The SAML metadata for this server. Its entity ID is this URL. Register it with each identity provider.",
@@ -1407,9 +1416,10 @@ pub const DELETE_SESSION: NoContentRoute<Input, With<Auth, (Session,)>> = descri
     "The session was revoked.",
 );
 
-pub const GET_APPROVAL: OkRoute<Input<ApprovalPath>, ApprovalContext, With<Auth, (Public,)>> =
+pub const GET_APPROVAL: OkRoute<Input<ApprovalPath>, ApprovalContext, With<Internal, (Public,)>> =
     described(
-        Endpoint::get("getApproval", "/auth/approvals/:approval"),
+        Endpoint::get("getApproval", "/auth/approvals/:approval")
+            .annotate(OpenAPI::Override(INTERNAL_OPERATION)),
         "Get an approval",
         "Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
         "The approval.",
@@ -1418,9 +1428,10 @@ pub const GET_APPROVAL: OkRoute<Input<ApprovalPath>, ApprovalContext, With<Auth,
 pub const POST_APPROVAL: OkRoute<
     Input<ApprovalPath, (), (), Json<ApprovalDecision>>,
     ApprovalState,
-    With<Auth, (Public,)>,
+    With<Internal, (Public,)>,
 > = described(
-    Endpoint::post("postApproval", "/auth/approvals/:approval"),
+    Endpoint::post("postApproval", "/auth/approvals/:approval")
+        .annotate(OpenAPI::Override(INTERNAL_OPERATION)),
     "Approve or deny an approval",
     "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
     "The decision.",

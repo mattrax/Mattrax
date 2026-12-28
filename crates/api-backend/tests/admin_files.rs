@@ -173,18 +173,18 @@ async fn blob_tokens_for_an_unknown_tenant_are_not_found() {
     .unwrap();
 
     server
-        .get(format!("/api/v1/blobs/{get}"))
+        .get(format!("/internal/blobs/{get}"))
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
     server
-        .put(format!("/api/v1/blobs/{put}"))
+        .put(format!("/internal/blobs/{put}"))
         .body(bytes.clone())
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
     server
-        .put(format!("/api/v1/blobs/{part}"))
+        .put(format!("/internal/blobs/{part}"))
         .body(bytes)
         .send()
         .await

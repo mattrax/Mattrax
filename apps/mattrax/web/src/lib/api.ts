@@ -8,7 +8,7 @@ export * from "@mattrax/api";
 export function signInForm(fields: Record<string, string | undefined>): void {
   const form = document.createElement("form");
   form.method = "POST";
-  form.action = "/auth/sso/start";
+  form.action = "/internal/auth/sso/start";
   for (const [name, value] of Object.entries(fields)) {
     if (value === undefined) continue;
     const input = document.createElement("input");
