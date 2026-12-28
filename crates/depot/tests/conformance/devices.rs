@@ -337,16 +337,16 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
     );
     let now = test_now();
     assert!(matches!(
-        ok(depot
-            .device_action_create(action_request(
-                &tenant,
-                "act-delete-1",
-                &android.id,
-                "unenroll",
-                now,
-                &actor,
-            ))
-            .await),
+        ok(request_action(
+            depot,
+            &tenant,
+            &android.id,
+            "act-delete-1",
+            "unenroll",
+            now,
+            &actor
+        )
+        .await),
         DeviceActionCreateOutcome::Created(_)
     ));
     ok(depot
@@ -380,11 +380,11 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
         .is_none()
     );
 
-    let enrolling = apple_authenticated(
+    let enrolling = apple_authenticated_as(
         depot,
+        &tenant,
+        DeviceId::from_label("apple-enrolling-delete"),
         AppleAuthenticateInput {
-            tenant_id: tenant.clone(),
-            new_device_id: DeviceId::from_label("apple-enrolling-delete"),
             udid: "UDID-DELETE-1".to_owned(),
             certificate_id: CertificateId::from_label("cert-delete-1"),
             tenant_max_devices: None,
@@ -407,11 +407,11 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
     );
     assert_eq!(ok(depot.device_get(&tenant, &enrolling.id).await), None);
 
-    let apple = apple_authenticated(
+    let apple = apple_authenticated_as(
         depot,
+        &tenant,
+        DeviceId::from_label("apple-enrolled-delete"),
         AppleAuthenticateInput {
-            tenant_id: tenant.clone(),
-            new_device_id: DeviceId::from_label("apple-enrolled-delete"),
             udid: "UDID-DELETE-2".to_owned(),
             certificate_id: CertificateId::from_label("cert-delete-2"),
             tenant_max_devices: None,
@@ -428,8 +428,7 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
     .await;
     ok(depot
         .apple_device_token_update(
-            &tenant,
-            &apple.id,
+            &device_grant(&tenant, &apple),
             AppleTokenUpdateInput {
                 topic: "com.apple.mgmt.test".to_owned(),
                 token: vec![1, 2, 3],
@@ -447,7 +446,7 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
         DeviceDeleteOutcome::StillManaged
     );
     ok(depot
-        .apple_device_checkout(&tenant, &apple.id, now.add_seconds(2))
+        .apple_device_checkout(&device_grant(&tenant, &apple), now.add_seconds(2))
         .await);
     assert_eq!(
         ok(depot
@@ -507,11 +506,7 @@ pub(crate) async fn test_android_wake_sequence(depot: &Depot) {
         let at = now.add_seconds(offset);
         let id = format!("act-wake-{offset}");
         assert!(matches!(
-            ok(depot
-                .device_action_create(action_request(
-                    &tenant, &id, &device.id, "unenroll", at, &actor,
-                ))
-                .await),
+            ok(request_action(depot, &tenant, &device.id, &id, "unenroll", at, &actor).await),
             DeviceActionCreateOutcome::Created(_)
         ));
         assert!(matches!(
@@ -761,8 +756,8 @@ pub(crate) async fn test_android_device_audit(depot: &Depot) {
 
     let admin = actor_for(email("android-audit-admin"));
     let now = test_now();
-    expect!(depot.device_action_create(action_request(&tenant, "act-audit-lock", &device.id, "lock", now, &admin)), DeviceActionCreateOutcome::Created(_) => {});
-    expect!(depot.device_action_create(action_request(&tenant, "act-audit-wipe", &device.id, "wipe", now, &admin)), DeviceActionCreateOutcome::Created(_) => {});
+    expect!(request_action(depot, &tenant, &device.id, "act-audit-lock", "lock", now, &admin), DeviceActionCreateOutcome::Created(_) => {});
+    expect!(request_action(depot, &tenant, &device.id, "act-audit-wipe", "wipe", now, &admin), DeviceActionCreateOutcome::Created(_) => {});
     let due = some(
         ok(depot
             .device_sync(

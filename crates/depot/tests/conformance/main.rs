@@ -76,8 +76,7 @@ use mttx_depot::{
     Depot, Device, DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceChange, DeviceDeleteOutcome, DeviceEnrollOutcome,
     DeviceListFilter, DevicePlatform, DeviceState, DeviceSyncUpdate, EnrolledUser, Expect,
-    NewDeployment, NewDeviceAction, NewDeviceEnrollment, NewTenant, Page, Resume, SecretRejection,
-    TenantCreate,
+    NewDeployment, NewDeviceEnrollment, NewTenant, Page, Resume, SecretRejection, TenantCreate,
 };
 use mttx_domain::{CertificateId, CommandKind, DeviceActionKind, EnrollmentSessionId};
 

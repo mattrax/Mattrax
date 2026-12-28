@@ -28,7 +28,7 @@ mod engine;
 pub use actions::{
     AppleStatus, DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceActionPage, DeviceActionRecord, DeviceActionRequest,
-    DeviceDeleteOutcome, DevicePlatform, NewDeviceAction,
+    DeviceDeleteOutcome, DevicePlatform, NewDeviceAction, NewDeviceCommand,
 };
 pub use admission::admit;
 pub use android::{
@@ -37,9 +37,9 @@ pub use android::{
 };
 pub use apple::{
     ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,
-    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleIssuedCertificateRecord,
-    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
-    NewAppleIssuedCertificate, NewAppleUserChannel,
+    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleCommandReport,
+    AppleIssuedCertificateRecord, AppleTokenUpdateInput, AppleUserChannelRecord,
+    NewAppleApnsRequest, NewAppleCa, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 pub use device::{
     Android, Apple, AppleFacts, Device, DeviceChange, DeviceState, EnrolledUser, Platform, Resume,

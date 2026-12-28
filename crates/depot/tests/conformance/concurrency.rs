@@ -21,7 +21,7 @@ use mttx_domain::{DeploymentId, Sha256, TenantId};
 use mttx_domain::{SystemClock, SystemEntropy};
 
 use super::{
-    action_request, create_enrolled_device, create_test_tenant, email, envelope, ok, secret,
+    create_enrolled_device, create_test_tenant, email, envelope, ok, request_action, secret,
 };
 use super::{enrollment_grant, new_enrollment, new_id, test_now};
 use mttx_depot::{
@@ -294,12 +294,8 @@ async fn concurrent_action_creates_queue_one_action(depot: &Depot) {
     let ids: Vec<String> = (0..RACERS)
         .map(|_| format!("race-lock-{}", new_id::<TenantId>()))
         .collect();
-    let results = race(|i| {
-        depot.device_action_create(action_request(
-            &tenant, &ids[i], &device_id, "lock", now, &actor,
-        ))
-    })
-    .await;
+    let results =
+        race(|i| request_action(depot, &tenant, &device_id, &ids[i], "lock", now, &actor)).await;
     let outcomes = successes(results, "create device action");
     let created = count(&outcomes, |o| {
         matches!(o, DeviceActionCreateOutcome::Created(_))

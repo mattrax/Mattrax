@@ -1,7 +1,16 @@
+use super::devices::apply_change;
 use super::*;
-use crate::device::{Apple, AppleFacts, Device, DeviceState, EnrolledUser, Platform};
+use crate::apple::fact_changes;
+use crate::device::{
+    Apple, AppleFacts, Device, DeviceChange, DeviceGrant, DeviceState, EnrolledUser, Platform,
+};
 use crate::machines::device as machine;
-use mttx_authz::{Grant, Server, Sweep, System};
+use mttx_authz::{
+    ApnsWrite, Device as DevicePrincipal, DeviceProtocol, Grant, Granted, Server, Sweep, System,
+    Tenant,
+};
+use mttx_domain::DevicePlatform;
+use mttx_domain::audit::{AuditData, CheckinMessage, DeclarationChange, Outcome};
 
 pub(super) fn apple_fields(device: &mut Device) -> Result<&mut Apple, Error> {
     device
@@ -179,11 +188,67 @@ where
 }
 
 impl Depot {
+    /// Records an Apple user channel for the grant's device. The check-in is recorded in the same transaction.
     pub async fn apple_user_channel_upsert(
         &self,
+        grant: &DeviceGrant,
         channel: NewAppleUserChannel,
     ) -> Result<AppleUserChannelRecord, Error> {
-        backend_apple_user_channel_upsert(&self.pool, channel).await
+        op("upsert Apple user channel", async {
+            let tenant = grant.tenant();
+            let device_id = grant.scope().resource().id.clone();
+            let sql = format!(
+                "INSERT INTO apple_user_channels
+            (tenant_id, device_id, user_id, user_short_name,
+             user_long_name, topic, push_token, push_magic, configured, updated_at,
+             created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?){}",
+                self.pool.dialect().upsert(
+                    "tenant_id, device_id, user_id",
+                    &[
+                        "user_short_name",
+                        "user_long_name",
+                        "topic",
+                        "push_token",
+                        "push_magic",
+                        "configured",
+                        "updated_at",
+                    ],
+                )
+            );
+            let mut tx = begin_tx(&self.pool).await?;
+            mttx_sql::query(sql.as_str())
+                .bind(tenant)
+                .bind(&device_id)
+                .bind(&channel.user_id)
+                .bind(channel.user_short_name.as_deref())
+                .bind(channel.user_long_name.as_deref())
+                .bind(channel.topic.as_deref())
+                .bind(channel.push_token.as_deref())
+                .bind(channel.push_magic.as_deref())
+                .bind(channel.configured)
+                .bind(channel.now)
+                .bind(channel.now)
+                .execute(&mut tx)
+                .await?;
+            let record = load_apple_user_channel(&mut tx, tenant, &device_id, &channel.user_id)
+                .await?
+                .ok_or_else(|| Error::data("user channel disappeared"))?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCheckin {
+                    device: device_id,
+                    platform: DevicePlatform::Apple,
+                    message: CheckinMessage::AppleTokenUpdate,
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(record)
+        })
+        .await
     }
 
     pub async fn device_by_certificate(
@@ -206,23 +271,48 @@ impl Depot {
         .await
     }
 
+    /// The device a Mattrax Authenticate from `udid` enrolls: the one that already holds the UDID in the tenant, if any.
+    pub async fn apple_device_id_for_udid(
+        &self,
+        tenant: &TenantId,
+        udid: &str,
+    ) -> Result<Option<DeviceId>, Error> {
+        op("get Apple device id by UDID", async {
+            Ok(load_device_by_udid(&self.pool, tenant, udid)
+                .await?
+                .map(|device| device.id))
+        })
+        .await
+    }
+
+    /// Authenticates an Apple device in the grant's tenant. The grant's device is the one the
+    /// Authenticate enrolls: a new device takes its ID, and a known UDID must already be it.
+    /// Records the check-in and `device.enrolled` in the enrollment's transaction.
     pub async fn apple_device_authenticate(
         &self,
+        grant: &Grant<DeviceProtocol, Tenant, DevicePrincipal>,
         input: AppleAuthenticateInput,
     ) -> Result<AppleAuthenticateOutcome, Error> {
         op("authenticate Apple device", async {
+            let tenant = grant.tenant();
+            let device_id = grant.principal().device.clone();
             let lock = self.pool.dialect().lock();
             let mut tx = begin_tx(&self.pool).await?;
             let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{lock}");
             mttx_sql::query(tenant_sql.as_str())
-                .bind(&input.tenant_id)
+                .bind(tenant)
                 .fetch_optional::<(i64,)>(&mut tx)
                 .await?;
-            let certificate =
-                load_apple_certificate(&mut tx, &input.tenant_id, &input.certificate_id)
-                    .await?
-                    .ok_or_else(|| Error::data("certificate does not exist"))?;
-            let existing = load_device_by_udid(&mut tx, &input.tenant_id, &input.udid).await?;
+            let certificate = load_apple_certificate(&mut tx, tenant, &input.certificate_id)
+                .await?
+                .ok_or_else(|| Error::data("certificate does not exist"))?;
+            let existing = load_device_by_udid(&mut tx, tenant, &input.udid).await?;
+            if existing
+                .as_ref()
+                .is_some_and(|device| device.id != device_id)
+            {
+                return Err(Error::data("Apple device changed concurrently"));
+            }
             if let Some(bound) = &certificate.device_id
                 && existing.as_ref().is_none_or(|device| device.id != *bound)
             {
@@ -239,7 +329,7 @@ impl Depot {
                 .as_ref()
                 .is_some_and(|device| device.state.is_active());
             if input.tenant_max_devices.is_some() {
-                let counted = count_tenant_devices(&mut tx, &input.tenant_id).await?;
+                let counted = count_tenant_devices(&mut tx, tenant).await?;
                 if !crate::admit(already_active, counted, input.tenant_max_devices) {
                     return Ok(AppleAuthenticateOutcome::DeviceLimitReached);
                 }
@@ -277,8 +367,8 @@ impl Depot {
                         machine::start(machine::Event::AuthenticateApple, input.now)
                             .map_err(|_| Error::data("Apple authentication was refused"))?;
                     Device {
-                        tenant_id: input.tenant_id.clone(),
-                        id: input.new_device_id.clone(),
+                        tenant_id: tenant.clone(),
+                        id: device_id.clone(),
                         state,
                         unenroll_resume,
                         version: 0,
@@ -304,9 +394,31 @@ impl Depot {
          WHERE tenant_id = ? AND id = ?",
             )
             .bind(device.id.as_str())
-            .bind(&input.tenant_id)
+            .bind(tenant)
             .bind(input.certificate_id)
             .execute(&mut tx)
+            .await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCheckin {
+                    device: device.id.clone(),
+                    platform: DevicePlatform::Apple,
+                    message: CheckinMessage::AppleAuthenticate,
+                },
+            )
+            .await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceEnrolled {
+                    device: device.id.clone(),
+                    platform: DevicePlatform::Apple,
+                    user: enrolled_user_label(device.enrolled_user.as_ref()),
+                },
+            )
             .await?;
             tx.commit().await?;
             Ok(AppleAuthenticateOutcome::Authenticated(Box::new(device)))
@@ -314,17 +426,19 @@ impl Depot {
         .await
     }
 
+    /// Records the device's push token. Returns `None` when the device can't take a token now.
+    /// The check-in is recorded in the same transaction.
     pub async fn apple_device_token_update(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &DeviceGrant,
         input: AppleTokenUpdateInput,
     ) -> Result<Option<Device>, Error> {
         op("update Apple device token", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut device) = load_device(&mut tx, tenant, device_id)
-                .await?
-                .filter(|device| device.apple().is_some())
+            let Some(mut device) =
+                load_device(&mut tx, grant.tenant(), &grant.scope().resource().id)
+                    .await?
+                    .filter(|device| device.apple().is_some())
             else {
                 return Ok(None);
             };
@@ -344,28 +458,42 @@ impl Depot {
             }
             device.last_check_in_at = Some(input.now);
             write_device(&mut tx, &mut device).await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCheckin {
+                    device: device.id.clone(),
+                    platform: DevicePlatform::Apple,
+                    message: CheckinMessage::AppleTokenUpdate,
+                },
+            )
+            .await?;
             tx.commit().await?;
             Ok(Some(device))
         })
         .await
     }
 
-    /// Checks an Apple device out of management. Clears its push channel and
-    /// revokes its certificates in the same transaction.
+    /// Checks an Apple device out of management. Clears its push channel and revokes its
+    /// certificates in the same transaction, and records the check-in and, when the device
+    /// leaves management, `device.unenrolled`. Returns `None` when the device can't check out now.
     pub async fn apple_device_checkout(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &DeviceGrant,
         now: Timestamp,
     ) -> Result<Option<Device>, Error> {
         op("checkout Apple device", async {
+            let tenant = grant.tenant();
+            let device_id = grant.scope().resource().id.clone();
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut device) = load_device(&mut tx, tenant, device_id)
+            let Some(mut device) = load_device(&mut tx, tenant, &device_id)
                 .await?
                 .filter(|device| device.apple().is_some())
             else {
                 return Ok(None);
             };
+            let was = device.state;
             if machine::step(&mut device, machine::Event::Checkout, now).is_err() {
                 return Ok(None);
             }
@@ -385,6 +513,103 @@ impl Depot {
             .bind(device_id.as_str())
             .execute(&mut tx)
             .await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCheckin {
+                    device: device_id.clone(),
+                    platform: DevicePlatform::Apple,
+                    message: CheckinMessage::AppleCheckOut,
+                },
+            )
+            .await?;
+            if was != DeviceState::Unenrolled {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DeviceUnenrolled {
+                        device: device_id,
+                        platform: DevicePlatform::Apple,
+                        reason: Some("checked out".to_owned()),
+                    },
+                )
+                .await?;
+            }
+            tx.commit().await?;
+            Ok(Some(device))
+        })
+        .await
+    }
+
+    /// Applies a data-only change the device reported in a check-in, and records the check-in
+    /// with it in one transaction. Facts that differ record `device.sync`, and declaration
+    /// changes record `device.declaration_status`. Returns `None` when the device is gone.
+    pub async fn apple_device_change(
+        &self,
+        grant: &DeviceGrant,
+        checkin: CheckinMessage,
+        change: DeviceChange,
+        declarations: Vec<DeclarationChange>,
+        now: Timestamp,
+    ) -> Result<Option<Device>, Error> {
+        op("record Apple device check-in", async {
+            let device_id = grant.scope().resource().id.clone();
+            let mut tx = begin_tx(&self.pool).await?;
+            let Some(mut device) = load_device(&mut tx, grant.tenant(), &device_id)
+                .await?
+                .filter(|device| device.apple().is_some())
+            else {
+                return Ok(None);
+            };
+            let facts_changed = match &change {
+                DeviceChange::AppleFacts(after) => device
+                    .apple()
+                    .map(|apple| fact_changes(&apple.facts, after))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            apply_change(&mut device, change, now)?;
+            write_device(&mut tx, &mut device).await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCheckin {
+                    device: device_id.clone(),
+                    platform: DevicePlatform::Apple,
+                    message: checkin,
+                },
+            )
+            .await?;
+            if !facts_changed.is_empty() {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DeviceSync {
+                        device: device_id.clone(),
+                        platform: DevicePlatform::Apple,
+                        applied: 0,
+                        failures: Vec::new(),
+                        facts: facts_changed,
+                    },
+                )
+                .await?;
+            }
+            if !declarations.is_empty() {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DeviceDeclarationStatus {
+                        device: device_id,
+                        changes: declarations,
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             Ok(Some(device))
         })
@@ -624,32 +849,40 @@ impl Depot {
         .await
     }
 
+    /// Starts an APNs signing request in the grant's tenant and records `apns.request_started`.
     pub async fn apple_apns_request_create(
         &self,
+        grant: &Grant<ApnsWrite>,
         request: NewAppleApnsRequest,
     ) -> Result<AppleApnsRecord, Error> {
         op("create Apple APNs request", async {
+            let tenant = grant.tenant();
+            let created_by = grant.principal().actor().clone();
+            let mut tx = begin_tx(&self.pool).await?;
             mttx_sql::query(
                 "INSERT INTO apple_apns_requests
                     (id, tenant_id, apple_id, encrypted_key, state, csr_der, plist, created_by, created_at)
                  VALUES (?, ?, ?, ?, 'signed', ?, ?, ?, ?)",
             )
             .bind(&request.id)
-            .bind(&request.tenant_id)
+            .bind(tenant)
             .bind(request.apple_id.as_str())
             .bind(request.encrypted_key.as_str())
             .bind(request.csr_der.as_slice())
             .bind(request.plist.as_slice())
-            .bind(Json(&request.created_by))
+            .bind(Json(&created_by))
             .bind(request.created_at)
-            .execute(&self.pool)
+            .execute(&mut tx)
             .await?;
+            self.record(&mut tx, grant, Outcome::Success, AuditData::ApnsRequestStarted {})
+                .await?;
+            tx.commit().await?;
             Ok(AppleApnsRecord {
                 id: request.id,
-                tenant_id: request.tenant_id,
+                tenant_id: tenant.clone(),
                 apple_id: request.apple_id,
                 encrypted_key: request.encrypted_key,
-                created_by: request.created_by,
+                created_by,
                 created_at: request.created_at,
                 state: ApnsState::Signed {
                     csr_der: request.csr_der,
@@ -679,16 +912,19 @@ impl Depot {
         .await
     }
 
-    /// Imports a certificate in one transaction. Returns `None` when `Pending` names no
-    /// signed request of the tenant, in which case nothing is written.
+    /// Imports an APNs certificate in the grant's tenant in one transaction, and records
+    /// `apns.certificate_imported`. Returns `None` when `Pending` names no signed request of
+    /// the tenant, in which case nothing is written.
     pub async fn apple_apns_import(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<ApnsWrite>,
         source: ApnsImportSource,
         certificate: ApnsCertificate,
     ) -> Result<Option<AppleApnsRecord>, Error> {
         op("import Apple APNs certificate", async {
-            let mut tx = self.pool.begin().await?;
+            let tenant = grant.tenant();
+            let imported_by = grant.principal().actor().clone();
+            let mut tx = begin_tx(&self.pool).await?;
             let id = match source {
                 ApnsImportSource::Pending { id } => {
                     let result = mttx_sql::query(
@@ -703,7 +939,7 @@ impl Depot {
                     .bind(certificate.fingerprint.as_str())
                     .bind(certificate.not_before)
                     .bind(certificate.not_after)
-                    .bind(Json(&certificate.imported_by))
+                    .bind(Json(&imported_by))
                     .bind(certificate.imported_at)
                     .bind(tenant)
                     .bind(id.as_str())
@@ -718,7 +954,6 @@ impl Depot {
                     id,
                     apple_id,
                     encrypted_key,
-                    created_by,
                     created_at,
                 } => {
                     mttx_sql::query(
@@ -737,9 +972,9 @@ impl Depot {
                     .bind(certificate.fingerprint.as_str())
                     .bind(certificate.not_before)
                     .bind(certificate.not_after)
-                    .bind(Json(&certificate.imported_by))
+                    .bind(Json(&imported_by))
                     .bind(certificate.imported_at)
-                    .bind(Json(&created_by))
+                    .bind(Json(&imported_by))
                     .bind(created_at)
                     .execute(&mut tx)
                     .await?;
@@ -747,6 +982,16 @@ impl Depot {
                 }
             };
             let record = load_apple_apns_request(&mut tx, tenant, &id).await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::ApnsCertificateImported {
+                    topic: Some(certificate.topic.clone()),
+                    expires_at: Some(certificate.not_after),
+                },
+            )
+            .await?;
             tx.commit().await?;
             Ok(record)
         })
@@ -754,55 +999,6 @@ impl Depot {
     }
 }
 
-pub(super) async fn backend_apple_user_channel_upsert(
-    pool: &Pool,
-    channel: NewAppleUserChannel,
-) -> Result<AppleUserChannelRecord, Error> {
-    op("upsert Apple user channel", async {
-        let sql = format!(
-            "INSERT INTO apple_user_channels
-            (tenant_id, device_id, user_id, user_short_name,
-             user_long_name, topic, push_token, push_magic, configured, updated_at,
-             created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?){}",
-            pool.dialect().upsert(
-                "tenant_id, device_id, user_id",
-                &[
-                    "user_short_name",
-                    "user_long_name",
-                    "topic",
-                    "push_token",
-                    "push_magic",
-                    "configured",
-                    "updated_at",
-                ],
-            )
-        );
-        let mut tx = pool.begin().await?;
-        mttx_sql::query(sql.as_str())
-            .bind(&channel.tenant_id)
-            .bind(&channel.device_id)
-            .bind(&channel.user_id)
-            .bind(channel.user_short_name.as_deref())
-            .bind(channel.user_long_name.as_deref())
-            .bind(channel.topic.as_deref())
-            .bind(channel.push_token.as_deref())
-            .bind(channel.push_magic.as_deref())
-            .bind(channel.configured)
-            .bind(channel.now)
-            .bind(channel.now)
-            .execute(&mut tx)
-            .await?;
-        let record = load_apple_user_channel(
-            &mut tx,
-            &channel.tenant_id,
-            &channel.device_id,
-            &channel.user_id,
-        )
-        .await?
-        .ok_or_else(|| Error::data("user channel disappeared"))?;
-        tx.commit().await?;
-        Ok(record)
-    })
-    .await
+fn enrolled_user_label(user: Option<&EnrolledUser>) -> Option<String> {
+    user.map(|user| user.email.clone().unwrap_or_else(|| user.subject.clone()))
 }

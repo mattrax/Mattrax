@@ -1197,7 +1197,6 @@ impl World {
         }
         let model = &self.tenants[tenant];
         let tenant_id = model.id.clone();
-        let owner = model.creator.email();
         let now = self.shared.clock.now();
         let certificate = Certificate::self_signed_with_uid(
             &mut self.apple_rng(),
@@ -1213,11 +1212,8 @@ impl World {
             .to_pkcs8_pem()
             .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;
         let id = ApnsId::from_label(&format!("aar_{}", self.jti()));
-        let actor = mttx_domain::Actor {
-            provider: self.people_identity(),
-            subject: owner.as_str().to_owned(),
-            email: Some(owner),
-        };
+        let grant = mttx_testkit::tenant_grant::<mttx_authz::ApnsWrite>(&tenant_id);
+        let actor = grant.principal().actor().clone();
         let encrypted_key = self.replicas[0]
             .state
             .crypto
@@ -1229,12 +1225,11 @@ impl World {
         self.shared
             .depot
             .apple_apns_import(
-                &tenant_id,
+                &grant,
                 mttx_depot::ApnsImportSource::OwnKey {
                     id: id.clone(),
                     apple_id: "it@example.test".to_owned(),
                     encrypted_key,
-                    created_by: actor.clone(),
                     created_at: now,
                 },
                 mttx_depot::ApnsCertificate {

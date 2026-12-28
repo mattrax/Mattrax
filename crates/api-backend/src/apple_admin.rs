@@ -110,16 +110,17 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
             };
             state
                 .depot
-                .apple_apns_request_create(NewAppleApnsRequest {
-                    id: id.clone(),
-                    tenant_id: tenant.clone(),
-                    apple_id: req.payload.apple_id.clone(),
-                    encrypted_key,
-                    csr_der,
-                    plist: plist.clone(),
-                    created_by: grant.principal().actor().clone(),
-                    created_at: now,
-                })
+                .apple_apns_request_create(
+                    grant,
+                    NewAppleApnsRequest {
+                        id: id.clone(),
+                        apple_id: req.payload.apple_id.clone(),
+                        encrypted_key,
+                        csr_der,
+                        plist: plist.clone(),
+                        created_at: now,
+                    },
+                )
                 .await
                 .or_internal()?;
             Ok(Responses::new(StartAppleApnsResponse {
@@ -263,14 +264,13 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                         id,
                         apple_id: apple_id.to_owned(),
                         encrypted_key,
-                        created_by: grant.principal().actor().clone(),
                         created_at: now,
                     }
                 }
             };
             let record = state
                 .depot
-                .apple_apns_import(&tenant, source, certificate)
+                .apple_apns_import(grant, source, certificate)
                 .await
                 .or_internal()?
                 .ok_or_else(|| {

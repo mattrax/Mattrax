@@ -14,7 +14,8 @@ use mttx_api::{
     DevicePlatformDetails,
 };
 use mttx_depot::DeviceState;
-use mttx_domain::audit::{AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind};
+use mttx_domain::audit::{AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind, DeviceError};
+use mttx_testkit::pstr;
 use mttx_testkit::{
     AppleCommand, AppleDevice, AppleTenant, FakeHttp, StatusCode, TestResponseExt, TestServer,
     eventually,
@@ -1011,4 +1012,71 @@ async fn revealing_a_lock_pin_is_recorded_and_an_action_without_one_is_not() {
         None
     );
     assert_eq!(pin_reads(&server, &apple).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_result_records_its_error_chain_in_the_audit_log() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(&apple, "UDID-CHAIN", "macOS", false)
+        .await;
+    let wipe = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "wipe"}),
+    )
+    .await;
+    let chain = plist::Value::Dictionary(plist::Dictionary::from_iter([
+        ("ErrorDomain".to_owned(), pstr("MCMDMErrorDomain")),
+        ("ErrorCode".to_owned(), plist::Value::Integer(12.into())),
+        (
+            "USEnglishDescription".to_owned(),
+            pstr("the wipe was refused"),
+        ),
+        ("LocalizedDescription".to_owned(), pstr("wipe refused")),
+    ]));
+    device
+        .report_with(
+            wipe.id.as_str(),
+            "Error",
+            vec![("ErrorChain", plist::Value::Array(vec![chain]))],
+        )
+        .await
+        .assert_status(StatusCode::OK);
+
+    let events = server
+        .depot()
+        .audit_list(&apple.tenant.id, &AuditFilter::All, None, 500)
+        .await
+        .unwrap()
+        .items;
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.data {
+            AuditData::DeviceCommandResult {
+                command,
+                request_type,
+                errors,
+                ..
+            } => Some((command.clone(), request_type.clone(), errors.clone())),
+            _ => None,
+        })
+        .collect();
+    let wipes: Vec<_> = results
+        .iter()
+        .filter(|(command, _, _)| command.as_str() == wipe.id.as_str())
+        .collect();
+    assert_eq!(wipes.len(), 1, "{results:?}");
+    let (_, request_type, errors) = wipes[0];
+    assert!(request_type.is_some());
+    assert_eq!(
+        errors,
+        &vec![DeviceError {
+            domain: Some("MCMDMErrorDomain".to_owned()),
+            code: Some("12".to_owned()),
+            message: "the wipe was refused".to_owned(),
+        }]
+    );
 }

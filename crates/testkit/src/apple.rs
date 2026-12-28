@@ -7,13 +7,14 @@ use std::sync::OnceLock;
 
 use base64::Engine as _;
 use http::StatusCode;
+use mttx_authz::ApnsWrite;
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{ApnsCertificate, ApnsImportSource, Device, DeviceListFilter, DevicePlatform};
-use mttx_domain::{Actor, TenantId};
+use mttx_domain::TenantId;
 use ruse::test::TestResponse;
 
 use crate::auth::Credential;
-use crate::server::{PUBLIC_URL, TestServer, TestTenant};
+use crate::server::{PUBLIC_URL, TestServer, TestTenant, tenant_grant};
 use crate::util::minimal_config;
 
 /// The APNs topic of the certificate [`TestServer::apple_tenant`] installs.
@@ -127,11 +128,8 @@ impl TestServer {
         let identity = ApnsIdentity::generate(topic);
         let id = crate::new_id::<mttx_domain::ApnsId>();
         let now = crate::now();
-        let actor = Actor {
-            provider: self.mattrax_identity(),
-            subject: tenant.owner.as_str().to_owned(),
-            email: Some(tenant.owner.clone()),
-        };
+        let grant = tenant_grant::<ApnsWrite>(&tenant.id);
+        let actor = grant.principal().actor().clone();
         let encrypted_key = self
             .state
             .crypto
@@ -142,12 +140,11 @@ impl TestServer {
             .expect("encrypt APNs key");
         self.depot()
             .apple_apns_import(
-                &tenant.id,
+                &grant,
                 ApnsImportSource::OwnKey {
                     id: id.clone(),
                     apple_id: "it@example.test".to_owned(),
                     encrypted_key,
-                    created_by: actor.clone(),
                     created_at: now,
                 },
                 ApnsCertificate {

@@ -499,10 +499,9 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             .apple()
                             .is_some_and(|apple| apple.facts.supervised.is_none())
                     {
-                        refresh_queued =
-                            ensure_device_information_queued(&state, &tenant, &apple.id, now)
-                                .await
-                                .or_internal()?;
+                        refresh_queued = ensure_device_information_queued(&state, &bound, now)
+                            .await
+                            .or_internal()?;
                     }
                     let caps = capabilities(&apple);
                     if let Err(why) = check_action(&caps, &action_type) {
@@ -563,7 +562,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         }
                     };
                     if kind == DeviceActionKind::Sync {
-                        ensure_device_information_queued(&state, &tenant, &apple.id, now)
+                        ensure_device_information_queued(&state, &bound, now)
                             .await
                             .or_internal()?;
                     }

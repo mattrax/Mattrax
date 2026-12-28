@@ -1,12 +1,13 @@
 use android_dm_protocol::{CommandId, CommandOutcome, DeviceId};
 use mttx_authz::{DevicesManage, DevicesRead, Grant, Granted, On, Requirement, Tenant};
 use mttx_domain::audit::{AuditData, Outcome};
-use mttx_domain::{CommandKind, DeviceActionKind, DeviceActionState};
+use mttx_domain::{CommandKind, DeviceActionKind, DeviceActionState, DevicePlatform};
 
 use super::*;
 use crate::AppleStatus;
-use crate::actions::DeviceActionRequest;
-use crate::device::Device;
+use crate::actions::{DeviceActionRequest, NewDeviceCommand};
+use crate::apple::{AppleCommandReport, apple_request_type, command_status, fact_changes};
+use crate::device::{Device, DeviceChange, DeviceGrant};
 use crate::machines::device as machine;
 use crate::machines::device_action::{DeviceAction, Event};
 use crate::machines::{Stored, step};
@@ -198,6 +199,52 @@ fn apple_commands() -> Vec<CommandKind> {
         .collect()
 }
 
+/// Applies an Apple device's answer to a command it was sent, in the caller's transaction. Returns
+/// the answered command, or `None` unless the device was sent it and it is still awaiting an answer.
+pub(super) async fn answer_command(
+    tx: &mut Transaction,
+    tenant: &TenantId,
+    device_id: &DeviceId,
+    record: DeviceActionRecord,
+    status: AppleStatus,
+    result: Option<String>,
+    now: Timestamp,
+) -> Result<Option<DeviceActionRecord>, Error> {
+    if record.delivered_at.is_none() {
+        return Ok(None);
+    }
+    let (event, point) = match status {
+        AppleStatus::NotNow => (Event::NotNow { at: now }, None),
+        AppleStatus::Acknowledged => (
+            Event::Acknowledged {
+                outcome: CommandOutcome::Completed,
+                detail: None,
+                at: now,
+            },
+            Some(machine::ActionPoint::Completed),
+        ),
+        AppleStatus::Error | AppleStatus::CommandFormatError | AppleStatus::Idle => (
+            Event::Acknowledged {
+                outcome: CommandOutcome::Failed,
+                detail: Some(result.clone().unwrap_or_else(|| status.as_str().to_owned())),
+                at: now,
+            },
+            Some(machine::ActionPoint::Failed),
+        ),
+    };
+    let Some(mut next) = step::<DeviceAction, _>(&record, event, now)? else {
+        return Ok(None);
+    };
+    if status != AppleStatus::NotNow {
+        next.result = result;
+    }
+    write_device_action_state(&mut *tx, &mut next).await?;
+    if let Some(point) = point {
+        move_for_action(&mut *tx, tenant, device_id, next.action_type, point, now).await?;
+    }
+    Ok(Some(next))
+}
+
 impl Depot {
     /// Inserts a device action into the caller's transaction. Returns the pending
     /// action of the same type instead when there is one, and writes nothing then.
@@ -297,16 +344,31 @@ impl Depot {
         Ok(DeviceActionCreateOutcome::Created(record))
     }
 
-    /// Create a device action for an internal command, or return the pending one of
-    /// the same type. Records no event: the device protocol and the Apple setup
-    /// queue these. Administrator requests go through `device_action_request`.
-    pub async fn device_action_create(
+    /// Queues an internal command for the grant's device, or returns the pending command of the
+    /// same type. Any grant on the device may queue one, since the command is the server's own
+    /// query. Records no event: administrator requests go through `device_action_request`.
+    pub async fn device_command_queue<R, P>(
         &self,
-        action: NewDeviceAction,
+        grant: &Grant<R, On<Device, Tenant>, P>,
+        command: NewDeviceCommand,
     ) -> Result<DeviceActionCreateOutcome, Error> {
-        op("create device action", async {
+        op("queue device command", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let outcome = self.create_action_in(&mut tx, action).await?;
+            let outcome = self
+                .create_action_in(
+                    &mut tx,
+                    NewDeviceAction {
+                        id: command.id,
+                        tenant_id: grant.tenant().clone(),
+                        device_id: grant.scope().resource().id.clone(),
+                        action_type: command.action_type,
+                        parameters: command.parameters,
+                        encrypted_secret: command.encrypted_secret,
+                        requested_at: command.requested_at,
+                        requested_by: None,
+                    },
+                )
+                .await?;
             tx.commit().await?;
             Ok(outcome)
         })
@@ -567,11 +629,10 @@ impl Depot {
         .await
     }
 
-    /// Complete pending actions of one type when the device checks in.
+    /// Complete pending actions of one type when the grant's device checks in.
     pub async fn device_action_complete_pending(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &DeviceGrant,
         action_type: CommandKind,
         now: Timestamp,
     ) -> Result<Vec<DeviceActionRecord>, Error> {
@@ -586,8 +647,8 @@ impl Depot {
                 self.pool.dialect().lock(),
                 terminal = sql_list(CommandState::TERMINAL, CommandState::as_str),
             ))
-            .bind(tenant)
-            .bind(Text(device_id.clone()))
+            .bind(grant.tenant())
+            .bind(Text(grant.scope().resource().id.clone()))
             .bind(Text(action_type))
             .fetch_all::<DeviceActionRow>(&mut tx)
             .await?
@@ -611,23 +672,94 @@ impl Depot {
         .await
     }
 
-    /// Take the next Apple command for a device and mark it delivered. Oldest first.
-    /// Commands sent but not yet answered are sent again. With `skip_not_now`, deferred
-    /// commands wait for the device's next session.
-    pub async fn command_next(
+    /// Records an Apple device's command report in one transaction: the facts it answered, the
+    /// result of the command it named, and the next command to send. Records the check-in, then
+    /// `device.sync` for changed facts, `device.command_result` when the report names a command,
+    /// and `device.command_delivered` for a command handed out. Returns the command handed out,
+    /// or `None` when the device has none for this report. Commands sent but not yet answered
+    /// are sent again; with `NotNow`, deferred commands wait for the next session.
+    pub async fn apple_command_report(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &DeviceGrant,
+        report: AppleCommandReport,
         now: Timestamp,
-        skip_not_now: bool,
     ) -> Result<Option<DeviceActionRecord>, Error> {
-        op("take next device command", async {
+        op("record Apple command report", async {
+            let tenant = grant.tenant();
+            let device_id = grant.scope().resource().id.clone();
             let mut tx = begin_tx(&self.pool).await?;
-            let states = if skip_not_now {
-                "'queued', 'delivered'"
-            } else {
-                "'queued', 'delivered', 'deferred'"
+            let Some(mut device) = load_device(&mut tx, tenant, &device_id)
+                .await?
+                .filter(|device| device.apple().is_some())
+            else {
+                return Err(Error::data("Apple device is missing"));
             };
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCheckin {
+                    device: device_id.clone(),
+                    platform: DevicePlatform::Apple,
+                    message: report.checkin,
+                },
+            )
+            .await?;
+            if let Some(facts) = report.facts {
+                let changed = device
+                    .apple()
+                    .map(|apple| fact_changes(&apple.facts, &facts))
+                    .unwrap_or_default();
+                apply_change(&mut device, DeviceChange::AppleFacts(facts), now)?;
+                write_device(&mut tx, &mut device).await?;
+                if !changed.is_empty() {
+                    self.record(
+                        &mut tx,
+                        grant,
+                        Outcome::Success,
+                        AuditData::DeviceSync {
+                            device: device_id.clone(),
+                            platform: DevicePlatform::Apple,
+                            applied: 0,
+                            failures: Vec::new(),
+                            facts: changed,
+                        },
+                    )
+                    .await?;
+                }
+            }
+            if let Some(command) = report.command {
+                let record = load_device_action(&mut tx, tenant, &device_id, &command).await?;
+                let request_type = record
+                    .as_ref()
+                    .and_then(|record| apple_request_type(record.action_type))
+                    .map(str::to_owned);
+                if let Some(record) = record {
+                    answer_command(
+                        &mut tx,
+                        tenant,
+                        &device_id,
+                        record,
+                        report.status,
+                        report.result,
+                        now,
+                    )
+                    .await?;
+                }
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DeviceCommandResult {
+                        device: device_id.clone(),
+                        command,
+                        request_type,
+                        status: command_status(report.status),
+                        errors: report.errors,
+                    },
+                )
+                .await?;
+            }
             let next: Option<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
@@ -635,6 +767,11 @@ impl Depot {
          ORDER BY requested_at, id LIMIT 1{}",
                 DeviceActionRow::COLUMNS,
                 self.pool.dialect().lock(),
+                states = if report.status == AppleStatus::NotNow {
+                    "'queued', 'delivered'"
+                } else {
+                    "'queued', 'delivered', 'deferred'"
+                },
                 apple = sql_list(&apple_commands(), CommandKind::as_str),
             ))
             .bind(tenant)
@@ -643,69 +780,30 @@ impl Depot {
             .await?
             .map(DeviceActionRecord::from);
             let Some(record) = next else {
+                tx.commit().await?;
                 return Ok(None);
             };
             let event = Event::Delivered { at: now };
             let Some(mut delivered) = step::<DeviceAction, _>(&record, event, now)? else {
+                tx.commit().await?;
                 return Ok(None);
             };
             write_device_action_state(&mut tx, &mut delivered).await?;
+            let request_type = apple_request_type(delivered.action_type)
+                .ok_or_else(|| Error::data("Apple command has no request type"))?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCommandDelivered {
+                    device: device_id,
+                    command: delivered.id.clone(),
+                    request_type: request_type.to_owned(),
+                },
+            )
+            .await?;
             tx.commit().await?;
             Ok(Some(delivered))
-        })
-        .await
-    }
-
-    /// Record an Apple device's answer to a command it was sent. Returns the
-    /// updated command, or None unless this device was sent it and it is still awaiting an answer.
-    pub async fn command_result(
-        &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
-        id: &CommandId,
-        status: AppleStatus,
-        result: Option<String>,
-        now: Timestamp,
-    ) -> Result<Option<DeviceActionRecord>, Error> {
-        op("record device command result", async {
-            let mut tx = begin_tx(&self.pool).await?;
-            let Some(record) = load_device_action(&mut tx, tenant, device_id, id).await? else {
-                return Ok(None);
-            };
-            if record.delivered_at.is_none() {
-                return Ok(None);
-            }
-            let (event, point) = match status {
-                AppleStatus::NotNow => (Event::NotNow { at: now }, None),
-                AppleStatus::Acknowledged => (
-                    Event::Acknowledged {
-                        outcome: CommandOutcome::Completed,
-                        detail: None,
-                        at: now,
-                    },
-                    Some(machine::ActionPoint::Completed),
-                ),
-                AppleStatus::Error | AppleStatus::CommandFormatError | AppleStatus::Idle => (
-                    Event::Acknowledged {
-                        outcome: CommandOutcome::Failed,
-                        detail: Some(result.clone().unwrap_or_else(|| status.as_str().to_owned())),
-                        at: now,
-                    },
-                    Some(machine::ActionPoint::Failed),
-                ),
-            };
-            let Some(mut next) = step::<DeviceAction, _>(&record, event, now)? else {
-                return Ok(None);
-            };
-            if status != AppleStatus::NotNow {
-                next.result = result;
-            }
-            write_device_action_state(&mut tx, &mut next).await?;
-            if let Some(point) = point {
-                move_for_action(&mut tx, tenant, device_id, next.action_type, point, now).await?;
-            }
-            tx.commit().await?;
-            Ok(Some(next))
         })
         .await
     }

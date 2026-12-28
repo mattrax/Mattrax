@@ -187,23 +187,31 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
         })
         .await
         .unwrap();
+    let grant = mttx_api_backend::auth::device_grant(
+        &server.state,
+        DeviceId::from_label(id),
+        mttx_domain::DevicePlatform::Apple,
+        tenant.id.clone(),
+        None,
+    );
     let outcome = server
         .depot()
-        .apple_device_authenticate(mttx_depot::AppleAuthenticateInput {
-            tenant_id: tenant.id.clone(),
-            new_device_id: DeviceId::from_label(id),
-            udid: format!("UDID-{id}"),
-            certificate_id: certificate.id,
-            tenant_max_devices: None,
-            device_name: Some(id.to_owned()),
-            model: Some("iPhone15,2".to_owned()),
-            model_identifier: None,
-            product_name: Some("iPhone".to_owned()),
-            os_version: Some("18.1".to_owned()),
-            build_version: None,
-            serial_number: Some(format!("SER-{id}")),
-            now,
-        })
+        .apple_device_authenticate(
+            &grant,
+            mttx_depot::AppleAuthenticateInput {
+                udid: format!("UDID-{id}"),
+                certificate_id: certificate.id,
+                tenant_max_devices: None,
+                device_name: Some(id.to_owned()),
+                model: Some("iPhone15,2".to_owned()),
+                model_identifier: None,
+                product_name: Some("iPhone".to_owned()),
+                os_version: Some("18.1".to_owned()),
+                build_version: None,
+                serial_number: Some(format!("SER-{id}")),
+                now,
+            },
+        )
         .await
         .unwrap();
     let mttx_depot::AppleAuthenticateOutcome::Authenticated(device) = outcome else {

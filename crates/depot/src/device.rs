@@ -6,6 +6,7 @@
 
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
+use mttx_authz::{DeviceProtocol, On};
 use mttx_domain::{CertificateId, DeviceId, EnrollmentSessionId, Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -141,3 +142,8 @@ impl mttx_authz::Within<mttx_authz::Tenant> for Device {
         self.tenant_id == scope.id
     }
 }
+
+/// A grant for one device's own protocol requests, bound to the device it names. The device
+/// is the grant's principal, so its events record it as the actor.
+pub type DeviceGrant =
+    mttx_authz::Grant<DeviceProtocol, On<Device, mttx_authz::Tenant>, mttx_authz::Device>;

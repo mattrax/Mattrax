@@ -104,6 +104,17 @@ pub struct NewDeviceAction {
     pub requested_by: Option<Actor>,
 }
 
+/// An internal command for the grant's device, which the device protocol queues. The device
+/// comes from the grant and no administrator requested it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewDeviceCommand {
+    pub id: CommandId,
+    pub action_type: CommandKind,
+    pub parameters: String,
+    pub encrypted_secret: Option<String>,
+    pub requested_at: Timestamp,
+}
+
 /// An action an administrator requests for one device. The tenant, device and requester
 /// come from the grant.
 #[derive(Clone, Debug, PartialEq, Eq)]
