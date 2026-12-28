@@ -129,8 +129,8 @@ macro_rules! public_group {
     };
 }
 
-/// Marks an operation as internal: the public API document leaves it out.
-const INTERNAL_OPERATION: &str = r#"{"x-internal": true}"#;
+/// Marks an operation as internal: the public API document leaves it out. Not `x-internal`, which Scalar hides from every page.
+const INTERNAL_OPERATION: &str = r#"{"x-mattrax-internal": true}"#;
 
 public_group!(System, "System", V1);
 

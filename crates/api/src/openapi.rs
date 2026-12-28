@@ -144,7 +144,7 @@ const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 
-/// Leaves the operations marked `x-internal` out of a document, then the path items, tags and schemas the rest
+/// Leaves the operations marked `x-mattrax-internal` out of a document, then the path items, tags and schemas the rest
 /// of it no longer uses. The public API document is the full document with this applied.
 ///
 /// Registered as an `OpenAPI::Transform` on the router that generates the public document.
@@ -166,7 +166,7 @@ pub fn hide_internal(document: &mut Value) {
 }
 
 fn is_internal_operation(method: &str, operation: &Value) -> bool {
-    METHODS.contains(&method) && operation.get("x-internal") == Some(&Value::Bool(true))
+    METHODS.contains(&method) && operation.get("x-mattrax-internal") == Some(&Value::Bool(true))
 }
 
 fn prune_tags(root: &mut Map<String, Value>) {
@@ -278,7 +278,7 @@ mod tests {
                     "get": {
                         "operationId": "getApproval",
                         "tags": ["Internal"],
-                        "x-internal": true,
+                        "x-mattrax-internal": true,
                         "responses": { "200": { "$ref": "#/components/schemas/Approval" } }
                     }
                 }
