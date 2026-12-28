@@ -88,12 +88,6 @@ impl ServerLayer for TenantHosts {
     }
 }
 
-/// The public docs page, which shows the internal operations in development builds too.
-const PUBLIC_DOCS_PATH: &str = "/api/docs";
-
-/// The page with every operation, which `/api/docs?internal` redirects to.
-const INTERNAL_DOCS_PATH: &str = "/api/docs/internal";
-
 /// The document the public docs page reads. Development builds read the full
 /// document, so the page shows internal operations there.
 fn public_docs_spec_url(development: bool) -> &'static str {
@@ -101,42 +95,6 @@ fn public_docs_spec_url(development: bool) -> &'static str {
         "/api/openapi.internal.json"
     } else {
         "/api/openapi.json"
-    }
-}
-
-/// Whether a request asks the public docs page for the internal reference: it
-/// has an `internal` query key, whatever its value.
-fn asks_for_internal_docs(path: &str, query: Option<&str>) -> bool {
-    path == PUBLIC_DOCS_PATH
-        && query.is_some_and(|query| {
-            query
-                .split('&')
-                .any(|pair| pair.split_once('=').map_or(pair, |(key, _)| key) == "internal")
-        })
-}
-
-/// Sends `/api/docs?internal` to the internal docs page. The redirect is never
-/// shared-cacheable, so the edge can't serve it for a plain `/api/docs`.
-struct InternalDocsRedirect;
-
-impl ServerLayer for InternalDocsRedirect {
-    fn wrap(
-        &self,
-        _endpoint: Option<&ErasedEndpoint>,
-        request: &ServerRequest,
-        next: ServerFuture,
-    ) -> ServerFuture {
-        if !asks_for_internal_docs(request.uri().path(), request.uri().query()) {
-            return next;
-        }
-        Box::pin(async {
-            http::Response::builder()
-                .status(StatusCode::TEMPORARY_REDIRECT)
-                .header(http::header::LOCATION, INTERNAL_DOCS_PATH)
-                .header(http::header::CACHE_CONTROL, "no-store")
-                .body(Body::empty())
-                .unwrap_or_else(|_| http::Response::new(Body::empty()))
-        })
     }
 }
 
@@ -455,7 +413,6 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         .layer(ruse_tracing::Tracing::new())
         .layer(SecurityHeaders)
         .layer(Compression::new())
-        .layer(InternalDocsRedirect)
         .layer(TenantHosts(state.hosts().clone()));
 
     let spec = ruse_openapi::generate(
@@ -483,14 +440,14 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         ))
         .merge(
             ruse_openapi::scalar::Docs::new(
-                PUBLIC_DOCS_PATH,
+                "/api/docs",
                 public_docs_spec_url(cfg!(debug_assertions)),
             )
             .title("Mattrax API Reference")
             .router(),
         )
         .merge(
-            ruse_openapi::scalar::Docs::new(INTERNAL_DOCS_PATH, "/api/openapi.internal.json")
+            ruse_openapi::scalar::Docs::new("/api/docs/internal", "/api/openapi.internal.json")
                 .title("Mattrax Internal API Reference")
                 .router(),
         );
