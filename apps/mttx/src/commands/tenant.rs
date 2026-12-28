@@ -56,8 +56,8 @@ fn show(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error>
         println!("Tenant: {} ({})", tenant_record.name, tenant_record.id);
         println!("Web: {server}/t/{}", tenant_record.id);
         println!("Enrollment URL: {server}/enroll/{}", tenant_record.id);
-        match tenant_record.active_deployment {
-            Some(version) => println!("Active deployment: v{version}"),
+        match &tenant_record.active_deployment {
+            Some(deployment) => println!("Active deployment: {deployment}"),
             None => println!("Active deployment: none"),
         }
         if view.permissions.is_empty() {

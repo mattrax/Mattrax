@@ -4,7 +4,7 @@ use mttx_api::{
     CommonError, CreateTenantError, GetDeploymentConfigError, Health, HealthStatus, ServicesState,
 };
 use mttx_config::ResolvedConfig;
-use mttx_domain::{Email, Tenant, TenantId};
+use mttx_domain::{DeploymentId, Email, Tenant, TenantId};
 use mttx_machine::{Cx, Kind, Machine, Next};
 
 use crate::client::CLOUD_URL;
@@ -105,10 +105,12 @@ pub enum InitState {
     SigningIn {
         context: InitContext,
         tenant_id: TenantId,
+        deployment: DeploymentId,
     },
     Exporting {
         context: InitContext,
         tenant_id: TenantId,
+        deployment: DeploymentId,
     },
     Writing,
     Done,
@@ -164,6 +166,7 @@ pub enum InitEffect {
     ExportConfig {
         server: String,
         tenant_id: TenantId,
+        deployment: DeploymentId,
     },
     WriteConfig {
         config_path: PathBuf,
@@ -522,10 +525,17 @@ impl Machine for Init {
                         context.server, created.id, tenant_id
                     ));
                 }
+                let Some(deployment) = created.active_deployment else {
+                    return failed(format!(
+                        "{} created tenant {} without a deployment",
+                        context.server, created.id
+                    ));
+                };
                 Ok(Next::new(
                     Some(InitState::SigningIn {
                         context: context.clone(),
                         tenant_id: tenant_id.clone(),
+                        deployment,
                     }),
                     vec![InitEffect::SignInToTenant {
                         server: context.server.clone(),
@@ -533,7 +543,14 @@ impl Machine for Init {
                     }],
                 ))
             }
-            (Some(InitState::SigningIn { context, tenant_id }), InitEvent::SignedIn(result)) => {
+            (
+                Some(InitState::SigningIn {
+                    context,
+                    tenant_id,
+                    deployment,
+                }),
+                InitEvent::SignedIn(result),
+            ) => {
                 result.map_err(|message| {
                     InitError::Failed(format!(
                         "created the tenant, but signing in to it failed: {message}"
@@ -543,15 +560,19 @@ impl Machine for Init {
                     Some(InitState::Exporting {
                         context: context.clone(),
                         tenant_id: tenant_id.clone(),
+                        deployment: deployment.clone(),
                     }),
                     vec![InitEffect::ExportConfig {
                         server: context.server.clone(),
                         tenant_id: tenant_id.clone(),
+                        deployment: deployment.clone(),
                     }],
                 ))
             }
             (
-                Some(InitState::Exporting { context, tenant_id }),
+                Some(InitState::Exporting {
+                    context, tenant_id, ..
+                }),
                 InitEvent::ConfigExported(result),
             ) => {
                 let exported = result.map_err(|error| InitError::Failed(error.to_string()))?;

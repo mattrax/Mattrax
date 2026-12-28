@@ -1,4 +1,5 @@
-//! File upload, download and blob route handlers.
+//! File upload planning, the blob routes for local-filesystem storage, and the helpers deployments use
+//! to upload and download files.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -6,11 +7,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _};
-use mttx_api::{
-    CREATE_FILE_DOWNLOADS, CREATE_FILE_UPLOADS, CreateFileDownloadsRequest,
-    CreateFileDownloadsResponse, CreateFileUploadsResponse, DOWNLOAD_BLOB, DeploymentsRead,
-    DeploymentsWrite, Files, UPLOAD_BLOB,
-};
+use mttx_api::{Blobs, DOWNLOAD_BLOB, Issue, Problem, UPLOAD_BLOB};
 use mttx_domain::{
     DownloadTarget, FileInfo, MultipartUpload as ApiMultipartUpload, PartUpload, Sha256,
     SingleUpload, TenantId, Timestamp, UploadTarget,
@@ -19,13 +16,17 @@ use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{PublicLayer, TenantLayer, internal, problem, tenant_not_found};
+use crate::auth::{PublicLayer, internal, problem, problem_with, tenant_not_found};
 use crate::blob_token::{self, Token};
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, file_key};
 
-const MAX_FILES_PER_REQUEST: usize = 1000;
-const MAX_UPLOAD_URL_TTL: Duration = Duration::from_secs(15 * 60);
+/// How long a single-request upload URL works.
+const UPLOAD_URL_MINUTES: i64 = 60;
+const MAX_UPLOAD_URL_TTL: Duration = Duration::from_secs(60 * 60);
+/// How long a download URL works.
+const DOWNLOAD_URL_MINUTES: i64 = 15;
+const DOWNLOAD_URL_TTL: Duration = Duration::from_secs(15 * 60);
 /// How long a multipart upload's part URLs stay valid, and how long an unfinished
 /// upload is kept before the purge discards it.
 pub(crate) const UPLOAD_LIFETIME_DAYS: i64 = 1;
@@ -41,13 +42,11 @@ const LOCAL_PART_SIZE: u64 = 4 * MIB;
 const STORAGE_CHECKS: usize = 16;
 const PART_SIGNINGS: usize = 8;
 
-pub fn files(state: Arc<ApiState>) -> Group<Files> {
-    Group::<Files>::new()
+pub fn blobs(state: Arc<ApiState>) -> Group<Blobs> {
+    Group::<Blobs>::new()
         .annotate(OpenAPI::Description(
-            "Upload and download files referenced by configuration, such as installers and certificates.",
+            "The signed URLs that receive and serve files when the server stores them on its local filesystem.",
         ))
-        .with(create_file_uploads(Arc::clone(&state)))
-        .with(create_file_downloads(Arc::clone(&state)))
         .with(upload_blob(Arc::clone(&state)))
         .with(download_blob(state))
 }
@@ -80,12 +79,12 @@ fn part_len(size: u64, part_size: u64, part_number: u32) -> u64 {
     part_size.min(size.saturating_sub(offset))
 }
 
-/// A file the manifest asks the client to upload.
-struct Missing {
-    sha256: Sha256,
-    size: u64,
+/// A file that needs an upload target, and how it is uploaded.
+pub(crate) struct Missing {
+    pub(crate) sha256: Sha256,
+    pub(crate) size: u64,
     /// The part size and part count, when the file is uploaded in parts.
-    layout: Option<(u64, u64)>,
+    pub(crate) layout: Option<(u64, u64)>,
 }
 
 /// A multipart upload being prepared for one file.
@@ -95,23 +94,6 @@ struct Pending<'a> {
     size: u64,
     upload: &'a MultipartUpload,
     expires_at: Timestamp,
-}
-
-/// The size of every file stored for `tenant`, keyed by storage key.
-async fn stored_sizes_by_key(
-    state: &ApiState,
-    tenant: &TenantId,
-) -> Result<BTreeMap<String, u64>, String> {
-    let prefix = format!("tenants/{tenant}/files/sha256/");
-    let files = state
-        .storage
-        .list(&prefix)
-        .await
-        .map_err(|error| format!("list stored files: {error}"))?;
-    Ok(files
-        .into_iter()
-        .map(|file| (file.key, file.size))
-        .collect())
 }
 
 /// The stored size of each hash in the tenant's storage, in order; `None` where storage has no object.
@@ -256,78 +238,97 @@ fn storage_failure<L: ruse::ResponseSet>(
     }
 }
 
-fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantLayer::<DeploymentsWrite>::new(&state);
-    CREATE_FILE_UPLOADS.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let tenant = req.path.tenant.clone();
-            let request = req.payload;
-            if request.files.len() > MAX_FILES_PER_REQUEST {
+/// Plans how each file that storage lacks is uploaded. Refuses a file storage can't take, before
+/// anything is stored.
+pub(crate) fn plan_uploads(
+    state: &ApiState,
+    missing: &[FileInfo],
+) -> Result<Vec<Missing>, Errors<()>> {
+    let s3 = state.storage.kind() == "s3";
+    missing
+        .iter()
+        .map(|file| {
+            if s3 && file.size > S3_MAX_FILE_SIZE {
                 return Err(problem(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "invalid-request",
-                    format!("at most {MAX_FILES_PER_REQUEST} files can be queried at once"),
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "file-too-large",
+                    format!("file {} is larger than 5 TiB", file.sha256),
                 ));
             }
-            let s3 = state.storage.kind() == "s3";
-
-            // Deduplicate by hash, keeping the first size.
-            let mut specs: BTreeMap<Sha256, u64> = BTreeMap::new();
-            for file in request.files {
-                if s3 && file.size > S3_MAX_FILE_SIZE {
-                    return Err(problem(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "file-too-large",
-                        format!("file {} is larger than 5 TiB", file.sha256),
-                    ));
-                }
-                specs.entry(file.sha256).or_insert(file.size);
+            let layout = multipart_layout(s3, file.size);
+            if layout.is_some_and(|(_, count)| count > MAX_PARTS) {
+                return Err(problem(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "file-too-large",
+                    format!("file {} needs more than {MAX_PARTS} parts", file.sha256),
+                ));
             }
+            Ok(Missing {
+                sha256: file.sha256.clone(),
+                size: file.size,
+                layout,
+            })
+        })
+        .collect()
+}
 
-            let stored = stored_sizes_by_key(&state, &tenant)
-                .await
-                .map_err(internal)?;
-            let mut existing = Vec::new();
-            let mut missing = Vec::new();
-            for (sha256, size) in specs {
-                if stored.get(&file_key(&tenant, &sha256)) == Some(&size) {
-                    existing.push(FileInfo { sha256, size });
-                    continue;
-                }
-                let layout = multipart_layout(s3, size);
-                if layout.is_some_and(|(_, count)| count > MAX_PARTS) {
-                    return Err(problem(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "file-too-large",
-                        format!("file {sha256} needs more than {MAX_PARTS} parts"),
-                    ));
-                }
-                missing.push(Missing {
-                    sha256,
-                    size,
-                    layout,
-                });
-            }
+/// The upload target for each planned file, in order.
+pub(crate) async fn upload_targets(
+    state: &ApiState,
+    tenant: &TenantId,
+    planned: Vec<Missing>,
+) -> Result<Vec<UploadTarget>, Errors<()>> {
+    let now = state.now();
+    futures_util::stream::iter(planned)
+        .map(|missing| {
+            let tenant = tenant.clone();
+            async move { upload_target(state, &tenant, missing, now).await }
+        })
+        .buffered(STORAGE_CHECKS)
+        .try_collect()
+        .await
+        .map_err(internal)
+}
 
-            let now = state.now();
-            let state: &ApiState = &state;
-            let uploads: Vec<UploadTarget> = futures_util::stream::iter(missing)
-                .map(|missing| {
-                    let tenant = tenant.clone();
-                    async move { upload_target(state, &tenant, missing, now).await }
-                })
-                .buffered(STORAGE_CHECKS)
-                .try_collect()
-                .await
-                .map_err(internal)?;
+/// Each distinct file once, keeping the first size seen for its hash.
+pub(crate) fn unique_files(files: &[FileInfo]) -> Vec<FileInfo> {
+    let mut seen: BTreeMap<&Sha256, ()> = BTreeMap::new();
+    files
+        .iter()
+        .filter(|file| seen.insert(&file.sha256, ()).is_none())
+        .cloned()
+        .collect()
+}
 
-            Ok(Responses::new(CreateFileUploadsResponse {
-                existing,
-                uploads,
-            }))
-        }
-    })
+/// The problem for files a deployment references that storage doesn't hold yet.
+pub(crate) fn missing_files<L: ruse::ResponseSet>(missing: &[FileInfo]) -> Errors<L> {
+    let issues = missing
+        .iter()
+        .map(|file| {
+            Issue::error(
+                "missing-file",
+                String::new(),
+                format!(
+                    "file {} ({} bytes) has not been uploaded",
+                    file.sha256, file.size
+                ),
+            )
+        })
+        .collect();
+    let list = missing
+        .iter()
+        .map(|file| file.sha256.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    problem_with(
+        Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "missing-files",
+            format!("the configuration references missing files: {list}"),
+        )
+        .with_issues(issues),
+        &[],
+    )
 }
 
 /// The upload target for one missing file: a single URL, or a multipart upload
@@ -452,7 +453,7 @@ async fn single_target(
     size: u64,
     now: Timestamp,
 ) -> Result<UploadTarget, String> {
-    let expires_at = now.add_minutes(15);
+    let expires_at = now.add_minutes(UPLOAD_URL_MINUTES);
     let presigned = state
         .storage
         .presign(Presign::Put {
@@ -490,36 +491,6 @@ async fn single_target(
     }))
 }
 
-fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantLayer::<DeploymentsRead>::new(&state);
-    CREATE_FILE_DOWNLOADS.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let tenant = req.path.tenant.clone();
-            let request: CreateFileDownloadsRequest = req.payload;
-            let missing = missing_hashes(&state, &tenant, &request.sha256)
-                .await
-                .map_err(internal)?;
-            if let Some(first) = missing.first() {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "file-not-found",
-                    format!("file {first} is not stored"),
-                ));
-            }
-            let mut downloads = Vec::new();
-            for sha256 in &request.sha256 {
-                downloads.push(
-                    download_url(&state, &tenant, sha256)
-                        .await
-                        .map_err(internal)?,
-                );
-            }
-            Ok(Responses::new(CreateFileDownloadsResponse { downloads }))
-        }
-    })
-}
-
 /// A URL that downloads a stored file for 15 minutes: a presigned storage URL,
 /// or a signed blob route URL when storage can't presign.
 pub(crate) async fn download_url(
@@ -527,12 +498,12 @@ pub(crate) async fn download_url(
     tenant: &TenantId,
     sha256: &Sha256,
 ) -> Result<DownloadTarget, String> {
-    let expires_at = state.now().add_minutes(15);
+    let expires_at = state.now().add_minutes(DOWNLOAD_URL_MINUTES);
     let presigned = state
         .storage
         .presign(Presign::Get {
             key: file_key(tenant, sha256),
-            expires_in: MAX_UPLOAD_URL_TTL,
+            expires_in: DOWNLOAD_URL_TTL,
         })
         .await
         .map_err(|error| format!("presign download: {error}"))?;
@@ -558,7 +529,7 @@ pub(crate) async fn download_url(
     })
 }
 
-fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
+fn upload_blob(state: Arc<ApiState>) -> Handled<Blobs> {
     UPLOAD_BLOB.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -641,7 +612,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
     })
 }
 
-fn download_blob(state: Arc<ApiState>) -> Handled<Files> {
+fn download_blob(state: Arc<ApiState>) -> Handled<Blobs> {
     DOWNLOAD_BLOB.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {

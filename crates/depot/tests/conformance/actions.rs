@@ -29,7 +29,7 @@ pub(crate) fn action_request(
     actor: &Actor,
 ) -> NewDeviceAction {
     NewDeviceAction {
-        id: CommandId::new(id),
+        id: CommandId::from_label(id),
         tenant_id: tenant.clone(),
         device_id: device_id.clone(),
         action_type: CommandKind::parse(action_type).expect("a known command kind"),
@@ -70,7 +70,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             now,
             &actor,
         )), DeviceActionCreateOutcome::Created(record) => record);
-    assert_eq!(wipe.id.as_str(), "act-wipe-1");
+    assert_eq!(wipe.id, CommandId::from_label("act-wipe-1"));
     assert_eq!(wipe.tenant_id, tenant);
     assert_eq!(wipe.device_id, device_id);
     assert_eq!(
@@ -87,7 +87,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(wipe.error, None);
     assert_eq!(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::new("act-wipe-1"))
+            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-wipe-1"))
             .await),
         Some(wipe.clone())
     );
@@ -114,7 +114,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         now.add_seconds(1),
         &actor,
     )), DeviceActionCreateOutcome::AlreadyPending(record) => {
-        assert_eq!(record.id.as_str(), "act-wipe-1");
+        assert_eq!(record.id, CommandId::from_label("act-wipe-1"));
     });
     let _lock = expect!(depot
         .device_action_create(action_request(
@@ -128,21 +128,21 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
 
     let cancel_now = now.add_seconds(2);
     let cancelled = expect!(depot
-        .device_action_cancel(&tenant, &device_id, &CommandId::new("act-wipe-1"), cancel_now), DeviceActionCancelOutcome::Cancelled(record) => record);
+        .device_action_cancel(&tenant, &device_id, &CommandId::from_label("act-wipe-1"), cancel_now), DeviceActionCancelOutcome::Cancelled(record) => record);
     assert_eq!(cancelled.cancelled_at, Some(cancel_now));
     assert_eq!(
         ok(depot
             .device_action_cancel(
                 &tenant,
                 &device_id,
-                &CommandId::new("act-missing"),
+                &CommandId::from_label("act-missing"),
                 cancel_now
             )
             .await),
         DeviceActionCancelOutcome::NotFound
     );
     expect!(depot
-    .device_action_cancel(&tenant, &device_id, &CommandId::new("act-wipe-1"), cancel_now), DeviceActionCancelOutcome::InvalidState(record) => {
+    .device_action_cancel(&tenant, &device_id, &CommandId::from_label("act-wipe-1"), cancel_now), DeviceActionCancelOutcome::InvalidState(record) => {
         assert_eq!(record.cancelled_at, Some(cancel_now));
     });
 
@@ -176,15 +176,15 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     );
     assert_eq!(delivered.commands.len(), 2);
     assert!(delivered.commands.contains(&Command::Lock {
-        id: CommandId::new("act-lock-1"),
+        id: CommandId::from_label("act-lock-1"),
     }));
     assert!(delivered.commands.contains(&Command::Wipe {
-        id: CommandId::new("act-wipe-2"),
+        id: CommandId::from_label("act-wipe-2"),
     }));
     assert_eq!(delivered.device.state, DeviceState::Enrolled);
     let delivered_action = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::new("act-wipe-2"))
+            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-wipe-2"))
             .await),
         "delivered action",
     );
@@ -200,7 +200,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
                 statuses: None,
                 facts: DeviceFacts::default(),
                 command_acks: vec![CommandAck {
-                    id: CommandId::new("act-wipe-2"),
+                    id: CommandId::from_label("act-wipe-2"),
                     outcome: CommandOutcome::Received,
                     detail: None,
                 }],
@@ -213,7 +213,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(acknowledged.device.state, DeviceState::Unenrolling);
     let acked_action = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::new("act-wipe-2"))
+            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-wipe-2"))
             .await),
         "acknowledged action",
     );
@@ -222,7 +222,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         .device_action_cancel(
             &tenant,
             &device_id,
-            &CommandId::new("act-wipe-2"),
+            &CommandId::from_label("act-wipe-2"),
             ack_now.add_seconds(1),
         ), DeviceActionCancelOutcome::InvalidState(_) => {});
 
@@ -238,12 +238,12 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
                 facts: DeviceFacts::default(),
                 command_acks: vec![
                     CommandAck {
-                        id: CommandId::new("act-wipe-2"),
+                        id: CommandId::from_label("act-wipe-2"),
                         outcome: CommandOutcome::Completed,
                         detail: Some("done".to_owned()),
                     },
                     CommandAck {
-                        id: CommandId::new("act-lock-1"),
+                        id: CommandId::from_label("act-lock-1"),
                         outcome: CommandOutcome::Completed,
                         detail: None,
                     },
@@ -257,14 +257,14 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(completed.device.state, DeviceState::Unenrolled);
     let completed_action = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::new("act-wipe-2"))
+            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-wipe-2"))
             .await),
         "completed action",
     );
     assert_eq!(completed_action.completed_at, Some(complete_now));
     let lock_action = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::new("act-lock-1"))
+            .device_action_get(&tenant, &device_id, &CommandId::from_label("act-lock-1"))
             .await),
         "completed lock",
     );
@@ -309,7 +309,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(
         delivered.commands,
         vec![Command::Unenroll {
-            id: CommandId::new("act-fail-1"),
+            id: CommandId::from_label("act-fail-1"),
         }]
     );
     ok(depot
@@ -321,7 +321,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             statuses: None,
             facts: DeviceFacts::default(),
             command_acks: vec![CommandAck {
-                id: CommandId::new("act-fail-1"),
+                id: CommandId::from_label("act-fail-1"),
                 outcome: CommandOutcome::Failed,
                 detail: Some("boom".to_owned()),
             }],
@@ -331,7 +331,11 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         .await);
     let failed_action = some(
         ok(depot
-            .device_action_get(&tenant, &failed_device_id, &CommandId::new("act-fail-1"))
+            .device_action_get(
+                &tenant,
+                &failed_device_id,
+                &CommandId::from_label("act-fail-1"),
+            )
             .await),
         "failed action",
     );
@@ -372,7 +376,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             statuses: None,
             facts: DeviceFacts::default(),
             command_acks: vec![CommandAck {
-                id: CommandId::new("act-fail-2"),
+                id: CommandId::from_label("act-fail-2"),
                 outcome: CommandOutcome::Unsupported,
                 detail: None,
             }],
@@ -382,7 +386,11 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         .await);
     let unsupported_action = some(
         ok(depot
-            .device_action_get(&tenant, &failed_device_id, &CommandId::new("act-fail-2"))
+            .device_action_get(
+                &tenant,
+                &failed_device_id,
+                &CommandId::from_label("act-fail-2"),
+            )
             .await),
         "unsupported action",
     );
@@ -427,12 +435,16 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(
         delivered.commands,
         vec![Command::Sync {
-            id: CommandId::new("act-sync-1"),
+            id: CommandId::from_label("act-sync-1"),
         }]
     );
     let sync_action = some(
         ok(depot
-            .device_action_get(&tenant, &sync_device_id, &CommandId::new("act-sync-1"))
+            .device_action_get(
+                &tenant,
+                &sync_device_id,
+                &CommandId::from_label("act-sync-1"),
+            )
             .await),
         "sync action",
     );
@@ -447,7 +459,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             statuses: None,
             facts: DeviceFacts::default(),
             command_acks: vec![CommandAck {
-                id: CommandId::new("act-sync-1"),
+                id: CommandId::from_label("act-sync-1"),
                 outcome: CommandOutcome::Completed,
                 detail: None,
             }],
@@ -457,7 +469,11 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         .await);
     let sync_action = some(
         ok(depot
-            .device_action_get(&tenant, &sync_device_id, &CommandId::new("act-sync-1"))
+            .device_action_get(
+                &tenant,
+                &sync_device_id,
+                &CommandId::from_label("act-sync-1"),
+            )
             .await),
         "sync action",
     );
@@ -486,7 +502,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         )
         .await);
     assert_eq!(completed_pending.len(), 1);
-    assert_eq!(completed_pending[0].id.as_str(), "act-sync-2");
+    assert_eq!(completed_pending[0].id, CommandId::from_label("act-sync-2"));
     assert_eq!(
         completed_pending[0].completed_at,
         Some(sync_now.add_seconds(3))
@@ -512,7 +528,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
                     .device_action_mark_delivered(
                         &tenant,
                         &sync_device_id,
-                        &CommandId::new(id),
+                        &CommandId::from_label(id),
                         sync_now.add_seconds(5),
                     )
                     .await),
@@ -535,7 +551,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             .device_action_fail(
                 &tenant,
                 &sync_device_id,
-                &CommandId::new("act-sync-4"),
+                &CommandId::from_label("act-sync-4"),
                 "no push token",
                 sync_now.add_seconds(7),
             )
@@ -549,7 +565,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             .device_action_fail(
                 &tenant,
                 &sync_device_id,
-                &CommandId::new("act-sync-3"),
+                &CommandId::from_label("act-sync-3"),
                 "too late",
                 sync_now.add_seconds(8),
             )
@@ -584,7 +600,11 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(user_updated.state, DeviceState::Unenrolled);
     let user_action = some(
         ok(depot
-            .device_action_get(&tenant, &user_device_id, &CommandId::new("act-user-1"))
+            .device_action_get(
+                &tenant,
+                &user_device_id,
+                &CommandId::from_label("act-user-1"),
+            )
             .await),
         "user action",
     );
@@ -629,7 +649,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             statuses: None,
             facts: DeviceFacts::default(),
             command_acks: vec![CommandAck {
-                id: CommandId::new("act-unconfirmed-1"),
+                id: CommandId::from_label("act-unconfirmed-1"),
                 outcome: CommandOutcome::Received,
                 detail: None,
             }],
@@ -651,9 +671,9 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         depot,
         AppleAuthenticateInput {
             tenant_id: tenant.clone(),
-            new_device_id: DeviceId::new("apple-action-device"),
+            new_device_id: DeviceId::from_label("apple-action-device"),
             udid: "UDID-ACTION".to_owned(),
-            certificate_id: "cert-action".to_owned(),
+            certificate_id: CertificateId::from_label("cert-action"),
             tenant_max_devices: None,
             device_name: None,
             model: None,
@@ -685,10 +705,10 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             .await),
         "apple command next",
     );
-    assert_eq!(next.id.as_str(), "act-apple-wipe");
+    assert_eq!(next.id, CommandId::from_label("act-apple-wipe"));
     let delivered_apple_action = some(
         ok(depot
-            .device_action_get(&tenant, &apple.id, &CommandId::new("act-apple-wipe"))
+            .device_action_get(&tenant, &apple.id, &CommandId::from_label("act-apple-wipe"))
             .await),
         "delivered apple action",
     );
@@ -701,7 +721,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             .command_result(
                 &tenant,
                 &apple.id,
-                &CommandId::new("act-apple-wipe"),
+                &CommandId::from_label("act-apple-wipe"),
                 AppleStatus::parse("Acknowledged"),
                 Some("{}".to_owned()),
                 apple_now.add_seconds(2),
@@ -711,7 +731,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     );
     let apple_action = some(
         ok(depot
-            .device_action_get(&tenant, &apple.id, &CommandId::new("act-apple-wipe"))
+            .device_action_get(&tenant, &apple.id, &CommandId::from_label("act-apple-wipe"))
             .await),
         "apple action",
     );
@@ -739,7 +759,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             .command_result(
                 &tenant,
                 &apple.id,
-                &CommandId::new("act-apple-error"),
+                &CommandId::from_label("act-apple-error"),
                 AppleStatus::parse("Error"),
                 Some("nope".to_owned()),
                 apple_now.add_seconds(5),
@@ -749,7 +769,11 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     );
     let apple_error = some(
         ok(depot
-            .device_action_get(&tenant, &apple.id, &CommandId::new("act-apple-error"))
+            .device_action_get(
+                &tenant,
+                &apple.id,
+                &CommandId::from_label("act-apple-error"),
+            )
             .await),
         "apple error action",
     );
@@ -774,7 +798,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             .device_action_cancel(
                 &tenant,
                 &apple.id,
-                &CommandId::new("act-apple-cancel"),
+                &CommandId::from_label("act-apple-cancel"),
                 apple_now.add_seconds(7),
             )
             .await),
@@ -821,7 +845,7 @@ pub(crate) async fn test_device_action_pages(depot: &Depot) {
         )
         .await);
     assert_eq!(completed.len(), 1);
-    assert_eq!(completed[0].id.as_str(), "act-page-1");
+    assert_eq!(completed[0].id, CommandId::from_label("act-page-1"));
 
     assert_eq!(
         ok(depot
@@ -849,9 +873,12 @@ pub(crate) async fn test_device_action_pages(depot: &Depot) {
         first
             .items
             .iter()
-            .map(|action| action.id.as_str())
+            .map(|action| action.id.clone())
             .collect::<Vec<_>>(),
-        ["act-page-3", "act-page-2"]
+        [
+            CommandId::from_label("act-page-3"),
+            CommandId::from_label("act-page-2")
+        ]
     );
     let cursor_id = some(first.next_cursor.clone(), "next cursor");
     let cursor_action = some(
@@ -877,9 +904,9 @@ pub(crate) async fn test_device_action_pages(depot: &Depot) {
         second
             .items
             .iter()
-            .map(|action| action.id.as_str())
+            .map(|action| action.id.clone())
             .collect::<Vec<_>>(),
-        ["act-page-1"]
+        [CommandId::from_label("act-page-1")]
     );
     assert_eq!(second.next_cursor, None);
 
@@ -894,8 +921,8 @@ pub(crate) async fn test_device_action_pages(depot: &Depot) {
         completed_only
             .items
             .iter()
-            .map(|action| action.id.as_str())
+            .map(|action| action.id.clone())
             .collect::<Vec<_>>(),
-        ["act-page-1"]
+        [CommandId::from_label("act-page-1")]
     );
 }

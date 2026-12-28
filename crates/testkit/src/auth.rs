@@ -1,4 +1,4 @@
-use mttx_domain::Email;
+use mttx_domain::{Email, Timestamp};
 use ruse::test::TestRequest;
 
 use crate::dpop::DpopKey;
@@ -13,9 +13,15 @@ pub struct Credential {
 }
 
 impl Credential {
-    /// Sign `request` as this session for `method` on `url`.
-    pub fn apply<'a>(&self, request: TestRequest<'a>, method: &str, url: &str) -> TestRequest<'a> {
-        let proof = self.key.proof(method, url, Some(&self.secret));
+    /// Sign `request` as this session for `method` on `url`, with a proof issued at `now`.
+    pub fn apply<'a>(
+        &self,
+        request: TestRequest<'a>,
+        method: &str,
+        url: &str,
+        now: Timestamp,
+    ) -> TestRequest<'a> {
+        let proof = self.key.proof(method, url, Some(&self.secret), now);
         request
             .header("authorization", format!("DPoP {}", self.secret))
             .header("dpop", &proof)

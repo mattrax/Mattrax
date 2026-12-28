@@ -105,6 +105,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         16..=20 => crate::ci::generate,
         21..=24 => crate::saml::generate,
         25..=38 => crate::lifecycle::generate,
+        39..=41 => crate::drafts::generate,
         _ => |_, _| None,
     };
     if let Some(action) = module(prng, world) {

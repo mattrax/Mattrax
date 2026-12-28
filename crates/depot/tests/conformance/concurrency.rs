@@ -9,12 +9,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 
-use super::{create_tenant, genesis};
+use super::{create_tenant, deployment_of, genesis};
 
 use super::actor_for;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::DeviceId;
-use mttx_domain::{Sha256, TenantId};
+use mttx_domain::{DeploymentId, Sha256, TenantId};
 use mttx_domain::{SystemClock, SystemEntropy};
 
 use super::{
@@ -24,7 +24,7 @@ use super::{new_enrollment, new_id, test_now};
 use mttx_depot::machines::tenant::Event as LifecycleEvent;
 use mttx_depot::{
     DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, Error, Expect,
-    NewDeployment, NewTenant, TenantCreate,
+    NewTenant, TenantCreate,
 };
 
 /// How many callers race in each case. Enough to overlap on a pool of ten
@@ -238,20 +238,25 @@ async fn concurrent_deployments_get_distinct_versions(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Race deployments").await;
     let actor = actor_for(email("race-deployer"));
     let results = race(|i| {
-        let deployment =
-            NewDeployment::of(Sha256::from_bytes(format!("race-config-{i}").as_bytes()));
+        let deployment = deployment_of(Sha256::from_bytes(format!("race-config-{i}").as_bytes()));
         depot.deployment_create(&tenant, deployment, &actor)
     })
     .await;
-    let mut versions: Vec<u32> = successes(results, "create deployment")
+    let mut versions: Vec<DeploymentId> = successes(results, "create deployment")
         .into_iter()
         .map(|outcome| match outcome {
-            DeploymentCreate::Created(deployment) => deployment.version.get(),
+            DeploymentCreate::Created(deployment) => deployment.id.clone(),
             other => panic!("unexpected deployment outcome: {other:?}"),
         })
         .collect();
+    let created = versions.len();
     versions.sort_unstable();
-    assert_eq!(versions, (2..=RACERS as u32 + 1).collect::<Vec<_>>());
+    versions.dedup();
+    assert_eq!(
+        (created, versions.len()),
+        (RACERS, RACERS),
+        "every racer creates its own deployment"
+    );
 }
 
 async fn concurrent_secret_creates_get_distinct_versions(depot: &Depot) {

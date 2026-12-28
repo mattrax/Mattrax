@@ -106,6 +106,20 @@ macro_rules! id_type {
             pub fn as_str(&self) -> &str {
                 &self.0
             }
+
+            /// An identifier for `label`, for test fixtures. The label's first 12
+            /// bytes order the identifier, so labels sort as they read, and a hash of
+            /// the label keeps different labels apart.
+            #[doc(hidden)]
+            pub fn from_label(label: &str) -> Self {
+                let mut head = [0u8; 16];
+                let len = label.len().min(12);
+                head[..len].copy_from_slice(&label.as_bytes()[..len]);
+                let digest = Sha256::from_bytes(label.as_bytes());
+                let tail = u32::from_str_radix(&digest.as_hex()[..8], 16).expect("hex digest");
+                let bits = (u128::from_be_bytes(head) & !u128::from(u32::MAX)) | u128::from(tail);
+                Self(format!("{}{}", $prefix, ulid::Ulid::from(bits >> 2)))
+            }
         }
 
         impl fmt::Display for $name {
@@ -150,64 +164,47 @@ impl TenantId {
     }
 }
 
-/// A deployment version number, starting at 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DeploymentVersion(u32);
+id_type!(
+    DeploymentId,
+    "dpl_",
+    "A deployment identifier: `dpl_` followed by a ULID."
+);
 
-impl Type for DeploymentVersion {
-    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-        specta::datatype::DataType::Primitive(specta::datatype::Primitive::u32)
-    }
-}
+id_type!(
+    DeviceId,
+    "dev_",
+    "A device identifier: `dev_` followed by a ULID."
+);
 
-impl DeploymentVersion {
-    /// The first version of every tenant's deployments.
-    pub const FIRST: Self = Self(1);
+id_type!(
+    CommandId,
+    "cmd_",
+    "A device action identifier: `cmd_` followed by a ULID."
+);
 
-    /// Construct a version, rejecting zero.
-    pub fn new(value: u32) -> Result<Self, ParseError> {
-        if value == 0 {
-            return Err(ParseError::new("deployment version must be at least 1"));
-        }
-        Ok(Self(value))
-    }
+id_type!(
+    EnrollmentSessionId,
+    "ens_",
+    "An Android enrollment session identifier: `ens_` followed by a ULID."
+);
 
-    pub fn get(self) -> u32 {
-        self.0
-    }
-}
+id_type!(
+    PolicyId,
+    "pol_",
+    "A policy identifier: `pol_` followed by a ULID."
+);
 
-impl fmt::Display for DeploymentVersion {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
+id_type!(
+    CertificateId,
+    "aic_",
+    "An Apple issued certificate identifier: `aic_` followed by a ULID."
+);
 
-impl FromStr for DeploymentVersion {
-    type Err = ParseError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let parsed = value
-            .strip_prefix('v')
-            .unwrap_or(value)
-            .parse::<u32>()
-            .map_err(|_| ParseError::new(format!("invalid deployment version '{value}'")))?;
-        Self::new(parsed)
-    }
-}
-
-impl Serialize for DeploymentVersion {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u32(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for DeploymentVersion {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = u32::deserialize(deserializer)?;
-        Self::new(value).map_err(DeError::custom)
-    }
-}
+id_type!(
+    ApnsId,
+    "aar_",
+    "An APNs signing request or certificate identifier: `aar_` followed by a ULID."
+);
 
 /// A secret version: a positive number, starting at 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -843,15 +840,15 @@ pub struct Tenant {
     /// The hostname device management traffic uses, when not the tenant's default. Set by an activation.
     pub management_host: Option<String>,
     pub created_at: Timestamp,
-    /// Version of the deployment rolled out to devices.
-    pub active_deployment: Option<DeploymentVersion>,
+    /// The deployment rolled out to devices.
+    pub active_deployment: Option<DeploymentId>,
     /// When the tenant was deleted.
     pub deleted_at: Option<Timestamp>,
     /// Last moment a deleted tenant can be restored.
     pub restore_by: Option<Timestamp>,
 }
 
-/// Where a deployment is, derived from its activations and the tenant's active version.
+/// Where a deployment is, derived from its activations and the tenant's active deployment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DeploymentState {
@@ -859,7 +856,7 @@ pub enum DeploymentState {
     Pending,
     /// Rolled out to devices now.
     Active,
-    /// Activated before, and no longer the active version.
+    /// Activated before, and no longer the active deployment.
     Superseded,
 }
 
@@ -884,7 +881,7 @@ impl fmt::Display for Actor {
     }
 }
 
-/// One activation of a deployment: an approval that made it the active version.
+/// One activation of a deployment: an approval that made it the active deployment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Activation {
     /// Position in the tenant's activation log, starting at 1.
@@ -897,12 +894,12 @@ pub struct Activation {
 /// A snapshot of a tenant's configuration, files and secrets.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Deployment {
-    /// The deployment's version number, unique within the tenant.
-    pub version: DeploymentVersion,
+    /// The deployment's identifier, unique within the tenant.
+    pub id: DeploymentId,
     /// Pending, active or superseded.
     pub state: DeploymentState,
-    /// Version that was active when this deployment was created.
-    pub base: Option<DeploymentVersion>,
+    /// Deployment that was active when this deployment was created.
+    pub base: Option<DeploymentId>,
     /// Note describing the change.
     pub message: Option<String>,
     pub created_at: Timestamp,
@@ -960,7 +957,7 @@ pub struct SecretVersionDetail {
     /// When the secret was soft-deleted. Present only for deleted secrets.
     pub deleted_at: Option<Timestamp>,
     /// The deployments that reference this version, oldest first.
-    pub deployments: Vec<DeploymentVersion>,
+    pub deployments: Vec<DeploymentId>,
 }
 
 /// A newly created immutable secret version.
@@ -1125,18 +1122,6 @@ mod tests {
         let tag = format!("!Secret {reference}");
         let parsed = SecretRef::parse(tag.strip_prefix("!Secret ").expect("tag")).expect("parse");
         assert_eq!(parsed, reference);
-    }
-
-    #[test]
-    fn deployment_versions_parse_with_or_without_the_v_prefix() {
-        for value in (1..=1_000).chain([u32::MAX]) {
-            let version = DeploymentVersion::new(value).expect("version");
-            assert_eq!(version.to_string().parse(), Ok(version));
-            assert_eq!(format!("v{version}").parse(), Ok(version));
-        }
-        for invalid in ["", "v", "0", "v0", "vv1", "V1", "1v", "-1"] {
-            assert!(invalid.parse::<DeploymentVersion>().is_err(), "{invalid}");
-        }
     }
 
     #[tear_pbt::test]

@@ -20,8 +20,8 @@ CREATE TABLE tenants (
 -- Deployments and secrets
 CREATE TABLE deployments (
   tenant_id     VARCHAR(64) NOT NULL,
-  version       INT NOT NULL,
-  base_version  INT NULL,
+  id            VARCHAR(64) NOT NULL,
+  base_id       VARCHAR(64) NULL,
   config_sha256 VARCHAR(64) NOT NULL,
   message       TEXT NULL,
   created_at    VARCHAR(40) NOT NULL,
@@ -29,7 +29,11 @@ CREATE TABLE deployments (
   warnings      LONGTEXT NULL,
   android_manifest VARCHAR(64) NULL,
   apple_bundle  VARCHAR(64) NULL,
-  PRIMARY KEY (tenant_id, version),
+  -- NULL while the deployment is a draft; its files may still be uploading.
+  committed_at  VARCHAR(40) NULL,
+  -- False for a draft whose configuration waits for its files before it compiles.
+  compiled      TINYINT NOT NULL DEFAULT 1,
+  PRIMARY KEY (tenant_id, id),
   CONSTRAINT fk_deployments_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
@@ -37,14 +41,40 @@ CREATE TABLE deployments (
 CREATE TABLE deployment_activations (
   tenant_id    VARCHAR(64) NOT NULL,
   seq          INT NOT NULL,
-  version      INT NOT NULL,
+  deployment_id VARCHAR(64) NOT NULL,
   actor        TEXT NOT NULL,
   activated_at VARCHAR(40) NOT NULL,
   PRIMARY KEY (tenant_id, seq),
-  INDEX deployment_activations_version (tenant_id, version),
+  INDEX deployment_activations_deployment (tenant_id, deployment_id),
   CONSTRAINT fk_deployment_activations_deployment
-    FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
+    FOREIGN KEY (tenant_id, deployment_id) REFERENCES deployments (tenant_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- The objects a deployment depends on: its files, and the content-addressed objects written
+-- for it. `kind` says which. `uploaded` marks a row whose draft is responsible for freeing the
+-- object: a file it told the client to upload, or an object it wrote. Expiring a draft deletes
+-- each such object that no row references any more.
+CREATE TABLE deployment_assets (
+  tenant_id     VARCHAR(64) NOT NULL,
+  deployment_id VARCHAR(64) NOT NULL,
+  kind          VARCHAR(32) NOT NULL,
+  sha256        VARCHAR(64) NOT NULL,
+  uploaded      TINYINT NOT NULL,
+  PRIMARY KEY (tenant_id, deployment_id, kind, sha256),
+  INDEX deployment_assets_object (tenant_id, kind, sha256),
+  CONSTRAINT fk_deployment_assets_deployment
+    FOREIGN KEY (tenant_id, deployment_id) REFERENCES deployments (tenant_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- Objects that expiring a draft freed, waiting to be deleted from storage. The purge deletes each
+-- object and then its row, so a row outlives its object only across a crash, and the next pass
+-- finishes the job. Commit refuses a draft that references a listed object.
+CREATE TABLE deployment_object_deletions (
+  tenant_id VARCHAR(64) NOT NULL,
+  kind      VARCHAR(32) NOT NULL,
+  sha256    VARCHAR(64) NOT NULL,
+  PRIMARY KEY (tenant_id, kind, sha256)
+);
 
 -- A version row is never deleted. Deleting a secret sets deleted_at, and
 -- clears the envelope once no deployment references the version.
@@ -63,12 +93,12 @@ CREATE TABLE secret_versions (
 
 CREATE TABLE deployment_secret_refs (
   tenant_id  VARCHAR(64) NOT NULL,
-  deployment INT NOT NULL,
+  deployment_id VARCHAR(64) NOT NULL,
   name       VARCHAR(255) NOT NULL,
   version    INT NOT NULL,
-  PRIMARY KEY (tenant_id, deployment, name),
+  PRIMARY KEY (tenant_id, deployment_id, name),
   CONSTRAINT fk_deployment_secret_refs_deployment
-    FOREIGN KEY (tenant_id, deployment) REFERENCES deployments (tenant_id, version),
+    FOREIGN KEY (tenant_id, deployment_id) REFERENCES deployments (tenant_id, id),
   CONSTRAINT fk_deployment_secret_refs_version
     FOREIGN KEY (tenant_id, name, version) REFERENCES secret_versions (tenant_id, name, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

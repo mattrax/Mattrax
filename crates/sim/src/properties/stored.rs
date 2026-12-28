@@ -6,7 +6,7 @@ use crate::world::{Auth, Failure, World};
 use http::Method;
 use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
 use mttx_depot::{Depot, Device, DeviceActionRecord, DeviceListFilter, Page, Platform};
-use mttx_domain::{CommandKind, DeploymentVersion, DeviceActionKind, TenantId};
+use mttx_domain::{CommandKind, DeploymentId, DeviceActionKind, TenantId};
 
 impl World {
     /// A deleted or purged tenant is gone for everyone: it answers no one and
@@ -108,17 +108,17 @@ impl World {
             .await
             .map_err(|error| fail(error.to_string()))?
         {
-            let versions = deployment_versions(depot, &tenant.id)
+            let ids = deployment_ids(depot, &tenant.id)
                 .await
                 .map_err(|error| fail(error.to_string()))?;
-            for version in versions {
+            for id in ids {
                 let artefacts = depot
-                    .deployment_artefacts(&tenant.id, version)
+                    .deployment_artefacts(&tenant.id, &id)
                     .await
                     .map_err(|error| fail(error.to_string()))?
                     .ok_or_else(|| {
                         fail(format!(
-                            "deployment {version} of tenant {} is missing",
+                            "deployment {id} of tenant {} is missing",
                             tenant.id.as_str()
                         ))
                     })?;
@@ -131,7 +131,7 @@ impl World {
                     .map_err(|error| fail(error.to_string()))?
                     .ok_or_else(|| {
                         fail(format!(
-                            "the configuration of deployment {version} of tenant {} is missing",
+                            "the configuration of deployment {id} of tenant {} is missing",
                             tenant.id.as_str()
                         ))
                     })?;
@@ -143,7 +143,7 @@ impl World {
                 let bundle = artefacts.apple_bundle.is_some();
                 if has_android != manifest || has_apple != bundle {
                     return Err(fail(format!(
-                        "deployment {version} of tenant {} has an Android manifest: {manifest} and an Apple bundle: {bundle}, but its Android policies: {has_android} and Apple policies: {has_apple}",
+                        "deployment {id} of tenant {} has an Android manifest: {manifest} and an Apple bundle: {bundle}, but its Android policies: {has_android} and Apple policies: {has_apple}",
                         tenant.id.as_str()
                     )));
                 }
@@ -153,21 +153,23 @@ impl World {
     }
 }
 
-/// Every deployment version the depot holds for a tenant, read a page at a time.
-pub(crate) async fn deployment_versions(
+pub(crate) async fn deployment_ids(
     depot: &Depot,
     tenant: &TenantId,
-) -> Result<Vec<DeploymentVersion>, mttx_depot::Error> {
-    let mut versions = Vec::new();
+) -> Result<Vec<DeploymentId>, mttx_depot::Error> {
+    let mut ids = Vec::new();
     let mut cursor = None;
     loop {
         let page = depot
             .deployment_list(tenant, Page { limit: 100, cursor })
             .await?;
-        versions.extend(page.items.iter().map(|deployment| deployment.version));
+        ids.extend(page.items.iter().map(|deployment| deployment.id.clone()));
         match page.next_cursor {
             Some(next) => cursor = Some(next),
-            None => return Ok(versions),
+            None => {
+                ids.sort();
+                return Ok(ids);
+            }
         }
     }
 }

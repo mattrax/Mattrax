@@ -13,7 +13,7 @@ use mttx_domain::{CommandKind, DeviceActionKind};
 sql_row! {
     pub(super) struct DeviceRow {
         tenant_id: TenantId,
-        id: String,
+        id: DeviceId,
         platform: DevicePlatform,
         state: DeviceState,
         unenroll_resume: Option<Text<Resume>>,
@@ -23,11 +23,11 @@ sql_row! {
         enrolled_at: Timestamp,
         last_check_in_at: Option<Timestamp>,
         request_sequence: Option<u64>,
-        approval_id: Option<String>,
+        approval_id: Option<EnrollmentSessionId>,
         mode: Option<Text<ManagementMode>>,
         hardware_id: Option<String>,
         public_key_spki: Option<Vec<u8>>,
-        certificate_id: Option<String>,
+        certificate_id: Option<CertificateId>,
         facts: String,
         platform_state: String,
     }
@@ -56,7 +56,9 @@ impl TryFrom<DeviceRow> for Device {
                 Platform::Android(Android {
                     mode,
                     public_key_spki,
-                    approval_id: row.approval_id.unwrap_or_default(),
+                    approval_id: row
+                        .approval_id
+                        .ok_or_else(|| Error::data("android device has no approval"))?,
                     request_sequence: row.request_sequence.unwrap_or(0),
                     facts: serde_json::from_str(&row.facts)?,
                     last_status_token: stored.last_status_token,
@@ -84,7 +86,7 @@ impl TryFrom<DeviceRow> for Device {
         };
         Ok(Device {
             tenant_id: row.tenant_id,
-            id: DeviceId::new(row.id),
+            id: row.id,
             state: row.state,
             unenroll_resume,
             version: row.version,
@@ -101,11 +103,11 @@ impl TryFrom<DeviceRow> for Device {
 struct PlatformColumns {
     platform: DevicePlatform,
     request_sequence: Option<u64>,
-    approval_id: Option<String>,
+    approval_id: Option<EnrollmentSessionId>,
     mode: Option<Text<ManagementMode>>,
     hardware_id: Option<String>,
     public_key_spki: Option<Vec<u8>>,
-    certificate_id: Option<String>,
+    certificate_id: Option<CertificateId>,
     facts: String,
     platform_state: String,
 }
@@ -240,10 +242,13 @@ where
     .0)
 }
 
-pub(super) fn classify_existing_device(device: Device, approval_id: &str) -> DeviceEnrollOutcome {
+pub(super) fn classify_existing_device(
+    device: Device,
+    approval_id: &EnrollmentSessionId,
+) -> DeviceEnrollOutcome {
     let same_approval = device
         .android()
-        .is_some_and(|android| android.approval_id == approval_id);
+        .is_some_and(|android| &android.approval_id == approval_id);
     if device.state == DeviceState::Enrolled && same_approval {
         DeviceEnrollOutcome::Existing(device)
     } else {
@@ -826,7 +831,7 @@ mod tests {
     fn an_action_has_an_android_command_exactly_when_android_is_sent_it() {
         for kind in DeviceActionKind::ALL {
             assert_eq!(
-                android_command(kind, CommandId::new("cmd")).is_some(),
+                android_command(kind, CommandId::from_label("cmd")).is_some(),
                 DeviceActionKind::ANDROID.contains(&kind),
                 "{kind:?}"
             );

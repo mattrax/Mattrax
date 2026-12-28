@@ -31,7 +31,7 @@ async fn public_branding(server: &TestServer, tenant: &TestTenant) -> (Value, Va
 async fn branding_shows_the_icon_and_support_contact_without_signing_in() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let icon = server.upload_file(&tenant, PNG).await;
+    let icon = server.stage_file(&tenant, PNG);
     let email = server
         .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;

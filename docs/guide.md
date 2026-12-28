@@ -84,7 +84,7 @@ mttx deployment approve
 ```
 
 - `mttx validate` checks every file and reports problems with the file and line. It also checks your roles and access rules against the permissions Mattrax knows about. Problems that would break a deployment are errors; suggestions about policy settings are warnings. See [Validity and lints](./policies/index.md#validation).
-- `mttx deployment create` uploads a snapshot and prints its version, such as `v1 (pending approval)`.
+- `mttx deployment create` starts a draft, uploads only the files the server doesn't already have, then commits it as a pending deployment and prints its ID, such as `dpl_01J…`. A draft that isn't committed within 24 hours is discarded, so run the command again.
 - `mttx deployment approve` shows the pending deployment, asks you to confirm and activates it. If the deployment has warnings, such as lints on a policy, approval needs `--force`.
 
 Commit the files and push the repository to your Git host.
@@ -240,10 +240,10 @@ Useful commands:
 | Command | Does |
 | --- | --- |
 | `mttx deployment list` | Lists deployments and shows which is active. |
-| `mttx deployment get <version>` | Shows one deployment, including any warnings. |
-| `mttx deployment approve [version]` | Approves a pending deployment and activates it. With no version, it picks the newest pending one. |
-| `mttx deployment approve <earlier-version>` | Rolls back: activates an earlier deployment again. |
-| `mttx deployment export <version> <dir>` | Downloads exactly what a deployment contained. |
+| `mttx deployment get <deployment>` | Shows one deployment, including any warnings. |
+| `mttx deployment approve [deployment]` | Approves a pending deployment and activates it. With no ID, it picks the newest pending one. |
+| `mttx deployment approve <earlier-deployment>` | Rolls back: activates an earlier deployment again. |
+| `mttx deployment export <deployment> <dir>` | Downloads exactly what a deployment contained. |
 
 Some changes are risky, such as removing the access that lets someone approve. Approval shows these as warnings and needs `--force` to go ahead. Some changes can't be forced. For example, a deployment that would stop you from approving it is refused, and so is one that leaves the tenant with no administrator on the server's sign-in. If someone else's deployment became active after yours was created, approval warns that yours is based on an older configuration. Check what changed, then approve with `--force` if it's still right, or create a new deployment from the latest files.
 

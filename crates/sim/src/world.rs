@@ -14,7 +14,9 @@ use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_access};
 use mttx_depot::{CommandState, Depot};
-use mttx_domain::{Clock, DeviceActionKind, DevicePlatform, DeviceState, Entropy, TenantId};
+use mttx_domain::{
+    Clock, DeploymentId, DeviceActionKind, DevicePlatform, DeviceState, Entropy, TenantId,
+};
 use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey, TestRequest};
 use serde::{Deserialize, Serialize};
@@ -28,7 +30,7 @@ use crate::creators::{CreatedBy, Creator, OPERATOR_SECRET, WRONG_SECRET};
 use crate::faults::{CrashGate, Sched};
 use crate::idp::{self, SimIdp};
 use crate::net::Net;
-use crate::race::{Prepared, version_of};
+use crate::race::{Prepared, genesis_of, id_of};
 use crate::seams::{Background, SimEntropy, VirtualClock};
 use android_dm_policy::DeviceFacts;
 use android_dm_policy::ManagementMode;
@@ -119,6 +121,8 @@ pub(crate) struct TenantModel {
     /// Whose creation grant created it, as the server must record.
     pub created_by: CreatedBy,
     pub deployments: Vec<DeploymentModel>,
+    /// Drafts the world abandoned, which may still be committed until they expire.
+    pub drafts: Vec<crate::drafts::DraftModel>,
     pub active: Option<u32>,
     pub devices: Vec<DeviceModel>,
     /// When the tenant was soft-deleted, in Unix seconds.
@@ -132,18 +136,25 @@ pub(crate) struct TenantModel {
 impl TenantModel {
     /// A tenant whose genesis grants `creator` administrator, created with a
     /// grant from `created_by`.
-    pub fn genesis(id: TenantId, creator: Actor, created_by: CreatedBy) -> Self {
+    pub fn genesis(
+        id: TenantId,
+        deployment: DeploymentId,
+        creator: Actor,
+        created_by: CreatedBy,
+    ) -> Self {
         Self {
             id,
             creator,
             created_by,
             deployments: vec![DeploymentModel {
                 version: 1,
+                id: Some(deployment),
                 access: BTreeMap::from([(creator, Role::Administrator)]),
                 android: false,
                 max_devices: None,
                 extras: Extras::default(),
             }],
+            drafts: Vec::new(),
             active: Some(1),
             devices: Vec::new(),
             deleted_at: None,
@@ -182,6 +193,7 @@ impl TenantModel {
 #[derive(Clone, Debug)]
 pub(crate) struct DeploymentModel {
     pub version: u32,
+    pub id: Option<DeploymentId>,
     pub access: BTreeMap<Actor, Role>,
     /// Whether the configuration turns on Android enrollment. Genesis doesn't.
     pub android: bool,
@@ -361,14 +373,42 @@ impl TenantModel {
             .map(|deployment| &deployment.access)
     }
 
+    pub fn version_of(&self, id: &str) -> Option<u32> {
+        self.deployments
+            .iter()
+            .find(|deployment| {
+                deployment
+                    .id
+                    .as_ref()
+                    .is_some_and(|known| known.as_str() == id)
+            })
+            .map(|deployment| deployment.version)
+    }
+
     pub fn deployment(&self, version: u32) -> Option<&DeploymentModel> {
         self.deployments
             .iter()
             .find(|deployment| deployment.version == version)
     }
+
+    pub fn deployment_by_id(&self, id: &DeploymentId) -> Option<&DeploymentModel> {
+        self.deployments
+            .iter()
+            .find(|deployment| deployment.id.as_ref() == Some(id))
+    }
+
+    pub fn deployment_id(&self, version: u32) -> Option<DeploymentId> {
+        self.deployment(version)?.id.clone()
+    }
+
+    pub fn approval_target(&self, version: u32) -> DeploymentId {
+        self.deployment_id(version)
+            .unwrap_or_else(|| DeploymentId::from_label(&format!("dpl_unknown{version}")))
+    }
 }
 
 /// The authentication a request carries.
+#[derive(Clone, Copy)]
 pub(crate) enum Auth<'a> {
     /// A session bearer token with a DPoP proof.
     Bearer(&'a Credential),
@@ -377,6 +417,7 @@ pub(crate) enum Auth<'a> {
 }
 
 /// A response: its status and its JSON body (or `null` when it isn't JSON).
+#[derive(Clone)]
 pub(crate) struct Reply {
     pub status: u16,
     pub headers: http::HeaderMap,
@@ -1065,6 +1106,31 @@ impl World {
 
     /// Sends one request to `replica`. Fails the trial on a 5xx or on any
     /// response that contains a session secret.
+    /// Commits the draft a create request returned, as a client does once the draft's files are
+    /// uploaded. A create that didn't return a draft is returned unchanged.
+    pub(crate) async fn commit_created(
+        &self,
+        replica: usize,
+        deployments: &str,
+        auth: Auth<'_>,
+        created: Reply,
+    ) -> Result<Reply, Failure> {
+        let Some(id) = created.body.get("id").and_then(Value::as_str) else {
+            return Ok(created);
+        };
+        if !(200..300).contains(&created.status) {
+            return Ok(created);
+        }
+        self.call(
+            replica,
+            Method::POST,
+            &format!("{deployments}/{id}/commit"),
+            auth,
+            None,
+        )
+        .await
+    }
+
     pub(crate) async fn call(
         &self,
         replica: usize,
@@ -2001,6 +2067,7 @@ impl World {
             Action::Apple(action) => self.act_apple(action).await?,
             Action::Ci(action) => self.act_ci(action).await?,
             Action::Saml(action) => self.act_saml(action).await?,
+            Action::Draft(action) => self.act_draft(action).await?,
             Action::CheckIn {
                 replica,
                 tenant,
@@ -2367,8 +2434,12 @@ impl World {
         match existing {
             None => {
                 expect(reply, "tenant-create", |status| status == 201)?;
-                self.tenants
-                    .push(TenantModel::genesis(id.to_owned(), actor, created_by));
+                self.tenants.push(TenantModel::genesis(
+                    id.to_owned(),
+                    genesis_of(reply)?,
+                    actor,
+                    created_by,
+                ));
                 self.coverage.insert(match created_by {
                     CreatedBy::Secret => "created-with-secret",
                     CreatedBy::Account(_) => "created-with-services",
@@ -2383,7 +2454,8 @@ impl World {
                         .purges
                         .remove(&(key, id.to_string()));
                 }
-                self.tenants[index] = TenantModel::genesis(id.to_owned(), actor, created_by);
+                self.tenants[index] =
+                    TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);
                 self.coverage.insert("purged-id-reused");
             }
             Some(index) if self.tenants[index].created_by == created_by => {
@@ -2420,7 +2492,7 @@ impl World {
                 "a deployment request carries its deployment",
             ));
         };
-        self.record_deployment(tenant, version_of(reply)?, deployment);
+        self.record_deployment(tenant, id_of(reply)?, deployment);
         Ok(())
     }
 
@@ -2664,8 +2736,8 @@ impl World {
         Ok(reply
             .body
             .pointer("/active_deployment")
-            .and_then(Value::as_u64)
-            .and_then(|version| u32::try_from(version).ok()))
+            .and_then(Value::as_str)
+            .and_then(|id| self.tenants[tenant].version_of(id)))
     }
 
     async fn cross_site_write(

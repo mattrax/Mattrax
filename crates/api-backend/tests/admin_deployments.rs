@@ -8,9 +8,10 @@
 //! Deployments that reference secrets and files, the access they grant, and
 //! the warnings that must be acknowledged before approval.
 
-use mttx_api_backend::state::file_key;
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Deployment, DeploymentDetail, DeploymentState, Email, FileInfo, Sha256};
+use mttx_domain::{
+    Deployment, DeploymentDetail, DeploymentId, DeploymentState, Email, FileInfo, Sha256,
+};
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, file_ref,
     minimal_config, secret_ref, unique_email,
@@ -42,15 +43,27 @@ async fn try_create(server: &TestServer, tenant: &TestTenant, config: &Value) ->
         .await
 }
 
+async fn active_deployment(server: &TestServer, tenant: &TestTenant) -> Option<DeploymentId> {
+    let view = server
+        .get_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    view["active_deployment"]
+        .as_str()
+        .map(|id| DeploymentId::parse(id).expect("active deployment ID"))
+}
+
 async fn try_approve(
     server: &TestServer,
     tenant: &TestTenant,
-    version: u32,
+    deployment: &DeploymentId,
     force: bool,
 ) -> TestResponse {
     server
         .post_as(
-            tenant_path(tenant, &format!("/deployments/{version}/approve")),
+            tenant_path(tenant, &format!("/deployments/{deployment}/approve")),
             &tenant.token,
         )
         .json(json!({ "force": force }))
@@ -118,7 +131,18 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
     });
     config["tenant"]["icon"] = file_ref(&file);
 
-    let problem = try_create(&server, &tenant, &config)
+    server.stage_file(&tenant, &file_bytes);
+    let draft = server.create_draft(&tenant, &config).await;
+    assert_eq!(draft.existing, []);
+    assert_eq!(draft.uploads.len(), 1);
+    assert_eq!(draft.uploads[0].sha256(), &file.sha256);
+
+    let problem = server
+        .post_as(
+            tenant_path(&tenant, &format!("/deployments/{}/commit", draft.id)),
+            &tenant.token,
+        )
+        .send()
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "missing-files")
         .json_value();
@@ -130,21 +154,17 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
             .contains(file.sha256.as_hex())
     );
 
-    server
-        .state
-        .storage
-        .put(&file_key(&tenant.id, &file.sha256), &file_bytes)
-        .await
-        .unwrap();
-    let created: Deployment = try_create(&server, &tenant, &config)
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json();
-    assert_eq!(created.version.get(), 2);
+    server.upload_targets(&tenant, &draft.uploads).await;
+    let genesis = active_deployment(&server, &tenant).await;
+    let created: Deployment = server.commit_deployment(&tenant, &draft.id).await;
+    assert_eq!(created.base, genesis);
     assert_eq!(created.state, DeploymentState::Pending);
 
     let detail: DeploymentDetail = server
-        .get_as(tenant_path(&tenant, "/deployments/2"), &tenant.token)
+        .get_as(
+            tenant_path(&tenant, &format!("/deployments/{}", created.id)),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -153,7 +173,10 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
     assert_eq!(detail.files, [file]);
 
     let stored: ResolvedConfig = server
-        .get_as(tenant_path(&tenant, "/deployments/2/config"), &tenant.token)
+        .get_as(
+            tenant_path(&tenant, &format!("/deployments/{}/config", created.id)),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -163,16 +186,23 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
         serde_json::from_value::<ResolvedConfig>(config).unwrap()
     );
 
-    for path in ["/deployments/99", "/deployments/99/config"] {
+    let missing = DeploymentId::from_label("dpl_missing");
+    for path in [
+        format!("/deployments/{missing}"),
+        format!("/deployments/{missing}/config"),
+    ] {
         server
-            .get_as(tenant_path(&tenant, path), &tenant.token)
+            .get_as(tenant_path(&tenant, &path), &tenant.token)
             .send()
             .await
             .assert_error(StatusCode::NOT_FOUND, "deployment-not-found");
     }
     let stranger = server.session_for(&unique_email("stranger")).await;
     server
-        .get_as(tenant_path(&tenant, "/deployments/2"), &stranger)
+        .get_as(
+            tenant_path(&tenant, &format!("/deployments/{}", created.id)),
+            &stranger,
+        )
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "no-access");
@@ -220,7 +250,7 @@ async fn removing_an_administrator_locks_them_out() {
 async fn a_stale_base_needs_force_and_forcing_makes_it_active() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    server.deploy(&tenant, &base_config(&tenant)).await;
+    let deployed = server.deploy(&tenant, &base_config(&tenant)).await;
 
     let mut third = base_config(&tenant);
     third["tenant"]["name"] = json!("Third");
@@ -228,11 +258,11 @@ async fn a_stale_base_needs_force_and_forcing_makes_it_active() {
     fourth["tenant"]["name"] = json!("Fourth");
     let third = server.create_deployment(&tenant, &third).await;
     let fourth = server.create_deployment(&tenant, &fourth).await;
-    assert_eq!(third.base.map(|version| version.get()), Some(2));
-    assert_eq!(fourth.base.map(|version| version.get()), Some(2));
+    assert_eq!(third.base, Some(deployed.id.clone()));
+    assert_eq!(fourth.base, Some(deployed.id.clone()));
 
     server.approve_deployment(&tenant, &third, false).await;
-    let problem = try_approve(&server, &tenant, fourth.version.get(), false)
+    let problem = try_approve(&server, &tenant, &fourth.id, false)
         .await
         .assert_error(StatusCode::CONFLICT, "unacknowledged-warnings")
         .json_value();
@@ -241,7 +271,7 @@ async fn a_stale_base_needs_force_and_forcing_makes_it_active() {
         problem["issues"][0]["message"]
             .as_str()
             .unwrap()
-            .contains("base 2, active 3")
+            .contains(&format!("base {}, active {}", deployed.id, third.id))
     );
 
     let forced = server.approve_deployment(&tenant, &fourth, true).await;
@@ -252,5 +282,5 @@ async fn a_stale_base_needs_force_and_forcing_makes_it_active() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(record["active_deployment"], 4);
+    assert_eq!(record["active_deployment"], json!(fourth.id));
 }

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{DeploymentVersion, Issue, SecretRef, Sha256, TenantId, Timestamp};
+use mttx_domain::{DeploymentId, Issue, SecretRef, Sha256, TenantId, Timestamp};
 use tokio::sync::Mutex;
 
 use crate::access::CompiledAccess;
@@ -88,11 +88,11 @@ impl ConfigCache {
         &self,
         state: &ApiState,
         tenant: &TenantId,
-        version: DeploymentVersion,
+        deployment: DeploymentId,
     ) -> Result<Option<Arc<CachedConfig>>, String> {
         let Some(sha) = state
             .depot
-            .deployment_config(tenant, version)
+            .deployment_config(tenant, &deployment)
             .await
             .map_err(|error| error.to_string())?
         else {
@@ -109,11 +109,11 @@ impl ConfigCache {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| {
-                format!("the stored configuration of deployment {version} is missing")
+                format!("the stored configuration of deployment {deployment} is missing")
             })?;
         let config = serde_json::from_slice(&bytes)
             .map_err(|error| format!("stored config is invalid JSON: {error}"))?;
-        let secrets = load_secret_map(state, tenant, version).await?;
+        let secrets = load_secret_map(state, tenant, &deployment).await?;
         let entry = Arc::new(CachedConfig::new(config, secrets));
         self.entries.lock().await.insert(key, Arc::clone(&entry));
         Ok(Some(entry))

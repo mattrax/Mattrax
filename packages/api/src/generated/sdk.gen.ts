@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ApproveDeploymentData, ApproveDeploymentErrors, ApproveDeploymentResponses, CancelDeviceActionData, CancelDeviceActionErrors, CancelDeviceActionResponses, CreateDeploymentData, CreateDeploymentErrors, CreateDeploymentResponses, CreateDeviceActionData, CreateDeviceActionErrors, CreateDeviceActionResponses, CreateFileDownloadsData, CreateFileDownloadsErrors, CreateFileDownloadsResponses, CreateFileUploadsData, CreateFileUploadsErrors, CreateFileUploadsResponses, CreateSecretVersionData, CreateSecretVersionErrors, CreateSecretVersionResponses, CreateTenantData, CreateTenantErrors, CreateTenantResponses, DeleteDeviceData, DeleteDeviceErrors, DeleteDeviceResponses, DeleteSecretData, DeleteSecretErrors, DeleteSecretResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionResponses, DeleteTenantData, DeleteTenantErrors, DeleteTenantResponses, GetAppleApnsData, GetAppleApnsErrors, GetAppleApnsResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetAuthProvidersData, GetAuthProvidersErrors, GetAuthProvidersResponses, GetDeploymentConfigData, GetDeploymentConfigErrors, GetDeploymentConfigResponses, GetDeploymentData, GetDeploymentErrors, GetDeploymentResponses, GetDeviceActionData, GetDeviceActionErrors, GetDeviceActionResponses, GetDeviceData, GetDeviceErrors, GetDeviceResponses, GetDomainsData, GetDomainsErrors, GetDomainsResponses, GetDomainStatusData, GetDomainStatusErrors, GetDomainStatusResponses, GetEnrollmentData, GetEnrollmentErrors, GetEnrollmentResponses, GetHealthData, GetHealthErrors, GetHealthResponses, GetSecretData, GetSecretErrors, GetSecretResponses, GetSessionData, GetSessionErrors, GetSessionResponses, GetSsoCallbackData, GetSsoCallbackErrors, GetSsoCallbackResponses, GetSsoMetadataData, GetSsoMetadataErrors, GetSsoMetadataResponses, GetTenantData, GetTenantErrors, GetTenantResponses, ImportAppleApnsCertificateData, ImportAppleApnsCertificateErrors, ImportAppleApnsCertificateResponses, ListDeploymentsData, ListDeploymentsErrors, ListDeploymentsResponses, ListDeviceActionsData, ListDeviceActionsErrors, ListDeviceActionsResponses, ListDevicesData, ListDevicesErrors, ListDevicesResponses, ListSecretsData, ListSecretsErrors, ListSecretsResponses, ListTenantsData, ListTenantsErrors, ListTenantsResponses, OauthDeviceAuthorizationData, OauthDeviceAuthorizationErrors, OauthDeviceAuthorizationResponses, OauthTokenData, OauthTokenErrors, OauthTokenResponses, PostApprovalData, PostApprovalErrors, PostApprovalResponses, PostSsoAcsData, PostSsoAcsErrors, PostSsoAcsResponses, PostSsoStartData, PostSsoStartErrors, PostSsoStartResponses, RestoreTenantData, RestoreTenantErrors, RestoreTenantResponses, StartAppleApnsRequestData, StartAppleApnsRequestErrors, StartAppleApnsRequestResponses } from './types.gen';
+import type { ApproveDeploymentData, ApproveDeploymentErrors, ApproveDeploymentResponses, CancelDeviceActionData, CancelDeviceActionErrors, CancelDeviceActionResponses, CommitDeploymentData, CommitDeploymentErrors, CommitDeploymentResponses, CreateDeploymentData, CreateDeploymentDownloadsData, CreateDeploymentDownloadsErrors, CreateDeploymentDownloadsResponses, CreateDeploymentErrors, CreateDeploymentResponses, CreateDeviceActionData, CreateDeviceActionErrors, CreateDeviceActionResponses, CreateSecretVersionData, CreateSecretVersionErrors, CreateSecretVersionResponses, CreateTenantData, CreateTenantErrors, CreateTenantResponses, DeleteDeviceData, DeleteDeviceErrors, DeleteDeviceResponses, DeleteSecretData, DeleteSecretErrors, DeleteSecretResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionResponses, DeleteTenantData, DeleteTenantErrors, DeleteTenantResponses, GetAppleApnsData, GetAppleApnsErrors, GetAppleApnsResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetAuthProvidersData, GetAuthProvidersErrors, GetAuthProvidersResponses, GetDeploymentConfigData, GetDeploymentConfigErrors, GetDeploymentConfigResponses, GetDeploymentData, GetDeploymentErrors, GetDeploymentResponses, GetDeviceActionData, GetDeviceActionErrors, GetDeviceActionResponses, GetDeviceData, GetDeviceErrors, GetDeviceResponses, GetDomainsData, GetDomainsErrors, GetDomainsResponses, GetDomainStatusData, GetDomainStatusErrors, GetDomainStatusResponses, GetEnrollmentData, GetEnrollmentErrors, GetEnrollmentResponses, GetHealthData, GetHealthErrors, GetHealthResponses, GetSecretData, GetSecretErrors, GetSecretResponses, GetSessionData, GetSessionErrors, GetSessionResponses, GetSsoCallbackData, GetSsoCallbackErrors, GetSsoCallbackResponses, GetSsoMetadataData, GetSsoMetadataErrors, GetSsoMetadataResponses, GetTenantData, GetTenantErrors, GetTenantResponses, ImportAppleApnsCertificateData, ImportAppleApnsCertificateErrors, ImportAppleApnsCertificateResponses, ListDeploymentsData, ListDeploymentsErrors, ListDeploymentsResponses, ListDeviceActionsData, ListDeviceActionsErrors, ListDeviceActionsResponses, ListDevicesData, ListDevicesErrors, ListDevicesResponses, ListSecretsData, ListSecretsErrors, ListSecretsResponses, ListTenantsData, ListTenantsErrors, ListTenantsResponses, OauthDeviceAuthorizationData, OauthDeviceAuthorizationErrors, OauthDeviceAuthorizationResponses, OauthTokenData, OauthTokenErrors, OauthTokenResponses, PostApprovalData, PostApprovalErrors, PostApprovalResponses, PostSsoAcsData, PostSsoAcsErrors, PostSsoAcsResponses, PostSsoStartData, PostSsoStartErrors, PostSsoStartResponses, RefreshDeploymentUploadsData, RefreshDeploymentUploadsErrors, RefreshDeploymentUploadsResponses, RestoreTenantData, RestoreTenantErrors, RestoreTenantResponses, StartAppleApnsRequestData, StartAppleApnsRequestErrors, StartAppleApnsRequestResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -271,7 +271,7 @@ export const listDeployments = <ThrowOnError extends boolean = true>(options: Op
 /**
  * Create a deployment
  *
- * Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. Problems recorded as warnings need `force` to approve. The deployment reaches devices once it is approved.
+ * Validates the configuration and creates a draft deployment with a new ID. Its secrets are pinned to the versions that are current now. The response lists the files the configuration references that the server doesn't store, with an upload target for each. Upload them, then commit the draft: drafts are never listed, read or approved, and expire 24 hours after they are created if they are not committed.
  */
 export const createDeployment = <ThrowOnError extends boolean = true>(options: Options<CreateDeploymentData, ThrowOnError>): RequestResult<CreateDeploymentResponses, CreateDeploymentErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateDeploymentResponses, CreateDeploymentErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -308,7 +308,7 @@ export const getDeployment = <ThrowOnError extends boolean = true>(options: Opti
         { name: 'Authorization', type: 'apiKey' },
         { scheme: 'bearer', type: 'http' }
     ],
-    url: '/api/v1/tenants/{tenant}/deployments/{version}',
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}',
     ...options
 });
 
@@ -328,12 +328,32 @@ export const approveDeployment = <ThrowOnError extends boolean = true>(options: 
         { name: 'Authorization', type: 'apiKey' },
         { scheme: 'bearer', type: 'http' }
     ],
-    url: '/api/v1/tenants/{tenant}/deployments/{version}/approve',
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/approve',
     ...options,
     headers: {
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+/**
+ * Commit a deployment
+ *
+ * Checks that every file the draft references is stored with its size and hash, then makes the draft a pending deployment. Fails with `missing-files` and the missing files in `issues` until they are uploaded. The secrets are not checked again: they were pinned when the draft was created.
+ */
+export const commitDeployment = <ThrowOnError extends boolean = true>(options: Options<CommitDeploymentData, ThrowOnError>): RequestResult<CommitDeploymentResponses, CommitDeploymentErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CommitDeploymentResponses, CommitDeploymentErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    security: [
+        {
+            in: 'cookie',
+            name: '__Host-mattrax_session',
+            type: 'apiKey'
+        },
+        { name: 'Authorization', type: 'apiKey' },
+        { scheme: 'bearer', type: 'http' }
+    ],
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/commit',
+    ...options
 });
 
 /**
@@ -352,7 +372,51 @@ export const getDeploymentConfig = <ThrowOnError extends boolean = true>(options
         { name: 'Authorization', type: 'apiKey' },
         { scheme: 'bearer', type: 'http' }
     ],
-    url: '/api/v1/tenants/{tenant}/deployments/{version}/config',
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/config',
+    ...options
+});
+
+/**
+ * Get a deployment's file download URLs
+ *
+ * Returns a presigned download URL for each requested file that the committed deployment references. Files that other deployments reference but this one doesn't are refused.
+ */
+export const createDeploymentDownloads = <ThrowOnError extends boolean = true>(options: Options<CreateDeploymentDownloadsData, ThrowOnError>): RequestResult<CreateDeploymentDownloadsResponses, CreateDeploymentDownloadsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateDeploymentDownloadsResponses, CreateDeploymentDownloadsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    security: [
+        {
+            in: 'cookie',
+            name: '__Host-mattrax_session',
+            type: 'apiKey'
+        },
+        { name: 'Authorization', type: 'apiKey' },
+        { scheme: 'bearer', type: 'http' }
+    ],
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/downloads',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Refresh a draft's uploads
+ *
+ * Returns fresh upload targets for the draft's files that the server does not store, such as when an upload target expired or an upload was discarded. Repeating it is safe. Fails for a committed or expired draft.
+ */
+export const refreshDeploymentUploads = <ThrowOnError extends boolean = true>(options: Options<RefreshDeploymentUploadsData, ThrowOnError>): RequestResult<RefreshDeploymentUploadsResponses, RefreshDeploymentUploadsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<RefreshDeploymentUploadsResponses, RefreshDeploymentUploadsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    security: [
+        {
+            in: 'cookie',
+            name: '__Host-mattrax_session',
+            type: 'apiKey'
+        },
+        { name: 'Authorization', type: 'apiKey' },
+        { scheme: 'bearer', type: 'http' }
+    ],
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/uploads',
     ...options
 });
 
@@ -538,54 +602,6 @@ export const getDomainStatus = <ThrowOnError extends boolean = true>(options: Op
     ],
     url: '/api/v1/tenants/{tenant}/domains/{domain}',
     ...options
-});
-
-/**
- * Get file download URLs
- *
- * Returns a presigned download URL for each requested file.
- */
-export const createFileDownloads = <ThrowOnError extends boolean = true>(options: Options<CreateFileDownloadsData, ThrowOnError>): RequestResult<CreateFileDownloadsResponses, CreateFileDownloadsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateFileDownloadsResponses, CreateFileDownloadsErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-mattrax_session',
-            type: 'apiKey'
-        },
-        { name: 'Authorization', type: 'apiKey' },
-        { scheme: 'bearer', type: 'http' }
-    ],
-    url: '/api/v1/tenants/{tenant}/files/downloads',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-/**
- * Start file uploads
- *
- * The single bulk manifest request for a set of files. Returns the files the server already stores with the requested size, and an upload target for each file it does not. Small files get one presigned URL. Large files get a multipart upload whose URLs cover every part, so the client uploads all parts without further requests. Re-requesting the manifest for a file starts its upload over and discards any earlier incomplete upload. Files are stored once their upload is complete and a deployment references them.
- */
-export const createFileUploads = <ThrowOnError extends boolean = true>(options: Options<CreateFileUploadsData, ThrowOnError>): RequestResult<CreateFileUploadsResponses, CreateFileUploadsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateFileUploadsResponses, CreateFileUploadsErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-mattrax_session',
-            type: 'apiKey'
-        },
-        { name: 'Authorization', type: 'apiKey' },
-        { scheme: 'bearer', type: 'http' }
-    ],
-    url: '/api/v1/tenants/{tenant}/files/uploads',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
 });
 
 /**

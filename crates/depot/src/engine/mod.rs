@@ -16,15 +16,14 @@ use crate::{
     DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
     NewTenant, Page, SecretRejection, TenantCreate,
 };
-use android_dm_declarations::PolicyId;
 use android_dm_policy::{DeviceFacts, ManagementMode};
-use android_dm_protocol::{CommandOutcome, DeviceId, WakeReason};
+use android_dm_protocol::{CommandOutcome, WakeReason};
 use mttx_domain::Clock;
 use mttx_domain::Issue;
 use mttx_domain::{
-    Activation, Actor, Deployment, DeploymentState, DeploymentVersion, Envelope, SecretDetail,
-    SecretInfo, SecretName, SecretRef, SecretVersion, SecretVersionDetail, SecretVersionInfo,
-    Sha256, Tenant, TenantId, Timestamp,
+    Activation, Actor, ApnsId, CertificateId, Deployment, DeploymentId, DeploymentState, DeviceId,
+    EnrollmentSessionId, Envelope, PolicyId, SecretDetail, SecretInfo, SecretName, SecretRef,
+    SecretVersion, SecretVersionDetail, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
 };
 use mttx_sql::{ConnectOptions, Dialect, Json, Pool, Transaction, sql_row};
 use std::collections::BTreeSet;

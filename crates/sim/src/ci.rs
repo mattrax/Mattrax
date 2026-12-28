@@ -18,7 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use mttx_domain::EntropyRng;
+use mttx_domain::{DeploymentId, EntropyRng};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::TestRequest;
 use p256::ecdsa::signature::Signer as _;
@@ -275,7 +275,7 @@ pub enum CiRoute {
     Read,
     /// `POST /tenants/:tenant/deployments` with the active configuration.
     Write,
-    /// `POST /tenants/:tenant/deployments/:version/approve`.
+    /// `POST /tenants/:tenant/deployments/:deployment/approve`.
     Approve { version: u32, force: bool },
 }
 
@@ -829,6 +829,10 @@ impl World {
         let minted = self.mint(token);
         self.secrets.push(minted.clone());
         let id = &model.id;
+        let approve_id = match route {
+            CiRoute::Approve { version, .. } => Some(model.approval_target(*version)),
+            _ => None,
+        };
         let reply = match route {
             CiRoute::Read => {
                 self.bearer_call(
@@ -855,20 +859,37 @@ impl World {
                     active.android,
                     &extras,
                 );
-                self.bearer_call(
-                    *replica,
-                    Method::POST,
-                    &format!("/api/v1/tenants/{id}/deployments"),
-                    &minted,
-                    Some(json!({ "config": config, "message": "ci" })),
-                )
-                .await?
+                let created = self
+                    .bearer_call(
+                        *replica,
+                        Method::POST,
+                        &format!("/api/v1/tenants/{id}/deployments"),
+                        &minted,
+                        Some(json!({ "config": config, "message": "ci" })),
+                    )
+                    .await?;
+                match created.body.get("id").and_then(Value::as_str) {
+                    Some(draft) if (200..300).contains(&created.status) => {
+                        self.bearer_call(
+                            *replica,
+                            Method::POST,
+                            &format!("/api/v1/tenants/{id}/deployments/{draft}/commit"),
+                            &minted,
+                            None,
+                        )
+                        .await?
+                    }
+                    _ => created,
+                }
             }
-            CiRoute::Approve { version, force } => {
+            CiRoute::Approve { force, .. } => {
+                let Some(approve_id) = &approve_id else {
+                    return Ok(());
+                };
                 self.bearer_call(
                     *replica,
                     Method::POST,
-                    &format!("/api/v1/tenants/{id}/deployments/{version}/approve"),
+                    &format!("/api/v1/tenants/{id}/deployments/{approve_id}/approve"),
                     &minted,
                     Some(json!({ "force": force })),
                 )
@@ -941,22 +962,25 @@ impl World {
                 let Some(active) = active else {
                     return Ok(());
                 };
-                let version = reply
+                let id = reply
                     .body
-                    .get("version")
-                    .and_then(Value::as_u64)
-                    .and_then(|version| u32::try_from(version).ok());
-                let (true, Some(version)) = ((200..300).contains(&reply.status), version) else {
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| DeploymentId::parse(id).ok());
+                let (true, Some(id)) = ((200..300).contains(&reply.status), id) else {
                     return fail("the token may write".to_owned());
                 };
-                self.tenants[tenant].deployments.push(DeploymentModel {
-                    version,
-                    extras: Extras {
-                        apple: false,
-                        ..active.extras.clone()
+                self.record_deployment(
+                    tenant,
+                    id,
+                    &DeploymentModel {
+                        extras: Extras {
+                            apple: false,
+                            ..active.extras.clone()
+                        },
+                        ..active
                     },
-                    ..active
-                });
+                );
                 self.coverage.insert("ci-allowed");
                 self.coverage.insert("ci-deployed");
             }

@@ -231,11 +231,11 @@ pub(crate) async fn create_genesis(
     config: ResolvedConfig,
 ) -> Result<TenantCreated, Errors<()>> {
     let id = grant.tenant();
-    let prepared = prepare(state, id, config, Stage::Genesis).await?;
+    let (checked, compilation) = prepare(state, id, config, Stage::Genesis).await?;
     state
-        .compile_access(&prepared.config, &BTreeMap::new())
+        .compile_access(&checked.config, &BTreeMap::new())
         .map_err(invalid_config)?;
-    let bundles = persist(state, id, &prepared).await?;
+    let bundles = persist(state, id, &checked, &compilation).await?;
     let created = state
         .depot
         .tenant_create(
@@ -245,14 +245,25 @@ pub(crate) async fn create_genesis(
                 created_at: state.now(),
             },
             NewDeployment {
-                config: prepared.sha.clone(),
+                id: state.new_id(),
+                config: checked.sha.clone(),
                 message: Some("genesis".to_owned()),
                 secrets: Vec::new(),
                 android_manifest: bundles.android_manifest,
                 apple_bundle: bundles.apple_bundle,
                 windows_bundle: bundles.windows_bundle,
-                warnings: prepared.warnings,
-                policies: prepared
+                warnings: compilation.warnings,
+                android_declarations: compilation
+                    .android
+                    .as_ref()
+                    .map(|android| android.declaration_hashes())
+                    .unwrap_or_default(),
+                apple_assets: compilation
+                    .apple
+                    .as_ref()
+                    .map(|apple| apple.asset_hashes())
+                    .unwrap_or_default(),
+                policies: compilation
                     .android
                     .as_ref()
                     .map(|android| android.policies.clone())

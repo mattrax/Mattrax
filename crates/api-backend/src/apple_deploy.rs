@@ -47,7 +47,17 @@ pub struct AppleDeploymentBundle {
 pub struct PreparedApple {
     pub bundle: AppleDeploymentBundle,
     pub warnings: Vec<Issue>,
-    assets: Vec<(String, Vec<u8>)>,
+    assets: Vec<(Sha256, Vec<u8>)>,
+}
+
+impl PreparedApple {
+    /// The content hash of every asset the bundle references, each stored by `store_apple_compilation`.
+    pub fn asset_hashes(&self) -> Vec<Sha256> {
+        self.assets
+            .iter()
+            .map(|(sha256, _)| sha256.clone())
+            .collect()
+    }
 }
 
 pub fn bundle_key(tenant: &TenantId, sha: &Sha256) -> String {
@@ -214,7 +224,7 @@ pub async fn prepare_apple_compilation(
                     size: data.len() as u64,
                     declaration,
                 };
-                assets.push((sha256.as_hex().to_owned(), data));
+                assets.push((sha256, data));
                 stored
             },
         );
@@ -251,7 +261,7 @@ pub async fn store_apple_compilation(
     for (sha256, bytes) in &prepared.assets {
         state
             .storage
-            .put(&asset_key(tenant, sha256), bytes)
+            .put(&asset_key(tenant, sha256.as_hex()), bytes)
             .await
             .map_err(|error| format!("store Apple asset: {error}"))?;
     }
@@ -517,15 +527,15 @@ pub async fn active_manifest_for_device(
     else {
         return Ok(None);
     };
-    let Some(version) = tenant_record.active_deployment else {
+    let Some(deployment) = tenant_record.active_deployment.clone() else {
         return Ok(None);
     };
     let artefacts = state
         .depot
-        .deployment_artefacts(tenant, version)
+        .deployment_artefacts(tenant, &deployment)
         .await
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("deployment {version} is missing"))?;
+        .ok_or_else(|| format!("deployment {deployment} is missing"))?;
     let bundle = load_bundle(state, tenant, artefacts.apple_bundle.as_ref()).await?;
     if bundle.policies.is_empty() {
         return Ok(None);

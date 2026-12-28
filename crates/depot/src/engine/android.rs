@@ -93,7 +93,7 @@ impl Depot {
     ) -> Result<(), Error> {
         op("Android cleanup", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let due: Vec<(TenantId, String)> = mttx_sql::query(format!(
+            let due: Vec<(TenantId, DeviceId)> = mttx_sql::query(format!(
                 "SELECT tenant_id, id FROM devices
          WHERE platform = 'android' AND state = 'unenrolling'
            AND EXISTS (
@@ -110,7 +110,6 @@ impl Depot {
             .fetch_all(&mut tx)
             .await?;
             for (tenant, device_id) in due {
-                let device_id = DeviceId::new(device_id);
                 let Some(mut device) = load_device(&mut tx, &tenant, &device_id).await? else {
                     continue;
                 };

@@ -27,7 +27,7 @@ pub(crate) fn new_enrollment(
         device_id: DeviceId::generate(&SystemClock, &SystemEntropy),
         mode,
         device_public_key_spki: key.to_owned(),
-        approval_id: approval.to_owned(),
+        approval_id: EnrollmentSessionId::from_label(approval),
         enrolled_user: None,
         max_devices,
         now: test_now(),
@@ -53,7 +53,7 @@ pub(crate) async fn test_android_device_enrollment(depot: &Depot) {
     assert_eq!(device.enrolled_user, first.enrolled_user);
     assert_eq!(
         device.android().expect("Android fields").approval_id,
-        "approval-a"
+        EnrollmentSessionId::from_label("approval-a")
     );
     assert_eq!(
         ok(depot.device_by_key(&tenant, &key).await).map(|found| found.id),
@@ -360,9 +360,9 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
         depot,
         AppleAuthenticateInput {
             tenant_id: tenant.clone(),
-            new_device_id: DeviceId::new("apple-enrolling-delete"),
+            new_device_id: DeviceId::from_label("apple-enrolling-delete"),
             udid: "UDID-DELETE-1".to_owned(),
-            certificate_id: "cert-delete-1".to_owned(),
+            certificate_id: CertificateId::from_label("cert-delete-1"),
             tenant_max_devices: None,
             device_name: None,
             model: None,
@@ -385,9 +385,9 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
         depot,
         AppleAuthenticateInput {
             tenant_id: tenant.clone(),
-            new_device_id: DeviceId::new("apple-enrolled-delete"),
+            new_device_id: DeviceId::from_label("apple-enrolled-delete"),
             udid: "UDID-DELETE-2".to_owned(),
-            certificate_id: "cert-delete-2".to_owned(),
+            certificate_id: CertificateId::from_label("cert-delete-2"),
             tenant_max_devices: None,
             device_name: None,
             model: None,
@@ -485,7 +485,12 @@ pub(crate) async fn test_android_wake_sequence(depot: &Depot) {
         ));
         assert!(matches!(
             ok(depot
-                .device_action_cancel(&tenant, &device.id, &CommandId::new(&id), at.add_seconds(1))
+                .device_action_cancel(
+                    &tenant,
+                    &device.id,
+                    &CommandId::from_label(&id),
+                    at.add_seconds(1)
+                )
                 .await),
             DeviceActionCancelOutcome::Cancelled(_)
         ));
@@ -519,7 +524,7 @@ pub(crate) async fn test_android_deployment_wakes(depot: &Depot) {
         .await);
     let owner = email("android-deployment-wakes");
     let actor = account(&owner);
-    let make_deployment = |config: Sha256| NewDeployment::of(config);
+    let make_deployment = |config: Sha256| deployment_of(config);
     let dep1 = expect!(depot
         .deployment_create(&tenant, make_deployment(sha("android-wake-1")), &actor), DeploymentCreate::Created(deployment) => deployment);
     let dep2 = expect!(depot
@@ -528,7 +533,7 @@ pub(crate) async fn test_android_deployment_wakes(depot: &Depot) {
 
     let before = wake_seqs(depot, &tenant, &devices).await;
     expect!(depot
-        .deployment_approve(&tenant, dep1.version, &actor, plan(false, None)), DeploymentApprove::Approved(_) => {});
+        .deployment_approve(&tenant, dep1.id.clone(), &actor, plan(false, None)), DeploymentApprove::Approved(_) => {});
     let after = wake_seqs(depot, &tenant, &devices).await;
     assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
     assert!(matches!(
@@ -541,20 +546,20 @@ pub(crate) async fn test_android_deployment_wakes(depot: &Depot) {
 
     let before = after;
     expect!(depot
-        .deployment_approve(&tenant, dep2.version, &actor, plan(true, None)), DeploymentApprove::Approved(_) => {});
+        .deployment_approve(&tenant, dep2.id.clone(), &actor, plan(true, None)), DeploymentApprove::Approved(_) => {});
     let after = wake_seqs(depot, &tenant, &devices).await;
     assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
 
     let before = after;
     expect!(depot
-        .deployment_approve(&tenant, dep1.version, &actor, plan(false, None)), DeploymentApprove::Approved(_) => {});
+        .deployment_approve(&tenant, dep1.id.clone(), &actor, plan(false, None)), DeploymentApprove::Approved(_) => {});
     let after = wake_seqs(depot, &tenant, &devices).await;
     assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
 
     let before = after;
     assert_eq!(
         ok(depot
-            .deployment_approve(&tenant, dep1.version, &actor, plan(false, None))
+            .deployment_approve(&tenant, dep1.id.clone(), &actor, plan(false, None))
             .await),
         DeploymentApprove::AlreadyActive
     );

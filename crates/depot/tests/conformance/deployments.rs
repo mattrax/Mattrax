@@ -45,7 +45,7 @@ pub(crate) async fn test_deployments(depot: &Depot) {
                 NewDeployment {
                     message: Some("bad".to_owned()),
                     secrets: vec![ref1.clone(), missing_ref.clone()],
-                    ..NewDeployment::of(sha("config-bad-secret"))
+                    ..deployment_of(sha("config-bad-secret"))
                 },
                 &actor_owner,
             )
@@ -56,15 +56,15 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     let dep2 = expect!(depot
         .deployment_create(
             &tenant_id,
-            NewDeployment { message: Some("two".to_owned()), secrets: vec![ref1.clone()], ..NewDeployment::of(sha("config-2")) },
+            NewDeployment { message: Some("two".to_owned()), secrets: vec![ref1.clone()], ..deployment_of(sha("config-2")) },
             &actor_owner,
         ), DeploymentCreate::Created(deployment) => deployment);
     assert_eq!(
         dep2,
         Deployment {
-            version: version(2),
+            id: deployment_id_of("config-2"),
             state: DeploymentState::Pending,
-            base: Some(version(1)),
+            base: Some(genesis_id(&tenant_id)),
             message: Some("two".to_owned()),
             created_at: dep2.created_at,
             created_by: actor_owner.clone(),
@@ -73,7 +73,9 @@ pub(crate) async fn test_deployments(depot: &Depot) {
         }
     );
     let detail2 = some(
-        ok(depot.deployment_get(&tenant_id, version(2)).await),
+        ok(depot
+            .deployment_get(&tenant_id, &deployment_id_of("config-2"))
+            .await),
         "version 2",
     );
     assert_eq!(detail2.secrets, vec![ref1.clone()]);
@@ -81,7 +83,7 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     let approved2 = expect!(depot
         .deployment_approve(
             &tenant_id,
-            version(2),
+            deployment_id_of("config-2"),
             &actor_other,
             plan(false, None),
         ), DeploymentApprove::Approved(deployment) => deployment);
@@ -91,17 +93,27 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     assert_eq!(approved2.activations[0].actor, actor_other);
     assert_eq!(
         some(ok(depot.tenant_get(&tenant_id).await), "tenant").active_deployment,
-        Some(version(2))
+        Some(deployment_id_of("config-2"))
     );
     assert_eq!(
         ok(depot
-            .deployment_approve(&tenant_id, version(2), &actor_owner, plan(false, None))
+            .deployment_approve(
+                &tenant_id,
+                deployment_id_of("config-2"),
+                &actor_owner,
+                plan(false, None)
+            )
             .await),
         DeploymentApprove::AlreadyActive
     );
     assert_eq!(
         ok(depot
-            .deployment_approve(&tenant_id, version(99), &actor_owner, plan(false, None))
+            .deployment_approve(
+                &tenant_id,
+                DeploymentId::from_label("deployment-99"),
+                &actor_owner,
+                plan(false, None)
+            )
             .await),
         DeploymentApprove::NotFound
     );
@@ -109,17 +121,17 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     let dep3 = expect!(depot
         .deployment_create(
             &tenant_id,
-            NewDeployment::of(sha("config-3")),
+            deployment_of(sha("config-3")),
             &actor_owner,
         ), DeploymentCreate::Created(deployment) => deployment);
-    assert_eq!(dep3.base, Some(version(2)));
+    assert_eq!(dep3.base, Some(deployment_id_of("config-2")));
     ok(depot
-        .deployment_create(&tenant_id, NewDeployment::of(sha("config-4")), &actor_owner)
+        .deployment_create(&tenant_id, deployment_of(sha("config-4")), &actor_owner)
         .await);
     let approved4 = expect!(depot
         .deployment_approve(
             &tenant_id,
-            version(4),
+            deployment_id_of("config-4"),
             &actor_owner,
             plan(false, None),
         ), DeploymentApprove::Approved(deployment) => deployment);
@@ -127,7 +139,7 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     expect!(depot
     .deployment_approve(
         &tenant_id,
-        version(3),
+        deployment_id_of("config-3"),
         &actor_owner,
         plan(false, None),
     ), DeploymentApprove::Warnings(warnings) => {
@@ -137,7 +149,7 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     let approved3 = expect!(depot
         .deployment_approve(
             &tenant_id,
-            version(3),
+            deployment_id_of("config-3"),
             &actor_owner,
             plan(true, None),
         ), DeploymentApprove::Approved(deployment) => deployment);
@@ -146,7 +158,7 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     let rolled_back = expect!(depot
         .deployment_approve(
             &tenant_id,
-            version(2),
+            deployment_id_of("config-2"),
             &actor_owner,
             plan(false, None),
         ), DeploymentApprove::Approved(deployment) => deployment);
@@ -161,38 +173,37 @@ pub(crate) async fn test_deployments(depot: &Depot) {
             },
         )
         .await);
-    let statuses: Vec<(u32, DeploymentState)> = page
+    let statuses: Vec<(DeploymentId, DeploymentState)> = page
         .items
         .iter()
-        .map(|deployment| (deployment.version.get(), deployment.state))
+        .map(|deployment| (deployment.id.clone(), deployment.state))
         .collect();
-    assert_eq!(
-        statuses,
-        vec![
-            (4, DeploymentState::Superseded),
-            (3, DeploymentState::Superseded),
-            (2, DeploymentState::Active),
-            (1, DeploymentState::Superseded),
-        ]
-    );
+    let mut expected = vec![
+        (deployment_id_of("config-4"), DeploymentState::Superseded),
+        (deployment_id_of("config-3"), DeploymentState::Superseded),
+        (deployment_id_of("config-2"), DeploymentState::Active),
+        (genesis_id(&tenant_id), DeploymentState::Superseded),
+    ];
+    expected.sort_by(|a, b| b.0.cmp(&a.0));
+    assert_eq!(statuses, expected, "newest ID first");
 
     let warned = Issue::warning("unused-role", "/tenant/access", "stored warning");
     let dep5 = expect!(depot
         .deployment_create(
             &tenant_id,
-            NewDeployment { warnings: vec![warned.clone()], ..NewDeployment::of(sha("config-5")) },
+            NewDeployment { warnings: vec![warned.clone()], ..deployment_of(sha("config-5")) },
             &actor_owner,
         ), DeploymentCreate::Created(deployment) => deployment);
     assert_eq!(
         ok(depot
-            .deployment_approve(&tenant_id, dep5.version, &actor_owner, plan(false, None))
+            .deployment_approve(&tenant_id, dep5.id.clone(), &actor_owner, plan(false, None))
             .await),
         DeploymentApprove::Warnings(vec![warned.clone()])
     );
     let forced = expect!(depot
         .deployment_approve(
             &tenant_id,
-            dep5.version,
+            dep5.id.clone(),
             &actor_owner,
             plan(true, None),
         ), DeploymentApprove::Approved(deployment) => deployment);
@@ -202,13 +213,13 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     let dep6 = expect!(depot
         .deployment_create(
             &tenant_id,
-            NewDeployment::of(sha("config-6")),
+            deployment_of(sha("config-6")),
             &actor_owner,
         ), DeploymentCreate::Created(deployment) => deployment);
     ok(depot
         .deployment_approve(
             &tenant_id,
-            dep6.version,
+            dep6.id.clone(),
             &actor_owner,
             plan(false, Some(domain)),
         )
@@ -226,14 +237,14 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     let rival_deployment = expect!(depot
         .deployment_create(
             &rival,
-            NewDeployment::of(sha("config-rival")),
+            deployment_of(sha("config-rival")),
             &actor_other,
         ), DeploymentCreate::Created(deployment) => deployment);
     assert_eq!(
         ok(depot
             .deployment_approve(
                 &rival,
-                rival_deployment.version,
+                rival_deployment.id.clone(),
                 &actor_other,
                 plan(false, Some(domain))
             )
@@ -242,10 +253,15 @@ pub(crate) async fn test_deployments(depot: &Depot) {
     );
     assert_eq!(
         some(ok(depot.tenant_get(&rival).await), "rival").active_deployment,
-        Some(version(1))
+        Some(genesis_id(&rival))
     );
     ok(depot
-        .deployment_approve(&tenant_id, version(2), &actor_owner, plan(false, None))
+        .deployment_approve(
+            &tenant_id,
+            deployment_id_of("config-2"),
+            &actor_owner,
+            plan(false, None),
+        )
         .await);
     assert_eq!(ok(depot.tenant_find_by_domain(domain).await), None);
 }
@@ -256,13 +272,13 @@ pub(crate) async fn create_deployment(
     tenant: &TenantId,
     owner: &Email,
     tag: &str,
-) -> DeploymentVersion {
+) -> DeploymentId {
     expect!(depot
         .deployment_create(
             tenant,
-            NewDeployment::of(sha(tag)),
+            deployment_of(sha(tag)),
             &account(owner),
-        ), DeploymentCreate::Created(deployment) => deployment.version)
+        ), DeploymentCreate::Created(deployment) => deployment.id.clone())
 }
 
 /// Creates a deployment and activates it, setting the tenant's domain.
@@ -301,7 +317,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
                 message: Some("android".to_owned()),
                 android_manifest: Some(manifest.token.clone()),
                 policies: vec![(source_key.clone(), first.clone())],
-                ..NewDeployment::of(sha("android-policy-config"))
+                ..deployment_of(sha("android-policy-config"))
             },
             &account(&owner),
         )
@@ -315,9 +331,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
         Some(first)
     );
     assert_eq!(
-        ok(depot
-            .deployment_artefacts(&tenant, deployment.version)
-            .await),
+        ok(depot.deployment_artefacts(&tenant, &deployment.id).await),
         Some(mttx_depot::DeploymentArtefacts {
             config: sha("android-policy-config"),
             android_manifest: Some(manifest.token.clone()),
@@ -330,7 +344,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
             &tenant,
             NewDeployment {
                 apple_bundle: Some(sha("apple-bundle")),
-                ..NewDeployment::of(sha("apple-policy-config"))
+                ..deployment_of(sha("apple-policy-config"))
             },
             &account(&owner),
         )
@@ -339,7 +353,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
         panic!("apple deployment was not created");
     };
     assert_eq!(
-        ok(depot.deployment_artefacts(&tenant, apple.version).await),
+        ok(depot.deployment_artefacts(&tenant, &apple.id).await),
         Some(mttx_depot::DeploymentArtefacts {
             config: sha("apple-policy-config"),
             android_manifest: None,
@@ -352,7 +366,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
             &tenant,
             NewDeployment {
                 windows_bundle: Some(sha("windows-bundle")),
-                ..NewDeployment::of(sha("windows-policy-config"))
+                ..deployment_of(sha("windows-policy-config"))
             },
             &account(&owner),
         )
@@ -361,7 +375,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
         panic!("windows deployment was not created");
     };
     assert_eq!(
-        ok(depot.deployment_artefacts(&tenant, windows.version).await),
+        ok(depot.deployment_artefacts(&tenant, &windows.id).await),
         Some(mttx_depot::DeploymentArtefacts {
             config: sha("windows-policy-config"),
             android_manifest: None,
@@ -376,7 +390,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
             &tenant,
             NewDeployment {
                 policies: vec![(source_key.clone(), second.clone())],
-                ..NewDeployment::of(sha("android-policy-config-2"))
+                ..deployment_of(sha("android-policy-config-2"))
             },
             &account(&owner),
         )
@@ -396,7 +410,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
                     version: SecretVersion::new(1).expect("version"),
                 }],
                 policies: vec![(source_key.clone(), rejected)],
-                ..NewDeployment::of(sha("android-policy-config-3"))
+                ..deployment_of(sha("android-policy-config-3"))
             },
             &account(&owner),
         )
@@ -487,7 +501,7 @@ pub(crate) async fn test_management_hosts(depot: &Depot) {
         "devices enrolled with the old host",
     )];
     match ok(depot
-        .deployment_approve(&tenant, second, &account(&owner), changed.clone())
+        .deployment_approve(&tenant, second.clone(), &account(&owner), changed.clone())
         .await)
     {
         DeploymentApprove::Warnings(issues) => assert_eq!(issues, changed.warnings),
@@ -500,7 +514,7 @@ pub(crate) async fn test_management_hosts(depot: &Depot) {
     changed.force = true;
     assert!(matches!(
         ok(depot
-            .deployment_approve(&tenant, second, &account(&owner), changed)
+            .deployment_approve(&tenant, second.clone(), &account(&owner), changed)
             .await),
         DeploymentApprove::Approved(_)
     ));

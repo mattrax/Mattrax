@@ -348,7 +348,8 @@ async fn an_unenrolling_device_keeps_syncing_until_it_reports_completion() {
     assert_eq!(
         delivered.commands,
         vec![android_dm_protocol::Command::Unenroll {
-            id: android_dm_protocol::CommandId::new(action["id"].as_str().unwrap())
+            id: android_dm_protocol::CommandId::parse(action["id"].as_str().unwrap())
+                .expect("command ID")
         }]
     );
     let mut ack = device.sync_request();

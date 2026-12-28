@@ -4,15 +4,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mttx_api::{
-    CreateDeploymentRequest, CreateFileDownloadsRequest, DeploymentList, DeploymentPath,
-    ListDeploymentsQuery, ListSecretsQuery, ListState, TenantPath,
+    CommitDeploymentError, CreateDeploymentDownloadsRequest, CreateDeploymentRequest,
+    DeploymentList, DeploymentPath, ListDeploymentsQuery, ListSecretsQuery, ListState, TenantPath,
 };
 use mttx_config::Diagnostics;
 use mttx_config::{AssetFile, Resolved};
-use mttx_domain::{Deployment, DeploymentVersion, Sha256, TenantId};
+use mttx_domain::{Deployment, DeploymentId, Sha256, TenantId};
 
 use crate::client::Client;
-use crate::error::Error;
+use crate::error::{CallError, Error};
 use crate::files::Mode;
 use crate::transfer;
 
@@ -36,7 +36,13 @@ pub async fn check_secrets(
     Ok(resolved.check_secrets(&known))
 }
 
-/// Validate secrets, upload missing assets and stage a new deployment.
+/// How many commits `create` makes at most. A commit that reports missing files refreshes the
+/// draft's uploads and uploads again, because a purge can delete a file just after it's uploaded.
+const COMMIT_ROUNDS: usize = 3;
+
+/// Validate secrets, create a draft, upload the files the server lacks and commit it as a
+/// pending deployment. A commit that reports missing files refreshes the draft's uploads and
+/// commits again, up to `COMMIT_ROUNDS` commits in all.
 pub async fn create(
     client: &mut Client,
     tenant: &TenantId,
@@ -49,8 +55,9 @@ pub async fn create(
         return Err(Error::Config(diagnostics));
     }
 
-    transfer::upload_assets(client, tenant, &resolved.asset_paths, jobs).await?;
-    client
+    let context = client.context().clone();
+    let paths = transfer::asset_paths(&resolved.asset_paths);
+    let draft = client
         .create_deployment(
             TenantPath {
                 tenant: tenant.clone(),
@@ -60,7 +67,27 @@ pub async fn create(
                 message,
             },
         )
-        .await
+        .await?;
+    let path = DeploymentPath {
+        tenant: tenant.clone(),
+        deployment: draft.id.clone(),
+    };
+    transfer::upload_targets(&context, &paths, draft.uploads, jobs).await?;
+
+    let mut round = 1;
+    loop {
+        match client.commit_deployment(path.clone()).await {
+            Err(CallError::Api(failure))
+                if matches!(failure.error, CommitDeploymentError::MissingFiles { .. })
+                    && round < COMMIT_ROUNDS =>
+            {
+                let refreshed = client.refresh_deployment_uploads(path.clone()).await?;
+                transfer::upload_targets(&context, &paths, refreshed.uploads, jobs).await?;
+                round += 1;
+            }
+            other => return other.map_err(Error::from),
+        }
+    }
 }
 
 /// List every deployment for a tenant, following pagination.
@@ -101,7 +128,7 @@ pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentLi
 pub async fn active_deployment(
     client: &mut Client,
     tenant: &TenantId,
-) -> Result<Option<DeploymentVersion>, Error> {
+) -> Result<Option<DeploymentId>, Error> {
     let path = TenantPath {
         tenant: tenant.clone(),
     };
@@ -111,13 +138,13 @@ pub async fn active_deployment(
 pub async fn latest_pending(
     client: &mut Client,
     tenant: &TenantId,
-) -> Result<Option<DeploymentVersion>, Error> {
+) -> Result<Option<DeploymentId>, Error> {
     Ok(list(client, tenant)
         .await?
         .items
         .into_iter()
         .filter(|deployment| deployment.state == mttx_domain::DeploymentState::Pending)
-        .map(|deployment| deployment.version)
+        .map(|deployment| deployment.id)
         .max())
 }
 
@@ -129,14 +156,14 @@ pub async fn latest_pending(
 pub async fn export(
     client: &mut Client,
     tenant: &TenantId,
-    version: DeploymentVersion,
+    deployment: DeploymentId,
     directory: &Path,
     jobs: usize,
 ) -> Result<PathBuf, Error> {
     let config = client
         .get_deployment_config(DeploymentPath {
             tenant: tenant.clone(),
-            version,
+            deployment: deployment.clone(),
         })
         .await?;
     let value = config
@@ -155,11 +182,12 @@ pub async fn export(
         BTreeMap::new()
     } else {
         let response = client
-            .create_file_downloads(
-                TenantPath {
+            .create_deployment_downloads(
+                DeploymentPath {
                     tenant: tenant.clone(),
+                    deployment: deployment.clone(),
                 },
-                CreateFileDownloadsRequest { sha256: hashes },
+                CreateDeploymentDownloadsRequest { sha256: hashes },
             )
             .await?;
         response

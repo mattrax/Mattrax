@@ -11,9 +11,10 @@
 use android_dm_policy::ManagementMode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use mttx_api::DeploymentUploads;
 use mttx_api_backend::{apple_deploy, windows_deploy};
 use mttx_depot::Page;
-use mttx_domain::{Deployment, DeploymentDetail, DeploymentState, Email};
+use mttx_domain::{Deployment, DeploymentDetail, DeploymentId, DeploymentState, Email};
 use mttx_source::SourceFile;
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, android_config,
@@ -58,12 +59,12 @@ async fn try_create(server: &TestServer, tenant: &TestTenant, config: &Value) ->
 async fn try_approve(
     server: &TestServer,
     tenant: &TestTenant,
-    version: u32,
+    deployment: &DeploymentId,
     force: bool,
 ) -> TestResponse {
     server
         .post_as(
-            format!("{}/{version}/approve", deployments_path(tenant)),
+            format!("{}/{deployment}/approve", deployments_path(tenant)),
             &tenant.token,
         )
         .json(json!({ "force": force }))
@@ -71,14 +72,22 @@ async fn try_approve(
         .await
 }
 
-async fn try_activate(server: &TestServer, tenant: &TestTenant, version: u32) -> TestResponse {
-    try_approve(server, tenant, version, false).await
+async fn try_activate(
+    server: &TestServer,
+    tenant: &TestTenant,
+    deployment: &DeploymentId,
+) -> TestResponse {
+    try_approve(server, tenant, deployment, false).await
 }
 
-async fn get_detail(server: &TestServer, tenant: &TestTenant, version: u32) -> DeploymentDetail {
+async fn get_detail(
+    server: &TestServer,
+    tenant: &TestTenant,
+    deployment: &DeploymentId,
+) -> DeploymentDetail {
     server
         .get_as(
-            format!("{}/{version}", deployments_path(tenant)),
+            format!("{}/{deployment}", deployments_path(tenant)),
             &tenant.token,
         )
         .send()
@@ -87,7 +96,7 @@ async fn get_detail(server: &TestServer, tenant: &TestTenant, version: u32) -> D
         .json()
 }
 
-async fn active_deployment(server: &TestServer, tenant: &TestTenant) -> Option<u32> {
+async fn active_deployment(server: &TestServer, tenant: &TestTenant) -> Option<DeploymentId> {
     let view = server
         .get_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
         .send()
@@ -95,8 +104,8 @@ async fn active_deployment(server: &TestServer, tenant: &TestTenant) -> Option<u
         .assert_status(StatusCode::OK)
         .json_value();
     view["active_deployment"]
-        .as_u64()
-        .map(|version| version as u32)
+        .as_str()
+        .map(|id| DeploymentId::parse(id).expect("active deployment ID"))
 }
 
 async fn list_page(server: &TestServer, tenant: &TestTenant, query: &str) -> Value {
@@ -115,7 +124,7 @@ async fn list_page(server: &TestServer, tenant: &TestTenant, query: &str) -> Val
 async fn new_deployment_is_pending_and_records_its_inputs() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let icon = server.upload_file(&tenant, b"icon bytes").await;
+    let icon = server.stage_file(&tenant, b"icon bytes");
     let email = server
         .create_secret_version(&tenant, "support-email", "help@acme.example")
         .await;
@@ -126,24 +135,29 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
         "email": secret_ref(&email.name, email.version.get()),
     });
 
-    let created: Deployment = try_create(&server, &tenant, &config)
+    let genesis = active_deployment(&server, &tenant).await;
+    let draft: DeploymentUploads = server
+        .post_as(deployments_path(&tenant), &tenant.token)
+        .json(json!({ "config": config, "message": "change" }))
+        .send()
         .await
         .assert_status(StatusCode::CREATED)
         .json();
+    server.upload_targets(&tenant, &draft.uploads).await;
+    let created: Deployment = server.commit_deployment(&tenant, &draft.id).await;
 
-    assert_eq!(created.version.get(), 2);
     assert_eq!(created.state, DeploymentState::Pending);
-    assert_eq!(created.base.map(|version| version.get()), Some(1));
+    assert_eq!(created.base, genesis);
     assert_eq!(created.message.as_deref(), Some("change"));
     assert_eq!(created.created_by.email.as_ref(), Some(&tenant.owner));
-    let detail = get_detail(&server, &tenant, 2).await;
+    let detail = get_detail(&server, &tenant, &created.id).await;
     assert_eq!(detail.secrets, [email.reference()]);
     assert_eq!(detail.files, [icon]);
-    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
+    assert_eq!(active_deployment(&server, &tenant).await, genesis);
 
     let stored: Value = server
         .get_as(
-            format!("{}/2/config", deployments_path(&tenant)),
+            format!("{}/{}/config", deployments_path(&tenant), created.id),
             &tenant.token,
         )
         .send()
@@ -217,20 +231,26 @@ async fn referenced_files_must_be_uploaded_to_this_tenant() {
     let server = TestServer::new().await;
     let acme = server.tenant_named("Acme").await;
     let globex = server.tenant_named("Globex").await;
-    let icon = server.upload_file(&acme, b"acme icon").await;
+    let icon = server.stage_file(&acme, b"acme icon");
 
     let mut config = base_config(&globex);
     config["tenant"]["icon"] = file_ref(&icon);
-    let problem = try_create(&server, &globex, &config)
+    let draft = server.create_draft(&globex, &config).await;
+    assert_eq!(draft.uploads.len(), 1);
+    let problem = server
+        .post_as(
+            deployments_path(&globex) + &format!("/{}/commit", draft.id),
+            &globex.token,
+        )
+        .send()
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "missing-files")
         .json_value();
     assert_eq!(problem["issues"][0]["code"], "missing-file");
 
-    server.upload_file(&globex, b"acme icon").await;
-    try_create(&server, &globex, &config)
-        .await
-        .assert_status(StatusCode::CREATED);
+    server.stage_file(&globex, b"acme icon");
+    server.upload_targets(&globex, &draft.uploads).await;
+    server.commit_deployment(&globex, &draft.id).await;
 }
 
 #[tokio::test]
@@ -241,7 +261,7 @@ async fn approving_makes_the_deployment_active() {
         .create_deployment(&tenant, &base_config(&tenant))
         .await;
 
-    let approved: Deployment = try_approve(&server, &tenant, created.version.get(), false)
+    let approved: Deployment = try_approve(&server, &tenant, &created.id, false)
         .await
         .assert_status(StatusCode::OK)
         .json();
@@ -254,21 +274,24 @@ async fn approving_makes_the_deployment_active() {
             .and_then(|activation| activation.actor.email.as_ref()),
         Some(&tenant.owner)
     );
-    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
+    assert_eq!(
+        active_deployment(&server, &tenant).await,
+        Some(created.id.clone())
+    );
     let next = server
         .create_deployment(&tenant, &base_config(&tenant))
         .await;
-    assert_eq!(next.base.map(|version| version.get()), Some(2));
+    assert_eq!(next.base, Some(created.id.clone()));
 }
 
 #[tokio::test]
 async fn approving_twice_conflicts() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    server.deploy(&tenant, &base_config(&tenant)).await;
+    let deployed = server.deploy(&tenant, &base_config(&tenant)).await;
 
     for force in [false, true] {
-        try_approve(&server, &tenant, 2, force)
+        try_approve(&server, &tenant, &deployed.id, force)
             .await
             .assert_error(StatusCode::CONFLICT, "already-active");
     }
@@ -286,20 +309,29 @@ async fn approve_requires_force_when_the_active_deployment_changed_since_creatio
         .await;
     server.approve_deployment(&tenant, &first, false).await;
 
-    let problem = try_approve(&server, &tenant, second.version.get(), false)
+    let problem = try_approve(&server, &tenant, &second.id, false)
         .await
         .assert_error(StatusCode::CONFLICT, "unacknowledged-warnings")
         .json_value();
     assert_eq!(problem["issues"][0]["code"], "stale-base");
-    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
     assert_eq!(
-        get_detail(&server, &tenant, 3).await.deployment.state,
+        active_deployment(&server, &tenant).await,
+        Some(first.id.clone())
+    );
+    assert_eq!(
+        get_detail(&server, &tenant, &second.id)
+            .await
+            .deployment
+            .state,
         DeploymentState::Pending
     );
 
     let forced = server.approve_deployment(&tenant, &second, true).await;
     assert_eq!(forced.state, DeploymentState::Active);
-    assert_eq!(active_deployment(&server, &tenant).await, Some(3));
+    assert_eq!(
+        active_deployment(&server, &tenant).await,
+        Some(second.id.clone())
+    );
 }
 
 #[tokio::test]
@@ -319,14 +351,14 @@ async fn a_warning_is_recorded_and_approval_needs_force_to_acknowledge_it() {
         ["unused-role"]
     );
     assert_eq!(
-        get_detail(&server, &tenant, created.version.get())
+        get_detail(&server, &tenant, &created.id)
             .await
             .deployment
             .warnings,
         created.warnings
     );
 
-    let problem = try_approve(&server, &tenant, created.version.get(), false)
+    let problem = try_approve(&server, &tenant, &created.id, false)
         .await
         .assert_error(StatusCode::CONFLICT, "unacknowledged-warnings")
         .json_value();
@@ -337,7 +369,7 @@ async fn a_warning_is_recorded_and_approval_needs_force_to_acknowledge_it() {
     assert_eq!(forced.state, DeploymentState::Active);
     assert_eq!(
         active_deployment(&server, &tenant).await,
-        Some(created.version.get())
+        Some(created.id.clone())
     );
 }
 
@@ -345,32 +377,41 @@ async fn a_warning_is_recorded_and_approval_needs_force_to_acknowledge_it() {
 async fn promoting_an_earlier_deployment_rolls_back_to_it() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
+    let genesis = active_deployment(&server, &tenant)
+        .await
+        .expect("genesis deployment");
     let mut first_config = base_config(&tenant);
     first_config["tenant"]["name"] = json!("First");
-    server.deploy(&tenant, &first_config).await;
-    server.deploy(&tenant, &base_config(&tenant)).await;
-    assert_eq!(active_deployment(&server, &tenant).await, Some(3));
+    let earlier = server.deploy(&tenant, &first_config).await;
+    let later = server.deploy(&tenant, &base_config(&tenant)).await;
+    assert_eq!(
+        active_deployment(&server, &tenant).await,
+        Some(later.id.clone())
+    );
 
-    let rolled_back: Deployment = try_activate(&server, &tenant, 2)
+    let rolled_back: Deployment = try_activate(&server, &tenant, &earlier.id)
         .await
         .assert_status(StatusCode::OK)
         .json();
 
     assert_eq!(rolled_back.state, DeploymentState::Active);
-    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
+    assert_eq!(
+        active_deployment(&server, &tenant).await,
+        Some(earlier.id.clone())
+    );
     let list = server
         .get_as(deployments_path(&tenant), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    let statuses: Vec<(u64, String)> = list["items"]
+    let statuses: Vec<(String, String)> = list["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|item| {
             (
-                item["version"].as_u64().unwrap(),
+                item["id"].as_str().unwrap().to_owned(),
                 item["state"].as_str().unwrap().to_owned(),
             )
         })
@@ -378,16 +419,19 @@ async fn promoting_an_earlier_deployment_rolls_back_to_it() {
     assert_eq!(
         statuses,
         [
-            (3, "superseded".to_owned()),
-            (2, "active".to_owned()),
-            (1, "superseded".to_owned()),
+            (later.id.to_string(), "superseded".to_owned()),
+            (earlier.id.to_string(), "active".to_owned()),
+            (genesis.to_string(), "superseded".to_owned()),
         ]
     );
 
-    try_activate(&server, &tenant, 2)
+    try_activate(&server, &tenant, &earlier.id)
         .await
         .assert_error(StatusCode::CONFLICT, "already-active");
-    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
+    assert_eq!(
+        active_deployment(&server, &tenant).await,
+        Some(earlier.id.clone())
+    );
 }
 
 #[tokio::test]
@@ -426,7 +470,7 @@ async fn access_entries_in_the_active_deployment_control_access() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "no-access");
 
-    try_activate(&server, &tenant, granted.version.get())
+    try_activate(&server, &tenant, &granted.id)
         .await
         .assert_status(StatusCode::OK);
     server
@@ -466,33 +510,42 @@ async fn pending_deployments_do_not_change_access() {
 async fn list_pages_through_deployments_newest_first() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
+    let genesis = active_deployment(&server, &tenant)
+        .await
+        .expect("genesis deployment");
+    let mut ids = vec![genesis];
     for _ in 0..5 {
-        server
-            .create_deployment(&tenant, &base_config(&tenant))
-            .await;
+        ids.push(
+            server
+                .create_deployment(&tenant, &base_config(&tenant))
+                .await
+                .id,
+        );
     }
 
     let mut pages = Vec::new();
-    let mut cursor: Option<u64> = None;
+    let mut cursor: Option<String> = None;
     loop {
         let query = match cursor {
             Some(cursor) => format!("limit=2&cursor={cursor}"),
             None => "limit=2".to_owned(),
         };
         let page = list_page(&server, &tenant, &query).await;
-        let versions: Vec<u64> = page["items"]
+        let page_ids: Vec<String> = page["items"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|item| item["version"].as_u64().unwrap())
+            .map(|item| item["id"].as_str().unwrap().to_owned())
             .collect();
-        pages.push(versions);
-        cursor = page["next_cursor"].as_u64();
+        pages.push(page_ids);
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
         if cursor.is_none() {
             break;
         }
     }
-    assert_eq!(pages, [vec![6, 5], vec![4, 3], vec![2, 1]]);
+    let newest_first: Vec<String> = ids.iter().rev().map(ToString::to_string).collect();
+    let expected: Vec<Vec<String>> = newest_first.chunks(2).map(<[String]>::to_vec).collect();
+    assert_eq!(pages, expected);
 }
 
 #[tokio::test]
@@ -505,13 +558,13 @@ async fn list_limit_is_clamped_and_exact_pages_have_no_next_cursor() {
 
     let zero = list_page(&server, &tenant, "limit=0").await;
     assert_eq!(zero["items"].as_array().unwrap().len(), 1);
-    assert_eq!(zero["next_cursor"], 2);
+    assert_eq!(zero["next_cursor"], zero["items"][0]["id"]);
     let exact = list_page(&server, &tenant, "limit=2").await;
     assert_eq!(exact["items"].as_array().unwrap().len(), 2);
     assert!(exact["next_cursor"].is_null());
     let huge = list_page(&server, &tenant, "limit=4294967295").await;
     assert_eq!(huge["items"].as_array().unwrap().len(), 2);
-    let past_the_end = list_page(&server, &tenant, "cursor=1").await;
+    let past_the_end = list_page(&server, &tenant, "cursor=dpl_00000000000000000000000000").await;
     assert!(past_the_end["items"].as_array().unwrap().is_empty());
 }
 
@@ -523,7 +576,8 @@ async fn unknown_deployments_are_not_found() {
         .create_deployment(&tenant, &base_config(&tenant))
         .await;
 
-    for path in ["3", "3/config"] {
+    let missing = DeploymentId::from_label("dpl_missing");
+    for path in [format!("{missing}"), format!("{missing}/config")] {
         server
             .get_as(
                 format!("{}/{path}", deployments_path(&tenant)),
@@ -533,10 +587,15 @@ async fn unknown_deployments_are_not_found() {
             .await
             .assert_error(StatusCode::NOT_FOUND, "deployment-not-found");
     }
-    try_approve(&server, &tenant, 3, true)
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "deployment-not-found");
-    try_activate(&server, &tenant, 3)
+    try_approve(
+        &server,
+        &tenant,
+        &DeploymentId::from_label("dpl_unknown"),
+        true,
+    )
+    .await
+    .assert_error(StatusCode::NOT_FOUND, "deployment-not-found");
+    try_activate(&server, &tenant, &DeploymentId::from_label("dpl_unknown"))
         .await
         .assert_error(StatusCode::NOT_FOUND, "deployment-not-found");
     let zero = server
@@ -551,11 +610,14 @@ async fn deployments_are_isolated_between_tenants() {
     let server = TestServer::new().await;
     let acme = server.tenant_named("Acme").await;
     let globex = server.tenant_named("Globex").await;
-    server.create_deployment(&acme, &base_config(&acme)).await;
+    let deployed = server.create_deployment(&acme, &base_config(&acme)).await;
 
     for path in [
-        format!("/api/v1/tenants/{}/deployments/2", acme.id),
-        format!("/api/v1/tenants/{}/deployments/2/config", acme.id),
+        format!("/api/v1/tenants/{}/deployments/{}", acme.id, deployed.id),
+        format!(
+            "/api/v1/tenants/{}/deployments/{}/config",
+            acme.id, deployed.id
+        ),
     ] {
         server
             .get_as(&path, &globex.token)
@@ -565,7 +627,11 @@ async fn deployments_are_isolated_between_tenants() {
     }
     server
         .post_as(
-            format!("/api/v1/tenants/{}/deployments/2/approve", acme.id),
+            format!(
+                "/api/v1/tenants/{}/deployments/{}/approve",
+                acme.id,
+                DeploymentId::from_label("dpl_missing")
+            ),
             &globex.token,
         )
         .json(json!({}))
@@ -573,10 +639,11 @@ async fn deployments_are_isolated_between_tenants() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "no-access");
 
+    let genesis = active_deployment(&server, &globex).await;
     let first_globex = server
         .create_deployment(&globex, &base_config(&globex))
         .await;
-    assert_eq!(first_globex.version.get(), 2);
+    assert_eq!(first_globex.base, genesis);
 }
 
 #[tokio::test]
@@ -604,7 +671,8 @@ async fn each_step_needs_its_own_permission() {
     let reader_token = server.session_for(&reader).await;
     let writer_token = server.session_for(&writer).await;
     let approver_token = server.session_for(&approver).await;
-    let approve = |version: u32| format!("{}/{version}/approve", deployments_path(&tenant));
+    let approve =
+        |deployment: &DeploymentId| format!("{}/{deployment}/approve", deployments_path(&tenant));
 
     server
         .get_as(deployments_path(&tenant), &reader_token)
@@ -618,38 +686,50 @@ async fn each_step_needs_its_own_permission() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
 
-    let pending: Deployment = server
+    let previous = active_deployment(&server, &tenant)
+        .await
+        .expect("active deployment");
+    let draft: DeploymentUploads = server
         .post_as(deployments_path(&tenant), &writer_token)
         .json(json!({ "config": config }))
         .send()
         .await
         .assert_status(StatusCode::CREATED)
         .json();
-    assert_eq!(pending.version.get(), 3);
+    let pending: Deployment = server
+        .post_as(
+            format!("{}/{}/commit", deployments_path(&tenant), draft.id),
+            &writer_token,
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert_eq!(pending.state, DeploymentState::Pending);
 
     for token in [&reader_token, &writer_token] {
         server
-            .post_as(approve(3), token)
+            .post_as(approve(&pending.id), token)
             .json(json!({}))
             .send()
             .await
             .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
     }
     server
-        .post_as(approve(3), &approver_token)
+        .post_as(approve(&pending.id), &approver_token)
         .json(json!({}))
         .send()
         .await
         .assert_status(StatusCode::OK);
 
     server
-        .post_as(approve(2), &approver_token)
+        .post_as(approve(&previous), &approver_token)
         .json(json!({}))
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .post_as(approve(2), &reader_token)
+        .post_as(approve(&previous), &reader_token)
         .json(json!({}))
         .send()
         .await
@@ -673,10 +753,11 @@ async fn approval_is_refused_when_the_configuration_cannot_be_loaded() {
     let tenant = server.tenant().await;
     let mut changed = base_config(&tenant);
     changed["tenant"]["name"] = json!("Changed");
+    let genesis = active_deployment(&server, &tenant).await;
     let deployment = server.create_deployment(&tenant, &changed).await;
     let sha = server
         .depot()
-        .deployment_config(&tenant.id, deployment.version)
+        .deployment_config(&tenant.id, &deployment.id)
         .await
         .unwrap()
         .unwrap();
@@ -686,10 +767,10 @@ async fn approval_is_refused_when_the_configuration_cannot_be_loaded() {
         .delete(&mttx_api_backend::state::config_key(&tenant.id, &sha))
         .await
         .unwrap();
-    try_approve(&server, &tenant, deployment.version.get(), false)
+    try_approve(&server, &tenant, &deployment.id, false)
         .await
         .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
+    assert_eq!(active_deployment(&server, &tenant).await, genesis);
 }
 #[tokio::test]
 async fn an_approval_cannot_lock_its_approver_out_even_with_force() {
@@ -699,19 +780,23 @@ async fn an_approval_cannot_lock_its_approver_out_even_with_force() {
     let mut config = base_config(&tenant);
     config["tenant"]["access"] =
         json!([{ "provider": "mattrax", "email": other.as_str(), "role": "administrator" }]);
+    let genesis = active_deployment(&server, &tenant).await;
     let created = server.create_deployment(&tenant, &config).await;
 
-    try_approve(&server, &tenant, created.version.get(), true)
+    try_approve(&server, &tenant, &created.id, true)
         .await
         .assert_error(StatusCode::CONFLICT, "approver-locked-out");
-    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
+    assert_eq!(active_deployment(&server, &tenant).await, genesis);
 }
 
 #[tokio::test]
 async fn deployment_config_is_json_unless_yaml_is_accepted() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let path = format!("{}/1/config", deployments_path(&tenant));
+    let genesis = active_deployment(&server, &tenant)
+        .await
+        .expect("genesis deployment");
+    let path = format!("{}/{genesis}/config", deployments_path(&tenant));
 
     let response = server
         .get_as(&path, &tenant.token)
@@ -729,11 +814,11 @@ async fn deployment_config_is_json_unless_yaml_is_accepted() {
 async fn deployment_config_exports_as_yaml_without_tenant_identity_or_empty_values() {
     let server = TestServer::new().await;
     let tenant = server.apple_tenant().await.tenant;
-    let version = active_deployment(&server, &tenant).await.unwrap();
+    let deployment = active_deployment(&server, &tenant).await.unwrap();
 
     let response = server
         .get_as(
-            format!("{}/{version}/config", deployments_path(&tenant)),
+            format!("{}/{deployment}/config", deployments_path(&tenant)),
             &tenant.token,
         )
         .header("accept", "application/yaml")
@@ -762,7 +847,7 @@ async fn a_deployment_whose_artefacts_cannot_be_stored_is_not_created() {
     };
     let before = server
         .depot()
-        .deployment_list(&tenant.id, page)
+        .deployment_list(&tenant.id, page.clone())
         .await
         .unwrap();
 
@@ -784,7 +869,7 @@ async fn a_deployment_whose_artefacts_cannot_be_stored_is_not_created() {
     assert_eq!(
         server
             .depot()
-            .deployment_list(&tenant.id, page)
+            .deployment_list(&tenant.id, page.clone())
             .await
             .unwrap(),
         before
@@ -839,8 +924,8 @@ fn windows_policy(source: &str, yaml: &str, validate: bool) -> Value {
     })
 }
 
-async fn with_definitions(server: &TestServer, tenant: &TestTenant, config: &mut Value) {
-    let bundle = server.upload_file(tenant, &definitions_bundle()).await;
+fn with_definitions(server: &TestServer, tenant: &TestTenant, config: &mut Value) {
+    let bundle = server.stage_file(tenant, &definitions_bundle());
     config["definitions"] = json!([{
         "spec": { "github": "mattrax/configurations@1.0.0" },
         "bundle": file_ref(&bundle),
@@ -852,7 +937,7 @@ async fn lints_are_warnings_that_approval_needs_force_to_acknowledge() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let mut config = base_config(&tenant);
-    with_definitions(&server, &tenant, &mut config).await;
+    with_definitions(&server, &tenant, &mut config);
     config["policies"] = json!([windows_policy(
         "policies/lock.windows.yaml",
         MISSPELLED_SETTING,
@@ -873,7 +958,7 @@ async fn lints_are_warnings_that_approval_needs_force_to_acknowledge() {
             .starts_with("policies/lock.windows.yaml: ")
     );
 
-    try_approve(&server, &tenant, created.version.get(), false)
+    try_approve(&server, &tenant, &created.id, false)
         .await
         .assert_error(StatusCode::CONFLICT, "unacknowledged-warnings");
     let forced = server.approve_deployment(&tenant, &created, true).await;
@@ -885,7 +970,7 @@ async fn an_unvalidated_policy_records_no_lints() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let mut config = base_config(&tenant);
-    with_definitions(&server, &tenant, &mut config).await;
+    with_definitions(&server, &tenant, &mut config);
     config["policies"] = json!([windows_policy(
         "policies/lock.windows.yaml",
         MISSPELLED_SETTING,
@@ -911,7 +996,7 @@ async fn a_windows_policy_is_stored_as_commands_in_the_deployment_bundle() {
     let artefacts = server
         .state
         .depot
-        .deployment_artefacts(&tenant.id, created.version)
+        .deployment_artefacts(&tenant.id, &created.id)
         .await
         .expect("artefacts read")
         .expect("the deployment exists");
@@ -949,7 +1034,7 @@ async fn an_apple_yaml_profile_is_compiled_and_deployed_as_a_profile() {
     let artefacts = server
         .state
         .depot
-        .deployment_artefacts(&apple.tenant.id, created.version)
+        .deployment_artefacts(&apple.tenant.id, &created.id)
         .await
         .expect("artefacts read")
         .expect("the deployment exists");

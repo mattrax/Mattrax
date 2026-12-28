@@ -25,6 +25,7 @@ mod common;
 mod concurrency;
 mod deployments;
 mod devices;
+mod drafts;
 mod ephemeral;
 mod secrets;
 mod tenants;
@@ -35,7 +36,7 @@ use mttx_sql::Dialect;
 
 use actions::*;
 use apple::*;
-use common::{genesis, new_id};
+use common::{deployment_of, genesis, new_id};
 use deployments::*;
 use devices::*;
 use ephemeral::*;
@@ -51,9 +52,8 @@ use android_dm_declarations::{
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::{
-    Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, Identifier,
-    Issue, SecretName, SecretRef, SecretVersion, Sha256, SystemClock, SystemEntropy, TenantId,
-    Timestamp,
+    Actor, Clock, Deployment, DeploymentId, DeploymentState, Email, Envelope, Identifier, Issue,
+    SecretName, SecretRef, SecretVersion, Sha256, SystemClock, SystemEntropy, TenantId, Timestamp,
 };
 
 use mttx_depot::android::DeviceWake;
@@ -71,7 +71,7 @@ use mttx_depot::{
     NewDeployment, NewDeviceAction, NewDeviceEnrollment, NewTenant, Page, Resume, SecretRejection,
     TenantCreate,
 };
-use mttx_domain::{CommandKind, DeviceActionKind};
+use mttx_domain::{CertificateId, CommandKind, DeviceActionKind, EnrollmentSessionId};
 
 use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
 
@@ -112,11 +112,14 @@ fn sha(tag: &str) -> Sha256 {
     Sha256::from_bytes(tag.as_bytes())
 }
 
-fn version(value: u32) -> DeploymentVersion {
-    match DeploymentVersion::new(value) {
-        Ok(version) => version,
-        Err(error) => panic!("invalid test deployment version: {error}"),
-    }
+/// The identifier `deployment_of(sha(tag))` gives.
+pub fn deployment_id_of(tag: &str) -> DeploymentId {
+    DeploymentId::from_label(Sha256::from_bytes(tag.as_bytes()).as_hex())
+}
+
+/// The identifier of a tenant's genesis deployment.
+pub fn genesis_id(tenant: &TenantId) -> DeploymentId {
+    deployment_id_of(&format!("config-genesis-{tenant}"))
 }
 
 fn envelope(ciphertext: &str) -> Envelope {
@@ -148,6 +151,7 @@ pub async fn run(depot: &Depot) {
     test_tenant_list(depot).await;
     test_tenant_lifecycle(depot).await;
     test_deployments(depot).await;
+    drafts::test_drafts(depot).await;
     test_secret_versions_are_never_reused(depot).await;
     test_secret_detail(depot).await;
     test_android_policies_and_domains(depot).await;

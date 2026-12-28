@@ -11,9 +11,9 @@ use crate::sql::Text;
 
 sql_row! {
     pub(super) struct DeviceActionRow {
-        id: String,
+        id: CommandId,
         tenant_id: TenantId,
-        device_id: String,
+        device_id: DeviceId,
         action_type: Text<CommandKind>,
         parameters: String,
         encrypted_secret: Option<String>,
@@ -34,9 +34,9 @@ sql_row! {
 impl From<DeviceActionRow> for DeviceActionRecord {
     fn from(row: DeviceActionRow) -> Self {
         Self {
-            id: CommandId::new(row.id),
+            id: row.id,
             tenant_id: row.tenant_id,
-            device_id: DeviceId::new(row.device_id),
+            device_id: row.device_id,
             action_type: row.action_type.0,
             parameters: row.parameters,
             encrypted_secret: row.encrypted_secret,
@@ -708,9 +708,9 @@ mod tests {
 
     fn blank() -> DeviceActionRecord {
         DeviceActionRecord {
-            id: CommandId::new("action"),
+            id: CommandId::from_label("action"),
             tenant_id: TenantId::generate(&SystemClock, &SystemEntropy),
-            device_id: DeviceId::new("device"),
+            device_id: DeviceId::from_label("device"),
             action_type: CommandKind::Action(DeviceActionKind::Sync),
             parameters: "{}".to_owned(),
             encrypted_secret: None,

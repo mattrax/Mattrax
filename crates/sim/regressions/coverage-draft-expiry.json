@@ -1,0 +1,57 @@
+{
+  "seed": 1,
+  "property": null,
+  "actions": [
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "draft",
+      "kind": "create",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "file": 0,
+      "upload": false,
+      "commit": true
+    },
+    {
+      "op": "draft",
+      "kind": "create",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "file": 0,
+      "upload": true,
+      "commit": false
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "run_job",
+      "replica": 0,
+      "job": "purge"
+    },
+    {
+      "op": "draft",
+      "kind": "resume",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "draft": 0
+    }
+  ]
+}

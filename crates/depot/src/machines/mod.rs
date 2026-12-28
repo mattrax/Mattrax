@@ -2,6 +2,7 @@
 
 pub mod device;
 pub mod device_action;
+pub mod draft;
 pub mod tenant;
 
 pub use mttx_machine::Transition as MachineTransition;

@@ -484,11 +484,12 @@ impl Client {
             .map_err(Error::from)
     }
 
+    /// Creates a draft of `payload`, with the uploads its files need.
     pub async fn create_deployment(
         &self,
         path: TenantPath,
         payload: CreateDeploymentRequest,
-    ) -> Result<Deployment, Error> {
+    ) -> Result<DeploymentUploads, Error> {
         api!(
             self,
             CREATE_DEPLOYMENT,
@@ -499,6 +500,29 @@ impl Client {
         )
         .and_then(take)
         .map_err(Error::from)
+    }
+
+    /// Fresh upload targets for a draft's files that the server does not store.
+    pub async fn refresh_deployment_uploads(
+        &self,
+        path: DeploymentPath,
+    ) -> Result<DeploymentUploads, Error> {
+        api!(
+            self,
+            REFRESH_DEPLOYMENT_UPLOADS,
+            RefreshDeploymentUploadsError,
+            path
+        )
+        .and_then(take)
+        .map_err(Error::from)
+    }
+
+    /// Commits a draft. The typed error says whether files are still missing.
+    pub async fn commit_deployment(
+        &self,
+        path: DeploymentPath,
+    ) -> Result<Deployment, CallError<CommitDeploymentError>> {
+        api!(self, COMMIT_DEPLOYMENT, CommitDeploymentError, path).and_then(take)
     }
 
     pub async fn list_deployments(
@@ -602,32 +626,15 @@ impl Client {
         .and_then(take)
     }
 
-    pub async fn create_file_uploads(
+    pub async fn create_deployment_downloads(
         &self,
-        path: TenantPath,
-        payload: CreateFileUploadsRequest,
-    ) -> Result<CreateFileUploadsResponse, Error> {
+        path: DeploymentPath,
+        payload: CreateDeploymentDownloadsRequest,
+    ) -> Result<CreateDeploymentDownloadsResponse, Error> {
         api!(
             self,
-            CREATE_FILE_UPLOADS,
-            CreateFileUploadsError,
-            path,
-            (),
-            payload
-        )
-        .and_then(take)
-        .map_err(Error::from)
-    }
-
-    pub async fn create_file_downloads(
-        &self,
-        path: TenantPath,
-        payload: CreateFileDownloadsRequest,
-    ) -> Result<CreateFileDownloadsResponse, Error> {
-        api!(
-            self,
-            CREATE_FILE_DOWNLOADS,
-            CreateFileDownloadsError,
+            CREATE_DEPLOYMENT_DOWNLOADS,
+            CreateDeploymentDownloadsError,
             path,
             (),
             payload

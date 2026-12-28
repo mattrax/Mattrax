@@ -13,8 +13,8 @@ use mttx_api::{
     StartAppleApnsResponse,
 };
 use mttx_depot::{ApnsCertificate, ApnsImportSource, ApnsState, NewAppleApnsRequest};
-use mttx_domain::EntropyRng;
 use mttx_domain::Timestamp;
+use mttx_domain::{ApnsId, EntropyRng};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
@@ -34,11 +34,8 @@ pub fn apple(state: Arc<ApiState>) -> Group<Apple> {
         .with(get_apns(state))
 }
 
-fn new_request_id(state: &ApiState) -> String {
-    format!(
-        "aar_{}",
-        mttx_domain::new_ulid(&*state.clock, &*state.entropy)
-    )
+fn new_request_id(state: &ApiState) -> ApnsId {
+    state.new_id()
 }
 
 fn summary(certificate: &ApnsCertificate, apple_id: &str) -> AppleApnsCertificateSummary {
@@ -87,7 +84,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 .map_err(|error| internal(error.to_string()))?;
             let encrypted_key = state
                 .crypto
-                .encrypt_string(&key_purpose(&tenant, &id), &key_pem)
+                .encrypt_string(&key_purpose(&tenant, id.as_str()), &key_pem)
                 .or_internal()?;
 
             let plist = match services::sign_apns(&state, &tenant, &csr_der).await {
@@ -171,7 +168,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     };
                     let key_pem = state
                         .crypto
-                        .decrypt_bytes(&key_purpose(&tenant, &request.id), &request.encrypted_key)
+                        .decrypt_bytes(&key_purpose(&tenant, request.id.as_str()), &request.encrypted_key)
                         .map_err(|error| internal(format!("decrypt pending APNs key: {error}")))?;
                     let key_pem = String::from_utf8(key_pem)
                         .map_err(|_| internal("pending APNs key is not UTF-8"))?;
@@ -258,7 +255,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                         .map_err(|error| internal(error.to_string()))?;
                     let encrypted_key = state
                         .crypto
-                        .encrypt_string(&key_purpose(&tenant, &id), &key_pem)
+                        .encrypt_string(&key_purpose(&tenant, id.as_str()), &key_pem)
                         .or_internal()?;
                     ApnsImportSource::OwnKey {
                         id,

@@ -743,7 +743,10 @@ impl World {
                 let Some(tenant) = self.tenant(tenant) else {
                     return Ok(());
                 };
-                let Some(version) = self.tenants[tenant].deployments.last().map(|d| d.version)
+                let Some(id) = self.tenants[tenant]
+                    .deployments
+                    .last()
+                    .and_then(|d| d.id.clone())
                 else {
                     return Ok(());
                 };
@@ -751,7 +754,7 @@ impl World {
                     .call(
                         replica,
                         Method::POST,
-                        &format!("{}/deployments/{version}/approve", self.tenant_path(tenant)),
+                        &format!("{}/deployments/{id}/approve", self.tenant_path(tenant)),
                         Auth::Cookie(&credential, EVIL_ORIGIN),
                         Some(json!({ "force": true })),
                     )

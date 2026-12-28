@@ -192,7 +192,7 @@ fn device_view(
     };
     DeviceDetail {
         summary: DeviceSummary {
-            id: device.id.to_string(),
+            id: device.id.clone(),
             platform,
             state: device.state,
             enrolled_at: device.enrolled_at,
@@ -233,10 +233,10 @@ async fn desired_manifest_token<L: ruse::ResponseSet>(
     let Some(tenant_record) = state.depot.tenant_get(tenant).await.or_internal()? else {
         return Ok(None);
     };
-    let Some(version) = tenant_record.active_deployment else {
+    let Some(deployment) = tenant_record.active_deployment else {
         return Ok(None);
     };
-    crate::android_deploy::deployment_manifest_token(state, tenant, version)
+    crate::android_deploy::deployment_manifest_token(state, tenant, &deployment)
         .await
         .or_internal()
 }
@@ -285,13 +285,12 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
             let tenant = req.path.tenant.clone();
             let query = req.query;
             let limit = query.limit.unwrap_or(20).clamp(1, 100);
-            let cursor =
-                match query.cursor.clone() {
-                    Some(cursor) => Some(cursor.parse::<DeviceId>().map_err(|error| {
-                        problem(StatusCode::BAD_REQUEST, "invalid-cursor", error)
-                    })?),
-                    None => None,
-                };
+            let cursor = match query.cursor.clone() {
+                Some(cursor) => Some(cursor.parse::<DeviceId>().map_err(|error| {
+                    problem(StatusCode::BAD_REQUEST, "invalid-cursor", error.to_string())
+                })?),
+                None => None,
+            };
             let filter = DeviceListFilter {
                 platform: query.platform,
                 mode: query.mode.map(mode_from_wire),
@@ -340,16 +339,19 @@ fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let device_id = DeviceId::new(&req.path.device);
+            let device_id = req.path.device.clone();
             let query = req.query;
             if !device_exists(&state, &tenant, &device_id).await? {
                 return Err(device_not_found());
             }
             let cursor = match query.cursor {
                 Some(action_id) => {
+                    let action_id = CommandId::parse(&action_id).map_err(|error| {
+                        problem(StatusCode::BAD_REQUEST, "invalid-cursor", error.to_string())
+                    })?;
                     let Some(record) = state
                         .depot
-                        .device_action_get(&tenant, &device_id, &CommandId::new(&action_id))
+                        .device_action_get(&tenant, &device_id, &action_id)
                         .await
                         .or_internal()?
                     else {
@@ -393,7 +395,7 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let id = DeviceId::new(&req.path.device);
+            let id = req.path.device.clone();
             let Some(device) = state.depot.device_get(&tenant, &id).await.or_internal()? else {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
@@ -455,7 +457,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             let caller: &mttx_api::TenantCaller = req.provided.get();
             let actor = caller.actor().clone();
             let tenant = req.path.tenant.clone();
-            let device_id = DeviceId::new(&req.path.device);
+            let device_id = req.path.device.clone();
             let action_type = req.payload;
             let kind = action_type.kind();
             let now = state.now();
@@ -615,13 +617,13 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let device_id = DeviceId::new(&req.path.device);
+            let device_id = req.path.device.clone();
             if !device_exists(&state, &tenant, &device_id).await? {
                 return Err(device_not_found());
             }
             let Some(record) = state
                 .depot
-                .device_action_get(&tenant, &device_id, &CommandId::new(&req.path.action))
+                .device_action_get(&tenant, &device_id, &req.path.action)
                 .await
                 .or_internal()?
             else {
@@ -655,8 +657,8 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let device_id = DeviceId::new(&req.path.device);
-            let action_id = CommandId::new(&req.path.action);
+            let device_id = req.path.device.clone();
+            let action_id = req.path.action.clone();
             let now = state.now();
             if !device_exists(&state, &tenant, &device_id).await? {
                 return Err(device_not_found());
@@ -707,7 +709,7 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let device_id = DeviceId::new(&req.path.device);
+            let device_id = req.path.device.clone();
             match state
                 .depot
                 .device_delete(&tenant, &device_id)
@@ -727,5 +729,7 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
 }
 
 pub fn parse_session_id(value: &str) -> Result<EnrollmentSessionId, String> {
-    value.parse()
+    value
+        .parse()
+        .map_err(|error: mttx_domain::ParseError| error.to_string())
 }

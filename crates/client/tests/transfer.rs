@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use http::{HeaderMap, Method, StatusCode};
-use mttx_api::CreateFileUploadsResponse;
-use mttx_client::transfer::{FileDownload, download_file, download_files, upload_assets};
-use mttx_client::{Client, Context, Error, Files, Mode};
+use mttx_client::transfer::{
+    FileDownload, asset_paths, download_file, download_files, upload_targets,
+};
+use mttx_client::{Context, Error, Files, Mode};
 use mttx_config::{AssetFile, AssetPath};
-use mttx_domain::{MultipartUpload, PartUpload, Sha256, TenantId, Timestamp, UploadTarget};
+use mttx_domain::{MultipartUpload, PartUpload, Sha256, Timestamp, UploadTarget};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use support::{FixedEntropy, MemoryFiles, clock_at};
 
@@ -176,7 +177,6 @@ impl<F: Fn(&Request) -> Response + Send + Sync + 'static> Egress for Scripted<F>
     }
 }
 
-const TENANT: &str = "tnt_01J0000000000000000000000Z";
 const CONTENT: &[u8] = b"abcdef";
 
 fn reply(status: StatusCode, headers: HeaderMap, body: Vec<u8>) -> Response {
@@ -206,7 +206,6 @@ fn answer(
     unexpected: &AtomicUsize,
 ) -> Response {
     let path = request.url.path();
-    let sha256 = Sha256::from_bytes(CONTENT);
     match request.method {
         Method::PUT if path == "/part/1" => {
             let attempt = part_one_puts.fetch_add(1, Ordering::SeqCst);
@@ -215,22 +214,6 @@ fn answer(
             reply(status, HeaderMap::new(), b"part one failed".to_vec())
         }
         Method::PUT if path == "/part/2" => reply(StatusCode::OK, HeaderMap::new(), Vec::new()),
-        Method::POST if path.ends_with("/files/uploads") => reply(
-            StatusCode::OK,
-            HeaderMap::new(),
-            serde_json::to_vec(&CreateFileUploadsResponse {
-                existing: Vec::new(),
-                uploads: vec![UploadTarget::Multipart(MultipartUpload {
-                    sha256,
-                    size: 6,
-                    part_size: 3,
-                    part_count: 2,
-                    parts: vec![presigned(1), presigned(2)],
-                    expires_at: Timestamp::from_unix_timestamp(0).unwrap(),
-                })],
-            })
-            .unwrap(),
-        ),
         _ => {
             unexpected.fetch_add(1, Ordering::SeqCst);
             reply(StatusCode::NOT_FOUND, HeaderMap::new(), Vec::new())
@@ -263,9 +246,17 @@ async fn upload_with_part_one(part_one: Vec<u16>) -> Upload {
             name: "big.bin".to_owned(),
         },
     };
-    let tenant = TenantId::parse(TENANT).unwrap();
-    let mut client = Client::new("https://mdm.example", context(files, egress));
-    let result = upload_assets(&mut client, &tenant, &[asset], 1).await;
+    let target = UploadTarget::Multipart(MultipartUpload {
+        sha256: Sha256::from_bytes(CONTENT),
+        size: 6,
+        part_size: 3,
+        part_count: 2,
+        parts: vec![presigned(1), presigned(2)],
+        expires_at: Timestamp::from_unix_timestamp(0).unwrap(),
+    });
+    let paths = asset_paths(&[asset]);
+    let context = context(files, egress);
+    let result = upload_targets(&context, &paths, vec![target], 1).await;
     Upload {
         result,
         part_one_puts: part_one_puts.load(Ordering::SeqCst),

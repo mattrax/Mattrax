@@ -17,7 +17,7 @@ use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
 use mttx_api_backend::state::ApiState;
 use mttx_depot::{CommandState, DeviceListFilter, DevicePlatform};
-use mttx_domain::{Clock, DeviceActionKind, DeviceState, EntropyRng, Timestamp};
+use mttx_domain::{ApnsId, Clock, DeviceActionKind, DeviceState, EntropyRng, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::{Credential, TestRequest};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::actions::{Action, Actor, Extras, Role};
 use crate::properties::judge_unrecorded_checkin;
+use crate::race::id_of;
 use crate::seams::SimEntropy;
 use crate::trial::Prng;
 use crate::util::lock;
@@ -1138,25 +1139,37 @@ impl World {
                 Some(json!({ "config": config, "message": "turn on Apple enrollment" })),
             )
             .await?;
+        let reply = self
+            .commit_created(
+                replica,
+                &format!("/api/v1/tenants/{id}/deployments"),
+                Auth::Bearer(&credential),
+                reply,
+            )
+            .await?;
         if !self.apple.certified.contains(&tenant) {
             expect_code(&reply, 422, "missing-apns", "apple-enrollment")?;
             self.coverage.insert("apple-missing-apns");
             return Ok(());
         }
         expect(&reply, "deploy", |status| (200..300).contains(&status))?;
-        let version = reply
-            .body
-            .get("version")
-            .and_then(Value::as_u64)
-            .and_then(|version| u32::try_from(version).ok())
-            .ok_or_else(|| Failure::new("deploy", format!("no version in {}", reply.body)))?;
-        self.tenants[tenant].deployments.push(DeploymentModel {
-            version,
-            access: active.access.clone(),
-            android: active.android,
-            max_devices: active.max_devices,
-            extras,
-        });
+        let id = id_of(&reply)?;
+        self.record_deployment(
+            tenant,
+            id.clone(),
+            &DeploymentModel {
+                version: 0,
+                id: None,
+                access: active.access.clone(),
+                android: active.android,
+                max_devices: active.max_devices,
+                extras,
+            },
+        );
+        let version = self.tenants[tenant]
+            .deployment_by_id(&id)
+            .map(|deployment| deployment.version)
+            .ok_or_else(|| Failure::new("deploy", "the created deployment isn't recorded"))?;
         let approved = self
             .send_once(&Action::Approve {
                 actor: creator,
@@ -1199,7 +1212,7 @@ impl World {
             .apns_key
             .to_pkcs8_pem()
             .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;
-        let id = format!("aar_{}", self.jti());
+        let id = ApnsId::from_label(&format!("aar_{}", self.jti()));
         let actor = mttx_domain::Actor {
             provider: self.people_identity(),
             subject: owner.as_str().to_owned(),
@@ -1209,7 +1222,7 @@ impl World {
             .state
             .crypto
             .encrypt_bytes(
-                &mttx_api_backend::apple_push::key_purpose(&tenant_id, &id),
+                &mttx_api_backend::apple_push::key_purpose(&tenant_id, id.as_str()),
                 key_pem.as_bytes(),
             )
             .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;

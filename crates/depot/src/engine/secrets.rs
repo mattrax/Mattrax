@@ -173,10 +173,11 @@ impl Depot {
                 .bind(name)
                 .fetch_all(&self.pool)
                 .await?;
-            let references: Vec<(SecretVersion, u32)> = mttx_sql::query(
-                "SELECT version, deployment FROM deployment_secret_refs
-         WHERE tenant_id = ? AND name = ?
-         ORDER BY version, deployment",
+            let references: Vec<(SecretVersion, DeploymentId)> = mttx_sql::query(
+                "SELECT r.version, r.deployment_id FROM deployment_secret_refs r
+         JOIN deployments d ON d.tenant_id = r.tenant_id AND d.id = r.deployment_id
+         WHERE r.tenant_id = ? AND r.name = ? AND d.committed_at IS NOT NULL
+         ORDER BY r.version, r.deployment_id",
             )
             .bind(tenant)
             .bind(name)
@@ -189,7 +190,7 @@ impl Depot {
                     .iter()
                     .filter(|(referenced, _)| *referenced == version)
                 {
-                    deployments.push(DeploymentVersion::new(*deployment)?);
+                    deployments.push(deployment.clone());
                 }
                 versions.push(SecretVersionDetail {
                     version,
@@ -233,7 +234,7 @@ impl Depot {
     pub async fn deployment_secrets(
         &self,
         tenant: &TenantId,
-        version: DeploymentVersion,
+        deployment: &DeploymentId,
     ) -> Result<Vec<(SecretRef, Envelope)>, Error> {
         op("list deployment secrets", async {
             let rows: Vec<(SecretName, SecretVersion, Vec<u8>)> = mttx_sql::query(
@@ -241,11 +242,11 @@ impl Depot {
          FROM deployment_secret_refs r
          JOIN secret_versions sv
            ON sv.tenant_id = r.tenant_id AND sv.name = r.name AND sv.version = r.version
-         WHERE r.tenant_id = ? AND r.deployment = ?
+         WHERE r.tenant_id = ? AND r.deployment_id = ?
          ORDER BY r.name",
             )
             .bind(tenant)
-            .bind(i64::from(version.get()))
+            .bind(deployment)
             .fetch_all(&self.pool)
             .await?;
             rows.into_iter()

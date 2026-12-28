@@ -6,8 +6,9 @@
 //! the state the world is in. The plain `act` choice still runs alongside,
 //! so the goal's chain is interleaved with everything else.
 
-use crate::actions::{Action, Actor, EnrollTwist, Extras, Grant, Role};
+use crate::actions::{Action, Actor, EnrollTwist, Extras, Grant, Job, Role};
 use crate::creators::Creator;
+use crate::drafts::DraftAction;
 use crate::trial::Prng;
 use crate::world::{DeploymentModel, World};
 
@@ -24,16 +25,19 @@ enum Goal {
     MaxDevices,
     /// `refresh-race`.
     RefreshRace,
+    /// `commit-after-expiry`: a draft is abandoned, the clock passes its lifetime and a purge runs.
+    DraftExpiry,
 }
 
 /// Each goal and its weight. A goal whose chain is longer gets more trials,
 /// so each required label is reached in a bounded run.
-const GOALS: [(Goal, u64); 5] = [
+const GOALS: [(Goal, u64); 6] = [
     (Goal::Lockout, 2),
     (Goal::DomainTaken, 4),
     (Goal::Enrollment, 2),
     (Goal::MaxDevices, 2),
     (Goal::RefreshRace, 1),
+    (Goal::DraftExpiry, 2),
 ];
 
 fn goal(world: &World) -> Goal {
@@ -58,6 +62,42 @@ fn same(one: &Action, other: &Action) -> bool {
         value
     };
     strip(one) == strip(other)
+}
+
+/// The steps that take an abandoned draft to expiry: it's created, the clock passes its
+/// lifetime, a purge runs, then the draft is committed too late.
+fn draft_expiry(world: &World, replica: usize) -> Vec<Action> {
+    let Some(tenant) = owned(world, Actor::Alice) else {
+        return vec![create(world, Actor::Alice, replica)];
+    };
+    let model = &world.tenants[tenant];
+    let Some(draft) = model.drafts.first() else {
+        return vec![Action::Draft(DraftAction::Create {
+            actor: Actor::Alice,
+            replica,
+            tenant,
+            file: Some(0),
+            upload: false,
+            commit: false,
+        })];
+    };
+    if !world.draft_expired(draft) {
+        return vec![Action::Advance {
+            seconds: crate::world::MAX_ADVANCE,
+        }];
+    }
+    vec![
+        Action::RunJob {
+            replica,
+            job: Job::Purge,
+        },
+        Action::Draft(DraftAction::Resume {
+            actor: Actor::Alice,
+            replica,
+            tenant,
+            draft: 0,
+        }),
+    ]
 }
 
 /// The next action toward this trial's goal that isn't already on its way
@@ -86,6 +126,7 @@ fn toward(prng: &mut Prng, world: &World) -> Vec<Action> {
             wait: 400,
         },
         Goal::Lockout => lockout(prng, world, replica),
+        Goal::DraftExpiry => return draft_expiry(world, replica),
         Goal::DomainTaken => return domain(world, replica),
         Goal::Enrollment | Goal::MaxDevices => {
             let max = goal(world) == Goal::MaxDevices;

@@ -3,6 +3,7 @@
     reason = "test code uses the temp directory and removes its database files"
 )]
 
+use mttx_domain::DeploymentId;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -27,10 +28,15 @@ pub fn remove_database(path: &Path) {
     }
 }
 
+/// A deployment of `config`, identified by the config's hash.
+pub fn deployment_of(config: Sha256) -> NewDeployment {
+    NewDeployment::of(DeploymentId::from_label(config.as_hex()), config)
+}
+
 /// A genesis configuration for a test tenant, tagged so its hash is unique.
 pub fn genesis(tag: &str) -> NewDeployment {
     NewDeployment {
         message: Some("genesis".to_owned()),
-        ..NewDeployment::of(Sha256::from_bytes(tag.as_bytes()))
+        ..deployment_of(Sha256::from_bytes(tag.as_bytes()))
     }
 }

@@ -234,7 +234,7 @@ async fn handle_checkin(
                     .depot
                     .apple_user_channel_upsert(NewAppleUserChannel {
                         tenant_id: tenant.clone(),
-                        device_id: device.id.to_string(),
+                        device_id: device.id.clone(),
                         user_id: user_id.clone(),
                         user_short_name: message.user_short_name.clone(),
                         user_long_name: message.user_long_name.clone(),
@@ -256,7 +256,7 @@ async fn handle_checkin(
                             apple_push::push_user_channel(
                                 &task_state,
                                 &tenant,
-                                &DeviceId::new(&channel.device_id),
+                                &channel.device_id,
                                 &channel.user_id,
                                 channel.push_token.as_deref(),
                                 channel.push_magic.as_deref(),
@@ -542,7 +542,11 @@ async fn handle_command_results(
         }
     }
     let status = AppleStatus::parse(&report.status);
-    if let Some(command_uuid) = report.command_uuid.as_deref() {
+    if let Some(command_uuid) = report
+        .command_uuid
+        .as_deref()
+        .and_then(|uuid| CommandId::parse(uuid).ok())
+    {
         let result = if report.error_chain.is_empty() {
             None
         } else {
@@ -553,14 +557,7 @@ async fn handle_command_results(
         };
         if let Err(error) = state
             .depot
-            .command_result(
-                &tenant,
-                &device.id,
-                &CommandId::new(command_uuid),
-                status,
-                result,
-                now,
-            )
+            .command_result(&tenant, &device.id, &command_uuid, status, result, now)
             .await
         {
             return internal_error(error);

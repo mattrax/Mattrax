@@ -259,7 +259,7 @@ pub fn record_to_api(
     pin: Option<String>,
 ) -> Result<DeviceAction, String> {
     Ok(DeviceAction {
-        id: record.id.to_string(),
+        id: record.id.clone(),
         action_type: action_from_record(record)?,
         state: action_state(record.state),
         requested_at: record.requested_at,

@@ -4,16 +4,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mttx_depot::machines::tenant::Event;
-use mttx_domain::Timestamp;
+use mttx_depot::{DraftExpiry, ObjectKind};
+use mttx_domain::{Sha256, TenantId, Timestamp};
 
 use crate::handlers_files::UPLOAD_LIFETIME_DAYS;
 use crate::lease;
-use crate::state::ApiState;
+use crate::state::{ApiState, object_key};
 
 const CLAIM_LIMIT: u32 = 10;
+const DRAFT_CLAIM_LIMIT: u32 = 100;
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
 const TENANT_PURGE_LEASE: &str = "tenants/purge";
 const TENANT_PURGE_EVERY_SECONDS: i64 = 60 * 60;
+const DRAFT_EXPIRY_LEASE: &str = "deployments/drafts";
+const DRAFT_EXPIRY_EVERY_SECONDS: i64 = 60 * 60;
+const DELETION_CLAIM_LIMIT: u32 = 1000;
 
 /// Runs one purge pass now, then hourly until the task is dropped.
 pub async fn run(state: Arc<ApiState>) {
@@ -37,7 +42,99 @@ pub async fn run_once(state: &ApiState) {
     {
         tracing::error!(%error, "purge: could not abort expired multipart uploads");
     }
+    expire_drafts(state, now).await;
     purge_due(state, now).await;
+}
+
+/// Expires the drafts whose lifetime has passed, one replica at a time. Each expiry records the
+/// objects it freed as pending deletions in its transaction. Pending deletions left by a crashed
+/// pass are finished first, then each object freed here is deleted and its row cleared.
+pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
+    match lease::try_acquire(
+        &state.depot,
+        &*state.clock,
+        &*state.entropy,
+        "draft-expiry",
+        DRAFT_EXPIRY_LEASE,
+        DRAFT_EXPIRY_EVERY_SECONDS,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::error!(%error, "purge: could not take the draft expiry lease");
+            return;
+        }
+    }
+
+    match state
+        .depot
+        .deployment_object_deletions_pending(DELETION_CLAIM_LIMIT)
+        .await
+    {
+        Ok(pending) => {
+            for (tenant, kind, sha256) in pending {
+                delete_recorded(state, &tenant, kind, &sha256).await;
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "purge: could not list pending object deletions");
+            return;
+        }
+    }
+
+    let drafts = match state
+        .depot
+        .deployment_drafts_expired(now, DRAFT_CLAIM_LIMIT)
+        .await
+    {
+        Ok(drafts) => drafts,
+        Err(error) => {
+            tracing::error!(%error, "purge: could not list expired drafts");
+            return;
+        }
+    };
+
+    for (tenant, deployment) in drafts {
+        match state
+            .depot
+            .deployment_draft_expire(&tenant, &deployment)
+            .await
+        {
+            Ok(DraftExpiry::Expired(expired)) => {
+                for (kind, sha256) in &expired.objects {
+                    delete_recorded(state, &tenant, *kind, sha256).await;
+                }
+            }
+            Ok(DraftExpiry::NotDue | DraftExpiry::NotFound) => {}
+            Err(error) => {
+                tracing::error!(%tenant, %deployment, %error, "purge: could not expire a draft");
+            }
+        }
+    }
+}
+
+/// Deletes a pending object from storage, then clears its row. The row stays if the delete fails,
+/// so the next pass retries it, and a row is cleared only once its object is gone.
+async fn delete_recorded(state: &ApiState, tenant: &TenantId, kind: ObjectKind, sha256: &Sha256) {
+    let key = object_key(tenant, kind, sha256);
+    if kind == ObjectKind::File
+        && let Err(error) = state.storage.multipart_abort_pending(&key).await
+    {
+        tracing::error!(%tenant, %sha256, %error, "purge: could not abort a draft's upload");
+    }
+    if let Err(error) = state.storage.delete(&key).await {
+        tracing::error!(%tenant, key, %error, "purge: could not delete a pending object");
+        return;
+    }
+    if let Err(error) = state
+        .depot
+        .deployment_object_deletion_clear(tenant, kind, sha256)
+        .await
+    {
+        tracing::error!(%tenant, key, %error, "purge: could not clear a pending object deletion");
+    }
 }
 
 /// Purges the tenants whose restore window has passed at `now`, one replica at a time.

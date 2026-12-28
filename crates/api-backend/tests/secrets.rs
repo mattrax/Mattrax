@@ -9,7 +9,9 @@
 #![allow(clippy::unwrap_used)]
 
 use mttx_api_backend::deployment_secrets::load_secret_map;
-use mttx_domain::{DeploymentDetail, SecretInfo, SecretName, SecretRef, SecretVersion};
+use mttx_domain::{
+    DeploymentDetail, DeploymentId, SecretInfo, SecretName, SecretRef, SecretVersion,
+};
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, minimal_config,
     secret_ref,
@@ -58,11 +60,11 @@ fn config_with_secret(tenant: &TestTenant, reference: Value) -> Value {
 async fn get_deployment(
     server: &TestServer,
     tenant: &TestTenant,
-    version: u32,
+    deployment: &DeploymentId,
 ) -> DeploymentDetail {
     server
         .get_as(
-            format!("/api/v1/tenants/{}/deployments/{version}", tenant.id),
+            format!("/api/v1/tenants/{}/deployments/{deployment}", tenant.id),
             &tenant.token,
         )
         .send()
@@ -271,7 +273,7 @@ async fn deployments_must_reference_the_latest_live_version() {
             &config_with_secret(&tenant, secret_ref(&latest.name, 2)),
         )
         .await;
-    let detail = get_deployment(&server, &tenant, deployment.version.get()).await;
+    let detail = get_deployment(&server, &tenant, &deployment.id).await;
     assert_eq!(detail.secrets, [latest.reference()]);
 }
 
@@ -304,10 +306,7 @@ async fn secret_detail_lists_each_version_with_the_deployments_that_use_it() {
     assert_eq!(detail["name"], "support-email");
     assert_eq!(detail["latest_version"], second.version.get());
     assert_eq!(detail["versions"][0]["version"], first.version.get());
-    assert_eq!(
-        detail["versions"][0]["deployments"],
-        json!([deployment.version.get()])
-    );
+    assert_eq!(detail["versions"][0]["deployments"], json!([deployment.id]));
     assert_eq!(detail["versions"][1]["deployments"], json!([]));
     assert!(!detail.to_string().contains("acme.example"));
 
@@ -383,9 +382,9 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
         .await
         .assert_status(StatusCode::NO_CONTENT);
 
-    let detail = get_deployment(&server, &tenant, deployment.version.get()).await;
+    let detail = get_deployment(&server, &tenant, &deployment.id).await;
     assert_eq!(detail.secrets, [used.reference()]);
-    let values = load_secret_map(&server.state, &tenant.id, deployment.version)
+    let values = load_secret_map(&server.state, &tenant.id, &deployment.id)
         .await
         .unwrap();
     assert_eq!(
@@ -436,7 +435,7 @@ async fn deployment_secrets_decrypt_to_the_referenced_version() {
 
     for (deployment, version, value) in [(first, 1, "first.example"), (second, 2, "second.example")]
     {
-        let values = load_secret_map(&server.state, &tenant.id, deployment.version)
+        let values = load_secret_map(&server.state, &tenant.id, &deployment.id)
             .await
             .unwrap();
         assert_eq!(values.len(), 1);
@@ -488,7 +487,7 @@ async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
             &config_with_secret(&tenant, secret_ref(&name("support-email"), 3)),
         )
         .await;
-    let values = load_secret_map(&server.state, &tenant.id, deployment.version)
+    let values = load_secret_map(&server.state, &tenant.id, &deployment.id)
         .await
         .unwrap();
     assert_eq!(

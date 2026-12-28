@@ -1,0 +1,20 @@
+{
+  "seed": 1,
+  "property": null,
+  "actions": [
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_out",
+      "actor": "alice",
+      "replica": 0,
+      "index": 1
+    }
+  ]
+}

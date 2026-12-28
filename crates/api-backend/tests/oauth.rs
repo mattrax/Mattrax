@@ -50,7 +50,7 @@ async fn poll(server: &TestServer, device_code: &str, key: &DpopKey) -> TestResp
     let url = format!("{PUBLIC_URL}{TOKEN_PATH}");
     server
         .post(TOKEN_PATH)
-        .header("dpop", key.proof("POST", &url, None))
+        .header("dpop", key.proof("POST", &url, None, server.state.now()))
         .form(&[("grant_type", DEVICE_GRANT), ("device_code", device_code)])
         .send()
         .await
@@ -161,7 +161,7 @@ async fn polling_stays_pending_until_approved_and_refuses_unproven_or_wrong_requ
     let url = format!("{PUBLIC_URL}{TOKEN_PATH}");
     let wrong_grant = server
         .post(TOKEN_PATH)
-        .header("dpop", key.proof("POST", &url, None))
+        .header("dpop", key.proof("POST", &url, None, server.state.now()))
         .form(&[
             ("grant_type", "authorization_code"),
             ("device_code", device_code.as_str()),

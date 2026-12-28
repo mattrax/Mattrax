@@ -1,13 +1,13 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use mttx_domain::{EntropyRng, SystemEntropy};
+use mttx_domain::{EntropyRng, SystemEntropy, Timestamp};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::elliptic_curve::Generate as _;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::{new_ulid, now};
+use crate::new_ulid;
 
 /// An ES256 key that signs DPoP proofs (RFC 9449).
 #[derive(Clone, Debug)]
@@ -54,14 +54,20 @@ impl DpopKey {
         URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.to_string()))
     }
 
-    /// A DPoP proof for `method` on `url`. With `access_token`, the proof
+    /// A DPoP proof for `method` on `url`, issued at `now`. With `access_token`, the proof
     /// carries its hash (`ath`), as a resource request needs.
-    pub fn proof(&self, method: &str, url: &str, access_token: Option<&str>) -> String {
+    pub fn proof(
+        &self,
+        method: &str,
+        url: &str,
+        access_token: Option<&str>,
+        now: Timestamp,
+    ) -> String {
         self.proof_at(
             method,
             url,
             access_token,
-            now().unix_timestamp(),
+            now.unix_timestamp(),
             &new_ulid().to_string(),
         )
     }

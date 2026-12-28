@@ -10,6 +10,7 @@ pub(crate) use apple::judge_unrecorded_checkin;
 mod ci;
 mod creators;
 mod devices;
+mod drafts;
 mod liveness;
 mod quiet;
 mod saml;
@@ -37,6 +38,8 @@ impl World {
         self.check_ci().await?;
         self.check_saml().await?;
         self.check_core().await?;
+        self.check_committed_objects().await?;
+        self.check_drafts().await?;
         self.check_creators().await?;
         self.check_services().await?;
         self.check_devices(self.steps % self.replicas.len()).await?;

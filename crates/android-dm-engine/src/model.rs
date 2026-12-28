@@ -289,7 +289,10 @@ mod tests {
                 step: "awaiting_approval".into(),
                 mode: Some(ManagementMode::DeviceOwner),
                 user_code: Some("ABCD-1234".into()),
-                authorization_url: Some("https://mdm.example/approvals/ens_1".into()),
+                authorization_url: Some(format!(
+                    "https://mdm.example/approvals/{}",
+                    android_dm_protocol::EnrollmentSessionId::from_label("ens_1")
+                )),
                 expires_at: None,
                 discovery: None,
             },

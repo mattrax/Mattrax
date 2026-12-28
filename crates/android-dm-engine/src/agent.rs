@@ -969,11 +969,12 @@ mod tests {
     }
 
     fn started(fixture: &Fixture) -> EnrollmentStartResponse {
+        let session_id = EnrollmentSessionId::from_label("ens_1");
         EnrollmentStartResponse {
-            session_id: EnrollmentSessionId::new("ens_1"),
+            authorization_url: format!("https://mdm.example/approvals/{session_id}"),
+            session_id,
             tenant_id: tenant(),
             user_code: "CODE-1".into(),
-            authorization_url: "https://mdm.example/approvals/ens_1".into(),
             expires_at: "1970-01-01T01:00:00Z".parse().expect("timestamp"),
             server_key_id: fixture.server_key_id.clone(),
             server_public_key_spki_b64: fixture.server_spki.clone(),
@@ -990,7 +991,7 @@ mod tests {
 
     fn completed_for(fixture: &Fixture, tenant_id: TenantId) -> EnrollmentCompleteResponse {
         EnrollmentCompleteResponse {
-            device_id: DeviceId::new("dev_1"),
+            device_id: DeviceId::from_label("dev_1"),
             tenant_id,
             mode: ManagementMode::DeviceOwner,
             server_url: "https://mdm.example".into(),
@@ -1054,7 +1055,7 @@ mod tests {
     fn approve(world: &mut World, fixture: &Fixture) -> Vec<Effect> {
         let effects = world
             .step(Event::Callback(EnrollCallback {
-                id: EnrollmentSessionId::new("ens_1"),
+                id: EnrollmentSessionId::from_label("ens_1"),
             }))
             .expect("callback");
         let effects = world
@@ -1340,7 +1341,7 @@ mod tests {
         world.now = OffsetDateTime::UNIX_EPOCH + time::Duration::hours(2);
         let effects = world
             .step(Event::Callback(EnrollCallback {
-                id: EnrollmentSessionId::new("ens_1"),
+                id: EnrollmentSessionId::from_label("ens_1"),
             }))
             .expect("expired callback");
         assert_eq!(abort_error(&effects), Some("enrollment_expired"));
@@ -1376,7 +1377,7 @@ mod tests {
         ));
         let effects = world
             .step(Event::Callback(EnrollCallback {
-                id: EnrollmentSessionId::new("ens_1"),
+                id: EnrollmentSessionId::from_label("ens_1"),
             }))
             .expect("callback after restart");
         assert!(matches!(effects.as_slice(), [Effect::Sign { .. }]));
@@ -1403,7 +1404,7 @@ mod tests {
         assert!(
             world
                 .step(Event::Callback(EnrollCallback {
-                    id: EnrollmentSessionId::new("ens_1"),
+                    id: EnrollmentSessionId::from_label("ens_1"),
                 }))
                 .is_err()
         );
@@ -1514,10 +1515,10 @@ mod tests {
                 Event::Started(Ok(started(fixture))),
                 Event::Started(Err(Self::failure("start_failed"))),
                 Event::Callback(EnrollCallback {
-                    id: EnrollmentSessionId::new("ens_1"),
+                    id: EnrollmentSessionId::from_label("ens_1"),
                 }),
                 Event::Callback(EnrollCallback {
-                    id: EnrollmentSessionId::new("ens_2"),
+                    id: EnrollmentSessionId::from_label("ens_2"),
                 }),
                 Event::Completed(Ok(completed(fixture))),
                 Event::Completed(Ok(completed_for(fixture, other_tenant()))),

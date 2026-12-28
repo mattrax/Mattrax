@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -50,6 +51,8 @@ struct Responses {
     /// Claims for the next ID token, merged over the defaults.
     claims: Value,
     refresh_token: Option<String>,
+    /// The identity each granted refresh token renews, by token.
+    grants: BTreeMap<String, Value>,
     /// The scopes discovery lists in `scopes_supported`.
     scopes_supported: Vec<String>,
     discovery_status: u16,
@@ -99,6 +102,7 @@ impl OidcIssuer {
                 "name": "OIDC User",
             }),
             refresh_token: Some("refresh-token".to_owned()),
+            grants: BTreeMap::new(),
             scopes_supported: ["openid", "email", "profile", "offline_access"]
                 .map(str::to_owned)
                 .to_vec(),
@@ -150,7 +154,16 @@ impl OidcIssuer {
                             &json!({ "error": "server_error" }),
                         );
                     }
-                    let mut claims = responses.claims.clone();
+                    let presented = url::form_urlencoded::parse(&request.body)
+                        .find(|(name, _)| name == "refresh_token")
+                        .map(|(_, token)| token.into_owned());
+                    let granted = presented
+                        .as_ref()
+                        .and_then(|token| responses.grants.get(token).cloned());
+                    let (mut claims, refresh_token) = match granted {
+                        Some(claims) => (claims, presented),
+                        None => (responses.claims.clone(), responses.refresh_token.clone()),
+                    };
                     let now = issued.now().unix_timestamp();
                     let object = claims.as_object_mut().expect("claims are an object");
                     object.insert("iss".to_owned(), json!(base));
@@ -162,7 +175,7 @@ impl OidcIssuer {
                         "expires_in": 3600,
                         "id_token": served.sign_rs256(&claims),
                     });
-                    if let Some(refresh_token) = &responses.refresh_token {
+                    if let Some(refresh_token) = &refresh_token {
                         body["refresh_token"] = json!(refresh_token);
                     }
                     if refreshing && !responses.refresh_id_token {
@@ -251,6 +264,16 @@ impl OidcIssuer {
     /// `exp` are filled in when a token is issued.
     pub fn set_claims(&self, claims: Value) {
         self.responses.lock().expect("issuer lock").claims = claims;
+    }
+
+    /// Grants `refresh_token` to the identity `claims` describes. A refresh grant with it
+    /// answers with an ID token for those claims, and the issuer never expires a grant.
+    pub fn grant(&self, refresh_token: &str, claims: Value) {
+        self.responses
+            .lock()
+            .expect("issuer lock")
+            .grants
+            .insert(refresh_token.to_owned(), claims);
     }
 
     /// Set the identity the token endpoint signs in: the nonce to echo, the

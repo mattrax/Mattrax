@@ -4,7 +4,8 @@ use std::num::NonZeroU64;
 
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
-use android_dm_protocol::{Command, CommandAck, DeviceId, WakeReason};
+use android_dm_protocol::{Command, CommandAck, WakeReason};
+use mttx_domain::{DeviceId, EnrollmentSessionId};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 
 use crate::device::{Device, EnrolledUser};
@@ -16,7 +17,7 @@ pub struct NewDeviceEnrollment {
     pub device_id: DeviceId,
     pub mode: ManagementMode,
     pub device_public_key_spki: String,
-    pub approval_id: String,
+    pub approval_id: EnrollmentSessionId,
     pub enrolled_user: Option<EnrolledUser>,
     /// The tenant's `max_devices`, read under the tenant row lock.
     pub max_devices: Option<u32>,

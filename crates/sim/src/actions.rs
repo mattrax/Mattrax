@@ -239,6 +239,8 @@ pub enum Action {
     Ci(crate::ci::CiAction),
     /// A tenant's SAML sign-in provider.
     Saml(crate::saml::SamlAction),
+    /// Deployments created as drafts: uploaded to, committed, abandoned or expired.
+    Draft(crate::drafts::DraftAction),
 }
 
 /// Parts of a generated configuration that other modules own and test.
