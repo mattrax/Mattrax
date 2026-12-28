@@ -278,7 +278,7 @@ pub async fn signed_in(
             return Err(forbidden("not-granted", NOT_GRANTED));
         }
     }
-    record_signed_in(state, &sign_in, origin).await?;
+    record_signed_in(state, handoff.base().subject.tenant(), &sign_in, origin).await?;
     apply_transition(state, id, transition, Some(&raw)).await?;
     Ok(binding_secret)
 }

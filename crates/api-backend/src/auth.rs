@@ -665,16 +665,15 @@ pub async fn record(
     state.depot.audit_append(&event).await.map_err(internal)
 }
 
-/// Records a sign-in outcome in the tenant whose provider the sign-in came through. A
-/// sign-in through Mattrax SSO names no tenant, so it is only traced.
-async fn record_sign_in(
+/// Records that a sign-in succeeded. The caller names the tenant the sign-in is for: a tenant
+/// provider's sign-in, or a Mattrax SSO sign-in into a tenant. A sign-in with no tenant is only traced.
+pub async fn record_signed_in(
     state: &ApiState,
+    tenant: Option<&TenantId>,
     sign_in: &SignIn,
     origin: Option<RequestOrigin>,
-    outcome: Outcome,
-    data: AuditData,
 ) -> Result<(), Errors<()>> {
-    let Some(tenant) = sign_in.origin.tenant() else {
+    let Some(tenant) = tenant else {
         tracing::info!(
             provider = sign_in.origin.provider_id(),
             "sign-in not attached to a tenant"
@@ -682,24 +681,10 @@ async fn record_sign_in(
         return Ok(());
     };
     let actor = AuditActor::identity(&sign_in.identity.actor, Credential::Cookie, None);
-    record(state, tenant.clone(), actor, origin, outcome, data).await
-}
-
-/// Records that a sign-in through a tenant provider succeeded.
-pub async fn record_signed_in(
-    state: &ApiState,
-    sign_in: &SignIn,
-    origin: Option<RequestOrigin>,
-) -> Result<(), Errors<()>> {
-    let provider = sign_in.origin.provider_id().to_owned();
-    record_sign_in(
-        state,
-        sign_in,
-        origin,
-        Outcome::Success,
-        AuditData::AuthSignedIn { provider },
-    )
-    .await
+    let data = AuditData::AuthSignedIn {
+        provider: sign_in.origin.provider_id().to_owned(),
+    };
+    record(state, tenant.clone(), actor, origin, Outcome::Success, data).await
 }
 
 /// Records that a verified sign-in was refused by `tenant`'s access rules. The caller names the

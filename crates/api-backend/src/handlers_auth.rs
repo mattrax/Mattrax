@@ -298,7 +298,7 @@ async fn finish(
             return Err(forbidden("not-granted", NOT_GRANTED));
         }
     }
-    record_signed_in(state, &signed.sign_in, origin).await?;
+    record_signed_in(state, signed.tenant.as_ref(), &signed.sign_in, origin).await?;
     let secret = sessions::create(state, &signed.sign_in, None).await?;
     let location = safe_location(state, &signed.return_to);
     redirect(&location, &[session_cookie(&secret), clear])

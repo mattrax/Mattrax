@@ -300,3 +300,127 @@ async fn a_mattrax_sign_in_into_a_tenant_that_refuses_it_is_recorded_as_a_failed
         AuditData::AuthSignInFailed { provider, .. } if provider == "mattrax"
     ));
 }
+
+async fn mattrax_sign_in(
+    server: &TestServer,
+    fake: &OidcIssuer,
+    body: Value,
+    email: &Email,
+) -> TestResponse {
+    let started = server
+        .post("/internal/auth/sso/start")
+        .header("origin", PUBLIC_URL)
+        .json(body)
+        .send()
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    let binding = started.cookie(SIGNIN_COOKIE).expect("binding cookie");
+    let nonce = started.location_param("nonce");
+    let state = started.location_param("state");
+    fake.set_claims(json!({
+        "aud": server.server_key_id().await,
+        "sub": email.as_str(),
+        "name": "Person",
+    }));
+    fake.set_identity(Some(&nonce), email.as_str(), true);
+    server
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
+        .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
+        .send()
+        .await
+}
+
+#[tokio::test]
+async fn a_mattrax_sign_in_into_a_tenant_is_recorded_in_the_tenant() {
+    let fake = OidcIssuer::start().await;
+    let server = TestServer::builder()
+        .services_url(fake.issuer())
+        .build()
+        .await;
+    let tenant = server.tenant().await;
+
+    let finished = mattrax_sign_in(
+        &server,
+        &fake,
+        json!({ "provider": "mattrax", "tenant": tenant.id, "return_to": "/" }),
+        &tenant.owner,
+    )
+    .await
+    .assert_status(StatusCode::SEE_OTHER);
+    assert!(finished.cookie(SESSION_COOKIE).is_some());
+
+    let signed_in = events(&server, &tenant.id, AuditKind::AuthSignedIn).await;
+    assert_eq!(signed_in.len(), 1);
+    assert_eq!(subject(&signed_in[0]), tenant.owner.as_str());
+    assert!(matches!(signed_in[0].outcome, Outcome::Success));
+    assert!(matches!(
+        &signed_in[0].data,
+        AuditData::AuthSignedIn { provider } if provider == "mattrax"
+    ));
+}
+
+#[tokio::test]
+async fn a_mattrax_sign_in_through_a_tenant_handoff_is_recorded_in_the_tenant() {
+    let fake = OidcIssuer::start().await;
+    let server = TestServer::builder()
+        .services_url(fake.issuer())
+        .build()
+        .await;
+    let tenant = server.tenant().await;
+    let device = server
+        .post("/oauth/device_authorization")
+        .json(json!({ "tenant": tenant.id }))
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    let handoff = device["device_code"]
+        .as_str()
+        .unwrap()
+        .split_once('.')
+        .unwrap()
+        .0
+        .to_owned();
+
+    mattrax_sign_in(
+        &server,
+        &fake,
+        json!({ "provider": "mattrax", "return_to": "/", "handoff": handoff }),
+        &tenant.owner,
+    )
+    .await
+    .assert_status(StatusCode::SEE_OTHER);
+
+    let signed_in = events(&server, &tenant.id, AuditKind::AuthSignedIn).await;
+    assert_eq!(signed_in.len(), 1);
+    assert_eq!(subject(&signed_in[0]), tenant.owner.as_str());
+    assert!(matches!(
+        &signed_in[0].data,
+        AuditData::AuthSignedIn { provider } if provider == "mattrax"
+    ));
+}
+
+#[tokio::test]
+async fn a_mattrax_sign_in_without_a_tenant_is_only_traced() {
+    let fake = OidcIssuer::start().await;
+    let server = TestServer::builder()
+        .services_url(fake.issuer())
+        .build()
+        .await;
+    let tenant = server.tenant().await;
+
+    mattrax_sign_in(
+        &server,
+        &fake,
+        json!({ "provider": "mattrax", "return_to": "/" }),
+        &tenant.owner,
+    )
+    .await
+    .assert_status(StatusCode::SEE_OTHER);
+
+    assert!(
+        events(&server, &tenant.id, AuditKind::AuthSignedIn)
+            .await
+            .is_empty()
+    );
+}
