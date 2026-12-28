@@ -306,6 +306,13 @@ export default function TenantOverviewPage() {
                       Tenant ID <CopyValue value={current().id} label="tenant ID" />
                     </>
                   }
+                  actions={
+                    <Show when={has(current(), "audit:read")}>
+                      <Button as="a" size="sm" variant="outline" href={`/t/${current().id}/audit`}>
+                        Audit log
+                      </Button>
+                    </Show>
+                  }
                 />
                 <For each={current().warnings}>
                   {(warning) => <Alert tone="warning">{warning.message}</Alert>}

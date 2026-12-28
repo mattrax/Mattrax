@@ -20,7 +20,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "~/components/ui/breadcrumb";
-import { LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen } from "~/components/icons";
+import { History, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen } from "~/components/icons";
 import { ErrorText, errorMessage } from "~/components/layout";
 import TenantSwitcher from "~/components/tenant-switcher";
 import UserMenu from "~/components/user-menu";
@@ -64,6 +64,29 @@ export default function DashboardShell(props: {
   const tenants = () => dashboardTenants(shellState()?.tenants ?? []);
   const active = () => shellState()?.tenants.find((tenant) => tenant.id === props.tenantId);
 
+  const navLink = (item: {
+    href: string;
+    label: string;
+    icon: (props: { class?: string }) => JSX.Element;
+    current: boolean;
+    collapsed: boolean;
+    onNavigate?: () => void;
+  }) => (
+    <a
+      href={item.href}
+      class={cn(
+        "flex h-8 items-center gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-hover hover:text-foreground",
+        item.collapsed && "mx-auto size-8 justify-center px-0",
+      )}
+      aria-current={item.current ? "page" : undefined}
+      title={item.label}
+      onClick={() => item.onNavigate?.()}
+    >
+      <item.icon class="size-3.5" />
+      <Show when={!item.collapsed}>{item.label}</Show>
+    </a>
+  );
+
   const sidebar = (sidebarProps: { collapsed: boolean; onNavigate?: () => void }) => {
     const state = shellState();
     return (
@@ -96,19 +119,26 @@ export default function DashboardShell(props: {
         <nav aria-label="Primary" class="min-h-0 flex-1 overflow-y-auto px-2.5 pb-4">
           <Show when={props.tenantId}>
             {(id) => (
-              <a
-                href={`/t/${id()}`}
-                class={cn(
-                  "flex h-8 items-center gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-hover hover:text-foreground",
-                  sidebarProps.collapsed && "mx-auto size-8 justify-center px-0",
-                )}
-                aria-current={props.page === "Overview" ? "page" : undefined}
-                title="Overview"
-                onClick={() => sidebarProps.onNavigate?.()}
-              >
-                <LayoutDashboard class="size-3.5" />
-                <Show when={!sidebarProps.collapsed}>Overview</Show>
-              </a>
+              <div class="space-y-0.5">
+                {navLink({
+                  href: `/t/${id()}`,
+                  label: "Overview",
+                  icon: LayoutDashboard,
+                  current: props.page === "Overview",
+                  collapsed: sidebarProps.collapsed,
+                  onNavigate: sidebarProps.onNavigate,
+                })}
+                <Show when={active()?.permissions.includes("audit:read")}>
+                  {navLink({
+                    href: `/t/${id()}/audit`,
+                    label: "Audit log",
+                    icon: History,
+                    current: props.page === "Audit log",
+                    collapsed: sidebarProps.collapsed,
+                    onNavigate: sidebarProps.onNavigate,
+                  })}
+                </Show>
+              </div>
             )}
           </Show>
         </nav>

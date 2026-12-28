@@ -8,6 +8,7 @@ import ErrorPage, { NotFoundPage } from "~/routes/error";
 import HomePage from "~/routes/home";
 import LoginPage from "~/routes/login";
 import NewTenantPage from "~/routes/new-tenant";
+import TenantAuditPage from "~/routes/tenant-audit";
 import TenantLoginPage from "~/routes/tenant-login";
 import TenantOverviewPage from "~/routes/tenant-overview";
 
@@ -17,6 +18,7 @@ const routes = defineRoutes([
   { path: "/login/:tenant", component: TenantLoginPage },
   { path: "/new", component: NewTenantPage },
   { path: "/t/:tenant", component: TenantOverviewPage },
+  { path: "/t/:tenant/audit", component: TenantAuditPage },
   { path: "/account", component: AccountPage },
   { path: "/handoff/:id", component: HandoffPage },
   { path: "/enroll/:tenant", component: EnrollPage },
