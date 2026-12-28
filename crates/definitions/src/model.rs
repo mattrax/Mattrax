@@ -58,7 +58,19 @@ pub struct Definition {
     pub settings: Vec<Setting>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DefinitionKind {
     /// A payload inside an Apple configuration profile.
@@ -128,7 +140,19 @@ pub struct Setting {
     pub availability: Availability,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueType {
     Bool,
@@ -161,7 +185,19 @@ pub struct WindowsNode {
     pub access: Vec<WindowsAccess>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowsFormat {
     Int,
@@ -173,7 +209,19 @@ pub enum WindowsFormat {
     Null,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowsAccess {
     Add,
@@ -214,7 +262,7 @@ impl Availability {
 }
 
 /// Support on one Apple OS. Versions are dot-separated numbers, such as `17.4`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AppleSupport {
     /// `false` when a setting isn't available on this OS even though its
@@ -246,7 +294,7 @@ pub struct AppleSupport {
 }
 
 /// Support on Windows. Versions are build numbers, such as `10.0.22621`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WindowsSupport {
     #[serde(default = "yes", skip_serializing_if = "is_true")]
@@ -266,7 +314,7 @@ pub struct WindowsSupport {
 }
 
 /// Support on Android.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AndroidSupport {
     #[serde(default = "yes", skip_serializing_if = "is_true")]
@@ -287,14 +335,38 @@ pub struct AndroidSupport {
 }
 
 /// Which management channel a setting is sent on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Device,
     User,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Allowance {
     Allowed,
@@ -302,7 +374,19 @@ pub enum Allowance {
     Required,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowsEdition {
     Home,
@@ -316,11 +400,66 @@ pub enum WindowsEdition {
     Team,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AndroidMode {
     WorkProfile,
     DeviceOwner,
+}
+
+impl Default for AppleSupport {
+    fn default() -> Self {
+        Self {
+            supported: true,
+            introduced: None,
+            deprecated: None,
+            removed: None,
+            supervised: false,
+            automated_enrollment: false,
+            user_approved: false,
+            scopes: Vec::new(),
+            user_enrollment: None,
+            shared_ipad: None,
+        }
+    }
+}
+
+impl Default for WindowsSupport {
+    fn default() -> Self {
+        Self {
+            supported: true,
+            introduced: None,
+            deprecated: None,
+            removed: None,
+            editions: Vec::new(),
+            scopes: Vec::new(),
+        }
+    }
+}
+
+impl Default for AndroidSupport {
+    fn default() -> Self {
+        Self {
+            supported: true,
+            introduced: None,
+            deprecated: None,
+            removed: None,
+            modes: Vec::new(),
+            scopes: Vec::new(),
+        }
+    }
 }
 
 fn yes() -> bool {
