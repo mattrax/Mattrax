@@ -16,7 +16,6 @@ use serde_json::Value;
 
 use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
 use crate::deployment_prepare::{Stage, invalid_secrets, persist, prepare};
-use crate::handlers_files::{finalize_uploads, missing_in_storage};
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
@@ -69,41 +68,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let CreateDeploymentRequest { config, message } = req.payload;
 
             let prepared = prepare(&state, &tenant, config, Stage::Existing).await?;
-            finalize_uploads(&state, &tenant, &prepared.files).await?;
-            let unresolved = missing_in_storage(&state, &tenant, &prepared.files)
-                .await
-                .map_err(internal)?;
-            if !unresolved.is_empty() {
-                let issues = unresolved
-                    .iter()
-                    .map(|file| {
-                        Issue::error(
-                            "missing-file",
-                            String::new(),
-                            format!(
-                                "file {} ({} bytes) has not been uploaded",
-                                file.sha256, file.size
-                            ),
-                        )
-                    })
-                    .collect();
-                let list = unresolved
-                    .iter()
-                    .map(|file| file.sha256.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(crate::auth::problem_with(
-                    mttx_api::Problem::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "missing-files",
-                        format!("the configuration references missing files: {list}"),
-                    )
-                    .with_issues(issues),
-                    &[],
-                ));
-            }
-
-            let (android_manifest, apple_bundle) = persist(&state, &tenant, &prepared).await?;
+            let bundles = persist(&state, &tenant, &prepared).await?;
             let result = state
                 .depot
                 .deployment_create(
@@ -112,9 +77,9 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         config: prepared.sha.clone(),
                         message,
                         secrets: prepared.secrets.keys().cloned().collect(),
-                        android_manifest,
-                        apple_bundle,
-                        windows_bundle: None,
+                        android_manifest: bundles.android_manifest,
+                        apple_bundle: bundles.apple_bundle,
+                        windows_bundle: bundles.windows_bundle,
                         warnings: prepared.warnings.clone(),
                         policies: prepared
                             .android

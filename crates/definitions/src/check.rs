@@ -681,7 +681,7 @@ fn windows_formats(value_type: ValueType) -> &'static [WindowsFormat] {
 
 /// Describes why `value` doesn't fit `setting`'s type and constraints, or
 /// `None` when it fits.
-fn value_error(setting: &Setting, value: &Value) -> Option<String> {
+pub(crate) fn value_error(setting: &Setting, value: &Value) -> Option<String> {
     match setting.value_type {
         ValueType::Any => None,
         ValueType::Bool => {
@@ -761,7 +761,7 @@ fn pattern_error(setting: &Setting, text: &str) -> Option<String> {
     (!regex.is_match(text)).then(|| format!("doesn't match `pattern` {pattern}"))
 }
 
-fn same_value(a: &Value, b: &Value) -> bool {
+pub(crate) fn same_value(a: &Value, b: &Value) -> bool {
     match (a.as_f64(), b.as_f64()) {
         (Some(a), Some(b)) => a == b,
         _ => a == b,

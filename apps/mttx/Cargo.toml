@@ -21,6 +21,7 @@ mttx-definitions.workspace = true
 mttx-domain.workspace = true
 mttx-egress.workspace = true
 mttx-machine.workspace = true
+mttx-policy.workspace = true
 mttx-source.workspace = true
 rpassword = "8"
 semver = "1"

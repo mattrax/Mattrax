@@ -9,8 +9,12 @@
 #![allow(clippy::unwrap_used)]
 
 use android_dm_policy::ManagementMode;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use mttx_api_backend::{apple_deploy, windows_deploy};
 use mttx_depot::Page;
 use mttx_domain::{Deployment, DeploymentDetail, DeploymentState, Email};
+use mttx_source::SourceFile;
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, android_config,
     android_policy, file_ref, minimal_config, secret_ref, unique_email,
@@ -784,5 +788,185 @@ async fn a_deployment_whose_artefacts_cannot_be_stored_is_not_created() {
             .await
             .unwrap(),
         before
+    );
+}
+
+const DEFINITIONS_MANIFEST: &str = "format: 1\nname: test\nversion: 1.0.0\n";
+
+const DEVICE_LOCK_DEFINITION: &str = "id: windows/policy-config-device-lock
+kind: windows_csp
+target: Policy/Config/DeviceLock
+title: Device lock
+availability:
+  windows:
+    introduced: \"10.0.10240\"
+    editions: [pro, enterprise, education]
+    scopes: [device]
+settings:
+  - key: MinDevicePasswordLength
+    type: int
+    title: Minimum password length
+    min: 0
+    max: 16
+    default: 4
+    windows:
+      format: int
+      access: [add, get, replace, delete]
+";
+
+const MISSPELLED_SETTING: &str =
+    "scope: device\nsettings:\n  Policy/Config/DeviceLock/MinDevicePasswordLengthh: 6\n";
+
+const KNOWN_SETTING: &str =
+    "scope: device\nsettings:\n  Policy/Config/DeviceLock/MinDevicePasswordLength: 6\n";
+
+const YAML_PROFILE: &str = "name: Restrictions\npayloads:\n  - type: com.apple.applicationaccess\n    settings:\n      allowCamera: false\n";
+
+fn definitions_bundle() -> Vec<u8> {
+    let loaded = mttx_definitions::load(vec![
+        SourceFile::new("definitions.yaml", DEFINITIONS_MANIFEST),
+        SourceFile::new("windows/device-lock.yaml", DEVICE_LOCK_DEFINITION),
+    ]);
+    let source = loaded.source.expect("the test definitions load");
+    mttx_definitions::bundle(&source)
+}
+
+fn windows_policy(source: &str, yaml: &str, validate: bool) -> Value {
+    json!({
+        "source": source,
+        "windows": { "bytes": STANDARD.encode(yaml) },
+        "validate": validate,
+    })
+}
+
+async fn with_definitions(server: &TestServer, tenant: &TestTenant, config: &mut Value) {
+    let bundle = server.upload_file(tenant, &definitions_bundle()).await;
+    config["definitions"] = json!([{
+        "spec": { "github": "mattrax/configurations@1.0.0" },
+        "bundle": file_ref(&bundle),
+    }]);
+}
+
+#[tokio::test]
+async fn lints_are_warnings_that_approval_needs_force_to_acknowledge() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let mut config = base_config(&tenant);
+    with_definitions(&server, &tenant, &mut config).await;
+    config["policies"] = json!([windows_policy(
+        "policies/lock.windows.yaml",
+        MISSPELLED_SETTING,
+        true
+    )]);
+    let created = server.create_deployment(&tenant, &config).await;
+    assert_eq!(
+        created
+            .warnings
+            .iter()
+            .map(|issue| (issue.code.as_ref(), issue.pointer.as_str()))
+            .collect::<Vec<_>>(),
+        [("lint-unknown-key", "/policies/0")]
+    );
+    assert!(
+        created.warnings[0]
+            .message
+            .starts_with("policies/lock.windows.yaml: ")
+    );
+
+    try_approve(&server, &tenant, created.version.get(), false)
+        .await
+        .assert_error(StatusCode::CONFLICT, "unacknowledged-warnings");
+    let forced = server.approve_deployment(&tenant, &created, true).await;
+    assert_eq!(forced.state, DeploymentState::Active);
+}
+
+#[tokio::test]
+async fn an_unvalidated_policy_records_no_lints() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let mut config = base_config(&tenant);
+    with_definitions(&server, &tenant, &mut config).await;
+    config["policies"] = json!([windows_policy(
+        "policies/lock.windows.yaml",
+        MISSPELLED_SETTING,
+        false
+    )]);
+    let created = server.create_deployment(&tenant, &config).await;
+    assert!(created.warnings.is_empty());
+    server.approve_deployment(&tenant, &created, false).await;
+}
+
+#[tokio::test]
+async fn a_windows_policy_is_stored_as_commands_in_the_deployment_bundle() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let mut config = base_config(&tenant);
+    config["policies"] = json!([windows_policy(
+        "policies/lock.windows.yaml",
+        KNOWN_SETTING,
+        true
+    )]);
+    let created = server.create_deployment(&tenant, &config).await;
+
+    let artefacts = server
+        .state
+        .depot
+        .deployment_artefacts(&tenant.id, created.version)
+        .await
+        .expect("artefacts read")
+        .expect("the deployment exists");
+    let bundle =
+        windows_deploy::load_bundle(&server.state, &tenant.id, artefacts.windows_bundle.as_ref())
+            .await
+            .expect("the Windows bundle loads");
+    assert_eq!(bundle.policies.len(), 1);
+    assert_eq!(bundle.policies[0].source, "policies/lock.windows.yaml");
+    let commands = &bundle.policies[0].policy.commands;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].uri,
+        "./Device/Vendor/MSFT/Policy/Config/DeviceLock/MinDevicePasswordLength"
+    );
+    assert_eq!(commands[0].value, "6");
+}
+
+#[tokio::test]
+async fn an_apple_yaml_profile_is_compiled_and_deployed_as_a_profile() {
+    let server = TestServer::builder().build().await;
+    let apple = server.apple_tenant().await;
+    let mut config = serde_json::to_value(&apple.config).expect("configuration JSON");
+    config["policies"] = json!([{
+        "source": "policies/apple/restrictions.apple.yaml",
+        "kind": "yaml_profile",
+        "content": { "bytes": STANDARD.encode(YAML_PROFILE) },
+    }]);
+    let created = server.create_deployment(&apple.tenant, &config).await;
+    let approved = server
+        .approve_deployment(&apple.tenant, &created, false)
+        .await;
+    assert_eq!(approved.state, DeploymentState::Active);
+
+    let artefacts = server
+        .state
+        .depot
+        .deployment_artefacts(&apple.tenant.id, created.version)
+        .await
+        .expect("artefacts read")
+        .expect("the deployment exists");
+    let bundle = apple_deploy::load_bundle(
+        &server.state,
+        &apple.tenant.id,
+        artefacts.apple_bundle.as_ref(),
+    )
+    .await
+    .expect("the Apple bundle loads");
+    assert_eq!(bundle.policies.len(), 1);
+    assert_eq!(
+        bundle.policies[0].kind,
+        apple_dm_policy::ApplePolicyKind::Profile
+    );
+    assert_eq!(
+        bundle.policies[0].declaration.ty,
+        "com.apple.configuration.legacy"
     );
 }

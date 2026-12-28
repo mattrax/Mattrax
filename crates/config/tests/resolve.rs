@@ -680,9 +680,19 @@ fn validate_false_skips_apple_checks_and_is_rejected_for_android() {
         "android.yaml",
         format!("{access}  - path: policies/hello_android.yaml\n    validate: false\n"),
     );
-    let diagnostics =
-        resolve(&android_config, &DiskFiles).expect_err("Android policies must be validated");
-    assert!(first_code(&diagnostics, "policy-validate-unsupported"));
+    let resolved =
+        resolve(&android_config, &DiskFiles).expect("unvalidated Android policies resolve");
+    let android: Vec<_> = resolved
+        .config
+        .policies
+        .iter()
+        .filter_map(|entry| match entry {
+            mttx_config::PolicyEntry::Android(policy) => Some(policy),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(android.len(), 1);
+    assert!(!android[0].validate);
 }
 
 #[test]

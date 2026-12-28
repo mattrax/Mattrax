@@ -12,7 +12,7 @@ use mttx_client::deployment;
 use mttx_config::{Resolved, ResolvedConfig};
 
 use super::{
-    Configured, Kind, Node, block_on, print_config_warnings, selected_config_with_definitions,
+    Configured, Kind, Node, block_on, lint, print_config_warnings, selected_config_with_definitions,
 };
 use crate::error::{Error, Reported, Usage};
 
@@ -47,6 +47,8 @@ fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> 
             source.definitions.len()
         );
     }
+
+    lint::config(&resolved, sources)?.print();
 
     if offline {
         println!("warning: --offline: skipping secret checks");

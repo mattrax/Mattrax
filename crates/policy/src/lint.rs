@@ -45,6 +45,8 @@ pub enum Edit {
     },
     /// Remove the entry at `pointer`.
     Remove { pointer: String },
+    /// Append `value` to the list at `pointer`.
+    Push { pointer: String, value: Value },
 }
 
 /// Keys every Apple payload carries that aren't settings.

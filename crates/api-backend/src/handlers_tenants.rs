@@ -235,7 +235,7 @@ pub(crate) async fn create_genesis(
     state
         .compile_access(&prepared.config, &BTreeMap::new())
         .map_err(invalid_config)?;
-    let (android_manifest, apple_bundle) = persist(state, id, &prepared).await?;
+    let bundles = persist(state, id, &prepared).await?;
     let created = state
         .depot
         .tenant_create(
@@ -248,9 +248,9 @@ pub(crate) async fn create_genesis(
                 config: prepared.sha.clone(),
                 message: Some("genesis".to_owned()),
                 secrets: Vec::new(),
-                android_manifest,
-                apple_bundle,
-                windows_bundle: None,
+                android_manifest: bundles.android_manifest,
+                apple_bundle: bundles.apple_bundle,
+                windows_bundle: bundles.windows_bundle,
                 warnings: prepared.warnings,
                 policies: prepared
                     .android

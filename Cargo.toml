@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["apps/editor"]
 members = [
     "apps/mattrax",
     "apps/mattraxd",

@@ -27,6 +27,7 @@ mod deployment;
 mod devices;
 mod domains;
 mod init;
+mod lint;
 mod policies;
 mod secret;
 mod services;

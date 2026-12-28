@@ -18,6 +18,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use specta::Type;
 
+#[cfg(feature = "schema")]
+mod definition;
+#[cfg(feature = "schema")]
+pub use definition::config_definition;
+
 /// The fields whose value is an `Asset`, as JSON pointer segments. A `$file` at one of
 /// these is a binary asset that must be an image; a `$file` anywhere else must be UTF-8 text.
 pub const ASSET_POINTERS: &[&[&str]] = &[&["tenant", "icon"]];
@@ -35,6 +40,7 @@ pub fn is_image(bytes: &[u8]) -> bool {
 /// the resolver loads into `ResolvedConfig`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SourceConfig {
     pub tenant: TenantConfig,
     #[serde(default)]
@@ -61,13 +67,22 @@ pub struct PolicySpec {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct PolicyOptions {
     path: String,
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "crate::definition::apple_policy_kind_schema")
+    )]
     kind: Option<apple_dm_policy::ApplePolicyKind>,
     #[serde(default)]
     raw: bool,
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "crate::definition::apple_policy_conditions_schema")
+    )]
     conditions: Option<apple_dm_policy::PolicyConditions>,
     #[serde(default = "default_true")]
     validate: bool,
@@ -75,6 +90,18 @@ struct PolicyOptions {
 
 fn default_true() -> bool {
     true
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for PolicySpec {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PolicySpec".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let options = generator.subschema_for::<PolicyOptions>();
+        schemars::json_schema!({"anyOf": [{"type": "string"}, options]})
+    }
 }
 
 impl<'de> Deserialize<'de> for PolicySpec {
@@ -118,6 +145,7 @@ impl<'de> Deserialize<'de> for PolicySpec {
 /// One entry in a source file's `definitions:` list: a definition source to fetch or read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(untagged, deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum DefinitionSourceSpec {
     /// A GitHub release asset, written `owner/repo@MAJOR.MINOR.PATCH`.
     Github { github: String },
@@ -781,15 +809,6 @@ impl ResolvedConfig {
                     format!("two policies use the same source key '{source}'"),
                 );
             }
-            if let PolicyEntry::Android(policy) = entry
-                && !policy.validate
-            {
-                issue(
-                    "policy-validate-unsupported",
-                    format!("/policies/{index}/validate"),
-                    "`validate: false` is only supported for Apple policies; Android policies are compiled from their settings, which needs validation".to_owned(),
-                );
-            }
         }
 
         // Roles.
@@ -1005,6 +1024,7 @@ pub struct ValidatedEntry<'a> {
 /// The `tenant.android:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AndroidConfig {
     /// Android enrollment settings. Enrollment is off when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1014,6 +1034,7 @@ pub struct AndroidConfig {
 /// The `tenant.android.enrollment:` block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AndroidEnrollment {
     /// How enrolled Android devices are managed. Defaults to `device_owner`.
     #[serde(default)]
@@ -1023,6 +1044,7 @@ pub struct AndroidEnrollment {
 /// How an Android device is managed. The same modes as `android-dm-policy`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum AndroidEnrollmentMode {
     /// Mattrax manages the whole device.
     #[default]
@@ -1034,6 +1056,7 @@ pub enum AndroidEnrollmentMode {
 /// The `tenant.apple:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AppleConfig {
     /// Apple enrollment settings. Enrollment is off when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1043,6 +1066,7 @@ pub struct AppleConfig {
 /// The `tenant.apple.enrollment:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AppleEnrollment {}
 
 /// A secret reference in its resolved JSON form: `{"$secret": "name", "version": 1}`.
@@ -1209,9 +1233,11 @@ mod base64_bytes {
 /// The `tenant:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TenantConfig {
     /// The Mattrax tenant identifier. Optional while a repository is being set up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub id: Option<TenantId>,
     /// The Mattrax server URL. Omitted for Mattrax Cloud.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1221,6 +1247,7 @@ pub struct TenantConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Asset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub domain: Option<Domain>,
     /// Custom hostname for device management traffic, a subdomain of `domain` (or `domain` itself). Changing it strands Apple devices enrolled with the old one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1249,6 +1276,7 @@ pub struct TenantConfig {
 /// One entry in `tenant.providers`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Provider {
     /// Identifier for the provider, unique within the tenant. Access entries name it.
     pub id: String,
@@ -1269,6 +1297,7 @@ pub struct Provider {
 /// SAML settings. Give exactly one of the provider's metadata or its metadata URL.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SamlConfig {
     /// The provider's SAML metadata XML, with exactly one `EntityDescriptor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1281,6 +1310,7 @@ pub struct SamlConfig {
 /// OpenID Connect settings. Without `client_id` the provider is a token provider.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct OidcConfig {
     /// The provider's issuer URL, used for discovery.
     pub issuer: String,
@@ -1301,6 +1331,7 @@ pub struct OidcConfig {
 /// One entry in `tenant.access`: which people (or CI tokens) get which roles.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AccessEntry {
     /// A role to grant, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1327,6 +1358,7 @@ pub struct AccessEntry {
 /// A claim value an access entry requires.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ClaimValue {
     /// A string. Numbers can be written as strings too.
     Text(String),
@@ -1343,6 +1375,7 @@ pub enum ClaimValue {
 /// The `tenant.support:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Support {
     /// Name shown to users who need help.
     pub name: Text,
@@ -1353,13 +1386,16 @@ pub struct Support {
 /// A string field, which may be written inline or reference a secret version.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Text {
     /// A value written directly in the configuration.
     Plain(String),
     /// A reference to a secret version stored on the server.
     Secret {
         #[serde(rename = "$secret")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         name: SecretName,
+        #[cfg_attr(feature = "schema", schemars(with = "std::num::NonZeroU32"))]
         version: SecretVersion,
     },
 }
@@ -1390,6 +1426,7 @@ impl Text {
 /// A binary asset referenced by the configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Asset {
     /// The file metadata, stored under the reserved `$file` key.
     #[serde(rename = "$file")]
@@ -1399,7 +1436,9 @@ pub struct Asset {
 /// Metadata for an uploaded asset.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AssetFile {
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub sha256: Sha256,
     /// Size of the asset in bytes.
     pub size: u64,

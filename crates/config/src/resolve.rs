@@ -64,6 +64,8 @@ pub struct Resolved {
     /// The validated configuration document. Its definition bundles are attached by the client
     /// before it is deployed, so `config.definitions` is empty until then.
     pub config: ResolvedConfig,
+    /// The local path of each policy in `config.policies`, in the same order.
+    pub policy_paths: Vec<PathBuf>,
     /// Every secret reference in the document, in source order.
     pub secret_refs: Vec<SecretRefSite>,
     /// Unique binary assets referenced by the document, with their local source paths.
@@ -143,6 +145,7 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
 
     let merged = resolver.resolve_file(path, None);
     let mut config = None;
+    let mut policy_paths = Vec::new();
 
     if let Some(root) = merged {
         let mut path_stack = Vec::new();
@@ -155,7 +158,8 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
             resolver.diagnostics.extend(conversion_diagnostics);
             match deserialize_source(value) {
                 Ok(source) => {
-                    let policies = resolver.load_policies(source.policies, &policy_spans);
+                    let (policies, paths) = resolver.load_policies(source.policies, &policy_spans);
+                    policy_paths = paths;
                     definition_specs =
                         resolver.definition_specs(source.definitions, &resolved_node);
                     let parsed = ResolvedConfig {
@@ -203,6 +207,7 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
         {
             return Ok(Resolved {
                 config,
+                policy_paths,
                 secret_refs: resolver.secret_refs,
                 asset_paths: resolver.asset_paths,
                 definition_specs,
@@ -417,7 +422,11 @@ impl Resolver<'_> {
 
     /// Load each policy file listed in `policies:`. `spans` locate the entries in
     /// order, so a path resolves from the file that listed it.
-    fn load_policies(&mut self, specs: Vec<PolicySpec>, spans: &[Span]) -> Vec<PolicyEntry> {
+    fn load_policies(
+        &mut self,
+        specs: Vec<PolicySpec>,
+        spans: &[Span],
+    ) -> (Vec<PolicyEntry>, Vec<PathBuf>) {
         let root_dir = self
             .root_path
             .parent()
@@ -426,8 +435,12 @@ impl Resolver<'_> {
         specs
             .into_iter()
             .zip(spans)
-            .filter_map(|(spec, span)| self.load_policy(spec, span, &root_dir))
-            .collect()
+            .filter_map(|(spec, span)| {
+                let path = policy_path(&spec.path, span);
+                self.load_policy(spec, span, &root_dir)
+                    .map(|entry| (entry, path))
+            })
+            .unzip()
     }
 
     fn policy_source_key(
@@ -464,16 +477,7 @@ impl Resolver<'_> {
         } = spec;
         // Like `extends` and `!File`, policy paths resolve from the file that lists them, which
         // may be an extended file in another directory.
-        let base = entry_span
-            .file
-            .parent()
-            .unwrap_or_else(|| Path::new(""))
-            .to_path_buf();
-        let joined = if Path::new(&raw_path).is_absolute() || base.as_os_str().is_empty() {
-            PathBuf::from(&raw_path)
-        } else {
-            base.join(&raw_path)
-        };
+        let joined = policy_path(&raw_path, entry_span);
         let source = policy_source(&joined, root_dir, &raw_path);
 
         let classified = match (DocumentKind::from_path(&joined), explicit_kind) {
@@ -1235,6 +1239,20 @@ fn extract_extends(root: &mut Node, diagnostics: &mut Vec<Diagnostic>) -> Vec<(S
 }
 
 /// The policy's path relative to the configuration root, used as its stable identity.
+/// The local path of a policy file: a relative path resolves from the file that lists it.
+fn policy_path(raw_path: &str, entry_span: &Span) -> PathBuf {
+    let base = entry_span
+        .file
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .to_path_buf();
+    if Path::new(raw_path).is_absolute() || base.as_os_str().is_empty() {
+        PathBuf::from(raw_path)
+    } else {
+        base.join(raw_path)
+    }
+}
+
 fn policy_source(joined: &Path, root_dir: &Path, raw: &str) -> String {
     let normalized = normalize_lexically(joined);
     let relative = if root_dir.as_os_str().is_empty() {

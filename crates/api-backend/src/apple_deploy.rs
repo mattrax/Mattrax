@@ -1,6 +1,7 @@
 //! Apple policy compilation, deployment bundles and per-device manifests.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use apple_dm_policy::{
     ApplePolicyKind, CompiledAsset, CompiledDeclaration, DeclarationKind, DeviceFacts,
@@ -11,10 +12,13 @@ use apple_dm_protocol::{
 };
 use mttx_api::Issue;
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
+use mttx_definitions::Scope;
 use mttx_depot::{Apple, AppleFacts};
 use mttx_domain::{Sha256, TenantId};
+use mttx_policy::{Catalog, DocumentKind, Target, check_policy, compile_apple_yaml};
 use serde::{Deserialize, Serialize};
 
+use crate::deployment_prepare::{invalid_issues, lint_issues, parse_issues};
 use crate::state::ApiState;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +46,7 @@ pub struct AppleDeploymentBundle {
 
 pub struct PreparedApple {
     pub bundle: AppleDeploymentBundle,
+    pub warnings: Vec<Issue>,
     assets: Vec<(String, Vec<u8>)>,
 }
 
@@ -59,8 +64,11 @@ pub async fn prepare_apple_compilation(
     tenant: &TenantId,
     config: &ResolvedConfig,
     origin: &str,
+    catalog: &Catalog,
+    now: i64,
 ) -> Result<PreparedApple, Vec<Issue>> {
     let mut issues = Vec::new();
+    let mut warnings = Vec::new();
     let mut bundle = AppleDeploymentBundle::default();
     let mut assets = Vec::new();
 
@@ -68,8 +76,64 @@ pub async fn prepare_apple_compilation(
         let PolicyEntry::Apple(policy) = entry else {
             continue;
         };
+        let source = policy.source.as_str();
+        let at = format!("/policies/{index}/content");
+        let target = Target::for_apple(policy.conditions.as_ref(), Scope::Device);
+        let mut kind = policy.kind;
         let mut bytes = policy.content.bytes.clone();
-        if policy.kind == ApplePolicyKind::Profile && policy.validate && !policy.raw {
+        if kind == ApplePolicyKind::YamlProfile {
+            let checked = match check_policy(
+                DocumentKind::AppleYaml,
+                Path::new(source),
+                &bytes,
+                &target,
+                catalog,
+                now,
+                false,
+            ) {
+                Ok(checked) => checked,
+                Err(diagnostics) => {
+                    issues.extend(parse_issues(&at, source, diagnostics));
+                    continue;
+                }
+            };
+            if policy.validate {
+                warnings.extend(lint_issues(index, source, checked.lints));
+            }
+            let identifier = apple_dm_policy::declaration_identifier(source);
+            match compile_apple_yaml(&checked.parsed.document, catalog, &identifier) {
+                Ok(compiled) => {
+                    bytes = compiled;
+                    kind = ApplePolicyKind::Profile;
+                }
+                Err(invalid) => {
+                    issues.extend(invalid_issues(&at, source, invalid));
+                    continue;
+                }
+            }
+        } else if policy.validate && kind != ApplePolicyKind::Certificate {
+            let document_kind = if kind == ApplePolicyKind::Profile {
+                DocumentKind::AppleProfile
+            } else {
+                DocumentKind::AppleDeclaration
+            };
+            match check_policy(
+                document_kind,
+                Path::new(source),
+                &bytes,
+                &target,
+                catalog,
+                now,
+                policy.raw,
+            ) {
+                Ok(checked) => warnings.extend(lint_issues(index, source, checked.lints)),
+                Err(diagnostics) => {
+                    issues.extend(parse_issues(&at, source, diagnostics));
+                    continue;
+                }
+            }
+        }
+        if kind == ApplePolicyKind::Profile && policy.validate && !policy.raw {
             let signed = match apple_dm_policy::validate_profile(&bytes) {
                 Ok(info) => info.is_signed,
                 Err(profile_issues) => {
@@ -124,22 +188,17 @@ pub async fn prepare_apple_compilation(
                 );
             }
         }
-        let compiled = match apple_dm_policy::compile_policy(
-            policy.source.as_str(),
-            policy.kind,
-            &bytes,
-            origin,
-            policy.validate,
-        ) {
-            Ok(compiled) => compiled,
-            Err(error) => {
-                issues.extend(error.into_iter().map(|mut issue| {
-                    issue.pointer = format!("/policies/{index}/content{}", issue.pointer);
-                    issue
-                }));
-                continue;
-            }
-        };
+        let compiled =
+            match apple_dm_policy::compile_policy(source, kind, &bytes, origin, policy.validate) {
+                Ok(compiled) => compiled,
+                Err(error) => {
+                    issues.extend(error.into_iter().map(|mut issue| {
+                        issue.pointer = format!("/policies/{index}/content{}", issue.pointer);
+                        issue
+                    }));
+                    continue;
+                }
+            };
         let asset = compiled.asset.map(
             |CompiledAsset {
                  identifier,
@@ -171,7 +230,11 @@ pub async fn prepare_apple_compilation(
     if !issues.is_empty() {
         return Err(issues);
     }
-    Ok(PreparedApple { bundle, assets })
+    Ok(PreparedApple {
+        bundle,
+        warnings,
+        assets,
+    })
 }
 
 /// Write the Apple assets and bundle before the deployment that references them
