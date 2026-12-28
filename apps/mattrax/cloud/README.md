@@ -21,7 +21,8 @@ partway because of access:
   `MATTRAX_SECRET_KEY` and `MATTRAX_TENANT_CREATORS` (see "Mattrax Cloud (hosted)" in
   `docs/self-hosting.md`)
 - AWS credentials for the `mattrax` profile (`aws sso login --profile mattrax`)
-  and read access to the distribution
+  and read access to the distribution, unless `--skip-cloudfront` is passed,
+  which also skips the invalidation
 
 It then builds the web UI and the aarch64 server, copies the binary and
 `mattrax@.service` to the server, and starts a new `mattrax@<revision>.service`

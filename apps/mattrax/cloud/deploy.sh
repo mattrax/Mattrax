@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 # Builds Mattrax and deploys it to production: the server binary over SSH with
 # a ruse-restart handoff, then a CloudFront invalidation.
+#
+# Usage: deploy.sh [--skip-cloudfront]
+#   --skip-cloudfront  skip the AWS access check and the CloudFront invalidation
 set -euo pipefail
+
+SKIP_CLOUDFRONT=0
+for arg in "$@"; do
+  case "${arg}" in
+    --skip-cloudfront) SKIP_CLOUDFRONT=1 ;;
+    *) printf 'error: unknown argument %s (usage: deploy.sh [--skip-cloudfront])\n' "${arg}" >&2; exit 2 ;;
+  esac
+done
 
 HOST="${MATTRAX_DEPLOY_HOST:-ec2-user@mattrax2}"
 PUBLIC_URL="${MATTRAX_PUBLIC_URL:-https://manage.mattrax.app}"
@@ -26,7 +37,11 @@ fi
 INSTANCE="${REV}-$(date -u +%Y%m%d%H%M%S)"
 
 step "Checking tools"
-for tool in cargo cargo-zigbuild zig pnpm aws ssh scp curl; do
+TOOLS=(cargo cargo-zigbuild zig pnpm ssh scp curl)
+if [ "${SKIP_CLOUDFRONT}" -eq 0 ]; then
+  TOOLS+=(aws)
+fi
+for tool in "${TOOLS[@]}"; do
   command -v "${tool}" >/dev/null || fail "${tool} is not installed"
 done
 grep -qx "${TARGET}" <<<"$(rustup target list --installed)" || fail "rust target ${TARGET} is not installed (rustup target add ${TARGET})"
@@ -44,10 +59,12 @@ ssh "${SSH_OPTS[@]}" "${HOST}" '
   test "$(uname -m)" = aarch64
 ' || fail "SSH or sudo to ${HOST} failed (needs key-based SSH, passwordless sudo, the mattrax user and /etc/mattrax/mattrax.env with MATTRAX_PUBLIC_URL, MATTRAX_SECRET_KEY and MATTRAX_TENANT_CREATORS on aarch64)"
 
-step "Checking AWS access (profile ${AWS_PROFILE})"
-aws sts get-caller-identity --query Arn --output text || fail "AWS credentials are missing or expired (aws sso login --profile ${AWS_PROFILE})"
-aws cloudfront get-distribution --id "${DISTRIBUTION_ID}" --query Distribution.Status --output text >/dev/null \
-  || fail "cannot access CloudFront distribution ${DISTRIBUTION_ID}"
+if [ "${SKIP_CLOUDFRONT}" -eq 0 ]; then
+  step "Checking AWS access (profile ${AWS_PROFILE})"
+  aws sts get-caller-identity --query Arn --output text || fail "AWS credentials are missing or expired (aws sso login --profile ${AWS_PROFILE}), or pass --skip-cloudfront"
+  aws cloudfront get-distribution --id "${DISTRIBUTION_ID}" --query Distribution.Status --output text >/dev/null \
+    || fail "cannot access CloudFront distribution ${DISTRIBUTION_ID}"
+fi
 
 step "Building web UI"
 pnpm install --frozen-lockfile
@@ -124,9 +141,13 @@ sudo -n systemctl stop "${UNIT}" || true
 exit 1
 REMOTE
 
-step "Invalidating CloudFront ${DISTRIBUTION_ID}"
-aws cloudfront create-invalidation --distribution-id "${DISTRIBUTION_ID}" --paths '/*' \
-  --query 'Invalidation.Id' --output text
+if [ "${SKIP_CLOUDFRONT}" -eq 0 ]; then
+  step "Invalidating CloudFront ${DISTRIBUTION_ID}"
+  aws cloudfront create-invalidation --distribution-id "${DISTRIBUTION_ID}" --paths '/*' \
+    --query 'Invalidation.Id' --output text
+else
+  step "Skipping CloudFront invalidation; cached responses expire on their own"
+fi
 
 step "Checking ${PUBLIC_URL}"
 curl -fsS --max-time 10 "${PUBLIC_URL}/api/v1/health"
