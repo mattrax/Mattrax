@@ -36,6 +36,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start Keycloak
+        id: keycloak
+        background: true
+        run: docker compose -f tests/journeys/compose.yaml up -d --wait
+
+      - name: Install Rust
+        id: rust
+        background: true
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -48,17 +61,19 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install Chromium
+        id: chromium
+        background: true
+        run: pnpm --filter @mattrax/journeys exec playwright install --with-deps chromium
+
       - name: Generate Worker types
         run: pnpm --filter @mattrax/landing exec cf workers types
 
       - name: Build web UI
         run: pnpm build
 
-      - name: Install Rust
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          rustup default "$RUST_TOOLCHAIN"
+      - name: Wait for Rust
+        wait: rust
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -70,11 +85,8 @@ jobs:
           MATTRAX_SKIP_WEB_BUILD: "1"
         run: cargo build -p mattrax -p mttx --locked
 
-      - name: Start Keycloak
-        run: docker compose -f tests/journeys/compose.yaml up -d --wait
-
-      - name: Install Chromium
-        run: pnpm --filter @mattrax/journeys exec playwright install --with-deps chromium
+      - name: Wait for Keycloak and Chromium
+        wait: [keycloak, chromium]
 
       - name: Run journeys
         run: pnpm --filter @mattrax/journeys test
