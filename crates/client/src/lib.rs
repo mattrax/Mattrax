@@ -23,6 +23,7 @@ pub mod select;
 pub mod services;
 pub mod setup_secret;
 pub mod signin;
+pub mod sse;
 pub mod tenants;
 pub mod transfer;
 mod transport;

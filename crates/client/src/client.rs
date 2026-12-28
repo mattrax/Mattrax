@@ -15,8 +15,9 @@ use http::{HeaderValue, Method, StatusCode};
 use mttx_api::*;
 use mttx_config::ResolvedConfig;
 use mttx_config_schema::ProviderIdentity;
+use mttx_domain::audit::AuditEvent;
 use mttx_domain::{
-    Deployment, DeploymentDetail, SecretDetail, SecretVersionInfo, Tenant, TenantId,
+    AuditEventId, Deployment, DeploymentDetail, SecretDetail, SecretVersionInfo, Tenant, TenantId,
 };
 use mttx_egress::{Policy, Request, Response};
 use ruse::client::{Args, ClientError};
@@ -758,6 +759,50 @@ impl Client {
         api!(self, GET_APPLE_APNS, GetAppleApnsError, path)
             .and_then(take)
             .map_err(Error::from)
+    }
+
+    /// One page of the tenant's audit events, newest first. `query` filters them in the
+    /// audit query syntax; `cursor` is the previous page's `next_cursor`.
+    pub async fn audit_list(
+        &self,
+        tenant: &TenantId,
+        query: Option<String>,
+        cursor: Option<String>,
+        limit: Option<u32>,
+    ) -> Result<AuditPage, CallError<ListAuditEventsError>> {
+        api!(
+            self,
+            LIST_AUDIT_EVENTS,
+            ListAuditEventsError,
+            TenantPath {
+                tenant: tenant.clone(),
+            },
+            ListAuditEventsQuery {
+                q: query,
+                cursor,
+                limit
+            },
+            ruse::NoPayload
+        )
+        .and_then(take)
+    }
+
+    /// One audit event of the tenant.
+    pub async fn audit_get(
+        &self,
+        tenant: &TenantId,
+        event: &AuditEventId,
+    ) -> Result<AuditEvent, CallError<GetAuditEventError>> {
+        api!(
+            self,
+            GET_AUDIT_EVENT,
+            GetAuditEventError,
+            AuditEventPath {
+                tenant: tenant.clone(),
+                event: event.clone(),
+            }
+        )
+        .and_then(take)
     }
 }
 
