@@ -334,3 +334,38 @@ An audit page in the tenant:
 ## 11. Execution
 
 Implemented by Haiku subagents on branch `oscar/o/audit-log`. Follow the revised execution order under "Authorization in the type system". Review and checks (`cargo test`, clippy, bounded sim, web tests) run between phases.
+
+## Queued follow-up PRs
+
+These start after the audit log PR is open, and are stacked on it. Don't start them earlier.
+
+### A. Performance (draft PR on top of `oscar/o/audit-log`)
+
+- **Goal:** about 40% faster and about 40% less memory, across the server (`apps/mattrax` and its crates), `mttx`, and the editor app (`apps/editor`, outside the workspace). JSON parsing and schema and config validation matter most.
+- **Method:**
+  - Write temporary `criterion` benchmarks and allocation counts (e.g. `dhat` or a counting allocator) for each crate's hot paths. Measure before and after, and put the numbers in the PR. Delete the benchmarks before the PR leaves draft.
+- **Candidates:**
+  - `mimalloc` vs `jemalloc` as the global allocator in each binary; pick by measurement.
+  - `SmallVec`/`SmallString`/`CompactString` on hot paths with short collections.
+  - `Arc<str>`/`Arc<[T]>` instead of cloned `String`/`Vec` for shared, immutable data such as compiled config, definitions and access rules.
+  - Less JSON round-tripping: borrow while deserialising, use `serde_json::value::RawValue`, and avoid parsing into `Value` and then converting again.
+  - Less allocation in schema validation.
+  - Anything else profiling finds.
+- **Rules:**
+  - Behaviour is unchanged and every test passes.
+  - No `unsafe` without approval.
+  - New dependencies are named in the PR description.
+  - Report each crate's real numbers, including any that miss the target.
+
+### B. deslop-please (PR on top of A)
+
+- **Check:** run [`deslop-please`](https://github.com/deterministic-machines/deslop-please) over the Rust and TypeScript code.
+- **Fix findings from first principles,** not by moving code around mechanically:
+  - `module-cycle` and `tangle`: decide which layer each module belongs in.
+  - `field-leak` and `shallow-module`: understand why each field or function exists and how it's used, then hide it behind a narrow interface. Fix the leaks together, not one at a time.
+  - `time-in-test`: wait for the thing the test is actually waiting for, or pass the clock in and let the test set it.
+- **Diagrams:** draw the structure before and the proposed structure after, in the PR description.
+- **Keep it passing:**
+  - Add the `deslop-please` rules to `AGENTS.md`.
+  - Add a CI step that runs `deslop-please` and fails on findings.
+  - Any temporary allow file must be justified per entry and shrink over time. The goal is no allow file.
