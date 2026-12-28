@@ -413,6 +413,29 @@ jobs:
         # a new compiler adds lints.
         run: cargo clippy --workspace --all-targets --locked
 
+      - name: Check release server features
+        # The release server must not enable mttx-authz's testing feature, which mints grants without a check.
+        run: |
+          set -euo pipefail
+          tree=$(cargo tree -p mattrax -e normal,build,features --target all --locked -i mttx-authz)
+          if grep -q 'mttx-authz feature "testing"' <<< "$tree"; then
+            echo 'mattrax enables mttx-authz/testing, which mints grants without a check' >&2
+            exit 1
+          fi
+
+      - name: Check where grants are minted
+        # Only the server's state and test code may create the authority.
+        run: |
+          set -euo pipefail
+          offenders=$(git grep -n 'Authority::new' -- '*.rs' \
+            | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*//' \
+            | grep -v -E '^(crates/api-backend/src/state\.rs|([^:]*/)?tests?\.rs|[^:]*/tests/[^:]*|[^:]*/testing\.rs):' || true)
+          if [ -n "$offenders" ]; then
+            echo "$offenders"
+            echo 'Authority::new may only be called from crates/api-backend/src/state.rs and test code' >&2
+            exit 1
+          fi
+
       - name: Build simulator host
         run: cargo build --release --locked -p mttx-sim --bin mattrax-sim
 
