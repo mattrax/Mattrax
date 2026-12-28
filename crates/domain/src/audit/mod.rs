@@ -909,10 +909,18 @@ fn actor_label(actor: &AuditActor) -> String {
             ..
         } => match email {
             Some(email) => email.to_string(),
-            None => format!("{subject} ({provider})"),
+            None => format!("{} ({provider})", short_subject(subject)),
         },
         AuditActor::Device { device, .. } => format!("device {device}"),
         AuditActor::System { task } => format!("system {}", task.as_str()),
+    }
+}
+
+fn short_subject(subject: &str) -> String {
+    const KEEP: usize = 16;
+    match subject.char_indices().nth(KEEP) {
+        Some((end, _)) if subject.chars().count() > KEEP + 8 => format!("{}…", &subject[..end]),
+        _ => subject.to_owned(),
     }
 }
 
@@ -1039,8 +1047,8 @@ fn describe(data: &AuditData) -> String {
         } => format!("downloaded file {name} ({sha256})"),
         FileDownloaded { sha256, name: None } => format!("downloaded file {sha256}"),
         AuthSignedIn { provider } => format!("signed in through {provider}"),
-        AuthSignInFailed { provider, reason } => {
-            format!("failed to sign in through {provider}: {reason}")
+        AuthSignInFailed { provider, .. } => {
+            format!("failed to sign in through {provider}")
         }
         AuthSessionUsed {} => "used a session".to_owned(),
         AuthSessionRevoked {} => "revoked a session".to_owned(),
@@ -1396,6 +1404,45 @@ mod tests {
     #[tear_pbt::test]
     fn a_summary_is_always_one_line(event: AuditEvent) {
         assert!(!event.summary.contains(['\n', '\r']));
+    }
+
+    #[tear_pbt::test]
+    fn a_refused_sign_in_names_its_reason_once(provider: String, reason: String) {
+        let reason = format!("<{}>", reason.replace(['<', '>'], ""));
+        let data = AuditData::AuthSignInFailed {
+            provider: provider.replace(['<', '>'], ""),
+            reason: reason.clone(),
+        };
+        let actor = AuditActor::System {
+            task: SystemTask::Purge,
+        };
+        let line = summary(
+            &data,
+            &actor,
+            &Outcome::Denied {
+                reason: reason.clone(),
+            },
+        );
+        let shown = reason
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>();
+        assert_eq!(line.matches(shown.trim_end()).count(), 1, "{line}");
+    }
+
+    #[tear_pbt::test]
+    fn a_subject_without_an_email_is_shortened_to_a_recognisable_prefix(subject: String) {
+        let actor = AuditActor::Identity {
+            provider: "setup-secret".to_owned(),
+            subject: subject.clone(),
+            email: None,
+            credential: Credential::Bearer,
+            session: None,
+        };
+        let label = actor_label(&actor);
+        let prefix: String = subject.chars().take(16).collect();
+        assert!(label.starts_with(&prefix));
+        assert!(label.chars().count() <= 16 + 8 + 1 + " (setup-secret)".len());
     }
 
     #[test]

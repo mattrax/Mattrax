@@ -60,7 +60,7 @@ function streamUrl(scope: Scope): string {
 function ActorCell(props: { actor: AuditActor }) {
   const view = (): ActorView => actorView(props.actor);
   return (
-    <div class="flex min-w-0 items-center gap-2">
+    <div class="flex w-52 items-center gap-2">
       <Dynamic
         component={ACTOR_ICON[view().icon]}
         class="size-3.5 shrink-0 text-muted-foreground"
@@ -102,7 +102,7 @@ function AuditRow(props: { event: AuditEvent; now: number; onOpen: () => void })
           {outcome().label}
         </Badge>
       </TableCell>
-      <TableCell class="w-56 max-w-0 overflow-hidden">
+      <TableCell>
         <ActorCell actor={props.event.actor} />
       </TableCell>
       <TableCell class="w-full max-w-0 overflow-hidden">
