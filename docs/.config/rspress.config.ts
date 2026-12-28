@@ -176,7 +176,10 @@ export default defineConfig({
           text: "Operations",
           collapsible: true,
           collapsed: false,
-          items: [{ text: "Self-hosting", link: "/self-hosting" }],
+          items: [
+            { text: "Self-hosting", link: "/self-hosting" },
+            { text: "Audit log", link: "/management/audit-log" },
+          ],
         },
         {
           text: "Developer",

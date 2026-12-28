@@ -214,7 +214,7 @@ body.
   rule, so that it gets a certificate.
 - **CDNs** must forward the `Host` header to Mattrax, and include `Host` in the
   cache key, so that a response for one hostname is never served on another.
-  Don't cache anything under `/mdm/` or `/EnrollmentServer/`.
+  Don't cache anything under `/mdm/` or `/EnrollmentServer/`. To record the right client address behind a CDN, see [Client addresses behind a proxy](#client-addresses-behind-a-proxy).
 
 ### Windows
 
@@ -245,6 +245,8 @@ and never holds server settings.
 | `MATTRAX_MANAGEMENT_URL` | Unset: tenants use `MATTRAX_PUBLIC_URL`. | A template for each tenant's own management origin, such as `https://{tenant}.mdm.example.com`. See [Domains and TLS](#domains-and-tls). |
 | `MATTRAX_DOMAIN_TARGET` | The host of `MATTRAX_PUBLIC_URL`. | The hostname tenants point their custom hostnames at with a CNAME. |
 | `MATTRAX_TRUSTED_DOMAINS` | Unset. | Comma-separated domains you vouch for. A tenant whose `tenant.domain` is one of them skips the `_mattrax` TXT check. For single-organisation servers. |
+| `MATTRAX_TRUSTED_PROXIES` | Unset: the connecting address is the client, and no forwarding headers are believed. | Comma-separated IP addresses and CIDR ranges of the proxies and CDNs in front of Mattrax. See [Client addresses behind a proxy](#client-addresses-behind-a-proxy). |
+| `MATTRAX_CLIENT_LOCATION_HEADERS` | Unset: no location is recorded. | Headers a trusted proxy sets with the client's location, as `country=<header>,region=<header>,city=<header>`. Only the headers you name are read. Used by the [audit log](./management/audit-log.md). |
 | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` | |
 | `MATTRAX_DATA_DIR` | Debug: `<crate>/data`. Release: `/opt/mattrax`. | Holds the development secret key and the local defaults below. |
 | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` | `sqlite://` or `mysql://` |
@@ -379,6 +381,45 @@ reach everything they need from Apple.
 
 Android devices need nothing beyond the server's public URL, so Android
 management works on a network with no internet access.
+
+## Client addresses behind a proxy
+
+Mattrax records each request's client address and location in the [audit log](./management/audit-log.md). Behind a reverse proxy or CDN, every connection comes from the proxy, so Mattrax needs to know which proxies to trust.
+
+Set `MATTRAX_TRUSTED_PROXIES` to the addresses or CIDR ranges your proxies connect from. For a request from one of them, Mattrax reads the client from `Forwarded`, or else `X-Forwarded-For`, and reads the location from the headers you name in `MATTRAX_CLIENT_LOCATION_HEADERS`. A request from any other address is taken at face value, and its forwarding and location headers are ignored. A client can't claim to be somewhere else by sending its own headers.
+
+- **Only list proxies you run, or a CDN's published ranges.** Anyone connecting from a listed address can set these headers.
+- **Make the proxy append the address it sees.** Otherwise a client can send its own `X-Forwarded-For`. nginx's `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and Caddy's `reverse_proxy` both append.
+- **Mattrax reads `X-Forwarded-For` and `Forwarded`.** It doesn't read `CF-Connecting-IP` or `True-Client-IP`. A proxy that sets only those needs to add `X-Forwarded-For` too.
+- **A value that isn't an IP address or range stops the server from starting.**
+
+For a proxy on the same machine, such as Caddy in front of Mattrax, list its loopback address:
+
+```sh
+MATTRAX_TRUSTED_PROXIES=127.0.0.1
+```
+
+### Cloudflare
+
+Cloudflare connects to your origin from its own addresses and sets `X-Forwarded-For` to the visitor's address. It sets the visitor's country in `CF-IPCountry`, but no region or city, so only the country is recorded.
+
+```sh
+MATTRAX_TRUSTED_PROXIES=<Cloudflare's IPv4 and IPv6 ranges, from https://www.cloudflare.com/ips/>
+MATTRAX_CLIENT_LOCATION_HEADERS=country=CF-IPCountry
+```
+
+If another proxy, such as Caddy, sits between Cloudflare and Mattrax, list that proxy's address as well.
+
+### CloudFront
+
+CloudFront connects to your origin from its edge servers and adds the viewer's address to `X-Forwarded-For`. It sends the viewer's location in `CloudFront-Viewer-*` headers. Add those headers to the origin request policy, or CloudFront won't forward them.
+
+```sh
+MATTRAX_TRUSTED_PROXIES=<CloudFront's ranges: the CLOUDFRONT service in https://ip-ranges.amazonaws.com/ip-ranges.json>
+MATTRAX_CLIENT_LOCATION_HEADERS=country=CloudFront-Viewer-Country,region=CloudFront-Viewer-Country-Region,city=CloudFront-Viewer-City
+```
+
+Only the CloudFront edge addresses are listed. A client that connects to your origin directly isn't trusted, so its headers are ignored.
 
 ## Observability
 
