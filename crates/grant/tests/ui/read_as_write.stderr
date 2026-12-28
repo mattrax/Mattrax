@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/read_as_write.rs:28:12
+   |
+28 |     update(read);
+   |     ------ ^^^^ expected `Grant<Write, &str, (), Authority>`, found `Grant<Read, &str, (), Authority>`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected struct `Grant<Write, &str, (), Authority>`
+              found struct `Grant<Read, &str, (), Authority>`
+note: function defined here
+  --> tests/ui/read_as_write.rs:24:4
+   |
+24 | fn update(_grant: Grant<Write, &str, (), authority::Authority>) {}
+   |    ^^^^^^ ----------------------------------------------------

@@ -1,0 +1,13 @@
+[package]
+name = "grant"
+description = "Generic brand-gated capability proofs: requirements, grants and minters, with no application types"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
+trybuild = "1"

@@ -17,6 +17,7 @@ members = [
     "crates/sql",
     "crates/domain",
     "crates/egress",
+    "crates/grant",
     "crates/machine",
     "crates/machine-derive",
     "crates/storage",
