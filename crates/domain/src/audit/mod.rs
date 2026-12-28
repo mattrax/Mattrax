@@ -4,6 +4,7 @@
 //! This module is pure: it builds events and their summary lines and does no I/O.
 //! The depot stores events, and [`query`] filters them.
 
+pub mod follow;
 mod net;
 pub mod query;
 
@@ -16,6 +17,7 @@ use crate::{
     DevicePlatform, Email, Issue, SecretName, SecretVersion, Sha256, TenantId, Timestamp,
 };
 
+pub use follow::{Follow, OVERLAP_SECONDS, Start};
 pub use net::{IpAddress, IpNet};
 pub use query::AuditFilter;
 
