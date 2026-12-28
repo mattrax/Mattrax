@@ -171,7 +171,7 @@ honest:
 
 | Command | When |
 | --- | --- |
-| `cargo test` | Unit, example, property and choice-trace tests. Every PR. |
+| `cargo nextest run` | Unit, example, property and choice-trace tests. Every PR. |
 | `tear test crates/sim --test mattrax --runs 100`, then its last trial replayed with `--twice` (both from `sim/tests/bounded.rs` when `tear` is on `PATH`; `MTTX_SIM_TEAR_RUNS` deepens it, `MTTX_SIM_HOST` selects an optimised host binary) | Every PR. |
 | `tear test crates/sim --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3` | Nightly (`.github/workflows/sim.yaml`). |
 | `vp test` (in `apps/landing`) | Every PR. |

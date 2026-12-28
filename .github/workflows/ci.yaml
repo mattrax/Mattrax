@@ -30,6 +30,7 @@ env:
   RUST_BACKTRACE: "1"
   # Pin the release toolchain so checks match published binaries.
   RUST_TOOLCHAIN: "1.100.1"
+  CARGO_NEXTEST_VERSION: "0.9.143"
 
 jobs:
 
@@ -281,6 +282,11 @@ jobs:
           TEAR_REV: 130c9586b2a34d8070b599afb9b180dac6d25307
         run: cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_REV" tear-cli
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
+
       - name: Build simulator host
         run: cargo build --release --locked -p mttx-sim --bin mattrax-sim
 
@@ -291,7 +297,9 @@ jobs:
           # Ubuntu restricts unprivileged user namespaces; tear keeps Ring 1
           # without unshare().
           TEAR_NO_NAMESPACES: "1"
-        run: cargo test --workspace --locked
+        run: |
+          cargo nextest run --workspace --locked
+          cargo test --workspace --locked --doc
 
   # The editor is its own Cargo workspace (apps/editor), so the root checks don't cover it.
   editor:
