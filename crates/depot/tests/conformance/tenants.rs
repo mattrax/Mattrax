@@ -10,7 +10,7 @@ pub(crate) async fn test_tenants(depot: &Depot) {
     };
     assert_eq!(tenant.id, id);
     assert_eq!(tenant.name, "Acme");
-    assert_eq!(tenant.active_deployment, Some(version(1)));
+    assert_eq!(tenant.active_deployment, Some(genesis_id(&id)));
     assert_eq!(tenant.domain, None);
     assert_eq!(tenant.deleted_at, None);
     assert_eq!(ok(depot.tenant_get(&id).await), Some(tenant.clone()));
@@ -29,7 +29,7 @@ pub(crate) async fn test_tenants(depot: &Depot) {
     );
 
     let genesis = some(
-        ok(depot.deployment_get(&id, version(1)).await),
+        ok(depot.deployment_get(&id, &genesis_id(&id)).await),
         "genesis deployment",
     );
     assert_eq!(genesis.deployment.state, DeploymentState::Active);

@@ -48,7 +48,7 @@
       },
       "Activation": {
         "additionalProperties": false,
-        "description": "One activation of a deployment: an approval that made it the active version.",
+        "description": "One activation of a deployment: an approval that made it the active deployment.",
         "properties": {
           "activated_at": {
             "type": "string"
@@ -1303,6 +1303,393 @@
         "description": "A claim value an access entry requires.",
         "title": "ClaimValue"
       },
+      "CommitDeploymentError": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "The tenant has no draft deployment with this ID. It expired, or it never existed; create a new deployment.",
+            "properties": {
+              "code": {
+                "const": "deployment-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This deployment was already committed, so there is nothing to commit. Approve it to activate it.",
+            "properties": {
+              "code": {
+                "const": "already-committed"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The draft references files that haven't been uploaded yet, so it isn't committed. `issues` lists their hashes; upload them through the draft's upload targets, refresh them if needed, then commit again.",
+            "properties": {
+              "code": {
+                "const": "missing-files"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/Issue"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A referenced file was uploaded with different content than its hash and size, so the draft isn't committed. Upload that file again.",
+            "properties": {
+              "code": {
+                "const": "hash-mismatch"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The draft's configuration could not be compiled against its files, so it isn't committed. `issues` lists each problem; fix the configuration and create a new deployment.",
+            "properties": {
+              "code": {
+                "const": "invalid-config"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/Issue"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Apple policies or enrollment need an APNs certificate the tenant doesn't have yet. Run `mttx apple apns setup`, then commit again.",
+            "properties": {
+              "code": {
+                "const": "missing-apns"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/Issue"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The draft's stored configuration or a compiled object it depends on was removed before it was committed, so it can't be committed. Create the deployment again.",
+            "properties": {
+              "code": {
+                "const": "draft-incomplete"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.",
+            "properties": {
+              "code": {
+                "const": "invalid-tenant"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.",
+            "properties": {
+              "code": {
+                "const": "tenant-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.",
+            "properties": {
+              "code": {
+                "const": "no-access"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.",
+            "properties": {
+              "code": {
+                "const": "not-allowed"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.",
+            "properties": {
+              "code": {
+                "const": "insufficient-permission"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.",
+            "properties": {
+              "code": {
+                "const": "unauthorized"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "properties": {
+              "code": {
+                "const": "session-expired"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The session was signed out or revoked, for example from another device. Sign in again.",
+            "properties": {
+              "code": {
+                "const": "session-revoked"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.",
+            "properties": {
+              "code": {
+                "const": "origin-mismatch"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.",
+            "properties": {
+              "code": {
+                "const": "session-refreshing"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.",
+            "properties": {
+              "code": {
+                "const": "idp-unavailable"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
+            "properties": {
+              "code": {
+                "const": "internal-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
+            "properties": {
+              "code": {
+                "const": "http-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
+            "properties": {
+              "code": {
+                "not": {
+                  "enum": [
+                    "already-committed",
+                    "deployment-not-found",
+                    "draft-incomplete",
+                    "hash-mismatch",
+                    "http-error",
+                    "idp-unavailable",
+                    "insufficient-permission",
+                    "internal-error",
+                    "invalid-config",
+                    "invalid-tenant",
+                    "missing-apns",
+                    "missing-files",
+                    "no-access",
+                    "not-allowed",
+                    "origin-mismatch",
+                    "session-expired",
+                    "session-refreshing",
+                    "session-revoked",
+                    "tenant-not-found",
+                    "unauthorized"
+                  ]
+                },
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A typed error response, decoded by its `code`.",
+        "title": "CommitDeploymentError"
+      },
       "CommonError": {
         "description": "A typed error response, decoded by its `code`.",
         "oneOf": [
@@ -1379,6 +1766,325 @@
         "title": "Compliance",
         "type": "object"
       },
+      "CreateDeploymentDownloadsError": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "The tenant has no committed deployment with this ID. Drafts can't be downloaded; commit the deployment first.",
+            "properties": {
+              "code": {
+                "const": "deployment-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A requested file isn't referenced by this deployment, or isn't stored. `detail` names the file.",
+            "properties": {
+              "code": {
+                "const": "file-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.",
+            "properties": {
+              "code": {
+                "const": "invalid-tenant"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.",
+            "properties": {
+              "code": {
+                "const": "tenant-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.",
+            "properties": {
+              "code": {
+                "const": "no-access"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.",
+            "properties": {
+              "code": {
+                "const": "not-allowed"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.",
+            "properties": {
+              "code": {
+                "const": "insufficient-permission"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.",
+            "properties": {
+              "code": {
+                "const": "unauthorized"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "properties": {
+              "code": {
+                "const": "session-expired"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The session was signed out or revoked, for example from another device. Sign in again.",
+            "properties": {
+              "code": {
+                "const": "session-revoked"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.",
+            "properties": {
+              "code": {
+                "const": "origin-mismatch"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.",
+            "properties": {
+              "code": {
+                "const": "session-refreshing"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.",
+            "properties": {
+              "code": {
+                "const": "idp-unavailable"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
+            "properties": {
+              "code": {
+                "const": "internal-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
+            "properties": {
+              "code": {
+                "const": "http-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
+            "properties": {
+              "code": {
+                "not": {
+                  "enum": [
+                    "deployment-not-found",
+                    "file-not-found",
+                    "http-error",
+                    "idp-unavailable",
+                    "insufficient-permission",
+                    "internal-error",
+                    "invalid-tenant",
+                    "no-access",
+                    "not-allowed",
+                    "origin-mismatch",
+                    "session-expired",
+                    "session-refreshing",
+                    "session-revoked",
+                    "tenant-not-found",
+                    "unauthorized"
+                  ]
+                },
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A typed error response, decoded by its `code`.",
+        "title": "CreateDeploymentDownloadsError"
+      },
+      "CreateDeploymentDownloadsRequest": {
+        "additionalProperties": false,
+        "description": "Files a committed deployment references, to download.",
+        "properties": {
+          "sha256": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sha256"
+        ],
+        "title": "CreateDeploymentDownloadsRequest",
+        "type": "object"
+      },
+      "CreateDeploymentDownloadsResponse": {
+        "additionalProperties": false,
+        "description": "Where to download the requested files.",
+        "properties": {
+          "downloads": {
+            "description": "One presigned URL per file.",
+            "items": {
+              "$ref": "#/components/schemas/DownloadTarget"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "downloads"
+        ],
+        "title": "CreateDeploymentDownloadsResponse",
+        "type": "object"
+      },
       "CreateDeploymentError": {
         "anyOf": [
           {
@@ -1431,28 +2137,6 @@
             "properties": {
               "code": {
                 "const": "missing-apns"
-              },
-              "detail": {
-                "type": "string"
-              },
-              "issues": {
-                "items": {
-                  "$ref": "#/components/schemas/Issue"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The configuration references files that haven't been uploaded, so no deployment was created. Upload them through the files API, then create the deployment again; `detail` lists their hashes.",
-            "properties": {
-              "code": {
-                "const": "missing-files"
               },
               "detail": {
                 "type": "string"
@@ -1698,7 +2382,6 @@
                     "invalid-secrets",
                     "invalid-tenant",
                     "missing-apns",
-                    "missing-files",
                     "no-access",
                     "not-allowed",
                     "origin-mismatch",
@@ -1727,7 +2410,7 @@
         "properties": {
           "config": {
             "$ref": "#/components/schemas/ResolvedConfig",
-            "description": "The tenant's resolved configuration. Every file it references must already be uploaded."
+            "description": "The tenant's resolved configuration. The files it references are uploaded after the deployment is created."
           },
           "message": {
             "anyOf": [
@@ -2047,636 +2730,6 @@
         ],
         "description": "A typed error response, decoded by its `code`.",
         "title": "CreateDeviceActionError"
-      },
-      "CreateFileDownloadsError": {
-        "anyOf": [
-          {
-            "additionalProperties": false,
-            "description": "A requested file isn't stored for this tenant, so it can't be downloaded. Upload it first; `detail` names the file.",
-            "properties": {
-              "code": {
-                "const": "file-not-found"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.",
-            "properties": {
-              "code": {
-                "const": "invalid-tenant"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.",
-            "properties": {
-              "code": {
-                "const": "tenant-not-found"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.",
-            "properties": {
-              "code": {
-                "const": "no-access"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.",
-            "properties": {
-              "code": {
-                "const": "not-allowed"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.",
-            "properties": {
-              "code": {
-                "const": "insufficient-permission"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.",
-            "properties": {
-              "code": {
-                "const": "unauthorized"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
-            "properties": {
-              "code": {
-                "const": "session-expired"
-              },
-              "detail": {
-                "type": "string"
-              },
-              "provider": {
-                "type": "string"
-              },
-              "tenant": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The session was signed out or revoked, for example from another device. Sign in again.",
-            "properties": {
-              "code": {
-                "const": "session-revoked"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.",
-            "properties": {
-              "code": {
-                "const": "origin-mismatch"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.",
-            "properties": {
-              "code": {
-                "const": "session-refreshing"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.",
-            "properties": {
-              "code": {
-                "const": "idp-unavailable"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
-            "properties": {
-              "code": {
-                "const": "internal-error"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
-            "properties": {
-              "code": {
-                "const": "http-error"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
-            "properties": {
-              "code": {
-                "not": {
-                  "enum": [
-                    "file-not-found",
-                    "http-error",
-                    "idp-unavailable",
-                    "insufficient-permission",
-                    "internal-error",
-                    "invalid-tenant",
-                    "no-access",
-                    "not-allowed",
-                    "origin-mismatch",
-                    "session-expired",
-                    "session-refreshing",
-                    "session-revoked",
-                    "tenant-not-found",
-                    "unauthorized"
-                  ]
-                },
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          }
-        ],
-        "description": "A typed error response, decoded by its `code`.",
-        "title": "CreateFileDownloadsError"
-      },
-      "CreateFileDownloadsRequest": {
-        "additionalProperties": false,
-        "description": "Files the client wants to download.",
-        "properties": {
-          "sha256": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "sha256"
-        ],
-        "title": "CreateFileDownloadsRequest",
-        "type": "object"
-      },
-      "CreateFileDownloadsResponse": {
-        "additionalProperties": false,
-        "description": "Where to download the requested files.",
-        "properties": {
-          "downloads": {
-            "description": "One presigned URL per file.",
-            "items": {
-              "$ref": "#/components/schemas/DownloadTarget"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "downloads"
-        ],
-        "title": "CreateFileDownloadsResponse",
-        "type": "object"
-      },
-      "CreateFileUploadsError": {
-        "anyOf": [
-          {
-            "additionalProperties": false,
-            "description": "A file is larger than the server accepts (5 TiB, or more parts than a multipart upload allows). Reduce the file size and retry.",
-            "properties": {
-              "code": {
-                "const": "file-too-large"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The upload request is invalid: it names more files than one request can query. Split the request and retry.",
-            "properties": {
-              "code": {
-                "const": "invalid-request"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.",
-            "properties": {
-              "code": {
-                "const": "invalid-tenant"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.",
-            "properties": {
-              "code": {
-                "const": "tenant-not-found"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.",
-            "properties": {
-              "code": {
-                "const": "no-access"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.",
-            "properties": {
-              "code": {
-                "const": "not-allowed"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.",
-            "properties": {
-              "code": {
-                "const": "insufficient-permission"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.",
-            "properties": {
-              "code": {
-                "const": "unauthorized"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
-            "properties": {
-              "code": {
-                "const": "session-expired"
-              },
-              "detail": {
-                "type": "string"
-              },
-              "provider": {
-                "type": "string"
-              },
-              "tenant": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The session was signed out or revoked, for example from another device. Sign in again.",
-            "properties": {
-              "code": {
-                "const": "session-revoked"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.",
-            "properties": {
-              "code": {
-                "const": "origin-mismatch"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.",
-            "properties": {
-              "code": {
-                "const": "session-refreshing"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.",
-            "properties": {
-              "code": {
-                "const": "idp-unavailable"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
-            "properties": {
-              "code": {
-                "const": "internal-error"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
-            "properties": {
-              "code": {
-                "const": "http-error"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
-            "properties": {
-              "code": {
-                "not": {
-                  "enum": [
-                    "file-too-large",
-                    "http-error",
-                    "idp-unavailable",
-                    "insufficient-permission",
-                    "internal-error",
-                    "invalid-request",
-                    "invalid-tenant",
-                    "no-access",
-                    "not-allowed",
-                    "origin-mismatch",
-                    "session-expired",
-                    "session-refreshing",
-                    "session-revoked",
-                    "tenant-not-found",
-                    "unauthorized"
-                  ]
-                },
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          }
-        ],
-        "description": "A typed error response, decoded by its `code`.",
-        "title": "CreateFileUploadsError"
-      },
-      "CreateFileUploadsRequest": {
-        "additionalProperties": false,
-        "description": "Files the client wants to upload.",
-        "properties": {
-          "files": {
-            "description": "The files, identified by content hash.",
-            "items": {
-              "$ref": "#/components/schemas/FileUploadSpec"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "files"
-        ],
-        "title": "CreateFileUploadsRequest",
-        "type": "object"
-      },
-      "CreateFileUploadsResponse": {
-        "additionalProperties": false,
-        "description": "The result of a file upload manifest: what the server already has, and where to upload the rest.",
-        "properties": {
-          "existing": {
-            "description": "Requested files the server already stores with the requested size. Nothing to upload.",
-            "items": {
-              "$ref": "#/components/schemas/FileInfo"
-            },
-            "type": "array"
-          },
-          "uploads": {
-            "description": "One target per requested file the server does not store. Multipart targets carry every part URL.",
-            "items": {
-              "$ref": "#/components/schemas/UploadTarget"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "existing",
-          "uploads"
-        ],
-        "title": "CreateFileUploadsResponse",
-        "type": "object"
       },
       "CreateSecretVersionError": {
         "anyOf": [
@@ -4357,22 +4410,23 @@
           "base": {
             "anyOf": [
               {
-                "format": "int64",
-                "maximum": 4294967295,
-                "minimum": 0,
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Version that was active when this deployment was created."
+            "description": "Deployment that was active when this deployment was created."
           },
           "created_at": {
             "type": "string"
           },
           "created_by": {
             "$ref": "#/components/schemas/Actor"
+          },
+          "id": {
+            "description": "The deployment's identifier, unique within the tenant.",
+            "type": "string"
           },
           "message": {
             "anyOf": [
@@ -4389,13 +4443,6 @@
             "$ref": "#/components/schemas/DeploymentState",
             "description": "Pending, active or superseded."
           },
-          "version": {
-            "description": "The deployment's version number, unique within the tenant.",
-            "format": "int64",
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          },
           "warnings": {
             "description": "Problems recorded for this deployment. Approving a deployment that has\nwarnings requires acknowledging them with `force`.",
             "items": {
@@ -4405,7 +4452,7 @@
           }
         },
         "required": [
-          "version",
+          "id",
           "state",
           "base",
           "message",
@@ -4431,16 +4478,13 @@
           "base": {
             "anyOf": [
               {
-                "format": "int64",
-                "maximum": 4294967295,
-                "minimum": 0,
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Version that was active when this deployment was created."
+            "description": "Deployment that was active when this deployment was created."
           },
           "created_at": {
             "type": "string"
@@ -4454,6 +4498,10 @@
               "$ref": "#/components/schemas/FileInfo"
             },
             "type": "array"
+          },
+          "id": {
+            "description": "The deployment's identifier, unique within the tenant.",
+            "type": "string"
           },
           "message": {
             "anyOf": [
@@ -4477,13 +4525,6 @@
             "$ref": "#/components/schemas/DeploymentState",
             "description": "Pending, active or superseded."
           },
-          "version": {
-            "description": "The deployment's version number, unique within the tenant.",
-            "format": "int64",
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          },
           "warnings": {
             "description": "Problems recorded for this deployment. Approving a deployment that has\nwarnings requires acknowledging them with `force`.",
             "items": {
@@ -4495,7 +4536,7 @@
         "required": [
           "secrets",
           "files",
-          "version",
+          "id",
           "state",
           "base",
           "message",
@@ -4520,10 +4561,7 @@
           "next_cursor": {
             "anyOf": [
               {
-                "format": "int64",
-                "maximum": 4294967295,
-                "minimum": 0,
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -4540,7 +4578,7 @@
         "type": "object"
       },
       "DeploymentState": {
-        "description": "Where a deployment is, derived from its activations and the tenant's active version.",
+        "description": "Where a deployment is, derived from its activations and the tenant's active deployment.",
         "oneOf": [
           {
             "const": "pending",
@@ -4552,10 +4590,40 @@
           },
           {
             "const": "superseded",
-            "description": "Activated before, and no longer the active version."
+            "description": "Activated before, and no longer the active deployment."
           }
         ],
         "title": "DeploymentState"
+      },
+      "DeploymentUploads": {
+        "additionalProperties": false,
+        "description": "A draft deployment and the uploads its files need.",
+        "properties": {
+          "existing": {
+            "description": "Files the configuration references that the server already stores with the requested size. Nothing to upload.",
+            "items": {
+              "$ref": "#/components/schemas/FileInfo"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "uploads": {
+            "description": "One target per file the configuration references that the server does not store. Multipart targets carry every part URL.",
+            "items": {
+              "$ref": "#/components/schemas/UploadTarget"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "existing",
+          "uploads"
+        ],
+        "title": "DeploymentUploads",
+        "type": "object"
       },
       "DeviceAction": {
         "allOf": [
@@ -5731,7 +5799,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "The file for this download link is not stored, so it can't be downloaded. Request a new link from the files API.",
+            "description": "The file for this download link is not stored, so it can't be downloaded. Request a new link from the deployment's downloads endpoint.",
             "properties": {
               "code": {
                 "const": "file-not-found"
@@ -5902,28 +5970,6 @@
           "size"
         ],
         "title": "FileInfo",
-        "type": "object"
-      },
-      "FileUploadSpec": {
-        "additionalProperties": false,
-        "description": "A file the client wants to upload.",
-        "properties": {
-          "sha256": {
-            "type": "string"
-          },
-          "size": {
-            "description": "Size of the file in bytes.",
-            "format": "int64",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "sha256",
-          "size"
-        ],
-        "title": "FileUploadSpec",
         "type": "object"
       },
       "GetAppleApnsError": {
@@ -11735,6 +11781,290 @@
         "title": "Provider",
         "type": "object"
       },
+      "RefreshDeploymentUploadsError": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "The tenant has no draft deployment with this ID. It was committed, it expired, or it never existed; create a new deployment.",
+            "properties": {
+              "code": {
+                "const": "deployment-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The draft's stored configuration or a compiled object it depends on was removed, so the draft can't be completed. Create the deployment again.",
+            "properties": {
+              "code": {
+                "const": "draft-incomplete"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.",
+            "properties": {
+              "code": {
+                "const": "invalid-tenant"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.",
+            "properties": {
+              "code": {
+                "const": "tenant-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.",
+            "properties": {
+              "code": {
+                "const": "no-access"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.",
+            "properties": {
+              "code": {
+                "const": "not-allowed"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.",
+            "properties": {
+              "code": {
+                "const": "insufficient-permission"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.",
+            "properties": {
+              "code": {
+                "const": "unauthorized"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.",
+            "properties": {
+              "code": {
+                "const": "session-expired"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The session was signed out or revoked, for example from another device. Sign in again.",
+            "properties": {
+              "code": {
+                "const": "session-revoked"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.",
+            "properties": {
+              "code": {
+                "const": "origin-mismatch"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.",
+            "properties": {
+              "code": {
+                "const": "session-refreshing"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.",
+            "properties": {
+              "code": {
+                "const": "idp-unavailable"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
+            "properties": {
+              "code": {
+                "const": "internal-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
+            "properties": {
+              "code": {
+                "const": "http-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
+            "properties": {
+              "code": {
+                "not": {
+                  "enum": [
+                    "deployment-not-found",
+                    "draft-incomplete",
+                    "http-error",
+                    "idp-unavailable",
+                    "insufficient-permission",
+                    "internal-error",
+                    "invalid-tenant",
+                    "no-access",
+                    "not-allowed",
+                    "origin-mismatch",
+                    "session-expired",
+                    "session-refreshing",
+                    "session-revoked",
+                    "tenant-not-found",
+                    "unauthorized"
+                  ]
+                },
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A typed error response, decoded by its `code`.",
+        "title": "RefreshDeploymentUploadsError"
+      },
       "ResolvedConfig": {
         "additionalProperties": false,
         "description": "The root of a resolved tenant configuration.",
@@ -12200,10 +12530,7 @@
           "deployments": {
             "description": "The deployments that reference this version, oldest first.",
             "items": {
-              "format": "int64",
-              "maximum": 4294967295,
-              "minimum": 0,
-              "type": "integer"
+              "type": "string"
             },
             "type": "array"
           },
@@ -12795,16 +13122,13 @@
           "active_deployment": {
             "anyOf": [
               {
-                "format": "int64",
-                "maximum": 4294967295,
-                "minimum": 0,
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Version of the deployment rolled out to devices."
+            "description": "The deployment rolled out to devices."
           },
           "created_at": {
             "type": "string"
@@ -13018,16 +13342,13 @@
           "active_deployment": {
             "anyOf": [
               {
-                "format": "int64",
-                "maximum": 4294967295,
-                "minimum": 0,
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Version of the deployment rolled out to devices."
+            "description": "The deployment rolled out to devices."
           },
           "created_at": {
             "type": "string"
@@ -13178,16 +13499,13 @@
           "active_deployment": {
             "anyOf": [
               {
-                "format": "int64",
-                "maximum": 4294967295,
-                "minimum": 0,
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Version of the deployment rolled out to devices."
+            "description": "The deployment rolled out to devices."
           },
           "created_at": {
             "type": "string"
@@ -13312,7 +13630,7 @@
         "oneOf": [
           {
             "additionalProperties": false,
-            "description": "This server doesn't accept blob uploads directly, so the URL isn't served. Upload through the storage URLs from the files API.",
+            "description": "This server doesn't accept blob uploads directly, so the URL isn't served. Upload through the upload targets the deployment's uploads listed.",
             "properties": {
               "code": {
                 "const": "blob-route-disabled"
@@ -14950,8 +15268,7 @@
             "name": "cursor",
             "required": false,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
@@ -15049,7 +15366,7 @@
         ]
       },
       "post": {
-        "description": "Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. Problems recorded as warnings need `force` to approve. The deployment reaches devices once it is approved.",
+        "description": "Validates the configuration and creates a draft deployment with a new ID. Its secrets are pinned to the versions that are current now. The response lists the files the configuration references that the server doesn't store, with an upload target for each. Upload them, then commit the draft: drafts are never listed, read or approved, and expire 24 hours after they are created if they are not committed.",
         "operationId": "createDeployment",
         "parameters": [
           {
@@ -15076,11 +15393,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Deployment"
+                  "$ref": "#/components/schemas/DeploymentUploads"
                 }
               }
             },
-            "description": "The new pending deployment."
+            "description": "The draft deployment and the uploads it needs."
           },
           "400": {
             "content": {
@@ -15141,7 +15458,7 @@
                 }
               }
             },
-            "description": "- `invalid-config` — The configuration fails validation, so no deployment was created. `issues` lists each problem with the JSON pointer of its field; fix them and create the deployment again.\n- `invalid-secrets` — A secret reference doesn't name the latest live version of an existing secret, so no deployment was created. `issues` lists each reference; point it at the latest version and retry.\n- `missing-apns` — Apple policies or enrollment need an APNs certificate the tenant doesn't have yet. Run `mttx apple apns setup`, then create the deployment again.\n- `missing-files` — The configuration references files that haven't been uploaded, so no deployment was created. Upload them through the files API, then create the deployment again; `detail` lists their hashes."
+            "description": "- `invalid-config` — The configuration fails validation, so no deployment was created. `issues` lists each problem with the JSON pointer of its field; fix them and create the deployment again.\n- `invalid-secrets` — A secret reference doesn't name the latest live version of an existing secret, so no deployment was created. `issues` lists each reference; point it at the latest version and retry.\n- `missing-apns` — Apple policies or enrollment need an APNs certificate the tenant doesn't have yet. Run `mttx apple apns setup`, then create the deployment again."
           },
           "500": {
             "content": {
@@ -15181,7 +15498,7 @@
         ]
       }
     },
-    "/api/v1/tenants/{tenant}/deployments/{version}": {
+    "/api/v1/tenants/{tenant}/deployments/{deployment}": {
       "get": {
         "description": "Returns one deployment, including the names of its secrets and the files it references.",
         "operationId": "getDeployment",
@@ -15196,11 +15513,10 @@
           },
           {
             "in": "path",
-            "name": "version",
+            "name": "deployment",
             "required": true,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
@@ -15298,7 +15614,7 @@
         ]
       }
     },
-    "/api/v1/tenants/{tenant}/deployments/{version}/approve": {
+    "/api/v1/tenants/{tenant}/deployments/{deployment}/approve": {
       "post": {
         "description": "Activates the deployment: it becomes the tenant's active version, its access rules and domain take effect, and devices receive it. Approving an earlier deployment is a rollback. Fails with `approver-locked-out` if the caller would lose access or `deployments:approve` under the new configuration, and `force` can't override that. Warnings need `force`.",
         "operationId": "approveDeployment",
@@ -15313,11 +15629,10 @@
           },
           {
             "in": "path",
-            "name": "version",
+            "name": "deployment",
             "required": true,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
@@ -15441,7 +15756,143 @@
         ]
       }
     },
-    "/api/v1/tenants/{tenant}/deployments/{version}/config": {
+    "/api/v1/tenants/{tenant}/deployments/{deployment}/commit": {
+      "post": {
+        "description": "Checks that every file the draft references is stored with its size and hash, then makes the draft a pending deployment. Fails with `missing-files` and the missing files in `issues` until they are uploaded. The secrets are not checked again: they were pinned when the draft was created.",
+        "operationId": "commitDeployment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "deployment",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deployment"
+                }
+              }
+            },
+            "description": "The committed deployment, pending approval."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDeploymentError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDeploymentError"
+                }
+              }
+            },
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDeploymentError"
+                }
+              }
+            },
+            "description": "- `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.\n- `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.\n- `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.\n- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDeploymentError"
+                }
+              }
+            },
+            "description": "- `deployment-not-found` — The tenant has no draft deployment with this ID. It expired, or it never existed; create a new deployment.\n- `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDeploymentError"
+                }
+              }
+            },
+            "description": "- `already-committed` — This deployment was already committed, so there is nothing to commit. Approve it to activate it.\n- `draft-incomplete` — The draft's stored configuration or a compiled object it depends on was removed before it was committed, so it can't be committed. Create the deployment again."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDeploymentError"
+                }
+              }
+            },
+            "description": "- `missing-files` — The draft references files that haven't been uploaded yet, so it isn't committed. `issues` lists their hashes; upload them through the draft's upload targets, refresh them if needed, then commit again.\n- `hash-mismatch` — A referenced file was uploaded with different content than its hash and size, so the draft isn't committed. Upload that file again.\n- `invalid-config` — The draft's configuration could not be compiled against its files, so it isn't committed. `issues` lists each problem; fix the configuration and create a new deployment.\n- `missing-apns` — Apple policies or enrollment need an APNs certificate the tenant doesn't have yet. Run `mttx apple apns setup`, then commit again."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDeploymentError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDeploymentError"
+                }
+              }
+            },
+            "description": "- `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.\n- `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "dpopToken": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Commit a deployment",
+        "tags": [
+          "Deployments"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant}/deployments/{deployment}/config": {
       "get": {
         "description": "Returns the resolved configuration stored in a deployment as JSON. With `Accept: application/yaml` it returns the `mattrax.yaml` a tenant repository holds instead: defaults and empty values are left out, and `tenant.id` and `tenant.server` are removed, since the client writes those.",
         "operationId": "getDeploymentConfig",
@@ -15456,11 +15907,10 @@
           },
           {
             "in": "path",
-            "name": "version",
+            "name": "deployment",
             "required": true,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
@@ -15558,6 +16008,264 @@
           }
         ],
         "summary": "Get a deployment's configuration",
+        "tags": [
+          "Deployments"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant}/deployments/{deployment}/downloads": {
+      "post": {
+        "description": "Returns a presigned download URL for each requested file that the committed deployment references. Files that other deployments reference but this one doesn't are refused.",
+        "operationId": "createDeploymentDownloads",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "deployment",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDeploymentDownloadsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateDeploymentDownloadsResponse"
+                }
+              }
+            },
+            "description": "Download URLs for the files."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateDeploymentDownloadsError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateDeploymentDownloadsError"
+                }
+              }
+            },
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateDeploymentDownloadsError"
+                }
+              }
+            },
+            "description": "- `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.\n- `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.\n- `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.\n- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateDeploymentDownloadsError"
+                }
+              }
+            },
+            "description": "- `deployment-not-found` — The tenant has no committed deployment with this ID. Drafts can't be downloaded; commit the deployment first.\n- `file-not-found` — A requested file isn't referenced by this deployment, or isn't stored. `detail` names the file.\n- `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID."
+          },
+          "413": {
+            "description": "The request body is larger than its limit."
+          },
+          "415": {
+            "description": "The request body is not `application/json`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateDeploymentDownloadsError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateDeploymentDownloadsError"
+                }
+              }
+            },
+            "description": "- `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.\n- `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "dpopToken": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Get a deployment's file download URLs",
+        "tags": [
+          "Deployments"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant}/deployments/{deployment}/uploads": {
+      "post": {
+        "description": "Returns fresh upload targets for the draft's files that the server does not store, such as when an upload target expired or an upload was discarded. Repeating it is safe. Fails for a committed or expired draft.",
+        "operationId": "refreshDeploymentUploads",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "deployment",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentUploads"
+                }
+              }
+            },
+            "description": "The draft's uploads."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshDeploymentUploadsError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshDeploymentUploadsError"
+                }
+              }
+            },
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshDeploymentUploadsError"
+                }
+              }
+            },
+            "description": "- `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.\n- `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.\n- `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.\n- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshDeploymentUploadsError"
+                }
+              }
+            },
+            "description": "- `deployment-not-found` — The tenant has no draft deployment with this ID. It was committed, it expired, or it never existed; create a new deployment.\n- `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshDeploymentUploadsError"
+                }
+              }
+            },
+            "description": "- `draft-incomplete` — The draft's stored configuration or a compiled object it depends on was removed, so the draft can't be completed. Create the deployment again."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshDeploymentUploadsError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshDeploymentUploadsError"
+                }
+              }
+            },
+            "description": "- `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.\n- `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "dpopToken": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Refresh a draft's uploads",
         "tags": [
           "Deployments"
         ]
@@ -16732,271 +17440,6 @@
         ]
       }
     },
-    "/api/v1/tenants/{tenant}/files/downloads": {
-      "post": {
-        "description": "Returns a presigned download URL for each requested file.",
-        "operationId": "createFileDownloads",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateFileDownloadsRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileDownloadsResponse"
-                }
-              }
-            },
-            "description": "Download URLs for the files."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecodeError"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileDownloadsError"
-                }
-              }
-            },
-            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list."
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileDownloadsError"
-                }
-              }
-            },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileDownloadsError"
-                }
-              }
-            },
-            "description": "- `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.\n- `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.\n- `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.\n- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin."
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileDownloadsError"
-                }
-              }
-            },
-            "description": "- `file-not-found` — A requested file isn't stored for this tenant, so it can't be downloaded. Upload it first; `detail` names the file.\n- `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID."
-          },
-          "413": {
-            "description": "The request body is larger than its limit."
-          },
-          "415": {
-            "description": "The request body is not `application/json`."
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileDownloadsError"
-                }
-              }
-            },
-            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileDownloadsError"
-                }
-              }
-            },
-            "description": "- `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.\n- `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected."
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "dpopToken": []
-          },
-          {
-            "bearerToken": []
-          }
-        ],
-        "summary": "Get file download URLs",
-        "tags": [
-          "Files"
-        ]
-      }
-    },
-    "/api/v1/tenants/{tenant}/files/uploads": {
-      "post": {
-        "description": "The single bulk manifest request for a set of files. Returns the files the server already stores with the requested size, and an upload target for each file it does not. Small files get one presigned URL. Large files get a multipart upload whose URLs cover every part, so the client uploads all parts without further requests. Re-requesting the manifest for a file starts its upload over and discards any earlier incomplete upload. Files are stored once their upload is complete and a deployment references them.",
-        "operationId": "createFileUploads",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateFileUploadsRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileUploadsResponse"
-                }
-              }
-            },
-            "description": "The files the server already has and the upload targets for the rest."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecodeError"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileUploadsError"
-                }
-              }
-            },
-            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list."
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileUploadsError"
-                }
-              }
-            },
-            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileUploadsError"
-                }
-              }
-            },
-            "description": "- `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.\n- `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.\n- `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.\n- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin."
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileUploadsError"
-                }
-              }
-            },
-            "description": "- `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID."
-          },
-          "413": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileUploadsError"
-                }
-              }
-            },
-            "description": "The request body is larger than its limit.\n\n- `file-too-large` — A file is larger than the server accepts (5 TiB, or more parts than a multipart upload allows). Reduce the file size and retry."
-          },
-          "415": {
-            "description": "The request body is not `application/json`."
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileUploadsError"
-                }
-              }
-            },
-            "description": "- `invalid-request` — The upload request is invalid: it names more files than one request can query. Split the request and retry."
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileUploadsError"
-                }
-              }
-            },
-            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreateFileUploadsError"
-                }
-              }
-            },
-            "description": "- `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.\n- `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected."
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "dpopToken": []
-          },
-          {
-            "bearerToken": []
-          }
-        ],
-        "summary": "Start file uploads",
-        "tags": [
-          "Files"
-        ]
-      }
-    },
     "/api/v1/tenants/{tenant}/restore": {
       "post": {
         "description": "Restores a soft-deleted tenant under its last active configuration, before its `restore_by` time.",
@@ -18139,11 +18582,7 @@
       "name": "Secrets"
     },
     {
-      "description": "Upload and download files referenced by configuration, such as installers and certificates.",
-      "name": "Files"
-    },
-    {
-      "description": "Create, list and approve deployments: immutable snapshots of a tenant's configuration, files and secrets. Approving one activates it.",
+      "description": "Create, upload, commit, list and approve deployments: immutable snapshots of a tenant's configuration, files and secrets. A deployment is created as a draft, its files are uploaded, and it is committed. Approving one activates it.",
       "name": "Deployments"
     },
     {

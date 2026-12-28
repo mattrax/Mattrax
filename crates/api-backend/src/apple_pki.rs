@@ -13,7 +13,7 @@ use mttx_depot::{
     AppleCaRecord, AppleCertificateBinding, AppleIssuedCertificateRecord, Depot, NewAppleCa,
     NewAppleIssuedCertificate,
 };
-use mttx_domain::{Clock, Entropy, EntropyRng, TenantId, Timestamp};
+use mttx_domain::{CertificateId, Clock, Entropy, EntropyRng, Identifier, TenantId, Timestamp};
 use mttx_storage::Storage;
 
 use crate::crypto::SecretCrypto;
@@ -285,10 +285,7 @@ impl ApplePki {
         }
         chain_pem.push_str(&ca_record.cert_pem);
         let record = NewAppleIssuedCertificate {
-            id: format!(
-                "aic_{}",
-                mttx_domain::new_ulid(self.clock.as_ref(), self.entropy.as_ref())
-            ),
+            id: CertificateId::generate(self.clock.as_ref(), self.entropy.as_ref()),
             tenant_id: tenant.clone(),
             device_id: None,
             serial,

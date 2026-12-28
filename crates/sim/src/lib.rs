@@ -14,6 +14,7 @@ mod ci;
 mod cli;
 mod cloud;
 pub mod creators;
+mod drafts;
 mod faults;
 mod goals;
 mod idp;
@@ -95,6 +96,7 @@ pub fn module_required() -> Vec<&'static str> {
         services::REQUIRED,
         apple::REQUIRED,
         ci::REQUIRED,
+        drafts::REQUIRED,
         saml::REQUIRED,
         lifecycle::REQUIRED,
     ]

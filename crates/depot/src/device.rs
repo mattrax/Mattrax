@@ -6,8 +6,7 @@
 
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
-use android_dm_protocol::DeviceId;
-use mttx_domain::{Sha256, TenantId, Timestamp};
+use mttx_domain::{CertificateId, DeviceId, EnrollmentSessionId, Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub use mttx_domain::DeviceState;
@@ -59,7 +58,7 @@ pub struct Android {
     /// The device's P-256 public key, base64 SPKI. Unique per tenant.
     pub public_key_spki: String,
     /// The approval that enrolled the device.
-    pub approval_id: String,
+    pub approval_id: EnrollmentSessionId,
     pub request_sequence: u64,
     pub facts: DeviceFacts,
     pub last_status_token: Option<Sha256>,
@@ -73,7 +72,7 @@ pub struct Apple {
     /// The device's UDID. Unique per tenant.
     pub udid: String,
     /// The certificate it last authenticated with.
-    pub certificate_id: Option<String>,
+    pub certificate_id: Option<CertificateId>,
     pub facts: AppleFacts,
     pub topic: Option<String>,
     pub push_token: Option<Vec<u8>>,

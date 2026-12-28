@@ -17,8 +17,8 @@ CREATE TABLE tenants (
 -- Deployments and secrets
 CREATE TABLE deployments (
   tenant_id     TEXT NOT NULL REFERENCES tenants(id),
-  version       INTEGER NOT NULL,
-  base_version  INTEGER NULL,
+  id            TEXT NOT NULL,
+  base_id       TEXT NULL,
   config_sha256 TEXT NOT NULL,
   message       TEXT NULL,
   created_at    TEXT NOT NULL,
@@ -26,20 +26,49 @@ CREATE TABLE deployments (
   warnings      TEXT NOT NULL DEFAULT '[]',
   android_manifest TEXT NULL,
   apple_bundle  TEXT NULL,
-  PRIMARY KEY (tenant_id, version)
+  -- NULL while the deployment is a draft; its files may still be uploading.
+  committed_at  TEXT NULL,
+  -- False for a draft whose configuration waits for its files before it compiles.
+  compiled      INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (tenant_id, id)
 );
 
 -- Append-only log of every activation. A deployment with no rows is pending.
 CREATE TABLE deployment_activations (
   tenant_id    TEXT NOT NULL REFERENCES tenants(id),
   seq          INTEGER NOT NULL,
-  version      INTEGER NOT NULL,
+  deployment_id TEXT NOT NULL,
   actor        TEXT NOT NULL,
   activated_at TEXT NOT NULL,
   PRIMARY KEY (tenant_id, seq),
-  FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
+  FOREIGN KEY (tenant_id, deployment_id) REFERENCES deployments (tenant_id, id)
 );
-CREATE INDEX deployment_activations_version ON deployment_activations (tenant_id, version);
+CREATE INDEX deployment_activations_deployment ON deployment_activations (tenant_id, deployment_id);
+
+-- The objects a deployment depends on: its files, and the content-addressed objects written
+-- for it. `kind` says which. `uploaded` marks a row whose draft is responsible for freeing the
+-- object: a file it told the client to upload, or an object it wrote. Expiring a draft deletes
+-- each such object that no row references any more.
+CREATE TABLE deployment_assets (
+  tenant_id     TEXT NOT NULL,
+  deployment_id TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  sha256        TEXT NOT NULL,
+  uploaded      INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, deployment_id, kind, sha256),
+  FOREIGN KEY (tenant_id, deployment_id) REFERENCES deployments (tenant_id, id)
+);
+CREATE INDEX deployment_assets_object ON deployment_assets (tenant_id, kind, sha256);
+
+-- Objects that expiring a draft freed, waiting to be deleted from storage. The purge deletes each
+-- object and then its row, so a row outlives its object only across a crash, and the next pass
+-- finishes the job. Commit refuses a draft that references a listed object.
+CREATE TABLE deployment_object_deletions (
+  tenant_id TEXT NOT NULL,
+  kind      TEXT NOT NULL,
+  sha256    TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, kind, sha256)
+);
 
 -- A version row is never deleted. Deleting a secret sets deleted_at, and
 -- clears the envelope once no deployment references the version.
@@ -57,11 +86,11 @@ CREATE TABLE secret_versions (
 
 CREATE TABLE deployment_secret_refs (
   tenant_id  TEXT NOT NULL,
-  deployment INTEGER NOT NULL,
+  deployment_id TEXT NOT NULL,
   name       TEXT NOT NULL,
   version    INTEGER NOT NULL,
-  PRIMARY KEY (tenant_id, deployment, name),
-  FOREIGN KEY (tenant_id, deployment) REFERENCES deployments(tenant_id, version),
+  PRIMARY KEY (tenant_id, deployment_id, name),
+  FOREIGN KEY (tenant_id, deployment_id) REFERENCES deployments(tenant_id, id),
   FOREIGN KEY (tenant_id, name, version) REFERENCES secret_versions(tenant_id, name, version)
 );
 

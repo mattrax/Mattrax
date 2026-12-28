@@ -17,6 +17,15 @@ impl PreparedCompilation {
     pub fn manifest_token(&self) -> &Sha256 {
         &self.compilation.manifest.token
     }
+
+    /// The content hash of every declaration the manifest references, each stored by `store_android_compilation`.
+    pub fn declaration_hashes(&self) -> Vec<Sha256> {
+        self.compilation
+            .declarations
+            .iter()
+            .map(|declaration| declaration.token().clone())
+            .collect()
+    }
 }
 
 /// Validate and compile all Android policies in a configuration without
@@ -88,6 +97,19 @@ pub async fn prepare_android_compilation(
     })
 }
 
+/// Storage key for a compiled Android declaration.
+pub fn declaration_key(tenant: &TenantId, sha: &Sha256) -> String {
+    format!(
+        "tenants/{tenant}/android/declarations/{}.json",
+        sha.as_hex()
+    )
+}
+
+/// Storage key for a compiled Android manifest.
+pub fn manifest_key(tenant: &TenantId, token: &Sha256) -> String {
+    format!("tenants/{tenant}/android/manifests/{}.json", token.as_hex())
+}
+
 /// Write the compiled declarations and manifest to storage before the deployment
 /// that references them is created. They are content-addressed, so a deployment
 /// that fails afterwards leaves only unreferenced objects.
@@ -97,10 +119,7 @@ pub async fn store_android_compilation(
     prepared: &PreparedCompilation,
 ) -> Result<(), String> {
     for declaration in &prepared.compilation.declarations {
-        let key = format!(
-            "tenants/{tenant}/android/declarations/{}.json",
-            declaration.token().as_hex()
-        );
+        let key = declaration_key(tenant, declaration.token());
         let bytes = serde_json::to_vec(declaration).map_err(|error| error.to_string())?;
         state
             .storage
@@ -109,14 +128,10 @@ pub async fn store_android_compilation(
             .map_err(|error| error.to_string())?;
     }
     let manifest = &prepared.compilation.manifest;
-    let manifest_key = format!(
-        "tenants/{tenant}/android/manifests/{}.json",
-        manifest.token.as_hex()
-    );
     let manifest_bytes = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
     state
         .storage
-        .put(&manifest_key, &manifest_bytes)
+        .put(&manifest_key(tenant, &manifest.token), &manifest_bytes)
         .await
         .map_err(|error| error.to_string())
 }
@@ -126,13 +141,13 @@ pub async fn store_android_compilation(
 pub async fn deployment_manifest_token(
     state: &ApiState,
     tenant: &TenantId,
-    version: mttx_domain::DeploymentVersion,
+    deployment: &mttx_domain::DeploymentId,
 ) -> Result<Option<Sha256>, String> {
     let artefacts = state
         .depot
-        .deployment_artefacts(tenant, version)
+        .deployment_artefacts(tenant, deployment)
         .await
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("deployment {version} is missing"))?;
+        .ok_or_else(|| format!("deployment {deployment} is missing"))?;
     Ok(artefacts.android_manifest)
 }

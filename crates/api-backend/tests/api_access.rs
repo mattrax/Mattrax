@@ -7,30 +7,12 @@
 #![allow(clippy::unwrap_used)]
 
 use http::{Method, StatusCode};
-use mttx_api_backend::access::Origin;
-use mttx_api_backend::sessions;
 use mttx_domain::{Clock, TenantId};
 use mttx_testkit::TestClock;
 use mttx_testkit::{
     PUBLIC_URL, TestResponseExt, TestServer, TestSetupSecret, minimal_config, new_id, unique_email,
 };
 use serde_json::{Value, json};
-
-async fn cookie_session(server: &TestServer, email: &str) -> String {
-    let claims = json!({ "sub": email, "email": email, "email_verified": true });
-    let identity = sessions::identity_from_claims(&server.mattrax_identity(), email, &claims);
-    sessions::create(
-        &server.state,
-        &sessions::SignIn {
-            identity,
-            origin: Origin::Mattrax,
-            idp_refresh_token: None,
-        },
-        None,
-    )
-    .await
-    .expect("session")
-}
 
 fn fill_path(template: &str, tenant: &TenantId) -> String {
     template
@@ -137,6 +119,7 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
     let server = TestServer::builder()
         .tenant_creators(creator.creators_value())
         .clock(clock.clone())
+        .fake_oidc()
         .build()
         .await;
     let alice = unique_email("alice");
@@ -246,11 +229,14 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
         .send()
         .await
         .assert_status(StatusCode::OK);
-    clock.advance(30 * 24 * 60 * 60 + 1);
-    let cookie = cookie_session(&server, alice.as_str()).await;
     server
-        .post(format!("/api/v1/tenants/{expiring}/restore"))
-        .header("cookie", format!("__Host-mattrax_session={cookie}"))
+        .advance_clock(&clock, &alice_session, 30 * 24 * 60 * 60 + 1)
+        .await;
+    server
+        .post_as(
+            format!("/api/v1/tenants/{expiring}/restore"),
+            &alice_session,
+        )
         .header("origin", PUBLIC_URL)
         .send()
         .await

@@ -125,7 +125,7 @@ impl TestServer {
     /// against Apple's real roots, which a test certificate cannot satisfy.
     pub async fn install_apns(&self, tenant: &TestTenant, topic: &str) -> ApnsIdentity {
         let identity = ApnsIdentity::generate(topic);
-        let id = format!("aar_{}", crate::new_ulid());
+        let id = crate::new_id::<mttx_domain::ApnsId>();
         let now = crate::now();
         let actor = Actor {
             provider: self.mattrax_identity(),
@@ -136,7 +136,7 @@ impl TestServer {
             .state
             .crypto
             .encrypt_bytes(
-                &mttx_api_backend::apple_push::key_purpose(&tenant.id, &id),
+                &mttx_api_backend::apple_push::key_purpose(&tenant.id, id.as_str()),
                 identity.private_key_pem.as_bytes(),
             )
             .expect("encrypt APNs key");

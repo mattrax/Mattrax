@@ -635,10 +635,10 @@ fn route(
             return json_response(400, &serde_json::json!({"code": "invalid-proof"}));
         }
         state.next_session += 1;
-        let session_id = format!("ens_{}", state.next_session);
+        let session_id = EnrollmentSessionId::from_label(&format!("ens_{}", state.next_session));
         let user_code = format!("CODE-{}", state.next_session);
         let response = EnrollmentStartResponse {
-            session_id: EnrollmentSessionId::new(session_id.clone()),
+            session_id: session_id.clone(),
             tenant_id: TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id"),
             user_code: user_code.clone(),
             authorization_url: format!("{}/approvals/{session_id}", state.origin),
@@ -647,7 +647,7 @@ fn route(
             server_public_key_spki_b64: state.public_key_spki_b64.clone(),
         };
         state.pending.insert(
-            session_id,
+            session_id.to_string(),
             ServerPendingEnrollment {
                 request,
                 user_code,
@@ -676,7 +676,8 @@ fn route(
             return json_response(403, &serde_json::json!({"code": "wrong-key"}));
         }
         state.next_device += 1;
-        let device_id = android_dm_protocol::DeviceId::new(format!("dev_{}", state.next_device));
+        let device_id =
+            android_dm_protocol::DeviceId::from_label(&format!("dev_{}", state.next_device));
         let tenant_id = TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id");
         let now = Timestamp::now();
         state.devices.insert(
@@ -941,7 +942,7 @@ fn command_acks(server: &TestServer, id: &str) -> Vec<CommandAck> {
         .sync_requests()
         .into_iter()
         .flat_map(|request| request.command_acks)
-        .filter(|ack| ack.id == CommandId::new(id))
+        .filter(|ack| ack.id.as_str() == id)
         .collect()
 }
 
@@ -1013,7 +1014,10 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
         ManagementMode::DeviceOwner,
     );
     let snapshot = engine.snapshot();
-    assert_eq!(snapshot.device_id().as_deref(), Some("dev_1"));
+    assert_eq!(
+        snapshot.device_id().as_deref(),
+        Some(android_dm_protocol::DeviceId::from_label("dev_1").as_str())
+    );
     assert_eq!(snapshot.mode(), Some(ManagementMode::DeviceOwner));
     assert_eq!(
         snapshot.device_key().as_ref().map(|c| c.backing.as_str()),
@@ -1283,7 +1287,7 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
     assert_eq!(keys_before.len(), 1);
 
     server.queue_command(Command::Unenroll {
-        id: CommandId::new("cmd-unenroll-1"),
+        id: CommandId::from_label("cmd-unenroll-1"),
     });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(!snapshot.enrolled());
@@ -1314,7 +1318,7 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
                 .ok()
                 .is_some_and(|sync| {
                     sync.command_acks.iter().any(|ack| {
-                        ack.id == CommandId::new("cmd-unenroll-1")
+                        ack.id == CommandId::from_label("cmd-unenroll-1")
                             && ack.outcome == CommandOutcome::Received
                     })
                 })
@@ -1345,7 +1349,7 @@ fn server_sync_reapplies_settings_and_completes_with_statuses() {
     engine.submit_intent(Intent::SyncNow);
     let applies_before = platform.apply_log().len();
 
-    let id = CommandId::new("cmd-sync-1");
+    let id = CommandId::from_label("cmd-sync-1");
     server.queue_command(Command::Sync { id: id.clone() });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(
@@ -1387,8 +1391,8 @@ fn server_sync_is_completed_before_device_actions() {
         "tnt_01J0000000000000000000000N",
         ManagementMode::DeviceOwner,
     );
-    let sync_id = CommandId::new("cmd-sync-2");
-    let restart_id = CommandId::new("cmd-restart-2");
+    let sync_id = CommandId::from_label("cmd-sync-2");
+    let restart_id = CommandId::from_label("cmd-restart-2");
     server.queue_command(Command::Sync {
         id: sync_id.clone(),
     });
@@ -1417,7 +1421,7 @@ fn server_restart_acknowledges_before_reboot_and_completes() {
         "tnt_01J0000000000000000000000J",
         ManagementMode::DeviceOwner,
     );
-    let id = CommandId::new("cmd-restart-1");
+    let id = CommandId::from_label("cmd-restart-1");
     let observed = observe_received_ack_before_action(&platform, &server, id.clone(), "reboot");
 
     server.queue_command(Command::Restart { id: id.clone() });
@@ -1457,7 +1461,7 @@ fn server_lock_acknowledges_before_lock_and_completes() {
         "tnt_01J0000000000000000000000D",
         ManagementMode::DeviceOwner,
     );
-    let id = CommandId::new("cmd-lock-1");
+    let id = CommandId::from_label("cmd-lock-1");
     let observed = observe_received_ack_before_action(&platform, &server, id.clone(), "lock");
 
     server.queue_command(Command::Lock { id: id.clone() });
@@ -1495,7 +1499,7 @@ fn work_profile_restart_is_unsupported_and_lock_works() {
         ManagementMode::WorkProfile,
     );
 
-    let restart_id = CommandId::new("cmd-wp-restart");
+    let restart_id = CommandId::from_label("cmd-wp-restart");
     server.queue_command(Command::Restart {
         id: restart_id.clone(),
     });
@@ -1515,7 +1519,7 @@ fn work_profile_restart_is_unsupported_and_lock_works() {
         Some("restart_requires_device_owner")
     );
 
-    let lock_id = CommandId::new("cmd-wp-lock");
+    let lock_id = CommandId::from_label("cmd-wp-lock");
     server.queue_command(Command::Lock {
         id: lock_id.clone(),
     });
@@ -1548,7 +1552,7 @@ fn server_wipe_acknowledges_before_wipe_and_reports_unenroll() {
         ManagementMode::DeviceOwner,
     );
     assert_eq!(platform.applied_settings().len(), 1);
-    let id = CommandId::new("cmd-wipe-1");
+    let id = CommandId::from_label("cmd-wipe-1");
     let observed = observe_received_ack_before_action(&platform, &server, id.clone(), "wipe");
 
     server.queue_command(Command::Wipe { id: id.clone() });
@@ -1601,7 +1605,7 @@ fn work_profile_wipe_removes_profile_and_unenrolls() {
         ManagementMode::WorkProfile,
     );
     server.queue_command(Command::Wipe {
-        id: CommandId::new("cmd-wp-wipe"),
+        id: CommandId::from_label("cmd-wp-wipe"),
     });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(!snapshot.enrolled());
@@ -1623,7 +1627,7 @@ fn device_action_failure_is_acknowledged_failed() {
         ManagementMode::DeviceOwner,
     );
     platform.fail_device_action("lock", "lock_rejected");
-    let id = CommandId::new("cmd-lock-failure");
+    let id = CommandId::from_label("cmd-lock-failure");
     server.queue_command(Command::Lock { id: id.clone() });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(snapshot.enrolled());
@@ -1878,7 +1882,10 @@ fn email_discovery_and_browser_callback_enroll() {
     );
 
     let failed = engine.submit_intent(Intent::EnrollCallback {
-        uri: "mattrax://enroll/callback?id=ens_unknown".into(),
+        uri: format!(
+            "mattrax://enroll/callback?id={}",
+            EnrollmentSessionId::from_label("ens_unknown")
+        ),
     });
     assert!(matches!(failed, Snapshot::Enrolling { .. }));
     assert_eq!(
@@ -2063,7 +2070,10 @@ fn state_persists_across_engine_restart() {
     let restarted = Engine::new(dir, Arc::clone(&platform) as Arc<dyn Platform>).expect("restart");
     let snapshot = restarted.snapshot();
     assert!(snapshot.enrolled());
-    assert_eq!(snapshot.device_id().as_deref(), Some("dev_1"));
+    assert_eq!(
+        snapshot.device_id().as_deref(),
+        Some(android_dm_protocol::DeviceId::from_label("dev_1").as_str())
+    );
     assert_eq!(
         snapshot.device_key().as_ref().map(|c| c.alias.as_str()),
         Some("dev-key-1")

@@ -1,5 +1,8 @@
 //! Preparing a deployment's configuration, and persisting what it compiles to. Genesis and
 //! ordinary deployments share these checks; `Stage` names the rules that differ.
+//!
+//! A configuration is checked first, which needs no file contents. It is compiled only once
+//! every file it references is stored, since definitions and policies read their bytes.
 
 use std::collections::BTreeMap;
 
@@ -18,7 +21,6 @@ use crate::android_deploy::{
 use crate::apple_deploy::{PreparedApple, prepare_apple_compilation, store_apple_compilation};
 use crate::auth::{internal, invalid_config, problem_with};
 use crate::handlers_deployments::{management_host_of, split_validation};
-use crate::handlers_files::{finalize_uploads, missing_in_storage};
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, config_key, file_key};
 use crate::windows_deploy::{
@@ -33,14 +35,22 @@ pub(crate) enum Stage {
     Existing,
 }
 
-/// A configuration that passed validation, with what it compiles to.
-pub(crate) struct Prepared {
+/// A configuration that passed its own checks. Its files may not be stored yet.
+pub(crate) struct Checked {
     pub config: ResolvedConfig,
-    bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     pub sha: Sha256,
+    /// The configuration's own warnings.
     pub warnings: Vec<Issue>,
     /// Each secret reference the configuration uses, with the pointer that names it.
     pub secrets: BTreeMap<SecretRef, String>,
+    /// Each file the configuration references, once per reference.
+    pub files: Vec<FileInfo>,
+}
+
+/// What a configuration compiles to, with the warnings the compile adds.
+pub(crate) struct Compilation {
+    pub warnings: Vec<Issue>,
     /// `None` when the configuration has no Android policies.
     pub android: Option<PreparedCompilation>,
     /// `None` for genesis, which may not use Apple policies.
@@ -57,14 +67,13 @@ pub(crate) struct Bundles {
     pub windows_bundle: Option<Sha256>,
 }
 
-/// Validates a configuration and compiles it for the given stage. Refusals are
-/// returned as problems; nothing is stored.
-pub(crate) async fn prepare(
+/// Checks a configuration without reading its files. Refusals are returned as problems; nothing is stored.
+pub(crate) fn check(
     state: &ApiState,
     tenant: &TenantId,
     mut config: ResolvedConfig,
     stage: Stage,
-) -> Result<Prepared, Errors<()>> {
+) -> Result<Checked, Errors<()>> {
     if config.tenant.id.is_none() && stage == Stage::Genesis {
         config.tenant.id = Some(tenant.clone());
     }
@@ -76,7 +85,7 @@ pub(crate) async fn prepare(
             format!("configuration is for tenant {configured}, not {tenant}"),
         ));
     }
-    let (errors, mut warnings) = split_validation(&config, &state.server_context());
+    let (errors, warnings) = split_validation(&config, &state.server_context());
     issues.extend(errors);
     let references = config.references();
     let files: Vec<FileInfo> = references
@@ -104,41 +113,29 @@ pub(crate) async fn prepare(
         return Err(invalid_config(issues));
     }
 
-    finalize_uploads(state, tenant, &files).await?;
-    let unresolved = missing_in_storage(state, tenant, &files)
-        .await
-        .map_err(internal)?;
-    if !unresolved.is_empty() {
-        let issues = unresolved
-            .iter()
-            .map(|file| {
-                Issue::error(
-                    "missing-file",
-                    String::new(),
-                    format!(
-                        "file {} ({} bytes) has not been uploaded",
-                        file.sha256, file.size
-                    ),
-                )
-            })
-            .collect();
-        let list = unresolved
-            .iter()
-            .map(|file| file.sha256.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(problem_with(
-            Problem::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "missing-files",
-                format!("the configuration references missing files: {list}"),
-            )
-            .with_issues(issues),
-            &[],
-        ));
-    }
+    let bytes = serde_json::to_vec(&config)
+        .map_err(|error| internal(format!("encode configuration: {error}")))?;
+    let sha = Sha256::from_bytes(&bytes);
+    Ok(Checked {
+        config,
+        bytes,
+        sha,
+        warnings,
+        secrets: references.secrets.into_iter().collect(),
+        files,
+    })
+}
 
-    if stage == Stage::Existing && needs_apns(&config) {
+/// Compiles a checked configuration: its definitions, and its Android, Apple and Windows policies.
+/// Every file the configuration references must be stored, since compiling reads them.
+pub(crate) async fn compile(
+    state: &ApiState,
+    tenant: &TenantId,
+    checked: &Checked,
+    stage: Stage,
+) -> Result<Compilation, Errors<()>> {
+    let config = &checked.config;
+    if stage == Stage::Existing && needs_apns(config) {
         let message = match crate::apple_push::active_credentials(state, tenant).await {
             Ok(Some(_)) => None,
             Ok(None) => Some("Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned()),
@@ -161,14 +158,14 @@ pub(crate) async fn prepare(
         }
     }
 
-    let catalog = load_catalog(state, tenant, &config)
+    let catalog = load_catalog(state, tenant, config)
         .await
         .map_err(invalid_config)?;
     let now = state.now().unix_timestamp();
 
     let android = if config.has_policies(PolicyPlatform::Android) {
         Some(
-            prepare_android_compilation(state, tenant, &config)
+            prepare_android_compilation(state, tenant, config)
                 .await
                 .map_err(invalid_config)?,
         )
@@ -179,9 +176,9 @@ pub(crate) async fn prepare(
         Stage::Existing => {
             let origin = state
                 .hosts()
-                .management_origin_for(tenant, management_host_of(&config).as_deref());
+                .management_origin_for(tenant, management_host_of(config).as_deref());
             Some(
-                prepare_apple_compilation(state, tenant, &config, &origin, &catalog, now)
+                prepare_apple_compilation(state, tenant, config, &origin, &catalog, now)
                     .await
                     .map_err(invalid_config)?,
             )
@@ -189,30 +186,35 @@ pub(crate) async fn prepare(
         Stage::Genesis => None,
     };
     let windows = if config.has_policies(PolicyPlatform::Windows) {
-        Some(prepare_windows_compilation(&config, &catalog, now).map_err(invalid_config)?)
+        Some(prepare_windows_compilation(config, &catalog, now).map_err(invalid_config)?)
     } else {
         None
     };
+    let mut warnings = checked.warnings.clone();
     if let Some(apple) = &apple {
         warnings.extend(apple.warnings.iter().cloned());
     }
     if let Some(windows) = &windows {
         warnings.extend(windows.warnings.iter().cloned());
     }
-
-    let bytes = serde_json::to_vec(&config)
-        .map_err(|error| internal(format!("encode configuration: {error}")))?;
-    let sha = Sha256::from_bytes(&bytes);
-    Ok(Prepared {
-        config,
-        bytes,
-        sha,
+    Ok(Compilation {
         warnings,
-        secrets: references.secrets.into_iter().collect(),
         android,
         apple,
         windows,
     })
+}
+
+/// Checks and compiles a configuration whose files are all stored.
+pub(crate) async fn prepare(
+    state: &ApiState,
+    tenant: &TenantId,
+    config: ResolvedConfig,
+    stage: Stage,
+) -> Result<(Checked, Compilation), Errors<()>> {
+    let checked = check(state, tenant, config, stage)?;
+    let compilation = compile(state, tenant, &checked, stage).await?;
+    Ok((checked, compilation))
 }
 
 /// Loads the definition sources a configuration uses, in the order it lists them. A bundle
@@ -302,20 +304,27 @@ pub(crate) fn lint_issues(index: usize, source: &str, lints: Vec<Lint>) -> Vec<I
         .collect()
 }
 
-/// Stores the configuration and its compilations. Every write is content-addressed,
-/// so a refused or abandoned deployment leaves nothing that a later one can't reuse.
-/// Returns the bundle hashes the deployment records.
-pub(crate) async fn persist(
+/// Stores a checked configuration. Content-addressed, so a refused or abandoned deployment leaves
+/// nothing that a later one can't reuse.
+pub(crate) async fn store_config(
     state: &ApiState,
     tenant: &TenantId,
-    prepared: &Prepared,
-) -> Result<Bundles, Errors<()>> {
+    checked: &Checked,
+) -> Result<(), Errors<()>> {
     state
         .storage
-        .put(&config_key(tenant, &prepared.sha), &prepared.bytes)
+        .put(&config_key(tenant, &checked.sha), &checked.bytes)
         .await
-        .map_err(|error| internal(format!("store configuration: {error}")))?;
-    let android_manifest = match &prepared.android {
+        .map_err(|error| internal(format!("store configuration: {error}")))
+}
+
+/// Stores a compilation's bundles and returns their hashes, which a deployment records.
+pub(crate) async fn store_bundles(
+    state: &ApiState,
+    tenant: &TenantId,
+    compilation: &Compilation,
+) -> Result<Bundles, Errors<()>> {
+    let android_manifest = match &compilation.android {
         Some(android) => {
             store_android_compilation(state, tenant, android)
                 .await
@@ -324,13 +333,13 @@ pub(crate) async fn persist(
         }
         None => None,
     };
-    let apple_bundle = match &prepared.apple {
+    let apple_bundle = match &compilation.apple {
         Some(apple) => store_apple_compilation(state, tenant, apple)
             .await
             .or_internal()?,
         None => None,
     };
-    let windows_bundle = match &prepared.windows {
+    let windows_bundle = match &compilation.windows {
         Some(windows) => store_windows_compilation(state, tenant, windows)
             .await
             .or_internal()?,
@@ -341,6 +350,17 @@ pub(crate) async fn persist(
         apple_bundle,
         windows_bundle,
     })
+}
+
+/// Stores the configuration and its compilations, and returns the bundle hashes a deployment records.
+pub(crate) async fn persist(
+    state: &ApiState,
+    tenant: &TenantId,
+    checked: &Checked,
+    compilation: &Compilation,
+) -> Result<Bundles, Errors<()>> {
+    store_config(state, tenant, checked).await?;
+    store_bundles(state, tenant, compilation).await
 }
 
 /// Apple policies and enrollment need an APNs certificate.

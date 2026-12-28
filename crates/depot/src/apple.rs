@@ -1,7 +1,6 @@
 //! Apple MDM depot records and operations.
 
-use android_dm_protocol::DeviceId;
-use mttx_domain::{Actor, TenantId, Timestamp};
+use mttx_domain::{Actor, ApnsId, CertificateId, DeviceId, TenantId, Timestamp};
 use mttx_sql::sql_row;
 
 use crate::device::{Device, EnrolledUser};
@@ -13,7 +12,7 @@ pub struct AppleAuthenticateInput {
     /// Used as the device id when this UDID has not been seen before.
     pub new_device_id: DeviceId,
     pub udid: String,
-    pub certificate_id: String,
+    pub certificate_id: CertificateId,
     /// The tenant's device limit. A device that doesn't count yet (new,
     /// unenrolling or unenrolled) is refused once the tenant has this many
     /// enrolling or enrolled devices. Read under the tenant row lock.
@@ -56,7 +55,7 @@ sql_row! {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct AppleUserChannelRecord {
         pub tenant_id: TenantId,
-        pub device_id: String,
+        pub device_id: DeviceId,
         pub user_id: String,
         pub user_short_name: Option<String>,
         pub user_long_name: Option<String>,
@@ -73,7 +72,7 @@ sql_row! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAppleUserChannel {
     pub tenant_id: TenantId,
-    pub device_id: String,
+    pub device_id: DeviceId,
     pub user_id: String,
     pub user_short_name: Option<String>,
     pub user_long_name: Option<String>,
@@ -114,10 +113,10 @@ pub struct NewAppleCa {
 /// A certificate issued to an Apple device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleIssuedCertificateRecord {
-    pub id: String,
+    pub id: CertificateId,
     pub tenant_id: TenantId,
     /// The device the certificate authenticated, set by Authenticate.
-    pub device_id: Option<String>,
+    pub device_id: Option<DeviceId>,
     pub serial: String,
     pub issuer_id: String,
     pub certificate_chain_pem: String,
@@ -140,9 +139,9 @@ pub struct AppleCertificateBinding {
 /// Details for creating an issued Apple certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAppleIssuedCertificate {
-    pub id: String,
+    pub id: CertificateId,
     pub tenant_id: TenantId,
-    pub device_id: Option<String>,
+    pub device_id: Option<DeviceId>,
     pub serial: String,
     pub issuer_id: String,
     pub certificate_chain_pem: String,
@@ -157,7 +156,7 @@ pub struct NewAppleIssuedCertificate {
 /// The newest imported record is the certificate the server pushes with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleApnsRecord {
-    pub id: String,
+    pub id: ApnsId,
     pub tenant_id: TenantId,
     pub apple_id: String,
     pub encrypted_key: String,
@@ -190,7 +189,7 @@ pub struct ApnsCertificate {
 /// Details for creating a signed APNs request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAppleApnsRequest {
-    pub id: String,
+    pub id: ApnsId,
     pub tenant_id: TenantId,
     pub apple_id: String,
     pub encrypted_key: String,
@@ -204,10 +203,10 @@ pub struct NewAppleApnsRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApnsImportSource {
     /// The certificate completes the signed request `id`, whose key the server holds.
-    Pending { id: String },
+    Pending { id: ApnsId },
     /// The certificate was issued for a key the caller brought, recorded as a new imported record.
     OwnKey {
-        id: String,
+        id: ApnsId,
         apple_id: String,
         encrypted_key: String,
         created_by: Actor,

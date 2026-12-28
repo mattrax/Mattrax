@@ -201,7 +201,7 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
         .map_err(|_| internal_error("could not record the enrollment approval"))?;
     let key = state.management_key.info().await.map_err(internal_error)?;
     Ok(ok(&EnrollmentStartResponse {
-        session_id: EnrollmentSessionId::new(started.id.clone()),
+        session_id: started.id.clone(),
         tenant_id: tenant.id.clone(),
         user_code: started.user_code,
         authorization_url: format!(
@@ -222,6 +222,8 @@ fn enrolled_android(device: &Device) -> Result<&Android, String> {
 }
 
 pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResult {
+    let enrollment_id = EnrollmentSessionId::parse(raw_id)
+        .map_err(|error| bad_request("invalid-enrollment", error.to_string()))?;
     let request: EnrollmentCompleteRequest = serde_json::from_slice(body)
         .map_err(|error| bad_request("invalid-request", error.to_string()))?;
     let device_key = envelope::verify_enrollment_proof(&request.proof, raw_id).map_err(|_| {
@@ -256,7 +258,7 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
     {
         if let Some(android) = existing.android()
             && existing.state == DeviceState::Enrolled
-            && android.approval_id == raw_id
+            && android.approval_id == enrollment_id
         {
             return Ok(ok(&response(&existing, android)));
         }
@@ -311,7 +313,7 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
             device_id: DeviceId::generate(&*state.clock, &*state.entropy),
             mode: grant.mode,
             device_public_key_spki: device_key,
-            approval_id: raw_id.to_owned(),
+            approval_id: enrollment_id.clone(),
             enrolled_user: grant.enrolled_user,
             max_devices,
             now: state.now(),

@@ -8,8 +8,8 @@ sql_row! {
         id: TenantId,
         name: String,
         created_at: Timestamp,
-        #[sql = "(SELECT a.version FROM deployment_activations a WHERE a.tenant_id = tenants.id ORDER BY a.seq DESC LIMIT 1)"]
-        active_version: Option<DeploymentVersion>,
+        #[sql = "(SELECT a.deployment_id FROM deployment_activations a WHERE a.tenant_id = tenants.id ORDER BY a.seq DESC LIMIT 1)"]
+        active_deployment: Option<DeploymentId>,
         deleted_at: Option<Timestamp>,
         domain: Option<String>,
         management_host: Option<String>,
@@ -31,7 +31,7 @@ impl From<TenantRow> for TenantRecord {
                 domain: row.domain,
                 management_host: row.management_host,
                 created_at: row.created_at,
-                active_deployment: row.active_version,
+                active_deployment: row.active_deployment,
                 restore_by: row
                     .deleted_at
                     .map(|at| at.add_days(machine::RESTORE_WINDOW_DAYS)),
@@ -54,6 +54,8 @@ const PURGE_STATEMENTS: &[&str] = &[
     "DELETE FROM apple_ca WHERE tenant_id = ?",
     "DELETE FROM apple_user_channels WHERE tenant_id = ?",
     "DELETE FROM deployment_activations WHERE tenant_id = ?",
+    "DELETE FROM deployment_assets WHERE tenant_id = ?",
+    "DELETE FROM deployment_object_deletions WHERE tenant_id = ?",
     "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
     "DELETE FROM device_actions WHERE tenant_id = ?",
     "DELETE FROM devices WHERE tenant_id = ?",
@@ -90,6 +92,7 @@ impl Depot {
                 created_at,
             } = tenant;
             let NewDeployment {
+                id: deployment,
                 config,
                 message,
                 secrets,
@@ -98,6 +101,8 @@ impl Depot {
                 apple_bundle,
                 windows_bundle,
                 policies,
+                android_declarations,
+                apple_assets,
             } = genesis;
             if !secrets.is_empty() {
                 return Err(Error::data("a genesis deployment has no secrets"));
@@ -131,13 +136,24 @@ impl Depot {
                 return Err(Error::data("tenant insert failed"));
             }
 
+            let compiled = crate::Compiled {
+                android_manifest: android_manifest.clone(),
+                apple_bundle: apple_bundle.clone(),
+                windows_bundle: windows_bundle.clone(),
+                warnings: warnings.clone(),
+                policies: policies.clone(),
+                android_declarations: android_declarations.clone(),
+                apple_assets: apple_assets.clone(),
+            };
+            let objects = draft_rows(&config, Some(&compiled), &[]);
             mttx_sql::query(
                 "INSERT INTO deployments
-            (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings,
-             android_manifest, apple_bundle, windows_bundle)
-         VALUES (?, 1, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (tenant_id, id, base_id, config_sha256, message, created_at, created_by, warnings,
+             android_manifest, apple_bundle, windows_bundle, committed_at, compiled)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
+            .bind(&deployment)
             .bind(config)
             .bind(message.as_deref())
             .bind(created_at)
@@ -146,11 +162,13 @@ impl Depot {
             .bind(android_manifest)
             .bind(apple_bundle)
             .bind(windows_bundle)
+            .bind(created_at)
+            .bind(true)
             .execute(&mut tx)
             .await?;
             write_policy_mappings(&mut tx, &id, &policies).await?;
-            append_activation(&mut tx, &id, DeploymentVersion::FIRST, created_by, created_at)
-                .await?;
+            insert_objects(&mut tx, &id, &deployment, &objects).await?;
+            append_activation(&mut tx, &id, &deployment, created_by, created_at).await?;
             tx.commit().await?;
 
             Ok(TenantCreate::Created(Tenant {
@@ -159,7 +177,7 @@ impl Depot {
                 domain: None,
                 management_host: None,
                 created_at,
-                active_deployment: Some(DeploymentVersion::FIRST),
+                active_deployment: Some(deployment),
                 deleted_at: None,
                 restore_by: None,
             }))

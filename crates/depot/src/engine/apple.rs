@@ -10,9 +10,9 @@ pub(super) fn apple_fields(device: &mut Device) -> Result<&mut Apple, Error> {
 
 sql_row! {
     struct AppleCertificateRow {
-        id: String,
+        id: CertificateId,
         tenant_id: TenantId,
-        device_id: Option<String>,
+        device_id: Option<DeviceId>,
         serial: String,
         issuer_id: String,
         certificate_chain_pem: String,
@@ -48,7 +48,7 @@ impl From<AppleCertificateRow> for AppleIssuedCertificateRecord {
 
 sql_row! {
     struct AppleApnsRow {
-        id: String,
+        id: ApnsId,
         tenant_id: TenantId,
         apple_id: String,
         encrypted_key: String,
@@ -121,7 +121,7 @@ impl TryFrom<AppleApnsRow> for AppleApnsRecord {
 pub(super) async fn load_apple_user_channel<E>(
     executor: E,
     tenant: &TenantId,
-    device_id: &str,
+    device_id: &DeviceId,
     user_id: &str,
 ) -> Result<Option<AppleUserChannelRecord>, Error>
 where
@@ -142,7 +142,7 @@ where
 pub(super) async fn load_apple_certificate<E>(
     executor: E,
     tenant: &TenantId,
-    id: &str,
+    id: &CertificateId,
 ) -> Result<Option<AppleIssuedCertificateRecord>, Error>
 where
     E: mttx_sql::Executor,
@@ -161,7 +161,7 @@ where
 pub(super) async fn load_apple_apns_request<E>(
     executor: E,
     tenant: &TenantId,
-    id: &str,
+    id: &ApnsId,
 ) -> Result<Option<AppleApnsRecord>, Error>
 where
     E: mttx_sql::Executor,
@@ -187,7 +187,7 @@ impl Depot {
 
     pub async fn device_by_certificate(
         &self,
-        certificate_id: &str,
+        certificate_id: &CertificateId,
     ) -> Result<Option<Device>, Error> {
         op("get device by certificate", async {
             let sql = format!(
@@ -223,9 +223,7 @@ impl Depot {
                     .ok_or_else(|| Error::data("certificate does not exist"))?;
             let existing = load_device_by_udid(&mut tx, &input.tenant_id, &input.udid).await?;
             if let Some(bound) = &certificate.device_id
-                && existing
-                    .as_ref()
-                    .is_none_or(|device| device.id.as_str() != bound)
+                && existing.as_ref().is_none_or(|device| device.id != *bound)
             {
                 return Ok(AppleAuthenticateOutcome::CertificateBoundToAnotherDevice);
             }
@@ -579,7 +577,7 @@ impl Depot {
             )
             .bind(&record.id)
             .bind(&record.tenant_id)
-            .bind(record.device_id.as_deref())
+            .bind(record.device_id.clone())
             .bind(&record.serial)
             .bind(&record.issuer_id)
             .bind(&record.certificate_chain_pem)
@@ -616,7 +614,7 @@ impl Depot {
     pub async fn apple_certificate_get(
         &self,
         tenant: &TenantId,
-        id: &str,
+        id: &CertificateId,
     ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
         op("get Apple certificate", async {
             load_apple_certificate(&self.pool, tenant, id).await

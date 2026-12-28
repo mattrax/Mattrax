@@ -2,7 +2,7 @@
 #![allow(clippy::disallowed_methods, reason = "tests may read the wall clock")]
 
 use mttx_domain::{
-    DeploymentVersion, Email, Identifier, SecretName, SecretRef, Sha256, SystemClock,
+    DeploymentId, DeviceId, Email, Identifier, SecretName, SecretRef, Sha256, SystemClock,
     SystemEntropy, TenantId, Timestamp,
 };
 
@@ -88,11 +88,10 @@ fn secret_refs_require_a_positive_version() {
 }
 
 #[test]
-fn deployment_versions_start_at_one() {
-    assert!(DeploymentVersion::new(0).is_err());
-    assert!("0".parse::<DeploymentVersion>().is_err());
-    assert!("-1".parse::<DeploymentVersion>().is_err());
-    assert_eq!("1".parse::<DeploymentVersion>().unwrap().get(), 1);
+fn identifiers_reject_another_types_prefix() {
+    assert!(DeploymentId::parse(TENANT).is_err());
+    assert!(DeviceId::parse(TENANT).is_err());
+    assert!(DeploymentId::parse("1").is_err());
 }
 
 #[test]

@@ -11,7 +11,7 @@ use mttx_api::{
     ApprovalTenant, DeviceAuthorization, DeviceOwnership, PostOAuthTokenError, TokenResponse,
 };
 use mttx_depot::{EnrolledUser, Expect};
-use mttx_domain::{Permission, TenantId, Timestamp};
+use mttx_domain::{EnrollmentSessionId, Identifier, Permission, TenantId, Timestamp};
 use mttx_machine::{Cx, Transition, run};
 use ruse::{Errors, StatusCode};
 
@@ -406,7 +406,7 @@ pub async fn create_android(
     tenant: &TenantId,
     device: AndroidDevice,
 ) -> Result<AndroidStart, Errors<()>> {
-    let id = format!("ens_{}", random_id(state));
+    let id = EnrollmentSessionId::generate(&*state.clock, &*state.entropy);
     let entropy = ApprovalEntropy(&*state.entropy);
     let subject = Subject::Android {
         tenant: tenant.clone(),
@@ -415,7 +415,7 @@ pub async fn create_android(
     let transition = run::<Approval>(None, Event::Start { subject }, &cx(state, &entropy))
         .map_err(|error| internal(format!("approval machine refused start: {error:?}")))?;
     let base = started(&transition)?;
-    apply_transition(state, &id, transition, None).await?;
+    apply_transition(state, id.as_str(), transition, None).await?;
     Ok(AndroidStart {
         id,
         user_code: display_code(&base.user_code),
@@ -424,7 +424,7 @@ pub async fn create_android(
 }
 
 pub struct AndroidStart {
-    pub id: String,
+    pub id: EnrollmentSessionId,
     pub user_code: String,
     pub expires_at: Timestamp,
 }

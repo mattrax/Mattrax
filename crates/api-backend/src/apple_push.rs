@@ -59,7 +59,10 @@ pub async fn active_credentials(
     };
     let key_pem = state
         .crypto
-        .decrypt_bytes(&key_purpose(tenant, &record.id), &record.encrypted_key)
+        .decrypt_bytes(
+            &key_purpose(tenant, record.id.as_str()),
+            &record.encrypted_key,
+        )
         .map_err(|error| format!("decrypt APNs private key: {error}"))?;
     let key_pem =
         String::from_utf8(key_pem).map_err(|_| "APNs private key is not UTF-8".to_owned())?;

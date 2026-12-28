@@ -8,54 +8,37 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use http::Method;
 use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue};
-use mttx_api::{CreateFileUploadsRequest, FileUploadSpec, TenantPath};
 use mttx_config::AssetPath;
-use mttx_domain::{MultipartUpload, PartUpload, Sha256, SingleUpload, TenantId, UploadTarget};
+use mttx_domain::{MultipartUpload, PartUpload, Sha256, SingleUpload, UploadTarget};
 use mttx_egress::{Policy, Request, Response};
 
-use crate::client::{Client, parse_url};
+use crate::client::parse_url;
 use crate::context::Context;
 use crate::error::Error;
 use crate::files::Mode;
 
-/// Upload every asset that the server does not already have.
-pub async fn upload_assets(
-    client: &mut Client,
-    tenant: &TenantId,
-    assets: &[AssetPath],
+/// The local file of every asset, by hash.
+pub fn asset_paths(assets: &[AssetPath]) -> BTreeMap<Sha256, PathBuf> {
+    assets
+        .iter()
+        .map(|asset| (asset.file.sha256.clone(), asset.path.clone()))
+        .collect()
+}
+
+/// Upload each target from its local file in `paths`, `jobs` at a time.
+pub async fn upload_targets(
+    context: &Context,
+    paths: &BTreeMap<Sha256, PathBuf>,
+    targets: Vec<UploadTarget>,
     jobs: usize,
 ) -> Result<(), Error> {
-    if assets.is_empty() {
+    if targets.is_empty() {
         return Ok(());
     }
     let jobs = jobs.max(1);
-    let paths: BTreeMap<Sha256, PathBuf> = assets
-        .iter()
-        .map(|asset| (asset.file.sha256.clone(), asset.path.clone()))
-        .collect();
-    let specs: Vec<FileUploadSpec> = assets
-        .iter()
-        .map(|asset| FileUploadSpec {
-            sha256: asset.file.sha256.clone(),
-            size: asset.file.size,
-        })
-        .collect();
-    let response = client
-        .create_file_uploads(
-            TenantPath {
-                tenant: tenant.clone(),
-            },
-            CreateFileUploadsRequest { files: specs },
-        )
-        .await?;
-    if response.uploads.is_empty() {
-        return Ok(());
-    }
-
-    let context = client.context().clone();
     let mut single = Vec::new();
     let mut multipart = Vec::new();
-    for target in response.uploads {
+    for target in targets {
         match target {
             UploadTarget::Single(upload) => single.push(upload),
             UploadTarget::Multipart(upload) => multipart.push(upload),
@@ -76,7 +59,7 @@ pub async fn upload_assets(
     }
 
     for upload in multipart {
-        upload_multipart(&context, &paths, upload, jobs).await?;
+        upload_multipart(context, paths, upload, jobs).await?;
     }
     Ok(())
 }

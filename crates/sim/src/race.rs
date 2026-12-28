@@ -17,7 +17,7 @@ use crate::faults::Task;
 use crate::world::{
     Auth, DeploymentModel, Failure, Intent, Reply, TenantModel, World, deploy_access,
 };
-use mttx_domain::{DeviceActionKind, DevicePlatform};
+use mttx_domain::{DeploymentId, DeviceActionKind, DevicePlatform};
 
 /// One action's request, built from the model as it stood before anything was
 /// sent. A solo step and a racing round both send it through `send`, and
@@ -43,13 +43,22 @@ impl Prepared {
 }
 
 /// The version a deployment's reply names.
-pub(crate) fn version_of(reply: &Reply) -> Result<u32, Failure> {
+pub(crate) fn id_of(reply: &Reply) -> Result<DeploymentId, Failure> {
     reply
         .body
-        .get("version")
-        .and_then(Value::as_u64)
-        .and_then(|version| u32::try_from(version).ok())
-        .ok_or_else(|| Failure::new("deploy", format!("no version in {}", reply.body)))
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| DeploymentId::parse(id).ok())
+        .ok_or_else(|| Failure::new("deploy", format!("no deployment ID in {}", reply.body)))
+}
+
+pub(crate) fn genesis_of(reply: &Reply) -> Result<DeploymentId, Failure> {
+    reply
+        .body
+        .get("active_deployment")
+        .and_then(Value::as_str)
+        .and_then(|id| DeploymentId::parse(id).ok())
+        .ok_or_else(|| Failure::new("setup", format!("no genesis deployment in {}", reply.body)))
 }
 
 fn kind(action: &Action) -> &'static str {
@@ -213,6 +222,7 @@ impl World {
                     tenant,
                     deployment: DeploymentModel {
                         version: 0,
+                        id: None,
                         access,
                         android: true,
                         max_devices: *max_devices,
@@ -221,7 +231,8 @@ impl World {
                 });
             }
             Action::Approve { version, force, .. } => {
-                prepared.path = format!("{base}/deployments/{version}/approve");
+                let id = self.tenants[tenant].approval_target(*version);
+                prepared.path = format!("{base}/deployments/{id}/approve");
                 prepared.body = Some(json!({ "force": force }));
             }
             Action::DeleteTenant { .. } => {
@@ -301,6 +312,22 @@ impl World {
         };
         self.intent = request.intent.clone();
         let reply = self.send(&request).await?;
+        let reply = match action {
+            Action::Deploy { .. } => {
+                let deployments = format!(
+                    "/api/v1/tenants/{}/deployments",
+                    self.tenants[request.tenant_index()].id
+                );
+                self.commit_created(
+                    request.replica,
+                    &deployments,
+                    Auth::Bearer(&request.credential),
+                    reply,
+                )
+                .await?
+            }
+            _ => reply,
+        };
         match action {
             Action::Deploy { .. } => self.judge_deploy(&request, &reply)?,
             Action::Approve { version, force, .. } => {
@@ -320,22 +347,26 @@ impl World {
         Ok(())
     }
 
-    /// Records a deployment the server named `version`, unless the model has it.
     pub(crate) fn record_deployment(
         &mut self,
         tenant: usize,
-        version: u32,
+        id: DeploymentId,
         deployment: &DeploymentModel,
     ) {
         let model = &mut self.tenants[tenant];
-        if model.deployment(version).is_none() {
+        if model.deployment_by_id(&id).is_none() {
+            let version = model
+                .deployments
+                .iter()
+                .map(|deployment| deployment.version)
+                .max()
+                .unwrap_or(0)
+                + 1;
             model.deployments.push(DeploymentModel {
                 version,
+                id: Some(id),
                 ..deployment.clone()
             });
-            model
-                .deployments
-                .sort_by_key(|deployment| deployment.version);
         }
     }
 
@@ -449,8 +480,12 @@ impl World {
                     };
                     match self.tenants.iter().position(|tenant| &tenant.id == id) {
                         Some(index) if self.tenants[index].purged => {
-                            self.tenants[index] =
-                                TenantModel::genesis(id.clone(), *actor, created_by);
+                            self.tenants[index] = TenantModel::genesis(
+                                id.clone(),
+                                genesis_of(reply)?,
+                                *actor,
+                                created_by,
+                            );
                             self.coverage.insert("purged-id-reused");
                         }
                         Some(index) if self.tenants[index].created_by != created_by => {
@@ -465,15 +500,29 @@ impl World {
                         Some(_) => {
                             self.coverage.insert("tenant-retry");
                         }
-                        None => {
-                            self.tenants
-                                .push(TenantModel::genesis(id.clone(), *actor, created_by))
-                        }
+                        None => self.tenants.push(TenantModel::genesis(
+                            id.clone(),
+                            genesis_of(reply)?,
+                            *actor,
+                            created_by,
+                        )),
                     }
                 }
                 Some(Intent::Deployment { tenant, deployment }) if ok(reply) => {
-                    let version = version_of(reply)?;
-                    self.record_deployment(*tenant, version, deployment);
+                    let deployments =
+                        format!("/api/v1/tenants/{}/deployments", self.tenants[*tenant].id);
+                    let committed = self
+                        .commit_created(
+                            part.replica,
+                            &deployments,
+                            Auth::Bearer(&part.credential),
+                            reply.clone(),
+                        )
+                        .await?;
+                    if ok(&committed) {
+                        let id = id_of(&committed)?;
+                        self.record_deployment(*tenant, id, deployment);
+                    }
                 }
                 _ => {
                     if matches!(part.action, Action::CreateTenant { .. }) {

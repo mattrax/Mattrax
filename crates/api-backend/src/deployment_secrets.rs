@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use mttx_domain::{DeploymentVersion, SecretRef, TenantId};
+use mttx_domain::{DeploymentId, SecretRef, TenantId};
 
 use crate::state::ApiState;
 
@@ -11,11 +11,11 @@ use crate::state::ApiState;
 pub async fn load_secret_map(
     state: &ApiState,
     tenant: &TenantId,
-    version: DeploymentVersion,
+    deployment: &DeploymentId,
 ) -> Result<BTreeMap<SecretRef, String>, String> {
     let envelopes = state
         .depot
-        .deployment_secrets(tenant, version)
+        .deployment_secrets(tenant, deployment)
         .await
         .map_err(|error| error.to_string())?;
     let mut map = BTreeMap::new();

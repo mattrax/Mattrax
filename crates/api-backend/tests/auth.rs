@@ -117,6 +117,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
                 "GET",
                 &format!("{PUBLIC_URL}/api/v1/tenants"),
                 Some(&session.secret),
+                server.state.now(),
             ),
         )
         .send()
@@ -127,7 +128,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .header("authorization", &authorization)
         .header(
             "dpop",
-            DpopKey::generate().proof("GET", &url, Some(&session.secret)),
+            DpopKey::generate().proof("GET", &url, Some(&session.secret), server.state.now()),
         )
         .send()
         .await
@@ -137,7 +138,9 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .header("authorization", &authorization)
         .header(
             "dpop",
-            session.key.proof("POST", &url, Some(&session.secret)),
+            session
+                .key
+                .proof("POST", &url, Some(&session.secret), server.state.now()),
         )
         .send()
         .await
@@ -156,7 +159,9 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .header("authorization", format!("DPoP {browser_secret}"))
         .header(
             "dpop",
-            session.key.proof("GET", &url, Some(&browser_secret)),
+            session
+                .key
+                .proof("GET", &url, Some(&browser_secret), server.state.now()),
         )
         .send()
         .await
@@ -167,7 +172,9 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .header("authorization", format!("dpop {}", session.secret))
         .header(
             "dpop",
-            session.key.proof("GET", &url, Some(&session.secret)),
+            session
+                .key
+                .proof("GET", &url, Some(&session.secret), server.state.now()),
         )
         .send()
         .await

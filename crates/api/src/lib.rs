@@ -10,8 +10,9 @@ use std::collections::BTreeMap;
 
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{
-    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, FileInfo, SecretDetail,
-    SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, UploadTarget,
+    Actor, ApnsId, CertificateId, CommandId, Deployment, DeploymentDetail, DeploymentId, DeviceId,
+    DownloadTarget, FileInfo, SecretDetail, SecretInfo, SecretName, SecretVersionInfo, Sha256,
+    Tenant, TenantId, Timestamp, UploadTarget,
 };
 use mttx_machine::StoredState;
 use ruse::{
@@ -132,7 +133,7 @@ public_group!(System, "System", V1);
 
 public_group!(Tenants, "Tenants", V1);
 
-public_group!(Files, "Files", V1);
+public_group!(Blobs, "Blobs", V1);
 
 public_group!(Deployments, "Deployments", V1);
 
@@ -424,43 +425,6 @@ pub const RESTORE_TENANT: OkRoute<
     "The restored tenant.",
 );
 
-/// A file the client wants to upload.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct FileUploadSpec {
-    pub sha256: Sha256,
-    /// Size of the file in bytes.
-    pub size: u64,
-}
-
-/// Files the client wants to upload.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateFileUploadsRequest {
-    /// The files, identified by content hash.
-    pub files: Vec<FileUploadSpec>,
-}
-
-/// The result of a file upload manifest: what the server already has, and where to upload the rest.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateFileUploadsResponse {
-    /// Requested files the server already stores with the requested size. Nothing to upload.
-    pub existing: Vec<FileInfo>,
-    /// One target per requested file the server does not store. Multipart targets carry every part URL.
-    pub uploads: Vec<UploadTarget>,
-}
-
-/// Files the client wants to download.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateFileDownloadsRequest {
-    pub sha256: Vec<Sha256>,
-}
-
-/// Where to download the requested files.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateFileDownloadsResponse {
-    /// One presigned URL per file.
-    pub downloads: Vec<DownloadTarget>,
-}
-
 /// Path addressing a signed blob URL.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct BlobPath {
@@ -468,29 +432,7 @@ pub struct BlobPath {
     pub token: String,
 }
 
-pub const CREATE_FILE_UPLOADS: OkRoute<
-    Input<TenantPath, (), (), Json<CreateFileUploadsRequest>>,
-    CreateFileUploadsResponse,
-    With<Files, (InTenant<DeploymentsWrite>,)>,
-> = described(
-    Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads"),
-    "Start file uploads",
-    "The single bulk manifest request for a set of files. Returns the files the server already stores with the requested size, and an upload target for each file it does not. Small files get one presigned URL. Large files get a multipart upload whose URLs cover every part, so the client uploads all parts without further requests. Re-requesting the manifest for a file starts its upload over and discards any earlier incomplete upload. Files are stored once their upload is complete and a deployment references them.",
-    "The files the server already has and the upload targets for the rest.",
-);
-
-pub const CREATE_FILE_DOWNLOADS: OkRoute<
-    Input<TenantPath, (), (), Json<CreateFileDownloadsRequest>>,
-    CreateFileDownloadsResponse,
-    With<Files, (InTenant<DeploymentsRead>,)>,
-> = described(
-    Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads"),
-    "Get file download URLs",
-    "Returns a presigned download URL for each requested file.",
-    "Download URLs for the files.",
-);
-
-pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Files, (Public,)>> =
+pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Blobs, (Public,)>> =
     described(
         Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
         "Upload a file to a signed URL",
@@ -498,7 +440,7 @@ pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Files,
         "The file was stored.",
     );
 
-pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Bytes<Vec<u8>>, With<Files, (Public,)>> =
+pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Bytes<Vec<u8>>, With<Blobs, (Public,)>> =
     described(
         Endpoint::get("downloadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
         "Download a file from a signed URL",
@@ -512,7 +454,7 @@ pub type Headers = BTreeMap<String, String>;
 /// Request to create a deployment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateDeploymentRequest {
-    /// The tenant's resolved configuration. Every file it references must already be uploaded.
+    /// The tenant's resolved configuration. The files it references are uploaded after the deployment is created.
     pub config: ResolvedConfig,
     /// Note describing the change, such as a commit message.
     pub message: Option<String>,
@@ -522,7 +464,7 @@ pub struct CreateDeploymentRequest {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DeploymentPath {
     pub tenant: TenantId,
-    pub version: DeploymentVersion,
+    pub deployment: DeploymentId,
 }
 
 /// Paging for listing deployments.
@@ -531,7 +473,7 @@ pub struct ListDeploymentsQuery {
     /// Maximum number of deployments to return, from 1 to 100. Defaults to 20.
     pub limit: Option<u32>,
     /// The `next_cursor` from the previous page.
-    pub cursor: Option<DeploymentVersion>,
+    pub cursor: Option<DeploymentId>,
 }
 
 /// A page of deployments, newest first.
@@ -539,7 +481,7 @@ pub struct ListDeploymentsQuery {
 pub struct DeploymentList {
     pub items: Vec<Deployment>,
     /// Cursor for the next page. Absent on the last page.
-    pub next_cursor: Option<DeploymentVersion>,
+    pub next_cursor: Option<DeploymentId>,
 }
 
 /// Request to approve a deployment.
@@ -549,15 +491,80 @@ pub struct ApproveDeploymentRequest {
     pub force: Option<bool>,
 }
 
+/// A draft deployment and the uploads its files need.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct DeploymentUploads {
+    pub id: DeploymentId,
+    /// Files the configuration references that the server already stores with the requested size. Nothing to upload.
+    pub existing: Vec<FileInfo>,
+    /// One target per file the configuration references that the server does not store. Multipart targets carry every part URL.
+    pub uploads: Vec<UploadTarget>,
+}
+
+/// Files a committed deployment references, to download.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct CreateDeploymentDownloadsRequest {
+    pub sha256: Vec<Sha256>,
+}
+
+/// Where to download the requested files.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct CreateDeploymentDownloadsResponse {
+    /// One presigned URL per file.
+    pub downloads: Vec<DownloadTarget>,
+}
+
 pub const CREATE_DEPLOYMENT: CreatedRoute<
     Input<TenantPath, (), (), Json<CreateDeploymentRequest>>,
-    Deployment,
+    DeploymentUploads,
     With<Deployments, (InTenant<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post("createDeployment", "/tenants/:tenant/deployments"),
     "Create a deployment",
-    "Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. Problems recorded as warnings need `force` to approve. The deployment reaches devices once it is approved.",
-    "The new pending deployment.",
+    "Validates the configuration and creates a draft deployment with a new ID. Its secrets are pinned to the versions that are current now. The response lists the files the configuration references that the server doesn't store, with an upload target for each. Upload them, then commit the draft: drafts are never listed, read or approved, and expire 24 hours after they are created if they are not committed.",
+    "The draft deployment and the uploads it needs.",
+);
+
+pub const REFRESH_DEPLOYMENT_UPLOADS: OkRoute<
+    Input<DeploymentPath>,
+    DeploymentUploads,
+    With<Deployments, (InTenant<DeploymentsWrite>,)>,
+> = described(
+    Endpoint::post(
+        "refreshDeploymentUploads",
+        "/tenants/:tenant/deployments/:deployment/uploads",
+    ),
+    "Refresh a draft's uploads",
+    "Returns fresh upload targets for the draft's files that the server does not store, such as when an upload target expired or an upload was discarded. Repeating it is safe. Fails for a committed or expired draft.",
+    "The draft's uploads.",
+);
+
+pub const COMMIT_DEPLOYMENT: OkRoute<
+    Input<DeploymentPath>,
+    Deployment,
+    With<Deployments, (InTenant<DeploymentsWrite>,)>,
+> = described(
+    Endpoint::post(
+        "commitDeployment",
+        "/tenants/:tenant/deployments/:deployment/commit",
+    ),
+    "Commit a deployment",
+    "Checks that every file the draft references is stored with its size and hash, then makes the draft a pending deployment. Fails with `missing-files` and the missing files in `issues` until they are uploaded. The secrets are not checked again: they were pinned when the draft was created.",
+    "The committed deployment, pending approval.",
+);
+
+pub const CREATE_DEPLOYMENT_DOWNLOADS: OkRoute<
+    Input<DeploymentPath, (), (), Json<CreateDeploymentDownloadsRequest>>,
+    CreateDeploymentDownloadsResponse,
+    With<Deployments, (InTenant<DeploymentsRead>,)>,
+> = described(
+    Endpoint::post(
+        "createDeploymentDownloads",
+        "/tenants/:tenant/deployments/:deployment/downloads",
+    ),
+    "Get a deployment's file download URLs",
+    "Returns a presigned download URL for each requested file that the committed deployment references. Files that other deployments reference but this one doesn't are refused.",
+    "Download URLs for the files.",
 );
 
 pub const LIST_DEPLOYMENTS: OkRoute<
@@ -576,7 +583,7 @@ pub const GET_DEPLOYMENT: OkRoute<
     DeploymentDetail,
     With<Deployments, (InTenant<DeploymentsRead>,)>,
 > = described(
-    Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version"),
+    Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:deployment"),
     "Get a deployment",
     "Returns one deployment, including the names of its secrets and the files it references.",
     "The deployment.",
@@ -593,7 +600,7 @@ pub const GET_DEPLOYMENT_CONFIG: OkRoute<
 > = described(
     Endpoint::get(
         "getDeploymentConfig",
-        "/tenants/:tenant/deployments/:version/config",
+        "/tenants/:tenant/deployments/:deployment/config",
     ),
     "Get a deployment's configuration",
     "Returns the resolved configuration stored in a deployment as JSON. With `Accept: application/yaml` it returns the `mattrax.yaml` a tenant repository holds instead: defaults and empty values are left out, and `tenant.id` and `tenant.server` are removed, since the client writes those.",
@@ -607,7 +614,7 @@ pub const APPROVE_DEPLOYMENT: OkRoute<
 > = described(
     Endpoint::post(
         "approveDeployment",
-        "/tenants/:tenant/deployments/:version/approve",
+        "/tenants/:tenant/deployments/:deployment/approve",
     ),
     "Approve a deployment",
     "Activates the deployment: it becomes the tenant's active version, its access rules and domain take effect, and devices receive it. Approving an earlier deployment is a rollback. Fails with `approver-locked-out` if the caller would lose access or `deployments:approve` under the new configuration, and `force` can't override that. Warnings need `force`.",
@@ -821,7 +828,7 @@ pub enum DeviceMode {
 /// A server-initiated action on a device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceAction {
-    pub id: String,
+    pub id: CommandId,
     #[serde(flatten)]
     pub action_type: DeviceActionType,
     /// Where the action is in its lifecycle. The timestamps below record when each stage happened.
@@ -872,7 +879,7 @@ pub struct DeclarationReport {
 /// A device's management state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceSummary {
-    pub id: String,
+    pub id: DeviceId,
     pub platform: DevicePlatform,
     /// Where the device is in its management lifecycle.
     pub state: DeviceState,
@@ -901,7 +908,7 @@ pub struct Compliance {
 /// The certificate a device uses to authenticate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceCertificateInfo {
-    pub certificate_id: String,
+    pub certificate_id: CertificateId,
     pub serial: String,
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
@@ -997,7 +1004,7 @@ pub struct DeviceList {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DevicePath {
     pub tenant: TenantId,
-    pub device: String,
+    pub device: DeviceId,
 }
 
 /// Filters and paging for listing a device's actions.
@@ -1023,8 +1030,8 @@ pub struct DeviceActionList {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceActionPath {
     pub tenant: TenantId,
-    pub device: String,
-    pub action: String,
+    pub device: DeviceId,
+    pub action: CommandId,
 }
 
 pub const LIST_DEVICES: OkRoute<
@@ -1455,7 +1462,7 @@ pub struct StartAppleApnsRequest {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct StartAppleApnsResponse {
     /// Identifier of the signing request, shown with the pending request in the APNs status.
-    pub id: String,
+    pub id: ApnsId,
     /// SHA-256 fingerprint of the certificate signing request, shown on the verification page.
     pub csr_fingerprint: String,
     /// The signed plist, base64 encoded. Upload it to Apple's push certificate portal.
@@ -1501,7 +1508,7 @@ pub struct AppleApnsCertificateSummary {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsRequest {
     /// Identifier of the signing request.
-    pub id: String,
+    pub id: ApnsId,
     /// The Apple ID the certificate will be created with.
     pub apple_id: String,
     /// When the request was signed.

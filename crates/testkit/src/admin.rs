@@ -10,7 +10,10 @@
 //! let deployment = server.deploy(&tenant, &config).await;
 //! ```
 
-use mttx_domain::{Deployment, FileInfo, SecretName, SecretVersionInfo, Sha256};
+use mttx_api::DeploymentUploads;
+use mttx_domain::{
+    Deployment, DeploymentId, FileInfo, SecretName, SecretVersionInfo, Sha256, UploadTarget,
+};
 use serde_json::{Value, json};
 
 use crate::server::{PUBLIC_URL, TestServer, TestTenant};
@@ -62,50 +65,106 @@ impl TestServer {
         .json()
     }
 
-    /// Upload `bytes` through the file upload flow and return its metadata.
-    pub async fn upload_file(&self, tenant: &TestTenant, bytes: &[u8]) -> FileInfo {
+    /// Stages `bytes` as a file of `tenant`. They are uploaded with the first deployment that
+    /// references them, so the file is returned now and needs no upload of its own.
+    pub fn stage_file(&self, tenant: &TestTenant, bytes: &[u8]) -> FileInfo {
         let file = FileInfo {
             sha256: Sha256::from_bytes(bytes),
             size: bytes.len() as u64,
         };
-        let url = self.upload_url(tenant, &file).await.unwrap_or_else(|| {
-            panic!("the server already has file {}", file.sha256);
-        });
-        self.put(url)
-            .body(bytes.to_vec())
-            .send()
-            .await
-            .assert_status(StatusCode::NO_CONTENT);
+        self.staged
+            .lock()
+            .expect("staged files")
+            .insert((tenant.id.clone(), file.sha256.clone()), bytes.to_vec());
         file
     }
 
-    /// Ask for an upload target for `file` and return its path on this
-    /// server, or `None` when the server already has the file.
-    pub async fn upload_url(&self, tenant: &TestTenant, file: &FileInfo) -> Option<String> {
-        let response: Value = self
-            .post_as(
-                format!("/api/v1/tenants/{}/files/uploads", tenant.id),
-                &tenant.token,
-            )
-            .json(json!({ "files": [{ "sha256": file.sha256.as_hex(), "size": file.size }] }))
-            .send()
-            .await
-            .assert_status(StatusCode::OK)
-            .json();
-        let uploads = response["uploads"].as_array().expect("uploads array");
-        let upload = uploads.first()?;
-        assert_eq!(
-            upload["kind"], "single",
-            "unexpected upload target: {upload}"
-        );
-        Some(local_path(upload["url"].as_str().expect("upload url")))
+    /// Creates a draft of `config` and returns its uploads, without uploading any file.
+    pub async fn create_draft(&self, tenant: &TestTenant, config: &Value) -> DeploymentUploads {
+        self.post_as(
+            format!("/api/v1/tenants/{}/deployments", tenant.id),
+            &tenant.token,
+        )
+        .json(json!({ "config": config }))
+        .send()
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json()
     }
 
-    /// Ask for a download URL for `sha256` and return its path on this server.
-    pub async fn download_url(&self, tenant: &TestTenant, sha256: &Sha256) -> String {
+    /// Uploads each target from the bytes staged for `tenant`, as a client would.
+    pub async fn upload_targets(&self, tenant: &TestTenant, uploads: &[UploadTarget]) {
+        for target in uploads {
+            match target {
+                UploadTarget::Single(single) => {
+                    let bytes = self.staged_bytes(tenant, &single.sha256);
+                    self.put(local_path(&single.url))
+                        .body(bytes)
+                        .send()
+                        .await
+                        .assert_status(StatusCode::NO_CONTENT);
+                }
+                UploadTarget::Multipart(multipart) => {
+                    let bytes = self.staged_bytes(tenant, &multipart.sha256);
+                    for part in &multipart.parts {
+                        let start =
+                            usize::try_from(u64::from(part.part_number - 1) * multipart.part_size)
+                                .expect("part offset");
+                        let end = (start
+                            + usize::try_from(multipart.part_size).expect("part size"))
+                        .min(bytes.len());
+                        self.put(local_path(&part.url))
+                            .body(bytes[start..end].to_vec())
+                            .send()
+                            .await
+                            .assert_status(StatusCode::NO_CONTENT);
+                    }
+                }
+            }
+        }
+    }
+
+    fn staged_bytes(&self, tenant: &TestTenant, sha256: &Sha256) -> Vec<u8> {
+        self.staged
+            .lock()
+            .expect("staged files")
+            .get(&(tenant.id.clone(), sha256.clone()))
+            .unwrap_or_else(|| panic!("file {sha256} was not staged for this tenant"))
+            .clone()
+    }
+
+    /// Commits a draft, making it a pending deployment.
+    pub async fn commit_deployment(
+        &self,
+        tenant: &TestTenant,
+        deployment: &DeploymentId,
+    ) -> Deployment {
+        self.post_as(
+            format!(
+                "/api/v1/tenants/{}/deployments/{deployment}/commit",
+                tenant.id
+            ),
+            &tenant.token,
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json()
+    }
+
+    /// Ask for a download URL for `sha256`, which `deployment` must reference, and return its path on this server.
+    pub async fn download_url(
+        &self,
+        tenant: &TestTenant,
+        deployment: &DeploymentId,
+        sha256: &Sha256,
+    ) -> String {
         let response: Value = self
             .post_as(
-                format!("/api/v1/tenants/{}/files/downloads", tenant.id),
+                format!(
+                    "/api/v1/tenants/{}/deployments/{deployment}/downloads",
+                    tenant.id
+                ),
                 &tenant.token,
             )
             .json(json!({ "sha256": [sha256.as_hex()] }))
@@ -120,17 +179,11 @@ impl TestServer {
         )
     }
 
-    /// Create a pending deployment of `config`.
+    /// Create a pending deployment of `config`: the draft, its staged files, and the commit.
     pub async fn create_deployment(&self, tenant: &TestTenant, config: &Value) -> Deployment {
-        self.post_as(
-            format!("/api/v1/tenants/{}/deployments", tenant.id),
-            &tenant.token,
-        )
-        .json(json!({ "config": config }))
-        .send()
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json()
+        let uploads = self.create_draft(tenant, config).await;
+        self.upload_targets(tenant, &uploads.uploads).await;
+        self.commit_deployment(tenant, &uploads.id).await
     }
 
     /// Approve a deployment, which also makes it active.
@@ -143,8 +196,7 @@ impl TestServer {
         self.post_as(
             format!(
                 "/api/v1/tenants/{}/deployments/{}/approve",
-                tenant.id,
-                deployment.version.get()
+                tenant.id, deployment.id
             ),
             &tenant.token,
         )

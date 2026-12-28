@@ -152,7 +152,7 @@ The OS, version, supervision, enrollment and edition lints check against the dev
 
 `mttx validate` prints every lint as a warning, followed by a summary line such as `2 lints in 1 policy; approving a deployment with lints needs --force`. `mttx policies validate <file>` prints the same for one file.
 
-`mttx deployment create` stores the lints with the deployment as warnings. `mttx deployment get <version>` shows them. Approving a deployment that has warnings needs `mttx deployment approve --force`, which tells Mattrax you've read them.
+`mttx deployment create` stores the lints with the deployment as warnings. `mttx deployment get <deployment>` shows them. Approving a deployment that has warnings needs `mttx deployment approve --force`, which tells Mattrax you've read them.
 
 ### Checking one file
 

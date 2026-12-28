@@ -250,15 +250,8 @@ endpoint_error!(RestoreTenantError [tenant] {
     "tenant-expired" => TenantExpired {} @ 410 : "The tenant was deleted and its restore window has passed, so it can't be restored; it is being purged.",
 });
 
-endpoint_error!(CreateFileUploadsError [tenant] {
-    "file-too-large" => FileTooLarge {} @ 413 : "A file is larger than the server accepts (5 TiB, or more parts than a multipart upload allows). Reduce the file size and retry.",
-    "invalid-request" => InvalidRequest {} @ 422 : "The upload request is invalid: it names more files than one request can query. Split the request and retry.",
-});
-endpoint_error!(CreateFileDownloadsError [tenant] {
-    "file-not-found" => FileNotFound {} @ 404 : "A requested file isn't stored for this tenant, so it can't be downloaded. Upload it first; `detail` names the file.",
-});
 endpoint_error!(UploadBlobError [] {
-    "blob-route-disabled" => BlobRouteDisabled {} @ 404 : "This server doesn't accept blob uploads directly, so the URL isn't served. Upload through the storage URLs from the files API.",
+    "blob-route-disabled" => BlobRouteDisabled {} @ 404 : "This server doesn't accept blob uploads directly, so the URL isn't served. Upload through the upload targets the deployment's uploads listed.",
     "invalid-blob-token" => InvalidBlobToken {} @ 403 : "The upload URL's token is expired, malformed or was issued for another file. Request a new upload URL and retry.",
     "hash-mismatch" => HashMismatch {} @ 422 : "The uploaded bytes don't match the file's expected SHA-256 hash or size, so the file wasn't stored. Upload it again.",
     "tenant-not-found" => TenantNotFound {} @ 404 : "No tenant with this ID exists on this server. Check the tenant ID in the upload URL.",
@@ -267,7 +260,7 @@ endpoint_error!(UploadBlobError [] {
 endpoint_error!(DownloadBlobError [] {
     "blob-route-disabled" => BlobRouteDisabled {} @ 404 : "This server doesn't serve blob downloads directly, so the URL isn't served. Download through the storage URLs from the files API.",
     "invalid-blob-token" => InvalidBlobToken {} @ 403 : "The download URL's token is expired, malformed or was issued for another file. Request a new download URL and retry.",
-    "file-not-found" => FileNotFound {} @ 404 : "The file for this download link is not stored, so it can't be downloaded. Request a new link from the files API.",
+    "file-not-found" => FileNotFound {} @ 404 : "The file for this download link is not stored, so it can't be downloaded. Request a new link from the deployment's downloads endpoint.",
     "tenant-not-found" => TenantNotFound {} @ 404 : "No tenant with this ID exists on this server. Check the tenant ID in the download URL.",
 });
 
@@ -275,7 +268,23 @@ endpoint_error!(CreateDeploymentError [tenant] {
     "invalid-config" => InvalidConfig { issues: Vec<Issue> } @ 422 : "The configuration fails validation, so no deployment was created. `issues` lists each problem with the JSON pointer of its field; fix them and create the deployment again.",
     "invalid-secrets" => InvalidSecrets { issues: Vec<Issue> } @ 422 : "A secret reference doesn't name the latest live version of an existing secret, so no deployment was created. `issues` lists each reference; point it at the latest version and retry.",
     "missing-apns" => MissingApns { issues: Vec<Issue> } @ 422 : "Apple policies or enrollment need an APNs certificate the tenant doesn't have yet. Run `mttx apple apns setup`, then create the deployment again.",
-    "missing-files" => MissingFiles { issues: Vec<Issue> } @ 422 : "The configuration references files that haven't been uploaded, so no deployment was created. Upload them through the files API, then create the deployment again; `detail` lists their hashes.",
+});
+endpoint_error!(RefreshDeploymentUploadsError [tenant] {
+    "deployment-not-found" => DeploymentNotFound {} @ 404 : "The tenant has no draft deployment with this ID. It was committed, it expired, or it never existed; create a new deployment.",
+    "draft-incomplete" => DraftIncomplete {} @ 409 : "The draft's stored configuration or a compiled object it depends on was removed, so the draft can't be completed. Create the deployment again.",
+});
+endpoint_error!(CommitDeploymentError [tenant] {
+    "deployment-not-found" => DeploymentNotFound {} @ 404 : "The tenant has no draft deployment with this ID. It expired, or it never existed; create a new deployment.",
+    "already-committed" => AlreadyCommitted {} @ 409 : "This deployment was already committed, so there is nothing to commit. Approve it to activate it.",
+    "missing-files" => MissingFiles { issues: Vec<Issue> } @ 422 : "The draft references files that haven't been uploaded yet, so it isn't committed. `issues` lists their hashes; upload them through the draft's upload targets, refresh them if needed, then commit again.",
+    "hash-mismatch" => HashMismatch {} @ 422 : "A referenced file was uploaded with different content than its hash and size, so the draft isn't committed. Upload that file again.",
+    "invalid-config" => InvalidConfig { issues: Vec<Issue> } @ 422 : "The draft's configuration could not be compiled against its files, so it isn't committed. `issues` lists each problem; fix the configuration and create a new deployment.",
+    "missing-apns" => MissingApns { issues: Vec<Issue> } @ 422 : "Apple policies or enrollment need an APNs certificate the tenant doesn't have yet. Run `mttx apple apns setup`, then commit again.",
+    "draft-incomplete" => DraftIncomplete {} @ 409 : "The draft's stored configuration or a compiled object it depends on was removed before it was committed, so it can't be committed. Create the deployment again.",
+});
+endpoint_error!(CreateDeploymentDownloadsError [tenant] {
+    "deployment-not-found" => DeploymentNotFound {} @ 404 : "The tenant has no committed deployment with this ID. Drafts can't be downloaded; commit the deployment first.",
+    "file-not-found" => FileNotFound {} @ 404 : "A requested file isn't referenced by this deployment, or isn't stored. `detail` names the file.",
 });
 endpoint_error!(GetDomainsError [tenant] {});
 endpoint_error!(GetDomainStatusError [tenant] {
@@ -514,11 +523,12 @@ error_operations! {
     "getTenant" => GetTenantError,
     "deleteTenant" => DeleteTenantError,
     "restoreTenant" => RestoreTenantError,
-    "createFileUploads" => CreateFileUploadsError,
-    "createFileDownloads" => CreateFileDownloadsError,
     "uploadBlob" => UploadBlobError,
     "downloadBlob" => DownloadBlobError,
     "createDeployment" => CreateDeploymentError,
+    "refreshDeploymentUploads" => RefreshDeploymentUploadsError,
+    "commitDeployment" => CommitDeploymentError,
+    "createDeploymentDownloads" => CreateDeploymentDownloadsError,
     "listDeployments" => ListDeploymentsError,
     "getDomains" => GetDomainsError,
     "getDomainStatus" => GetDomainStatusError,

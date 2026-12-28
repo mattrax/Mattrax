@@ -297,7 +297,7 @@ mod tests {
             Platform::Android(Android {
                 mode: ManagementMode::WorkProfile,
                 public_key_spki: "key".to_owned(),
-                approval_id: "approval".to_owned(),
+                approval_id: mttx_domain::EnrollmentSessionId::from_label("approval"),
                 request_sequence: 0,
                 facts: DeviceFacts::default(),
                 last_status_token: None,
@@ -320,7 +320,7 @@ mod tests {
         let (state, unenroll_resume) = start(event, at()).expect("creates");
         Device {
             tenant_id: TenantId::parse("tnt_01JZ0000000000000000000000").expect("valid tenant id"),
-            id: DeviceId::new("device"),
+            id: DeviceId::from_label("device"),
             state,
             unenroll_resume,
             version: 0,

@@ -10,7 +10,7 @@
 use mttx_domain::{Email, Tenant, TenantId};
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestSetupSecret, TestTenant,
-    minimal_config, new_id, unique_email,
+    file_ref, minimal_config, new_id, unique_email,
 };
 use serde_json::{Value, json};
 
@@ -73,7 +73,11 @@ async fn a_setup_secret_creates_the_tenant_its_genesis_configuration_describes()
         .json_value();
     assert_eq!(created["id"], tenant_id.as_str());
     assert_eq!(created["name"], "Acme");
-    assert_eq!(created["active_deployment"], 1);
+    assert!(
+        created["active_deployment"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("dpl_"))
+    );
 
     let creator = server
         .depot()
@@ -628,9 +632,10 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
     let purged = server.tenant_named("Purged").await;
     for tenant in [&kept, &purged] {
         server.create_secret_version(tenant, "db", "hunter2").await;
-        server
-            .upload_file(tenant, tenant.id.as_str().as_bytes())
-            .await;
+        let file = server.stage_file(tenant, tenant.id.as_str().as_bytes());
+        let mut config = serde_json::to_value(minimal_config(&tenant.id, &tenant.owner)).unwrap();
+        config["tenant"]["icon"] = file_ref(&file);
+        server.create_deployment(tenant, &config).await;
     }
     server
         .delete_as(tenant_path(&purged), &purged.token)

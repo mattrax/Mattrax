@@ -7,7 +7,7 @@ use mttx_api::{
     ListDevicesQuery, TenantPath,
 };
 use mttx_client::Client;
-use mttx_domain::TenantId;
+use mttx_domain::{CommandId, DeviceId, TenantId};
 
 use super::{Kind, Node, parse_u32, positionals, print_help, with_tenant};
 use crate::error::{Error, Usage};
@@ -260,9 +260,15 @@ fn device_display_name(device: &DeviceDetail) -> Option<&str> {
 
 fn device_display(device: &DeviceDetail) -> String {
     match device_display_name(device) {
-        Some(name) if name != device.summary.id => format!("{name} ({})", device.summary.id),
-        _ => device.summary.id.clone(),
+        Some(name) if name != device.summary.id.as_str() => {
+            format!("{name} ({})", device.summary.id)
+        }
+        _ => device.summary.id.to_string(),
     }
+}
+
+fn device_id(value: &str) -> Result<DeviceId, Error> {
+    DeviceId::parse(value).map_err(|error| Usage::new(error.to_string()).into())
 }
 
 /// Spellings the CLI accepts besides a stored name.
@@ -611,9 +617,11 @@ fn get(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> 
     let Some(mut values) = positionals(parser, action, 1)? else {
         return Ok(());
     };
-    let id = values
-        .pop()
-        .ok_or_else(|| Usage::new("a device id is required"))?;
+    let id = device_id(
+        &values
+            .pop()
+            .ok_or_else(|| Usage::new("a device id is required"))?,
+    )?;
     with_tenant(async |client, tenant| {
         let device = client
             .get_device(DevicePath {
@@ -664,14 +672,14 @@ fn parse_args(
     Ok(Some(args))
 }
 
-fn require_devices(devices: Vec<String>) -> Result<Vec<String>, Error> {
+fn require_devices(devices: Vec<String>) -> Result<Vec<DeviceId>, Error> {
     if devices.is_empty() {
         return Err(Usage::new("at least one device id is required").into());
     }
-    Ok(devices)
+    devices.iter().map(|device| device_id(device)).collect()
 }
 
-fn run_bulk(operation: BulkOperation, device_ids: Vec<String>, yes: bool) -> Result<(), Error> {
+fn run_bulk(operation: BulkOperation, device_ids: Vec<DeviceId>, yes: bool) -> Result<(), Error> {
     if !yes && !prompt::stdin_is_terminal() {
         return Err(crate::error::msg(
             "stdin is not a terminal; pass --yes to skip confirmation",
@@ -781,7 +789,7 @@ fn confirm_bulk(operation: &BulkOperation, devices: &[DeviceDetail]) -> Result<b
         let entries = devices
             .iter()
             .map(|device| ConfirmTarget {
-                id: &device.summary.id,
+                id: device.summary.id.as_str(),
                 name: device_display_name(device),
             })
             .collect::<Vec<_>>();
@@ -811,7 +819,7 @@ async fn execute_bulk(
     client: &mut Client,
     tenant: &TenantId,
     operation: BulkOperation,
-    device_ids: Vec<String>,
+    device_ids: Vec<DeviceId>,
     yes: bool,
 ) -> Result<(), Error> {
     let mut eligible = Vec::new();
@@ -948,7 +956,7 @@ async fn execute_bulk(
     Ok(())
 }
 
-fn print_action(device_id: &str, device_action: &DeviceAction) {
+fn print_action(device_id: &DeviceId, device_action: &DeviceAction) {
     println!("Device: {device_id}");
     println!("Action: {}", device_action.id);
     println!("Type: {}", describe_action(&device_action.action_type));
@@ -1004,17 +1012,20 @@ fn print_action(device_id: &str, device_action: &DeviceAction) {
 fn device_and_action_ids(
     parser: &mut lexopt::Parser,
     action: &'static Node,
-) -> Result<Option<(String, String)>, Error> {
+) -> Result<Option<(DeviceId, CommandId)>, Error> {
     let Some(values) = positionals(parser, action, 2)? else {
         return Ok(None);
     };
     let mut values = values.into_iter();
-    let id = values
-        .next()
-        .ok_or_else(|| Usage::new("a device id is required"))?;
+    let id = device_id(
+        &values
+            .next()
+            .ok_or_else(|| Usage::new("a device id is required"))?,
+    )?;
     let action_id = values
         .next()
         .ok_or_else(|| Usage::new("an action id is required"))?;
+    let action_id = CommandId::parse(&action_id).map_err(|error| Usage::new(error.to_string()))?;
     Ok(Some((id, action_id)))
 }
 

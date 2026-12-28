@@ -5,7 +5,7 @@ use std::future::Future;
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{CommandId, DeviceId, WakeReason};
-use mttx_domain::{CommandKind, DeploymentVersion, Issue, Sha256, Timestamp};
+use mttx_domain::{CommandKind, DeploymentId, Issue, Sha256, Timestamp};
 use mttx_sql::{Encode, FromValue, Value};
 
 use crate::Error;
@@ -112,7 +112,7 @@ impl TextCode for CommandId {
     }
 
     fn from_code(code: &str) -> Option<Self> {
-        Some(CommandId::new(code))
+        CommandId::parse(code).ok()
     }
 }
 
@@ -122,7 +122,7 @@ impl TextCode for DeviceId {
     }
 
     fn from_code(code: &str) -> Option<Self> {
-        Some(DeviceId::new(code))
+        DeviceId::parse(code).ok()
     }
 }
 
@@ -202,19 +202,16 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-pub fn stale_base_warning(
-    base: Option<DeploymentVersion>,
-    active: Option<DeploymentVersion>,
-) -> Issue {
+pub fn stale_base_warning(base: Option<DeploymentId>, active: Option<DeploymentId>) -> Issue {
     Issue::warning(
         "stale-base",
         "/base",
         format!(
             "the active deployment changed since this one was created (base {}, active {})",
-            base.map(|v| v.to_string())
+            base.map(|id| id.to_string())
                 .unwrap_or_else(|| "none".to_owned()),
             active
-                .map(|v| v.to_string())
+                .map(|id| id.to_string())
                 .unwrap_or_else(|| "none".to_owned())
         ),
     )

@@ -6,10 +6,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::str::FromStr;
 
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
+pub use mttx_domain::{CommandId, DeviceId, EnrollmentSessionId};
 use mttx_domain::{DeviceState, Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -403,9 +403,9 @@ pub fn parse_enroll_callback(raw: &str) -> Result<EnrollCallback, EnrollUriError
         .filter(|value| !value.is_empty())
         .cloned()
         .ok_or(EnrollUriError::MissingParameter("id"))?;
-    Ok(EnrollCallback {
-        id: EnrollmentSessionId::new(id),
-    })
+    let id = EnrollmentSessionId::parse(&id)
+        .map_err(|error| EnrollUriError::InvalidParameter("id".into(), error.to_string()))?;
+    Ok(EnrollCallback { id })
 }
 
 /// What an enrollment URI asks the app to do. The app chooses its UI from this.
@@ -466,56 +466,6 @@ pub fn inspect_enroll_uri(raw: &str) -> EnrollUriSummary {
         },
     }
 }
-
-/// Identifiers used by enrollment sessions, devices and commands.
-macro_rules! wire_id {
-    ($name:ident, $prefix:literal) => {
-        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-        pub struct $name(String);
-
-        impl mttx_domain::Identifier for $name {
-            fn generate(
-                clock: &dyn mttx_domain::Clock,
-                entropy: &dyn mttx_domain::Entropy,
-            ) -> Self {
-                Self(format!(
-                    "{}{}",
-                    $prefix,
-                    mttx_domain::new_ulid(clock, entropy)
-                ))
-            }
-        }
-
-        impl $name {
-            pub fn new(value: impl Into<String>) -> Self {
-                Self(value.into())
-            }
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl FromStr for $name {
-            type Err = String;
-            fn from_str(value: &str) -> Result<Self, Self::Err> {
-                if value.is_empty() || value.len() > 128 {
-                    return Err("identifier must be 1-128 characters".into());
-                }
-                Ok(Self(value.to_owned()))
-            }
-        }
-    };
-}
-
-wire_id!(EnrollmentSessionId, "ens_");
-wire_id!(DeviceId, "dev_");
-wire_id!(CommandId, "cmd_");
 
 /// What the enrolling device reports about itself. The approver sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -925,8 +875,10 @@ mod tests {
 
     #[test]
     fn parses_callback_and_rejects_bad_combinations() {
-        let callback = parse_enroll_callback("mattrax://enroll/callback?id=ens_1").unwrap();
-        assert_eq!(callback.id.as_str(), "ens_1");
+        let session = EnrollmentSessionId::from_label("ens_1");
+        let callback =
+            parse_enroll_callback(&format!("mattrax://enroll/callback?id={session}")).unwrap();
+        assert_eq!(callback.id.as_str(), session.as_str());
         for uri in [
             "mattrax://enroll/callback",
             "mattrax://enroll/callback?id=",

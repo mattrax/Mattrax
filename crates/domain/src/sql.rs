@@ -5,8 +5,9 @@
 use mttx_sql::{Encode, Error, FromValue, Value};
 
 use crate::{
-    DeploymentVersion, DevicePlatform, DeviceState, Email, ParseError, SecretName, SecretVersion,
-    Sha256, TenantId, Timestamp,
+    ApnsId, CertificateId, CommandId, DeploymentId, DeviceId, DevicePlatform, DeviceState, Email,
+    EnrollmentSessionId, ParseError, PolicyId, SecretName, SecretVersion, Sha256, TenantId,
+    Timestamp,
 };
 
 fn decode_error(error: ParseError) -> Error {
@@ -30,7 +31,18 @@ macro_rules! sql_text {
     )*};
 }
 
-sql_text!(TenantId, Email, SecretName);
+sql_text!(
+    TenantId,
+    DeploymentId,
+    DeviceId,
+    CommandId,
+    EnrollmentSessionId,
+    PolicyId,
+    CertificateId,
+    ApnsId,
+    Email,
+    SecretName
+);
 
 macro_rules! sql_stored {
     ($($ty:ty),*) => {$(
@@ -64,11 +76,17 @@ macro_rules! sql_by_ref {
 
 sql_by_ref!(
     TenantId,
+    DeploymentId,
+    DeviceId,
+    CommandId,
+    EnrollmentSessionId,
+    PolicyId,
+    CertificateId,
+    ApnsId,
     Email,
     SecretName,
     Sha256,
-    Timestamp,
-    DeploymentVersion
+    Timestamp
 );
 
 impl Encode for Sha256 {
@@ -97,12 +115,6 @@ impl FromValue for Timestamp {
     }
 }
 
-impl Encode for DeploymentVersion {
-    fn encode(self) -> Result<Value, Error> {
-        Ok(Value::Int(i64::from(self.get())))
-    }
-}
-
 impl Encode for SecretVersion {
     fn encode(self) -> Result<Value, Error> {
         Ok(Value::Int(i64::from(self.get())))
@@ -115,14 +127,5 @@ impl FromValue for SecretVersion {
         let version = u32::try_from(number)
             .map_err(|_| Error::decode(format!("invalid secret version {number}")))?;
         SecretVersion::new(version).map_err(decode_error)
-    }
-}
-
-impl FromValue for DeploymentVersion {
-    fn from_value(value: Value) -> Result<Self, Error> {
-        let number = i64::from_value(value)?;
-        let version = u32::try_from(number)
-            .map_err(|_| Error::decode(format!("invalid deployment version {number}")))?;
-        DeploymentVersion::new(version).map_err(decode_error)
     }
 }

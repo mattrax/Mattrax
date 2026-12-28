@@ -172,20 +172,20 @@ async fn a_result_is_answered_with_the_next_queued_command() {
         serde_json::json!({"type": "lock"}),
     )
     .await;
-    assert_eq!(device.next_command().await.uuid, restart.id);
+    assert_eq!(device.next_command().await.uuid, restart.id.as_str());
 
     let response = device
-        .report(&restart.id, "Acknowledged")
+        .report(restart.id.as_str(), "Acknowledged")
         .await
         .assert_status(StatusCode::OK);
     let next = AppleCommand::parse(&response.body);
-    assert_eq!(next.uuid, lock.id);
+    assert_eq!(next.uuid, lock.id.as_str());
     assert_eq!(next.request_type, "DeviceLock");
 
     // With the queue empty, a result ends the session instead of starting a
     // declaration sync the device would have to acknowledge again.
     let response = device
-        .report(&lock.id, "Acknowledged")
+        .report(lock.id.as_str(), "Acknowledged")
         .await
         .assert_status(StatusCode::OK);
     assert!(response.body.is_empty(), "{}", response.text());
@@ -212,13 +212,13 @@ async fn a_device_cannot_report_results_for_another_devices_command() {
     // The attacker guesses or learns the victim's command UUID and reports it
     // as failed before the victim ever sees it.
     attacker
-        .report(&wipe.id, "Error")
+        .report(wipe.id.as_str(), "Error")
         .await
         .assert_status(StatusCode::OK);
 
-    let action = get_action(&server, &apple, &victim, &wipe.id).await;
+    let action = get_action(&server, &apple, &victim, wipe.id.as_str()).await;
     assert!(action.failed_at.is_none(), "{action:?}");
-    assert_eq!(victim.next_command().await.uuid, wipe.id);
+    assert_eq!(victim.next_command().await.uuid, wipe.id.as_str());
 }
 
 #[tokio::test]
@@ -237,14 +237,14 @@ async fn a_result_for_a_command_that_was_never_delivered_is_ignored() {
     .await;
 
     let response = device
-        .report(&lock.id, "Acknowledged")
+        .report(lock.id.as_str(), "Acknowledged")
         .await
         .assert_status(StatusCode::OK);
 
-    let action = get_action(&server, &apple, &device, &lock.id).await;
+    let action = get_action(&server, &apple, &device, lock.id.as_str()).await;
     assert!(action.completed_at.is_none(), "{action:?}");
     // The lock is still sent, as the reply to that result.
-    assert_eq!(AppleCommand::parse(&response.body).uuid, lock.id);
+    assert_eq!(AppleCommand::parse(&response.body).uuid, lock.id.as_str());
 }
 
 #[tokio::test]
@@ -278,28 +278,28 @@ async fn not_now_requeues_the_command_for_the_next_idle() {
         serde_json::json!({"type": "restart"}),
     )
     .await;
-    assert_eq!(device.next_command().await.uuid, restart.id);
+    assert_eq!(device.next_command().await.uuid, restart.id.as_str());
 
     let response = device
-        .report(&restart.id, "NotNow")
+        .report(restart.id.as_str(), "NotNow")
         .await
         .assert_status(StatusCode::OK);
     assert!(
         response.body.is_empty(),
         "NotNow must not get another command"
     );
-    let action = get_action(&server, &apple, &device, &restart.id).await;
+    let action = get_action(&server, &apple, &device, restart.id.as_str()).await;
     assert!(action.completed_at.is_none() && action.failed_at.is_none());
 
     let again = device.next_command().await;
-    assert_eq!(again.uuid, restart.id);
+    assert_eq!(again.uuid, restart.id.as_str());
     assert_eq!(again.request_type, "RestartDevice");
     device
-        .report(&restart.id, "Acknowledged")
+        .report(restart.id.as_str(), "Acknowledged")
         .await
         .assert_status(StatusCode::OK);
     assert!(
-        get_action(&server, &apple, &device, &restart.id)
+        get_action(&server, &apple, &device, restart.id.as_str())
             .await
             .completed_at
             .is_some()
@@ -323,15 +323,15 @@ async fn the_first_result_for_a_command_wins() {
     device.next_command().await;
 
     device
-        .report(&restart.id, "Acknowledged")
+        .report(restart.id.as_str(), "Acknowledged")
         .await
         .assert_status(StatusCode::OK);
     device
-        .report(&restart.id, "Error")
+        .report(restart.id.as_str(), "Error")
         .await
         .assert_status(StatusCode::OK);
 
-    let action = get_action(&server, &apple, &device, &restart.id).await;
+    let action = get_action(&server, &apple, &device, restart.id.as_str()).await;
     assert!(action.completed_at.is_some());
     assert!(action.failed_at.is_none(), "{action:?}");
 }
@@ -353,10 +353,10 @@ async fn acknowledged_unenroll_marks_the_device_unenrolled() {
     assert_eq!(device.record().await.state, DeviceState::Unenrolling);
 
     let command = device.next_command().await;
-    assert_eq!(command.uuid, unenroll.id);
+    assert_eq!(command.uuid, unenroll.id.as_str());
     assert_eq!(command.request_type, "RemoveProfile");
     device
-        .report(&unenroll.id, "Acknowledged")
+        .report(unenroll.id.as_str(), "Acknowledged")
         .await
         .assert_status(StatusCode::OK);
 
@@ -380,12 +380,12 @@ async fn a_failed_unenroll_returns_the_device_to_enrolled() {
     device.next_command().await;
 
     device
-        .report(&unenroll.id, "Error")
+        .report(unenroll.id.as_str(), "Error")
         .await
         .assert_status(StatusCode::OK);
 
     assert_eq!(device.record().await.state, DeviceState::Enrolled);
-    let action = get_action(&server, &apple, &device, &unenroll.id).await;
+    let action = get_action(&server, &apple, &device, unenroll.id.as_str()).await;
     assert!(action.failed_at.is_some());
 }
 
@@ -490,7 +490,9 @@ async fn macos_lock_sends_a_pin_that_only_the_action_endpoint_reveals() {
     assert!(pin.chars().all(|c| c.is_ascii_digit()));
 
     assert_eq!(
-        get_action(&server, &apple, &device, &lock.id).await.pin,
+        get_action(&server, &apple, &device, lock.id.as_str())
+            .await
+            .pin,
         Some(pin.clone())
     );
     let summary = detail(&server, &apple, &device).await.summary;
@@ -575,7 +577,7 @@ async fn clear_passcode_sends_the_stored_unlock_token() {
     .await;
 
     let command = device.next_command().await;
-    assert_eq!(command.uuid, clear.id);
+    assert_eq!(command.uuid, clear.id.as_str());
     assert_eq!(command.request_type, "ClearPasscode");
     assert_eq!(
         command.command["UnlockToken"].as_data(),
@@ -745,7 +747,7 @@ async fn sync_is_delivered_by_push_and_completes_at_the_next_check_in() {
     )
     .await;
     let delivered = eventually("sync delivered", || async {
-        let action = get_action(&server, &apple, &device, &sync.id).await;
+        let action = get_action(&server, &apple, &device, sync.id.as_str()).await;
         action.delivered_at.is_some().then_some(action)
     })
     .await;
@@ -753,7 +755,7 @@ async fn sync_is_delivered_by_push_and_completes_at_the_next_check_in() {
     assert!(apns.requests().len() > pushes_before);
 
     device.idle().await.assert_status(StatusCode::OK);
-    let action = get_action(&server, &apple, &device, &sync.id).await;
+    let action = get_action(&server, &apple, &device, sync.id.as_str()).await;
     assert!(action.completed_at.is_some(), "{action:?}");
 }
 
@@ -768,7 +770,7 @@ async fn sync_fails_when_the_device_has_no_push_token() {
         .depot()
         .device_change(
             apple.id(),
-            &android_dm_protocol::DeviceId::new(device.id().await),
+            &android_dm_protocol::DeviceId::parse(device.id().await).expect("device ID"),
             mttx_depot::DeviceChange::ClearPush,
             mttx_domain::Timestamp::now(),
         )
@@ -784,7 +786,7 @@ async fn sync_fails_when_the_device_has_no_push_token() {
     .await;
 
     let failed = eventually("sync failed", || async {
-        let action = get_action(&server, &apple, &device, &sync.id).await;
+        let action = get_action(&server, &apple, &device, sync.id.as_str()).await;
         action.failed_at.is_some().then_some(action)
     })
     .await;
@@ -814,7 +816,7 @@ async fn a_still_managed_device_cannot_be_deleted_until_it_unenrolls() {
     .await;
     device.next_command().await;
     device
-        .report(&unenroll.id, "Acknowledged")
+        .report(unenroll.id.as_str(), "Acknowledged")
         .await
         .assert_status(StatusCode::OK);
 
@@ -945,10 +947,13 @@ async fn device_action_list_filters_by_state_and_pages() {
         .items
         .iter()
         .chain(&second.items)
-        .map(|action| action.id.clone())
+        .map(|action| action.id.as_str().to_owned())
         .collect();
     seen.sort();
-    let mut expected = vec![restart.id, shutdown.id];
+    let mut expected = vec![
+        restart.id.as_str().to_owned(),
+        shutdown.id.as_str().to_owned(),
+    ];
     expected.sort();
     assert_eq!(seen, expected);
 }

@@ -8,12 +8,12 @@ Full documentation is at <https://mattrax.app/docs/>.
 
 1. Edit the files in this repository.
 2. Run `mttx validate` and fix every error it reports.
-3. Run `mttx deployment create -m "<what changed>"`. This uploads an immutable snapshot of the configuration as a pending deployment.
-4. A person approves it with `mttx deployment approve <version>`. Approval makes the deployment active and devices start syncing to it.
+3. Run `mttx deployment create -m "<what changed>"`. This starts a draft, uploads the files the server doesn't have yet, and commits an immutable snapshot as a pending deployment. A draft that isn't committed within 24 hours is discarded.
+4. A person approves it with `mttx deployment approve <deployment>`. Approval makes the deployment active and devices start syncing to it.
 
-Never approve a deployment yourself. Approval is the human review step. Stop after creating the deployment and tell the person which version to review.
+Never approve a deployment yourself. Approval is the human review step. Stop after creating the deployment and tell the person which deployment ID to review.
 
-To roll back, a person approves an earlier deployment with `mttx deployment approve <earlier-version>`.
+To roll back, a person approves an earlier deployment with `mttx deployment approve <earlier-deployment>`.
 
 ## Files
 
@@ -126,9 +126,9 @@ A deployment can only reference the latest version of each secret. Secrets work 
 | `mttx validate` | Resolve and check the configuration, including roles and access. `--offline` skips server checks. |
 | `mttx policies validate <file>` | Check one policy file. Add `--kind declaration` or `--kind certificate` for Apple files whose extension doesn't say. |
 | `mttx deployment create -m <message>` | Upload a pending deployment. |
-| `mttx deployment list` / `get <version>` | Show deployments and their status. |
-| `mttx deployment export <version> <dir>` | Download what a deployment contained. |
-| `mttx deployment approve <version>` | Approve and activate a deployment. Person only. |
+| `mttx deployment list` / `get <deployment>` | Show deployments and their status. |
+| `mttx deployment export <deployment> <dir>` | Download what a deployment contained. |
+| `mttx deployment approve <deployment>` | Approve and activate a deployment. Person only. |
 | `mttx secret list` | List secrets and their latest versions. |
 | `mttx devices list` / `get <id>` | Show devices and what they report. |
 | `mttx tenant show` | Show the tenant, its enrollment URL, Cloud Services state, active devices and warnings. |

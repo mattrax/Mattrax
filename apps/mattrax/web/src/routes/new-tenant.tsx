@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { ErrorText, EmptyState, Field, Page, PageHeader, Panel } from "~/components/layout";
 import CopyValue from "~/components/ui/copy-value";
-import { createTenant, deploymentConfigYaml, isCode } from "~/lib/api";
+import { createTenant, deploymentConfigYaml, getTenant, isCode } from "~/lib/api";
 import type { ServicesHealth, SessionInfo, SignInProvider } from "~/lib/api";
 import { firstSearchValue } from "~/lib/auth";
 import { renderGenesisConfig } from "~/lib/genesis";
@@ -24,11 +24,16 @@ function GenesisConfig(props: { tenantId: string }) {
   const [error, setError] = createSignal<unknown>(null);
 
   onSettled(() => {
-    deploymentConfigYaml(props.tenantId, 1).then((exported) => {
-      const rendered = renderGenesisConfig(exported, props.tenantId, window.location.origin);
-      if (rendered === null) setError(new Error("The server's configuration has no tenant block."));
-      else setYaml(rendered);
-    }, setError);
+    getTenant({ path: { tenant: props.tenantId } })
+      .then(async (tenant) => {
+        if (!tenant.active_deployment) throw new Error("The tenant has no active deployment yet.");
+        return deploymentConfigYaml(props.tenantId, tenant.active_deployment);
+      })
+      .then((exported) => {
+        const rendered = renderGenesisConfig(exported, props.tenantId, window.location.origin);
+        if (rendered === null) setError(new Error("The server's configuration has no tenant block."));
+        else setYaml(rendered);
+      }, setError);
   });
 
   const download = () => {

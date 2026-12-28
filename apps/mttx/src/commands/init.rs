@@ -15,7 +15,7 @@ use mttx_client::machines::{GenesisAnswer, Init, InitContext, InitEffect, InitEv
 use mttx_client::services::Services;
 use mttx_client::setup_secret::SetupSecret;
 use mttx_client::{CLOUD_URL, Client, Context, Credentials, normalise_server};
-use mttx_domain::{DeploymentVersion, TenantId};
+use mttx_domain::TenantId;
 use mttx_machine::{Cx, run as run_machine};
 
 use super::{Kind, Node, print_help, tenant_client};
@@ -137,13 +137,17 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                         .await
                         .map_err(|error| error.to_string()),
                 ),
-                InitEffect::ExportConfig { server, tenant_id } => {
+                InitEffect::ExportConfig {
+                    server,
+                    tenant_id,
+                    deployment,
+                } => {
                     let client = tenant_client(&server, &tenant_id).await?;
                     InitEvent::ConfigExported(
                         client
                             .get_deployment_config_yaml(DeploymentPath {
                                 tenant: tenant_id.clone(),
-                                version: DeploymentVersion::FIRST,
+                                deployment,
                             })
                             .await,
                     )

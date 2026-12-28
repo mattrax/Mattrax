@@ -15,7 +15,7 @@ Instead of clicking through a console, you describe how your devices should be s
 
 1. **Write configuration.** A `mattrax.yaml` file lists your organisation's settings, the roles and access that decide who can manage it and how people and CI sign in, and the policies to apply. Policies are separate files, such as an Apple `.mobileconfig` or an Android policy in YAML.
 2. **Validate it.** `mttx validate` checks the files on your computer or in CI and points at the exact line of any mistake.
-3. **Create a deployment.** `mttx deployment create` uploads an immutable snapshot of the configuration, waiting for approval.
+3. **Create a deployment.** `mttx deployment create` uploads an immutable snapshot of the configuration, sending only the files the server doesn't already have, and leaves it waiting for approval.
 4. **Approve it.** An administrator runs `mttx deployment approve`. The deployment becomes active and devices are told to check in.
 5. **Devices sync.** Each device picks up the policies that apply to it and reports back what it applied.
 
@@ -47,7 +47,7 @@ Both run the same software with the same features. See [Pricing](./pricing.md) a
 - **Provider**: an identity provider, over SAML or OIDC, that people sign in through. Token providers let CI present its own tokens.
 - **Role**: a named set of permissions. Mattrax has built-in `administrator` and `self-enrollment` roles, and you can define your own.
 - **Policy**: a file of device settings, such as a passcode rule or a Wi-Fi network.
-- **Deployment**: a versioned, unchangeable snapshot of your configuration. A deployment is created, approved and then rolled out.
+- **Deployment**: an unchangeable snapshot of your configuration, identified by an ID such as `dpl_01J…`. A deployment is created, approved and then rolled out.
 - **Secret**: a sensitive value, such as a password, stored encrypted on the server and referenced from configuration by name and version.
 
 ## Where to start

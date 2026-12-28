@@ -57,10 +57,10 @@ export async function health(): Promise<Health> {
   }
 }
 
-export const deploymentConfigYaml = (tenant: string, version: number) =>
+export const deploymentConfigYaml = (tenant: string, deployment: string) =>
   client.get<{ 200: string }, GetDeploymentConfigErrors, true, "data">({
-    url: "/api/v1/tenants/{tenant}/deployments/{version}/config",
-    path: { tenant, version },
+    url: "/api/v1/tenants/{tenant}/deployments/{deployment}/config",
+    path: { tenant, deployment },
     headers: { accept: "application/yaml" },
     parseAs: "text",
     responseStyle: "data",

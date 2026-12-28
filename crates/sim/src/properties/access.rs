@@ -81,8 +81,8 @@ impl World {
                         let observed = reply
                             .body
                             .pointer("/active_deployment")
-                            .and_then(Value::as_u64)
-                            .and_then(|version| u32::try_from(version).ok());
+                            .and_then(Value::as_str)
+                            .and_then(|id| model.version_of(id));
                         if observed != model.active {
                             return Err(Failure::new(
                                 "activation-atomic",
@@ -127,8 +127,10 @@ impl World {
             }
         }
         for tenant in self.tenants.iter().filter(|tenant| tenant.live()) {
-            let (Some(version), Some(credential), Some(access)) = (
-                tenant.active,
+            let (Some(id), Some(credential), Some(access)) = (
+                tenant
+                    .active
+                    .and_then(|version| tenant.deployment_id(version)),
                 self.first_credential(tenant.creator),
                 tenant.active_access(),
             ) else {
@@ -138,7 +140,7 @@ impl World {
                 .call(
                     denied_replica,
                     Method::GET,
-                    &format!("/api/v1/tenants/{}/deployments/{version}/config", tenant.id),
+                    &format!("/api/v1/tenants/{}/deployments/{id}/config", tenant.id),
                     Auth::Bearer(credential),
                     None,
                 )
@@ -170,7 +172,7 @@ impl World {
                 return Err(Failure::new(
                     "config-agrees",
                     format!(
-                        "the stored configuration of {} v{version} grants {stored:?}, the model expects {expected:?}; the server said {}",
+                        "the stored configuration of {} {id} grants {stored:?}, the model expects {expected:?}; the server said {}",
                         tenant.id, reply.body
                     ),
                 ));

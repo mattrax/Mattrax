@@ -13,6 +13,7 @@ use android_dm_protocol::{
     Command, CommandAck, CommandId, CommandOutcome, DeviceId, MDM_PREFIX, SyncResponse,
 };
 use mttx_config_schema::ResolvedConfig;
+use mttx_domain::CertificateId;
 use mttx_testkit::{
     AndroidDevice, Credential, StatusCode, TestResponse, TestResponseExt, TestServer, TestTenant,
     camera_policy, minimal_config, unique_email,
@@ -139,7 +140,7 @@ async fn sync_with_acks(
     request.command_acks = acks
         .into_iter()
         .map(|(id, outcome, detail)| CommandAck {
-            id: CommandId::new(id),
+            id: CommandId::parse(&id).expect("command ID"),
             outcome,
             detail: detail.map(str::to_owned),
         })
@@ -170,7 +171,7 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
     let certificate = server
         .depot()
         .apple_certificate_create(mttx_depot::NewAppleIssuedCertificate {
-            id: format!("cert-{id}"),
+            id: CertificateId::from_label(&format!("cert-{id}")),
             tenant_id: tenant.id.clone(),
             device_id: None,
             serial: format!("serial-{id}"),
@@ -190,7 +191,7 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
         .depot()
         .apple_device_authenticate(mttx_depot::AppleAuthenticateInput {
             tenant_id: tenant.id.clone(),
-            new_device_id: DeviceId::new(id),
+            new_device_id: DeviceId::from_label(id),
             udid: format!("UDID-{id}"),
             certificate_id: certificate.id,
             tenant_max_devices: None,
@@ -485,13 +486,13 @@ async fn actions_are_delivered_in_request_order_and_finished_by_acknowledgements
         delivered.commands,
         vec![
             Command::Lock {
-                id: CommandId::new(&lock)
+                id: CommandId::parse(&lock).expect("command ID")
             },
             Command::Restart {
-                id: CommandId::new(&restart)
+                id: CommandId::parse(&restart).expect("command ID")
             },
             Command::Sync {
-                id: CommandId::new(&sync)
+                id: CommandId::parse(&sync).expect("command ID")
             },
         ]
     );
@@ -632,9 +633,14 @@ async fn only_unacknowledged_actions_can_be_cancelled() {
         .await
         .assert_error(StatusCode::CONFLICT, "action-not-cancellable");
 
-    cancel(&server, &tenant, &device, "act_unknown")
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "action-not-found");
+    cancel(
+        &server,
+        &tenant,
+        &device,
+        &CommandId::from_label("cmd_unknown").to_string(),
+    )
+    .await
+    .assert_error(StatusCode::NOT_FOUND, "action-not-found");
 }
 
 #[tokio::test]

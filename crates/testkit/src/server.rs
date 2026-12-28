@@ -1,6 +1,7 @@
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
-use http::Method;
+use http::{Method, StatusCode};
 use mttx_api_backend::access::Origin;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
@@ -121,8 +122,9 @@ impl TestServerBuilder {
 
     pub async fn build(self) -> TestServer {
         install_tls_provider();
+        let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
         let oidc = if self.fake_oidc {
-            Some(OidcIssuer::start().await)
+            Some(OidcIssuer::start_with_clock(Arc::clone(&clock)).await)
         } else {
             None
         };
@@ -139,7 +141,6 @@ impl TestServerBuilder {
             Some(listener) => format!("http://{}", listener.local_addr().expect("local addr")),
             None => PUBLIC_URL.to_owned(),
         };
-        let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
         let memory = Arc::new(match self.refused_puts {
             Some(fragment) => MemoryStorage::refusing(fragment),
             None => MemoryStorage::default(),
@@ -224,6 +225,7 @@ impl TestServerBuilder {
             oidc,
             web: self.web,
             _connection: connection,
+            staged: Mutex::new(BTreeMap::new()),
         }
     }
 }
@@ -250,6 +252,8 @@ pub struct TestServer {
     /// The DNS answers and web pages the server reaches, which a test can change at any time.
     pub web: Arc<FakeWeb>,
     _connection: Option<Background>,
+    /// The bytes of files a test has staged for a tenant, uploaded with the deployment that references them.
+    pub(crate) staged: Mutex<BTreeMap<(TenantId, mttx_domain::Sha256), Vec<u8>>>,
 }
 
 struct Listening {
@@ -334,7 +338,8 @@ impl TestServer {
     }
 
     /// A request with `method` and `path`, signed as `credential`: the
-    /// session's DPoP token and a proof for this exact request.
+    /// session's DPoP token and a proof for this exact request, issued at the
+    /// server's clock so the server accepts it at any time the clock reads.
     pub fn request_as(
         &self,
         method: Method,
@@ -344,7 +349,7 @@ impl TestServer {
         let path = path.into();
         let url = format!("{}{}", self.public_url, path);
         let request = self.request(method.clone(), path);
-        credential.apply(request, method.as_str(), &url)
+        credential.apply(request, method.as_str(), &url, self.state.now())
     }
 
     pub fn get_as(&self, path: impl Into<String>, credential: &Credential) -> TestRequest<'_> {
@@ -398,7 +403,10 @@ impl TestServer {
                 },
                 mttx_depot::NewDeployment {
                     message: Some("genesis".to_owned()),
-                    ..mttx_depot::NewDeployment::of(sha)
+                    ..mttx_depot::NewDeployment::of(
+                        crate::new_id::<mttx_domain::DeploymentId>(),
+                        sha,
+                    )
                 },
                 &genesis_actor(),
             )
@@ -439,7 +447,10 @@ impl TestServer {
                 tenant,
                 mttx_depot::NewDeployment {
                     message: Some("test deployment".to_owned()),
-                    ..mttx_depot::NewDeployment::of(sha)
+                    ..mttx_depot::NewDeployment::of(
+                        crate::new_id::<mttx_domain::DeploymentId>(),
+                        sha,
+                    )
                 },
                 &genesis_actor(),
             )
@@ -451,7 +462,7 @@ impl TestServer {
         self.depot()
             .deployment_approve(
                 tenant,
-                deployment.version,
+                deployment.id,
                 &genesis_actor(),
                 mttx_depot::ActivationPlan {
                     force: true,
@@ -511,6 +522,27 @@ impl TestServer {
         &self.public_url
     }
 
+    /// Advances `clock` by `seconds`, checking `credential`'s session after each step. A sign-in
+    /// that goes twelve hours without a check lapses, so the clock moves in steps of at most six
+    /// hours, as a client that keeps using its sign-in would.
+    pub async fn advance_clock(
+        &self,
+        clock: &crate::TestClock,
+        credential: &Credential,
+        seconds: i64,
+    ) {
+        let mut remaining = seconds;
+        while remaining > 0 {
+            let step = remaining.min(6 * 60 * 60);
+            clock.advance(step);
+            remaining -= step;
+            self.get_as("/api/v1/auth/session", credential)
+                .send()
+                .await
+                .assert_status(StatusCode::OK);
+        }
+    }
+
     /// A credential for `email` signed in through `mattrax`. The session is
     /// bound to a fresh DPoP key.
     pub async fn session_for(&self, email: &Email) -> Credential {
@@ -529,10 +561,31 @@ impl TestServer {
         let key = crate::dpop::DpopKey::generate();
         let claims = serde_json::json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity = sessions::identity_from_claims(provider, email.as_str(), &claims);
+        let idp_refresh_token = match (origin, &self.oidc) {
+            (Origin::Mattrax, Some(idp)) => {
+                let refresh = format!("refresh-{}", crate::new_ulid());
+                idp.grant(
+                    &refresh,
+                    serde_json::json!({
+                        "aud": self.server_key_id().await,
+                        "sub": email.as_str(),
+                        "email": email.as_str(),
+                        "email_verified": true,
+                    }),
+                );
+                Some(
+                    self.state
+                        .crypto
+                        .encrypt_string(sessions::SECRET_PURPOSE, &refresh)
+                        .expect("seal the refresh token"),
+                )
+            }
+            _ => None,
+        };
         let sign_in = sessions::SignIn {
             identity,
             origin: origin.clone(),
-            idp_refresh_token: None,
+            idp_refresh_token,
         };
         let secret = sessions::create(&self.state, &sign_in, Some(key.thumbprint()))
             .await

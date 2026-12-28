@@ -5,10 +5,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use mttx_config_schema::ResolvedConfig;
-use mttx_depot::Depot;
+use mttx_depot::{Depot, ObjectKind};
 use mttx_domain::{
-    Clock, DeploymentVersion, Entropy, Identifier, Issue, SecretRef, Sha256, SystemClock,
-    SystemEntropy, Tenant, TenantId, Timestamp,
+    Clock, DeploymentId, Entropy, Identifier, Issue, SecretRef, Sha256, SystemClock, SystemEntropy,
+    Tenant, TenantId, Timestamp,
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
@@ -305,16 +305,16 @@ impl ApiState {
     pub async fn active_config(
         &self,
         tenant: &TenantId,
-        version: DeploymentVersion,
+        deployment: DeploymentId,
     ) -> Result<Option<Arc<CachedConfig>>, String> {
-        self.configs.resolved(self, tenant, version).await
+        self.configs.resolved(self, tenant, deployment).await
     }
 
     /// The active configuration of a tenant, with its secrets, and its deployment.
     pub async fn active_config_and_version(
         &self,
         tenant: &TenantId,
-    ) -> Result<Option<(Arc<CachedConfig>, DeploymentVersion)>, String> {
+    ) -> Result<Option<(Arc<CachedConfig>, DeploymentId)>, String> {
         let Some(record) = self
             .depot
             .tenant_record(tenant)
@@ -324,13 +324,17 @@ impl ApiState {
         else {
             return Ok(None);
         };
-        let Some(version) = record.active_deployment else {
+        let Some(deployment) = record.active_deployment else {
             return Ok(None);
         };
-        let Some(config) = self.configs.resolved(self, tenant, version).await? else {
+        let Some(config) = self
+            .configs
+            .resolved(self, tenant, deployment.clone())
+            .await?
+        else {
             return Ok(None);
         };
-        Ok(Some((config, version)))
+        Ok(Some((config, deployment)))
     }
 }
 
@@ -340,6 +344,19 @@ pub fn config_key(tenant: &TenantId, sha: &Sha256) -> String {
 }
 
 /// Storage key for an uploaded file.
+/// The storage key of a content-addressed object of `kind` that a deployment depends on.
+pub fn object_key(tenant: &TenantId, kind: ObjectKind, sha: &Sha256) -> String {
+    match kind {
+        ObjectKind::File => file_key(tenant, sha),
+        ObjectKind::Config => config_key(tenant, sha),
+        ObjectKind::AndroidManifest => crate::android_deploy::manifest_key(tenant, sha),
+        ObjectKind::AndroidDeclaration => crate::android_deploy::declaration_key(tenant, sha),
+        ObjectKind::AppleBundle => crate::apple_deploy::bundle_key(tenant, sha),
+        ObjectKind::AppleAsset => crate::apple_deploy::asset_key(tenant, sha.as_hex()),
+        ObjectKind::WindowsBundle => crate::windows_deploy::bundle_key(tenant, sha),
+    }
+}
+
 pub fn file_key(tenant: &TenantId, sha: &Sha256) -> String {
     format!("tenants/{tenant}/files/sha256/{}", sha.as_hex())
 }

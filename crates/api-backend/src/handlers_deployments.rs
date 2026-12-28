@@ -1,30 +1,45 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
-    DeploymentConfigBody, DeploymentList, DeploymentPath, Deployments, DeploymentsApprove,
+    APPROVE_DEPLOYMENT, ApproveDeploymentRequest, COMMIT_DEPLOYMENT, CREATE_DEPLOYMENT,
+    CREATE_DEPLOYMENT_DOWNLOADS, CreateDeploymentDownloadsRequest,
+    CreateDeploymentDownloadsResponse, CreateDeploymentRequest, DeploymentConfigBody,
+    DeploymentList, DeploymentPath, DeploymentUploads, Deployments, DeploymentsApprove,
     DeploymentsRead, DeploymentsWrite, DnsRecordType, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
-    LIST_DEPLOYMENTS, ListDeploymentsQuery, TenantCaller,
+    LIST_DEPLOYMENTS, ListDeploymentsQuery, REFRESH_DEPLOYMENT_UPLOADS, TenantCaller,
 };
 use mttx_config_schema::ResolvedConfig;
-use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
-use mttx_domain::{DeploymentDetail, FileInfo, Permission, TenantId};
+use mttx_depot::{
+    ActivationPlan, Compiled, DeploymentApprove, DraftCommit, DraftCreate, DraftFile, DraftRecord,
+    NewDraft, ObjectKind, Page,
+};
+use mttx_domain::{DeploymentDetail, DeploymentId, FileInfo, Permission, Sha256, TenantId};
 use ruse::one_of::Two;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
 use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
-use crate::deployment_prepare::{Stage, invalid_secrets, persist, prepare};
+use crate::deployment_prepare::{
+    Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
+    store_config,
+};
+use crate::handlers_files::{
+    download_url, finalize_uploads, missing_files, missing_hashes, missing_in_storage,
+    plan_uploads, unique_files, upload_targets,
+};
 use crate::http_util::OrInternal as _;
-use crate::state::ApiState;
+use crate::state::{ApiState, config_key, object_key};
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
     Group::<Deployments>::new()
         .annotate(OpenAPI::Description(
-            "Create, list and approve deployments: immutable snapshots of a tenant's configuration, files and secrets. Approving one activates it.",
+            "Create, upload, commit, list and approve deployments: immutable snapshots of a tenant's configuration, files and secrets. A deployment is created as a draft, its files are uploaded, and it is committed. Approving one activates it.",
         ))
         .with(create_deployment(Arc::clone(&state)))
+        .with(refresh_deployment_uploads(Arc::clone(&state)))
+        .with(commit_deployment(Arc::clone(&state)))
+        .with(create_deployment_downloads(Arc::clone(&state)))
         .with(list_deployments(Arc::clone(&state)))
         .with(get_deployment(Arc::clone(&state)))
         .with(get_deployment_config(Arc::clone(&state)))
@@ -67,40 +82,382 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let tenant = req.path.tenant.clone();
             let CreateDeploymentRequest { config, message } = req.payload;
 
-            let prepared = prepare(&state, &tenant, config, Stage::Existing).await?;
-            let bundles = persist(&state, &tenant, &prepared).await?;
+            let checked = check(&state, &tenant, config, Stage::Existing)?;
+            let files = unique_files(&checked.files);
+            let missing = files_to_upload(&state, &tenant, &files).await?;
+            let planned = plan_uploads(&state, &missing)?;
+            let compiled = if missing.is_empty() {
+                let compilation = compile(&state, &tenant, &checked, Stage::Existing).await?;
+                let bundles = persist(&state, &tenant, &checked, &compilation).await?;
+                Some(compiled_of(bundles, &compilation))
+            } else {
+                store_config(&state, &tenant, &checked).await?;
+                None
+            };
+
+            let id: DeploymentId = state.new_id();
+            let draft_files = files
+                .iter()
+                .map(|file| DraftFile {
+                    sha256: file.sha256.clone(),
+                    uploaded: missing.contains(file),
+                })
+                .collect();
             let result = state
                 .depot
-                .deployment_create(
+                .deployment_draft_create(
                     &tenant,
-                    NewDeployment {
-                        config: prepared.sha.clone(),
+                    NewDraft {
+                        id: id.clone(),
+                        config: checked.sha.clone(),
                         message,
-                        secrets: prepared.secrets.keys().cloned().collect(),
-                        android_manifest: bundles.android_manifest,
-                        apple_bundle: bundles.apple_bundle,
-                        windows_bundle: bundles.windows_bundle,
-                        warnings: prepared.warnings.clone(),
-                        policies: prepared
-                            .android
-                            .as_ref()
-                            .map(|android| android.policies.clone())
-                            .unwrap_or_default(),
+                        secrets: checked.secrets.keys().cloned().collect(),
+                        files: draft_files,
+                        compiled,
                     },
                     &actor,
                 )
                 .await
                 .or_internal()?;
-
             match result {
-                DeploymentCreate::Created(deployment) => Ok(Responses::new(deployment)),
-                DeploymentCreate::TenantNotFound => Err(tenant_not_found()),
-                DeploymentCreate::Rejected(rejections) => {
-                    Err(invalid_secrets(&prepared.secrets, rejections))
+                DraftCreate::Created => {}
+                DraftCreate::TenantNotFound => return Err(tenant_not_found()),
+                DraftCreate::Rejected(rejections) => {
+                    return Err(invalid_secrets(&checked.secrets, rejections));
                 }
+            }
+
+            let uploads = upload_targets(&state, &tenant, planned).await?;
+            Ok(Responses::new(DeploymentUploads {
+                id,
+                existing: existing(&files, &missing),
+                uploads,
+            }))
+        }
+    })
+}
+
+fn refresh_deployment_uploads(state: Arc<ApiState>) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsWrite>::new(&state);
+    REFRESH_DEPLOYMENT_UPLOADS.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let DeploymentPath { tenant, deployment } = &req.path;
+            let draft = live_draft(&state, tenant, deployment).await?;
+            let files = stored_files(&state, tenant, &draft.config).await?;
+            let missing = files_to_upload(&state, tenant, &files).await?;
+            let planned = plan_uploads(&state, &missing)?;
+            let hashes: Vec<Sha256> = missing.iter().map(|file| file.sha256.clone()).collect();
+            state
+                .depot
+                .deployment_draft_mark_uploaded(tenant, deployment, &hashes)
+                .await
+                .or_internal()?;
+            let uploads = upload_targets(&state, tenant, planned).await?;
+            Ok(Responses::new(DeploymentUploads {
+                id: deployment.clone(),
+                existing: existing(&files, &missing),
+                uploads,
+            }))
+        }
+    })
+}
+
+fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsWrite>::new(&state);
+    COMMIT_DEPLOYMENT.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let DeploymentPath { tenant, deployment } = &req.path;
+            let Some(draft) = state
+                .depot
+                .deployment_draft(tenant, deployment)
+                .await
+                .or_internal()?
+            else {
+                let committed = state
+                    .depot
+                    .deployment_get(tenant, deployment)
+                    .await
+                    .or_internal()?
+                    .is_some();
+                return Err(if committed {
+                    already_committed()
+                } else {
+                    deployment_not_found()
+                });
+            };
+
+            let files = stored_files(&state, tenant, &draft.config).await?;
+            finalize_uploads(&state, tenant, &files).await?;
+            let missing = missing_in_storage(&state, tenant, &files)
+                .await
+                .map_err(internal)?;
+            if !missing.is_empty() {
+                return Err(missing_files(&missing));
+            }
+            if !draft.compiled {
+                let config = stored_config(&state, tenant, &draft.config).await?;
+                let checked = check(&state, tenant, config, Stage::Existing)?;
+                let compilation = compile(&state, tenant, &checked, Stage::Existing).await?;
+                let bundles = store_bundles(&state, tenant, &compilation).await?;
+                let recorded = state
+                    .depot
+                    .deployment_draft_compile(
+                        tenant,
+                        deployment,
+                        compiled_of(bundles, &compilation),
+                    )
+                    .await
+                    .or_internal()?;
+                if !recorded {
+                    return Err(deployment_not_found());
+                }
+            }
+
+            let objects = state
+                .depot
+                .deployment_objects(tenant, deployment)
+                .await
+                .or_internal()?;
+            let pending = state
+                .depot
+                .deployment_object_deletions_among(tenant, &objects)
+                .await
+                .or_internal()?;
+            if !pending.is_empty() {
+                return Err(pending_error(&pending, &files));
+            }
+            for (kind, sha256) in objects {
+                if kind != ObjectKind::File
+                    && state
+                        .storage
+                        .head(&object_key(tenant, kind, &sha256))
+                        .await
+                        .or_internal()?
+                        .is_none()
+                {
+                    return Err(draft_incomplete());
+                }
+            }
+
+            match state
+                .depot
+                .deployment_commit(tenant, deployment)
+                .await
+                .or_internal()?
+            {
+                DraftCommit::Committed(deployment) => Ok(Responses::new(deployment)),
+                DraftCommit::NotFound => Err(deployment_not_found()),
+                DraftCommit::AlreadyCommitted => Err(already_committed()),
+                DraftCommit::NotCompiled => Err(internal(
+                    "the draft was committed before its configuration compiled",
+                )),
+                DraftCommit::PendingDeletion(pending) => Err(pending_error(&pending, &files)),
             }
         }
     })
+}
+
+fn create_deployment_downloads(state: Arc<ApiState>) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsRead>::new(&state);
+    CREATE_DEPLOYMENT_DOWNLOADS.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let DeploymentPath { tenant, deployment } = &req.path;
+            let request: CreateDeploymentDownloadsRequest = req.payload;
+            let referenced = state
+                .depot
+                .deployment_files(tenant, deployment)
+                .await
+                .or_internal()?
+                .ok_or_else(deployment_not_found)?;
+            if let Some(unknown) = request
+                .sha256
+                .iter()
+                .find(|sha256| !referenced.contains(sha256))
+            {
+                return Err(problem(
+                    StatusCode::NOT_FOUND,
+                    "file-not-found",
+                    format!("file {unknown} is not referenced by this deployment"),
+                ));
+            }
+            let missing = missing_hashes(&state, tenant, &request.sha256)
+                .await
+                .map_err(internal)?;
+            if let Some(first) = missing.first() {
+                return Err(problem(
+                    StatusCode::NOT_FOUND,
+                    "file-not-found",
+                    format!("file {first} is not stored"),
+                ));
+            }
+            let mut downloads = Vec::new();
+            for sha256 in &request.sha256 {
+                downloads.push(
+                    download_url(&state, tenant, sha256)
+                        .await
+                        .map_err(internal)?,
+                );
+            }
+            Ok(Responses::new(CreateDeploymentDownloadsResponse {
+                downloads,
+            }))
+        }
+    })
+}
+
+/// The files a deployment's uploads cover and which of them storage lacks.
+fn existing(files: &[FileInfo], missing: &[FileInfo]) -> Vec<FileInfo> {
+    files
+        .iter()
+        .filter(|file| !missing.contains(file))
+        .cloned()
+        .collect()
+}
+
+/// What a compiled configuration records on its draft.
+fn compiled_of(bundles: Bundles, compilation: &Compilation) -> Compiled {
+    Compiled {
+        android_manifest: bundles.android_manifest,
+        apple_bundle: bundles.apple_bundle,
+        windows_bundle: bundles.windows_bundle,
+        warnings: compilation.warnings.clone(),
+        android_declarations: compilation
+            .android
+            .as_ref()
+            .map(|android| android.declaration_hashes())
+            .unwrap_or_default(),
+        apple_assets: compilation
+            .apple
+            .as_ref()
+            .map(|apple| apple.asset_hashes())
+            .unwrap_or_default(),
+        policies: compilation
+            .android
+            .as_ref()
+            .map(|android| android.policies.clone())
+            .unwrap_or_default(),
+    }
+}
+
+fn deployment_not_found() -> Errors<()> {
+    problem(
+        StatusCode::NOT_FOUND,
+        "deployment-not-found",
+        "deployment not found",
+    )
+}
+
+/// The files a draft must upload: those storage lacks, and those waiting to be deleted, which an
+/// upload makes present again.
+async fn files_to_upload(
+    state: &ApiState,
+    tenant: &TenantId,
+    files: &[FileInfo],
+) -> Result<Vec<FileInfo>, Errors<()>> {
+    let absent = missing_in_storage(state, tenant, files)
+        .await
+        .map_err(internal)?;
+    let objects: Vec<(ObjectKind, Sha256)> = files
+        .iter()
+        .map(|file| (ObjectKind::File, file.sha256.clone()))
+        .collect();
+    let pending = state
+        .depot
+        .deployment_object_deletions_among(tenant, &objects)
+        .await
+        .or_internal()?;
+    Ok(files
+        .iter()
+        .filter(|file| {
+            absent.contains(file) || pending.iter().any(|(_, sha256)| *sha256 == file.sha256)
+        })
+        .cloned()
+        .collect())
+}
+
+/// Why objects waiting to be deleted block a commit. A file can be uploaded again, so it's a
+/// missing file; any other object means the draft must be created again.
+fn pending_error<L: ruse::ResponseSet>(
+    pending: &[(ObjectKind, Sha256)],
+    files: &[FileInfo],
+) -> Errors<L> {
+    if pending.iter().any(|(kind, _)| *kind != ObjectKind::File) {
+        return draft_incomplete();
+    }
+    let missing: Vec<FileInfo> = files
+        .iter()
+        .filter(|file| pending.iter().any(|(_, sha256)| *sha256 == file.sha256))
+        .cloned()
+        .collect();
+    missing_files(&missing)
+}
+
+fn draft_incomplete<L: ruse::ResponseSet>() -> Errors<L> {
+    problem(
+        StatusCode::CONFLICT,
+        "draft-incomplete",
+        "this draft's stored configuration or a compiled object it depends on was removed, so it can't be committed",
+    )
+}
+
+fn already_committed<L: ruse::ResponseSet>() -> Errors<L> {
+    problem(
+        StatusCode::CONFLICT,
+        "already-committed",
+        "this deployment was already committed",
+    )
+}
+
+/// The draft with this ID. Committed, expired and unknown deployments are not found.
+async fn live_draft(
+    state: &ApiState,
+    tenant: &TenantId,
+    deployment: &DeploymentId,
+) -> Result<DraftRecord, Errors<()>> {
+    state
+        .depot
+        .deployment_draft(tenant, deployment)
+        .await
+        .or_internal()?
+        .ok_or_else(deployment_not_found)
+}
+
+/// The configuration a draft stored when it was created.
+async fn stored_config(
+    state: &ApiState,
+    tenant: &TenantId,
+    sha256: &Sha256,
+) -> Result<ResolvedConfig, Errors<()>> {
+    let bytes = state
+        .storage
+        .get(&config_key(tenant, sha256))
+        .await
+        .or_internal()?
+        .ok_or_else(draft_incomplete::<()>)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| internal(format!("decode configuration: {error}")))
+}
+
+/// The distinct files a draft's stored configuration references.
+async fn stored_files(
+    state: &ApiState,
+    tenant: &TenantId,
+    sha256: &Sha256,
+) -> Result<Vec<FileInfo>, Errors<()>> {
+    let config = stored_config(state, tenant, sha256).await?;
+    let files: Vec<FileInfo> = config
+        .references()
+        .files
+        .into_iter()
+        .map(|(file, _)| FileInfo {
+            sha256: file.sha256,
+            size: file.size,
+        })
+        .collect();
+    Ok(unique_files(&files))
 }
 
 fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
@@ -129,10 +486,10 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     GET_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let DeploymentPath { tenant, version } = &req.path;
+            let DeploymentPath { tenant, deployment } = &req.path;
             let record = state
                 .depot
-                .deployment_get(tenant, *version)
+                .deployment_get(tenant, deployment)
                 .await
                 .or_internal()?
                 .ok_or_else(|| {
@@ -143,7 +500,7 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     )
                 })?;
             let config = state
-                .active_config(tenant, *version)
+                .active_config(tenant, deployment.clone())
                 .await
                 .or_internal()?
                 .ok_or_else(|| {
@@ -172,9 +529,9 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
     GET_DEPLOYMENT_CONFIG.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let DeploymentPath { tenant, version } = &req.path;
+            let DeploymentPath { tenant, deployment } = &req.path;
             let config = state
-                .active_config(tenant, *version)
+                .active_config(tenant, deployment.clone())
                 .await
                 .or_internal()?
                 .ok_or_else(|| {
@@ -258,7 +615,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
         async move {
             let caller: &TenantCaller = req.provided.get();
             let actor = caller.actor().clone();
-            let DeploymentPath { tenant, version } = &req.path;
+            let DeploymentPath { tenant, deployment } = &req.path;
             let ApproveDeploymentRequest { force } = req.payload;
             let current = state
                 .depot
@@ -267,7 +624,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             let target = state
-                .active_config(tenant, *version)
+                .active_config(tenant, deployment.clone())
                 .await
                 .or_internal()?
                 .ok_or_else(|| {
@@ -323,7 +680,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             };
             match state
                 .depot
-                .deployment_approve(tenant, *version, &actor, plan)
+                .deployment_approve(tenant, deployment.clone(), &actor, plan)
                 .await
                 .or_internal()?
             {

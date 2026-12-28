@@ -27,7 +27,7 @@ use crate::actions::{Action, Job};
 use crate::trial::{Prng, REPLICAS};
 use crate::world::{ActionModel, Failure, TenantModel, World};
 use android_dm_protocol::DeviceId;
-use mttx_domain::{CommandKind, DeploymentVersion, DevicePlatform};
+use mttx_domain::{CommandKind, DevicePlatform};
 
 /// How long healing runs.
 pub const HEAL_HORIZON_HOURS: i64 = 97;
@@ -323,7 +323,15 @@ impl World {
                             ),
                         ));
                     };
-                    let model = TenantModel::genesis(id.clone(), *actor, created_by);
+                    let genesis = crate::properties::stored::deployment_ids(&depot, &id)
+                        .await
+                        .map_err(fail)?
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| {
+                            Failure::new("resync", format!("tenant {id} has no deployment"))
+                        })?;
+                    let model = TenantModel::genesis(id.clone(), genesis, *actor, created_by);
                     match self.tenants.iter().position(|tenant| tenant.id == id) {
                         Some(index) => self.tenants[index] = model,
                         None => self.tenants.push(model),
@@ -332,37 +340,35 @@ impl World {
                     self.tenants.len() - 1
                 }
             };
-            for version in crate::properties::stored::deployment_versions(&depot, &row.id)
+            let mut ids = crate::properties::stored::deployment_ids(&depot, &row.id)
                 .await
-                .map_err(fail)?
-            {
-                let version = version.get();
-                if self.tenants[index].deployment(version).is_some() {
-                    continue;
-                }
+                .map_err(fail)?;
+            ids.retain(|id| self.tenants[index].deployment_by_id(id).is_none());
+            for id in ids {
                 match &intent {
                     Some(crate::world::Intent::Deployment { tenant, deployment })
                         if *tenant == index =>
                     {
-                        self.tenants[index]
-                            .deployments
-                            .push(crate::world::DeploymentModel {
-                                version,
-                                ..deployment.clone()
-                            });
+                        self.record_deployment(index, id, deployment);
                     }
                     _ => {
                         return Err(Failure::new(
                             "resync",
                             format!(
-                                "the depot holds v{version} of {id} that the model didn't send"
+                                "the depot holds {id} of {} that the model didn't send",
+                                row.id
                             ),
                         ));
                     }
                 }
             }
+            let active = row
+                .active_deployment
+                .as_ref()
+                .and_then(|id| self.tenants[index].deployment_by_id(id))
+                .map(|deployment| deployment.version);
             let tenant = &mut self.tenants[index];
-            tenant.active = row.active_deployment.map(DeploymentVersion::get);
+            tenant.active = active;
             tenant.domain = row.domain.is_some();
             match (row.deleted_at.is_some(), tenant.deleted_at.is_some()) {
                 (true, false) => tenant.deleted_at = Some(now),
@@ -374,7 +380,11 @@ impl World {
                     continue;
                 };
                 let actions = depot
-                    .device_action_list(&row.id, &DeviceId::new(server_id))
+                    .device_action_list(
+                        &row.id,
+                        &DeviceId::parse(&server_id)
+                            .map_err(|error| Failure::new("resync", error.to_string()))?,
+                    )
                     .await
                     .map_err(fail)?;
                 for action in actions {

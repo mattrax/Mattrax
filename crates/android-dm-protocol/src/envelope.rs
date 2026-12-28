@@ -527,7 +527,7 @@ mod tests {
         let server_secret = decode_server_private_key(&server_private_der).expect("secret");
         let (device_signing, device_spki) = device_key();
         let tenant = TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant");
-        let device = DeviceId::new("dev_1");
+        let device = DeviceId::from_label("dev_1");
 
         let mut prepared = prepare_device_request(
             &mut test_rng(),

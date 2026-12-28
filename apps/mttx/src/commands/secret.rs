@@ -165,8 +165,8 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
             && usage.referenced
         {
             eprintln!(
-                "warning: active deployment v{} references {name}; its snapshot keeps working",
-                usage.version
+                "warning: active deployment {} references {name}; its snapshot keeps working",
+                usage.deployment
             );
         }
         client

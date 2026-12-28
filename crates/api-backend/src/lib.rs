@@ -79,7 +79,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
     Api::<mttx_api::V1>::new()
         .group(handlers_tenants::tenants(Arc::clone(&state)))
         .group(handlers_secrets::secrets(Arc::clone(&state)))
-        .group(handlers_files::files(Arc::clone(&state)))
+        .group(handlers_files::blobs(Arc::clone(&state)))
         .group(handlers_deployments::deployments(Arc::clone(&state)))
         .group(handlers_domains::domains(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))

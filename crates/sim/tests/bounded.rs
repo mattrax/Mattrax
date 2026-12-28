@@ -24,7 +24,7 @@ fn budget() -> (u64, usize) {
             .unwrap_or(default)
     };
     (
-        read("MTTX_SIM_SEEDS", 16),
+        read("MTTX_SIM_SEEDS", 24),
         read("MTTX_SIM_STEPS", 40) as usize,
     )
 }

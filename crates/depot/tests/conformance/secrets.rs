@@ -18,7 +18,7 @@ pub(crate) async fn test_secret_detail(depot: &Depot) {
             NewDeployment { secrets: vec![SecretRef {
                     name: name.clone(),
                     version: SecretVersion::new(1).expect("version"),
-                }], ..NewDeployment::of(sha("config-secret-detail")) },
+                }], ..deployment_of(sha("config-secret-detail")) },
             &actor,
         ), DeploymentCreate::Created(deployment) => deployment);
 
@@ -33,7 +33,7 @@ pub(crate) async fn test_secret_detail(depot: &Depot) {
     assert_eq!(detail.secret.latest_version.get(), 2);
     assert_eq!(detail.versions.len(), 2);
     assert_eq!(detail.versions[0].version.get(), 1);
-    assert_eq!(detail.versions[0].deployments, vec![created.version]);
+    assert_eq!(detail.versions[0].deployments, vec![created.id.clone()]);
     assert_eq!(detail.versions[0].deleted_at, None);
     assert_eq!(detail.versions[0].created_by, first_by);
     assert_eq!(detail.versions[1].version.get(), 2);
@@ -47,12 +47,12 @@ pub(crate) async fn test_secret_detail(depot: &Depot) {
     );
     assert!(deleted.secret.deleted_at.is_some());
     assert_eq!(deleted.versions.len(), 2);
-    assert_eq!(deleted.versions[0].deployments, vec![created.version]);
+    assert_eq!(deleted.versions[0].deployments, vec![created.id.clone()]);
     assert!(deleted.versions[0].deleted_at.is_some());
     assert!(deleted.versions[1].deployments.is_empty());
     assert!(deleted.versions[1].deleted_at.is_some());
     assert_eq!(
-        ok(depot.deployment_secrets(&tenant_id, created.version).await),
+        ok(depot.deployment_secrets(&tenant_id, &created.id).await),
         vec![(
             SecretRef {
                 name: name.clone(),

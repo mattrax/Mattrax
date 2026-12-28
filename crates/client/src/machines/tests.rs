@@ -11,7 +11,7 @@ use crate::setup_secret::SetupSecret;
 use mttx_api::{
     EndpointError, Health, HealthStatus, ServicesHealth, ServicesState, TenantCreation, Version,
 };
-use mttx_domain::{Tenant, TenantId, Timestamp};
+use mttx_domain::{DeploymentId, Tenant, TenantId, Timestamp};
 use mttx_machine::check::{Limits, Spec, Stepped, explore};
 use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, WaitState, run};
 use std::marker::PhantomData;
@@ -415,7 +415,7 @@ fn tenant_with(id: TenantId) -> Tenant {
         domain: None,
         management_host: None,
         created_at: timestamp(1),
-        active_deployment: None,
+        active_deployment: Some(DeploymentId::from_label("dpl_genesis")),
         deleted_at: None,
         restore_by: None,
     }
@@ -702,12 +702,7 @@ fn unknown_codes_decode_as_unrecognised() {
     assert!(error.is_session_expired());
     assert!(error.issues().is_empty());
 
-    for code in [
-        "invalid-secrets",
-        "missing-apns",
-        "missing-files",
-        "invalid-config",
-    ] {
+    for code in ["invalid-secrets", "missing-apns", "invalid-config"] {
         let error: mttx_api::CreateDeploymentError = serde_json::from_str(&format!(
             r#"{{"type":"about:blank#{code}","title":"Unprocessable","status":422,"detail":"bad","code":"{code}","issues":[{{"code":"{code}","pointer":"","message":"m","severity":"error"}}]}}"#
         ))
@@ -715,6 +710,12 @@ fn unknown_codes_decode_as_unrecognised() {
         assert_eq!(error.issues().len(), 1, "{code}");
         assert_eq!(error.issues()[0].code, code);
     }
+    let error: mttx_api::CommitDeploymentError = serde_json::from_str(
+        r#"{"type":"about:blank#missing-files","title":"Unprocessable","status":422,"detail":"bad","code":"missing-files","issues":[{"code":"missing-file","pointer":"","message":"m","severity":"error"}]}"#,
+    )
+    .expect("issue error decodes");
+    assert_eq!(error.issues().len(), 1);
+    assert_eq!(error.issues()[0].code, "missing-file");
 }
 
 struct SignInSpec<F>(PhantomData<F>);

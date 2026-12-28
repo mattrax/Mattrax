@@ -53,38 +53,7 @@ impl FromStr for DeclarationId {
     }
 }
 
-/// A policy identity: `pol_` followed by a ULID.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct PolicyId(String);
-
-impl mttx_domain::Identifier for PolicyId {
-    fn generate(clock: &dyn mttx_domain::Clock, entropy: &dyn mttx_domain::Entropy) -> Self {
-        Self(format!("pol_{}", mttx_domain::new_ulid(clock, entropy)))
-    }
-}
-
-impl PolicyId {
-    pub fn parse(value: impl Into<String>) -> Result<Self, String> {
-        let value = value.into();
-        let Some(rest) = value.strip_prefix("pol_") else {
-            return Err("policy id must start with 'pol_'".to_owned());
-        };
-        if rest.len() != 26 || ulid::Ulid::from_str(rest).is_err() {
-            return Err("policy id must be 'pol_' followed by a 26-character ULID".to_owned());
-        }
-        Ok(Self(value))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for PolicyId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+pub use mttx_domain::PolicyId;
 
 /// A declaration's content token: SHA-256 of canonical content.
 pub type ContentToken = Sha256;

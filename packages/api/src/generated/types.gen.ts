@@ -45,7 +45,7 @@ export type AccessEntry = {
 /**
  * Activation
  *
- * One activation of a deployment: an approval that made it the active version.
+ * One activation of a deployment: an approval that made it the active deployment.
  */
 export type Activation = {
     activated_at: string;
@@ -550,6 +550,80 @@ export type ClaimValue = string | number | boolean | Array<ClaimValue> | {
 };
 
 /**
+ * CommitDeploymentError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type CommitDeploymentError = {
+    code: 'deployment-not-found';
+    detail?: string;
+} | {
+    code: 'already-committed';
+    detail?: string;
+} | {
+    code: 'missing-files';
+    detail?: string;
+    issues?: Array<Issue>;
+} | {
+    code: 'hash-mismatch';
+    detail?: string;
+} | {
+    code: 'invalid-config';
+    detail?: string;
+    issues?: Array<Issue>;
+} | {
+    code: 'missing-apns';
+    detail?: string;
+    issues?: Array<Issue>;
+} | {
+    code: 'draft-incomplete';
+    detail?: string;
+} | {
+    code: 'invalid-tenant';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'no-access';
+    detail?: string;
+} | {
+    code: 'not-allowed';
+    detail?: string;
+} | {
+    code: 'insufficient-permission';
+    detail?: string;
+} | {
+    code: 'unauthorized';
+    detail?: string;
+} | {
+    code: 'session-expired';
+    detail?: string;
+    provider?: string;
+    tenant?: string;
+} | {
+    code: 'session-revoked';
+    detail?: string;
+} | {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'session-refreshing';
+    detail?: string;
+} | {
+    code: 'idp-unavailable';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
  * CommonError
  *
  * A typed error response, decoded by its `code`.
@@ -581,6 +655,83 @@ export type Compliance = {
 };
 
 /**
+ * CreateDeploymentDownloadsError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type CreateDeploymentDownloadsError = {
+    code: 'deployment-not-found';
+    detail?: string;
+} | {
+    code: 'file-not-found';
+    detail?: string;
+} | {
+    code: 'invalid-tenant';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'no-access';
+    detail?: string;
+} | {
+    code: 'not-allowed';
+    detail?: string;
+} | {
+    code: 'insufficient-permission';
+    detail?: string;
+} | {
+    code: 'unauthorized';
+    detail?: string;
+} | {
+    code: 'session-expired';
+    detail?: string;
+    provider?: string;
+    tenant?: string;
+} | {
+    code: 'session-revoked';
+    detail?: string;
+} | {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'session-refreshing';
+    detail?: string;
+} | {
+    code: 'idp-unavailable';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
+ * CreateDeploymentDownloadsRequest
+ *
+ * Files a committed deployment references, to download.
+ */
+export type CreateDeploymentDownloadsRequest = {
+    sha256: Array<string>;
+};
+
+/**
+ * CreateDeploymentDownloadsResponse
+ *
+ * Where to download the requested files.
+ */
+export type CreateDeploymentDownloadsResponse = {
+    /**
+     * One presigned URL per file.
+     */
+    downloads: Array<DownloadTarget>;
+};
+
+/**
  * CreateDeploymentError
  *
  * A typed error response, decoded by its `code`.
@@ -595,10 +746,6 @@ export type CreateDeploymentError = {
     issues?: Array<Issue>;
 } | {
     code: 'missing-apns';
-    detail?: string;
-    issues?: Array<Issue>;
-} | {
-    code: 'missing-files';
     detail?: string;
     issues?: Array<Issue>;
 } | {
@@ -653,7 +800,7 @@ export type CreateDeploymentError = {
  */
 export type CreateDeploymentRequest = {
     /**
-     * The tenant's resolved configuration. Every file it references must already be uploaded.
+     * The tenant's resolved configuration. The files it references are uploaded after the deployment is created.
      */
     config: ResolvedConfig;
     /**
@@ -719,164 +866,6 @@ export type CreateDeviceActionError = {
     detail?: string;
 } | {
     code: string;
-};
-
-/**
- * CreateFileDownloadsError
- *
- * A typed error response, decoded by its `code`.
- */
-export type CreateFileDownloadsError = {
-    code: 'file-not-found';
-    detail?: string;
-} | {
-    code: 'invalid-tenant';
-    detail?: string;
-} | {
-    code: 'tenant-not-found';
-    detail?: string;
-} | {
-    code: 'no-access';
-    detail?: string;
-} | {
-    code: 'not-allowed';
-    detail?: string;
-} | {
-    code: 'insufficient-permission';
-    detail?: string;
-} | {
-    code: 'unauthorized';
-    detail?: string;
-} | {
-    code: 'session-expired';
-    detail?: string;
-    provider?: string;
-    tenant?: string;
-} | {
-    code: 'session-revoked';
-    detail?: string;
-} | {
-    code: 'origin-mismatch';
-    detail?: string;
-} | {
-    code: 'session-refreshing';
-    detail?: string;
-} | {
-    code: 'idp-unavailable';
-    detail?: string;
-} | {
-    code: 'internal-error';
-    detail?: string;
-} | {
-    code: 'http-error';
-    detail?: string;
-} | {
-    code: string;
-};
-
-/**
- * CreateFileDownloadsRequest
- *
- * Files the client wants to download.
- */
-export type CreateFileDownloadsRequest = {
-    sha256: Array<string>;
-};
-
-/**
- * CreateFileDownloadsResponse
- *
- * Where to download the requested files.
- */
-export type CreateFileDownloadsResponse = {
-    /**
-     * One presigned URL per file.
-     */
-    downloads: Array<DownloadTarget>;
-};
-
-/**
- * CreateFileUploadsError
- *
- * A typed error response, decoded by its `code`.
- */
-export type CreateFileUploadsError = {
-    code: 'file-too-large';
-    detail?: string;
-} | {
-    code: 'invalid-request';
-    detail?: string;
-} | {
-    code: 'invalid-tenant';
-    detail?: string;
-} | {
-    code: 'tenant-not-found';
-    detail?: string;
-} | {
-    code: 'no-access';
-    detail?: string;
-} | {
-    code: 'not-allowed';
-    detail?: string;
-} | {
-    code: 'insufficient-permission';
-    detail?: string;
-} | {
-    code: 'unauthorized';
-    detail?: string;
-} | {
-    code: 'session-expired';
-    detail?: string;
-    provider?: string;
-    tenant?: string;
-} | {
-    code: 'session-revoked';
-    detail?: string;
-} | {
-    code: 'origin-mismatch';
-    detail?: string;
-} | {
-    code: 'session-refreshing';
-    detail?: string;
-} | {
-    code: 'idp-unavailable';
-    detail?: string;
-} | {
-    code: 'internal-error';
-    detail?: string;
-} | {
-    code: 'http-error';
-    detail?: string;
-} | {
-    code: string;
-};
-
-/**
- * CreateFileUploadsRequest
- *
- * Files the client wants to upload.
- */
-export type CreateFileUploadsRequest = {
-    /**
-     * The files, identified by content hash.
-     */
-    files: Array<FileUploadSpec>;
-};
-
-/**
- * CreateFileUploadsResponse
- *
- * The result of a file upload manifest: what the server already has, and where to upload the rest.
- */
-export type CreateFileUploadsResponse = {
-    /**
-     * Requested files the server already stores with the requested size. Nothing to upload.
-     */
-    existing: Array<FileInfo>;
-    /**
-     * One target per requested file the server does not store. Multipart targets carry every part URL.
-     */
-    uploads: Array<UploadTarget>;
 };
 
 /**
@@ -1279,11 +1268,15 @@ export type Deployment = {
      */
     activations: Array<Activation>;
     /**
-     * Version that was active when this deployment was created.
+     * Deployment that was active when this deployment was created.
      */
-    base: number | null;
+    base: string | null;
     created_at: string;
     created_by: Actor;
+    /**
+     * The deployment's identifier, unique within the tenant.
+     */
+    id: string;
     /**
      * Note describing the change.
      */
@@ -1292,10 +1285,6 @@ export type Deployment = {
      * Pending, active or superseded.
      */
     state: DeploymentState;
-    /**
-     * The deployment's version number, unique within the tenant.
-     */
-    version: number;
     /**
      * Problems recorded for this deployment. Approving a deployment that has
      * warnings requires acknowledging them with `force`.
@@ -1314,15 +1303,19 @@ export type DeploymentDetail = {
      */
     activations: Array<Activation>;
     /**
-     * Version that was active when this deployment was created.
+     * Deployment that was active when this deployment was created.
      */
-    base: number | null;
+    base: string | null;
     created_at: string;
     created_by: Actor;
     /**
      * Files the configuration references.
      */
     files: Array<FileInfo>;
+    /**
+     * The deployment's identifier, unique within the tenant.
+     */
+    id: string;
     /**
      * Note describing the change.
      */
@@ -1335,10 +1328,6 @@ export type DeploymentDetail = {
      * Pending, active or superseded.
      */
     state: DeploymentState;
-    /**
-     * The deployment's version number, unique within the tenant.
-     */
-    version: number;
     /**
      * Problems recorded for this deployment. Approving a deployment that has
      * warnings requires acknowledging them with `force`.
@@ -1356,15 +1345,32 @@ export type DeploymentList = {
     /**
      * Cursor for the next page. Absent on the last page.
      */
-    next_cursor: number | null;
+    next_cursor: string | null;
 };
 
 /**
  * DeploymentState
  *
- * Where a deployment is, derived from its activations and the tenant's active version.
+ * Where a deployment is, derived from its activations and the tenant's active deployment.
  */
 export type DeploymentState = 'pending' | 'active' | 'superseded';
+
+/**
+ * DeploymentUploads
+ *
+ * A draft deployment and the uploads its files need.
+ */
+export type DeploymentUploads = {
+    /**
+     * Files the configuration references that the server already stores with the requested size. Nothing to upload.
+     */
+    existing: Array<FileInfo>;
+    id: string;
+    /**
+     * One target per file the configuration references that the server does not store. Multipart targets carry every part URL.
+     */
+    uploads: Array<UploadTarget>;
+};
 
 /**
  * DeviceAction
@@ -1899,19 +1905,6 @@ export type EnrollmentInfo = {
  * A stored file.
  */
 export type FileInfo = {
-    sha256: string;
-    /**
-     * Size of the file in bytes.
-     */
-    size: number;
-};
-
-/**
- * FileUploadSpec
- *
- * A file the client wants to upload.
- */
-export type FileUploadSpec = {
     sha256: string;
     /**
      * Size of the file in bytes.
@@ -3247,6 +3240,62 @@ export type Provider = {
 };
 
 /**
+ * RefreshDeploymentUploadsError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type RefreshDeploymentUploadsError = {
+    code: 'deployment-not-found';
+    detail?: string;
+} | {
+    code: 'draft-incomplete';
+    detail?: string;
+} | {
+    code: 'invalid-tenant';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'no-access';
+    detail?: string;
+} | {
+    code: 'not-allowed';
+    detail?: string;
+} | {
+    code: 'insufficient-permission';
+    detail?: string;
+} | {
+    code: 'unauthorized';
+    detail?: string;
+} | {
+    code: 'session-expired';
+    detail?: string;
+    provider?: string;
+    tenant?: string;
+} | {
+    code: 'session-revoked';
+    detail?: string;
+} | {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'session-refreshing';
+    detail?: string;
+} | {
+    code: 'idp-unavailable';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
  * ResolvedConfig
  *
  * The root of a resolved tenant configuration.
@@ -3413,7 +3462,7 @@ export type SecretVersionDetail = {
     /**
      * The deployments that reference this version, oldest first.
      */
-    deployments: Array<number>;
+    deployments: Array<string>;
     version: number;
 };
 
@@ -3651,9 +3700,9 @@ export type Support = {
  */
 export type Tenant = {
     /**
-     * Version of the deployment rolled out to devices.
+     * The deployment rolled out to devices.
      */
-    active_deployment: number | null;
+    active_deployment: string | null;
     created_at: string;
     /**
      * When the tenant was deleted.
@@ -3772,9 +3821,9 @@ export type TenantCreation = {
  */
 export type TenantEntry = {
     /**
-     * Version of the deployment rolled out to devices.
+     * The deployment rolled out to devices.
      */
-    active_deployment: number | null;
+    active_deployment: string | null;
     created_at: string;
     /**
      * When the tenant was deleted.
@@ -3848,9 +3897,9 @@ export type TenantSupport = {
  */
 export type TenantView = {
     /**
-     * Version of the deployment rolled out to devices.
+     * The deployment rolled out to devices.
      */
-    active_deployment: number | null;
+    active_deployment: string | null;
     created_at: string;
     /**
      * When the tenant was deleted.
@@ -4724,7 +4773,7 @@ export type ListDeploymentsData = {
         /**
          * The `next_cursor` from the previous page.
          */
-        cursor?: number;
+        cursor?: string;
     };
     url: '/api/v1/tenants/{tenant}/deployments';
 };
@@ -4820,7 +4869,6 @@ export type CreateDeploymentErrors = {
      * - `invalid-config` — The configuration fails validation, so no deployment was created. `issues` lists each problem with the JSON pointer of its field; fix them and create the deployment again.
      * - `invalid-secrets` — A secret reference doesn't name the latest live version of an existing secret, so no deployment was created. `issues` lists each reference; point it at the latest version and retry.
      * - `missing-apns` — Apple policies or enrollment need an APNs certificate the tenant doesn't have yet. Run `mttx apple apns setup`, then create the deployment again.
-     * - `missing-files` — The configuration references files that haven't been uploaded, so no deployment was created. Upload them through the files API, then create the deployment again; `detail` lists their hashes.
      */
     422: CreateDeploymentError;
     /**
@@ -4838,9 +4886,9 @@ export type CreateDeploymentError2 = CreateDeploymentErrors[keyof CreateDeployme
 
 export type CreateDeploymentResponses = {
     /**
-     * The new pending deployment.
+     * The draft deployment and the uploads it needs.
      */
-    201: Deployment;
+    201: DeploymentUploads;
 };
 
 export type CreateDeploymentResponse = CreateDeploymentResponses[keyof CreateDeploymentResponses];
@@ -4849,10 +4897,10 @@ export type GetDeploymentData = {
     body?: never;
     path: {
         tenant: string;
-        version: number;
+        deployment: string;
     };
     query?: never;
-    url: '/api/v1/tenants/{tenant}/deployments/{version}';
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}';
 };
 
 export type GetDeploymentErrors = {
@@ -4906,10 +4954,10 @@ export type ApproveDeploymentData = {
     body: ApproveDeploymentRequest;
     path: {
         tenant: string;
-        version: number;
+        deployment: string;
     };
     query?: never;
-    url: '/api/v1/tenants/{tenant}/deployments/{version}/approve';
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/approve';
 };
 
 export type ApproveDeploymentErrors = {
@@ -4975,14 +5023,83 @@ export type ApproveDeploymentResponses = {
 
 export type ApproveDeploymentResponse = ApproveDeploymentResponses[keyof ApproveDeploymentResponses];
 
+export type CommitDeploymentData = {
+    body?: never;
+    path: {
+        tenant: string;
+        deployment: string;
+    };
+    query?: never;
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/commit';
+};
+
+export type CommitDeploymentErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.
+     */
+    400: DecodeError;
+    /**
+     * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
+     */
+    401: CommitDeploymentError;
+    /**
+     * - `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.
+     * - `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.
+     * - `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.
+     */
+    403: CommitDeploymentError;
+    /**
+     * - `deployment-not-found` — The tenant has no draft deployment with this ID. It expired, or it never existed; create a new deployment.
+     * - `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.
+     */
+    404: CommitDeploymentError;
+    /**
+     * - `already-committed` — This deployment was already committed, so there is nothing to commit. Approve it to activate it.
+     * - `draft-incomplete` — The draft's stored configuration or a compiled object it depends on was removed before it was committed, so it can't be committed. Create the deployment again.
+     */
+    409: CommitDeploymentError;
+    /**
+     * - `missing-files` — The draft references files that haven't been uploaded yet, so it isn't committed. `issues` lists their hashes; upload them through the draft's upload targets, refresh them if needed, then commit again.
+     * - `hash-mismatch` — A referenced file was uploaded with different content than its hash and size, so the draft isn't committed. Upload that file again.
+     * - `invalid-config` — The draft's configuration could not be compiled against its files, so it isn't committed. `issues` lists each problem; fix the configuration and create a new deployment.
+     * - `missing-apns` — Apple policies or enrollment need an APNs certificate the tenant doesn't have yet. Run `mttx apple apns setup`, then commit again.
+     */
+    422: CommitDeploymentError;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: CommitDeploymentError;
+    /**
+     * - `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.
+     * - `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.
+     */
+    503: CommitDeploymentError;
+};
+
+export type CommitDeploymentError2 = CommitDeploymentErrors[keyof CommitDeploymentErrors];
+
+export type CommitDeploymentResponses = {
+    /**
+     * The committed deployment, pending approval.
+     */
+    200: Deployment;
+};
+
+export type CommitDeploymentResponse = CommitDeploymentResponses[keyof CommitDeploymentResponses];
+
 export type GetDeploymentConfigData = {
     body?: never;
     path: {
         tenant: string;
-        version: number;
+        deployment: string;
     };
     query?: never;
-    url: '/api/v1/tenants/{tenant}/deployments/{version}/config';
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/config';
 };
 
 export type GetDeploymentConfigErrors = {
@@ -5031,6 +5148,133 @@ export type GetDeploymentConfigResponses = {
 };
 
 export type GetDeploymentConfigResponse = GetDeploymentConfigResponses[keyof GetDeploymentConfigResponses];
+
+export type CreateDeploymentDownloadsData = {
+    body: CreateDeploymentDownloadsRequest;
+    path: {
+        tenant: string;
+        deployment: string;
+    };
+    query?: never;
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/downloads';
+};
+
+export type CreateDeploymentDownloadsErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.
+     */
+    400: DecodeError;
+    /**
+     * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
+     */
+    401: CreateDeploymentDownloadsError;
+    /**
+     * - `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.
+     * - `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.
+     * - `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.
+     */
+    403: CreateDeploymentDownloadsError;
+    /**
+     * - `deployment-not-found` — The tenant has no committed deployment with this ID. Drafts can't be downloaded; commit the deployment first.
+     * - `file-not-found` — A requested file isn't referenced by this deployment, or isn't stored. `detail` names the file.
+     * - `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.
+     */
+    404: CreateDeploymentDownloadsError;
+    /**
+     * The request body is larger than its limit.
+     */
+    413: unknown;
+    /**
+     * The request body is not `application/json`.
+     */
+    415: unknown;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: CreateDeploymentDownloadsError;
+    /**
+     * - `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.
+     * - `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.
+     */
+    503: CreateDeploymentDownloadsError;
+};
+
+export type CreateDeploymentDownloadsError2 = CreateDeploymentDownloadsErrors[keyof CreateDeploymentDownloadsErrors];
+
+export type CreateDeploymentDownloadsResponses = {
+    /**
+     * Download URLs for the files.
+     */
+    200: CreateDeploymentDownloadsResponse;
+};
+
+export type CreateDeploymentDownloadsResponse2 = CreateDeploymentDownloadsResponses[keyof CreateDeploymentDownloadsResponses];
+
+export type RefreshDeploymentUploadsData = {
+    body?: never;
+    path: {
+        tenant: string;
+        deployment: string;
+    };
+    query?: never;
+    url: '/api/v1/tenants/{tenant}/deployments/{deployment}/uploads';
+};
+
+export type RefreshDeploymentUploadsErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.
+     */
+    400: DecodeError;
+    /**
+     * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
+     * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
+     */
+    401: RefreshDeploymentUploadsError;
+    /**
+     * - `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.
+     * - `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.
+     * - `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.
+     */
+    403: RefreshDeploymentUploadsError;
+    /**
+     * - `deployment-not-found` — The tenant has no draft deployment with this ID. It was committed, it expired, or it never existed; create a new deployment.
+     * - `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.
+     */
+    404: RefreshDeploymentUploadsError;
+    /**
+     * - `draft-incomplete` — The draft's stored configuration or a compiled object it depends on was removed, so the draft can't be completed. Create the deployment again.
+     */
+    409: RefreshDeploymentUploadsError;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: RefreshDeploymentUploadsError;
+    /**
+     * - `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.
+     * - `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.
+     */
+    503: RefreshDeploymentUploadsError;
+};
+
+export type RefreshDeploymentUploadsError2 = RefreshDeploymentUploadsErrors[keyof RefreshDeploymentUploadsErrors];
+
+export type RefreshDeploymentUploadsResponses = {
+    /**
+     * The draft's uploads.
+     */
+    200: DeploymentUploads;
+};
+
+export type RefreshDeploymentUploadsResponse = RefreshDeploymentUploadsResponses[keyof RefreshDeploymentUploadsResponses];
 
 export type ListDevicesData = {
     body?: never;
@@ -5611,139 +5855,6 @@ export type GetDomainStatusResponses = {
 };
 
 export type GetDomainStatusResponse = GetDomainStatusResponses[keyof GetDomainStatusResponses];
-
-export type CreateFileDownloadsData = {
-    body: CreateFileDownloadsRequest;
-    path: {
-        tenant: string;
-    };
-    query?: never;
-    url: '/api/v1/tenants/{tenant}/files/downloads';
-};
-
-export type CreateFileDownloadsErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     *
-     * - `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.
-     */
-    400: DecodeError;
-    /**
-     * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
-     * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
-     */
-    401: CreateFileDownloadsError;
-    /**
-     * - `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.
-     * - `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.
-     * - `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.
-     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.
-     */
-    403: CreateFileDownloadsError;
-    /**
-     * - `file-not-found` — A requested file isn't stored for this tenant, so it can't be downloaded. Upload it first; `detail` names the file.
-     * - `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.
-     */
-    404: CreateFileDownloadsError;
-    /**
-     * The request body is larger than its limit.
-     */
-    413: unknown;
-    /**
-     * The request body is not `application/json`.
-     */
-    415: unknown;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: CreateFileDownloadsError;
-    /**
-     * - `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.
-     * - `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.
-     */
-    503: CreateFileDownloadsError;
-};
-
-export type CreateFileDownloadsError2 = CreateFileDownloadsErrors[keyof CreateFileDownloadsErrors];
-
-export type CreateFileDownloadsResponses = {
-    /**
-     * Download URLs for the files.
-     */
-    200: CreateFileDownloadsResponse;
-};
-
-export type CreateFileDownloadsResponse2 = CreateFileDownloadsResponses[keyof CreateFileDownloadsResponses];
-
-export type CreateFileUploadsData = {
-    body: CreateFileUploadsRequest;
-    path: {
-        tenant: string;
-    };
-    query?: never;
-    url: '/api/v1/tenants/{tenant}/files/uploads';
-};
-
-export type CreateFileUploadsErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     *
-     * - `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.
-     */
-    400: DecodeError;
-    /**
-     * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
-     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again through the provider named in `provider` for the tenant in `tenant` (or `POST /auth/sso/start` without a tenant), then retry.
-     * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
-     */
-    401: CreateFileUploadsError;
-    /**
-     * - `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.
-     * - `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.
-     * - `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.
-     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.
-     */
-    403: CreateFileUploadsError;
-    /**
-     * - `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.
-     */
-    404: CreateFileUploadsError;
-    /**
-     * The request body is larger than its limit.
-     *
-     * - `file-too-large` — A file is larger than the server accepts (5 TiB, or more parts than a multipart upload allows). Reduce the file size and retry.
-     */
-    413: CreateFileUploadsError;
-    /**
-     * The request body is not `application/json`.
-     */
-    415: unknown;
-    /**
-     * - `invalid-request` — The upload request is invalid: it names more files than one request can query. Split the request and retry.
-     */
-    422: CreateFileUploadsError;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: CreateFileUploadsError;
-    /**
-     * - `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.
-     * - `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.
-     */
-    503: CreateFileUploadsError;
-};
-
-export type CreateFileUploadsError2 = CreateFileUploadsErrors[keyof CreateFileUploadsErrors];
-
-export type CreateFileUploadsResponses = {
-    /**
-     * The files the server already has and the upload targets for the rest.
-     */
-    200: CreateFileUploadsResponse;
-};
-
-export type CreateFileUploadsResponse2 = CreateFileUploadsResponses[keyof CreateFileUploadsResponses];
 
 export type RestoreTenantData = {
     body?: never;
