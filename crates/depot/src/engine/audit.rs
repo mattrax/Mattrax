@@ -141,6 +141,33 @@ impl Depot {
         insert_audit(tx, &event).await
     }
 
+    /// Records the event for a change `grant` covers in `tenant`, for a grant whose scope
+    /// spans tenants. The event names the grant's principal and origin, and the tenant the
+    /// change touched.
+    pub(crate) async fn record_in<G>(
+        &self,
+        tx: &mut Transaction,
+        tenant: &TenantId,
+        grant: &G,
+        outcome: Outcome,
+        data: AuditData,
+    ) -> Result<(), Error>
+    where
+        G: Granted,
+        G::Principal: AuditSource,
+    {
+        let event = AuditEvent::new(
+            AuditEventId::generate(&*self.clock, &*self.entropy),
+            tenant.clone(),
+            self.clock.now(),
+            grant.actor(),
+            grant.origin().cloned(),
+            outcome,
+            data,
+        );
+        insert_audit(tx, &event).await
+    }
+
     /// Appends an event that no other write records, such as a read or a check-in that changes nothing.
     pub async fn audit_append(&self, event: &AuditEvent) -> Result<(), Error> {
         op("append audit event", async {

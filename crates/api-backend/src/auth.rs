@@ -17,7 +17,9 @@ use mttx_authz::{
 use mttx_domain::audit::{
     AuditActor, AuditData, AuditEvent, Credential, Outcome, RequestOrigin, SessionHint,
 };
-use mttx_domain::{AuditEventId, Identifier, PermissionSet, Tenant, TenantId};
+use mttx_domain::{
+    AuditEventId, DeviceId, DevicePlatform, Identifier, PermissionSet, Tenant, TenantId,
+};
 use ruse::{Body, Errors, LayerRequest, Next, PeerAddr, StatusCode};
 use serde::Serialize;
 
@@ -606,6 +608,29 @@ fn denied(reason: &Denied) -> Errors<()> {
 /// A new audit event identifier, from the server's clock and entropy.
 pub fn new_event_id(state: &ApiState) -> AuditEventId {
     AuditEventId::generate(&*state.clock, &*state.entropy)
+}
+
+/// The grant a device holds once it has authenticated over a device protocol: the device itself,
+/// in its tenant.
+pub type DeviceGrant = Grant<mttx_authz::DeviceProtocol, mttx_authz::Tenant, mttx_authz::Device>;
+
+/// Mints the grant for a device that authenticated in `tenant`. The device's authentication is the
+/// requirement, so nothing is checked here.
+pub fn device_grant(
+    state: &ApiState,
+    device: DeviceId,
+    platform: DevicePlatform,
+    tenant: TenantId,
+    origin: Option<RequestOrigin>,
+) -> DeviceGrant {
+    state.authority.device(
+        mttx_authz::Device {
+            device,
+            platform,
+            origin,
+        },
+        tenant,
+    )
 }
 
 /// Records `auth.session_used` the first time a grant's session (or, for a sessionless

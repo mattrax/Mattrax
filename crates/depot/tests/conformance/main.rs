@@ -43,11 +43,11 @@ use devices::*;
 use ephemeral::*;
 use mttx_authz::{
     AllowanceRefresh, CallerIdentity, DeletedTenant, DeploymentsApprove, DeploymentsRead,
-    DeploymentsWrite, DevicesManage, Grant, Identity, Purge, Requirement, SecretsRead,
-    SecretsWrite, Server, Sweep, System, SystemCapability, Tenant, TenantsCreate, TenantsWrite,
-    testing::mint,
+    DeploymentsWrite, DeviceProtocol, DevicesManage, Grant, Identity, Purge, Requirement,
+    SecretsRead, SecretsWrite, Server, Sweep, System, SystemCapability, Tenant, TenantsCreate,
+    TenantsWrite, testing::mint,
 };
-use mttx_domain::audit::Credential;
+use mttx_domain::audit::{CheckinMessage, Credential};
 use secrets::*;
 use tenants::*;
 
@@ -122,6 +122,16 @@ fn purge_grant() -> Grant<Purge, Server, System> {
     mint(
         System {
             task: mttx_domain::audit::SystemTask::Purge,
+        },
+        Server,
+    )
+}
+
+/// The grant the sweep runs under, for tests of the Android cleanup.
+fn sweep_grant() -> Grant<Sweep, Server, System> {
+    mint(
+        System {
+            task: mttx_domain::audit::SystemTask::Sweep,
         },
         Server,
     )
@@ -219,6 +229,8 @@ pub async fn run(depot: &Depot) {
     test_android_policies_and_domains(depot).await;
     test_management_hosts(depot).await;
     test_android_device_enrollment(depot).await;
+    test_android_device_audit(depot).await;
+    test_android_cleanup_audit(depot).await;
     test_android_devices(depot).await;
     test_device_actions(depot).await;
     test_device_action_pages(depot).await;

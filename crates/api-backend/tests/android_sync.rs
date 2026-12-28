@@ -12,7 +12,8 @@
 use android_dm_declarations::{DeclarationState, DeclarationStatus, Manifest, StatusReport};
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{CommandAck, CommandOutcome, MDM_PREFIX, ManifestChange, SyncResponse};
-use mttx_domain::Sha256;
+use mttx_domain::audit::{AuditActor, AuditData, AuditFilter, AuditKind, Outcome};
+use mttx_domain::{DevicePlatform, Sha256};
 use mttx_testkit::{
     AndroidDevice, StatusCode, TestServer, TestTenant, android_policy, camera_policy,
 };
@@ -402,4 +403,61 @@ async fn an_unenrolling_device_keeps_syncing_until_it_reports_completion() {
         .sync(&device, &device.sync_request())
         .await
         .assert_error(StatusCode::FORBIDDEN, "device-not-active");
+}
+
+#[tokio::test]
+async fn a_sync_reporting_a_failed_declaration_records_the_failure() {
+    let server = TestServer::builder().fake_oidc().build().await;
+    let (tenant, device) = enrolled_device(&server).await;
+    let (manifest, _) = changed(&synced(&server, &device).await);
+    let mut statuses = applied(&manifest).statuses;
+    statuses[0].state = DeclarationState::Failed {
+        code: "policy_rejected".to_owned(),
+    };
+    let report = StatusReport::new(statuses);
+    let mut request = device.sync_request();
+    request.manifest_token = Some(manifest.token.clone());
+    request.status_token = Some(report.token.clone());
+    request.statuses = Some(report.statuses.clone());
+    server
+        .sync(&device, &request)
+        .await
+        .assert_status(StatusCode::OK);
+
+    let page = server
+        .depot()
+        .audit_list(&tenant.id, &AuditFilter::All, None, 500)
+        .await
+        .unwrap();
+    let mut failed: Vec<_> = page
+        .items
+        .into_iter()
+        .filter(|event| event.data.kind() == AuditKind::DeviceSync)
+        .filter(|event| matches!(event.outcome, Outcome::Failure { .. }))
+        .collect();
+    assert_eq!(failed.len(), 1);
+    let sync = failed.remove(0);
+    assert_eq!(
+        sync.actor,
+        AuditActor::Device {
+            device: device.id.clone(),
+            platform: DevicePlatform::Android,
+        }
+    );
+    assert_eq!(
+        sync.outcome,
+        Outcome::Failure {
+            code: "settings_failed".to_owned(),
+            message: "1 setting(s) failed to apply".to_owned(),
+        }
+    );
+    let AuditData::DeviceSync {
+        applied, failures, ..
+    } = &sync.data
+    else {
+        panic!("a device.sync event");
+    };
+    assert_eq!(*applied as usize, manifest.declarations.len() - 1);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].code.as_deref(), Some("policy_rejected"));
 }

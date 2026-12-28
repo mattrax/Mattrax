@@ -14,7 +14,7 @@ use android_dm_protocol::{
 };
 use bytes::Bytes;
 use http::{Response, StatusCode};
-use mttx_depot::{Device, DeviceState, DeviceSyncUpdate};
+use mttx_depot::{DeviceState, DeviceSyncUpdate};
 use ruse::Body;
 use serde::Serialize;
 
@@ -106,8 +106,11 @@ pub async fn handle_request(
             Ok(response) | Err(response) => response,
         },
         ("POST", ROUTE_SYNC) => sync_device(state, method, path, &body).await,
-        ("POST", ROUTE_UNENROLL_REQUEST | ROUTE_UNENROLL_REPORT) => {
-            unenroll_notice(state, method, path, &body).await
+        ("POST", ROUTE_UNENROLL_REQUEST) => {
+            unenroll_notice(state, method, path, &body, "unenroll_request").await
+        }
+        ("POST", ROUTE_UNENROLL_REPORT) => {
+            unenroll_notice(state, method, path, &body, "unenroll_report").await
         }
         ("GET", ROUTE_EVENTS) => events(state, method, path, headers).await,
         _ => not_found(),

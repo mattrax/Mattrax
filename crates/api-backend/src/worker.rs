@@ -3,9 +3,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use mttx_authz::Sweep;
+
+use crate::lease;
 use crate::state::ApiState;
 
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
+const ANDROID_CLEANUP_LEASE: &str = "android/cleanup";
+const ANDROID_CLEANUP_SECONDS: i64 = 20 * 60;
 
 /// Runs one maintenance pass now, then one every 30 minutes until the task is dropped.
 pub async fn run(state: Arc<ApiState>) {
@@ -24,7 +29,21 @@ pub async fn run_once(state: &ApiState) {
     let now = state.now();
     let unenroll_cutoff =
         now.add_minutes(-(state.mdm.unenroll_unconfirmed_hours.clamp(1, 24 * 365) * 60));
-    if let Err(error) = state.depot.android_cleanup(now, unenroll_cutoff).await {
+    let cleanup = lease::while_held(
+        state,
+        "android-cleanup",
+        ANDROID_CLEANUP_LEASE,
+        ANDROID_CLEANUP_SECONDS,
+        || async {
+            let grant = state.authority.system_server::<Sweep>();
+            state
+                .depot
+                .android_cleanup(&grant, now, unenroll_cutoff)
+                .await
+        },
+    )
+    .await;
+    if let Err(error) = cleanup {
         tracing::error!(%error, "android cleanup failed");
     }
 }

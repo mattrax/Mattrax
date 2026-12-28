@@ -16,8 +16,8 @@ use crate::{
     DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
     NewTenant, Page, SecretRejection, TenantCreate,
 };
-use android_dm_policy::{DeviceFacts, ManagementMode};
-use android_dm_protocol::{CommandOutcome, WakeReason};
+use android_dm_policy::ManagementMode;
+use android_dm_protocol::WakeReason;
 use mttx_domain::Issue;
 use mttx_domain::{
     Activation, Actor, ApnsId, CertificateId, Deployment, DeploymentId, DeploymentState, DeviceId,

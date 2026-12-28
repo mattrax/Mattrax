@@ -9,9 +9,10 @@ use android_dm_protocol::{
 };
 use mttx_config_schema::AndroidEnrollmentMode;
 use mttx_depot::{Android, Device, DeviceEnrollOutcome, DeviceState, NewDeviceEnrollment};
-use mttx_domain::{Identifier as _, Tenant, TenantId};
+use mttx_domain::{DevicePlatform, Identifier as _, Tenant, TenantId};
 
 use super::*;
+use crate::auth::device_grant;
 use crate::handoffs::{self, AndroidDevice, GrantError};
 
 fn conflict(code: &str, detail: impl Into<String>) -> Response<RespBody> {
@@ -306,18 +307,26 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         .await
         .map_err(internal_error)?;
 
+    let enrolling = device_grant(
+        state,
+        DeviceId::generate(&*state.clock, &*state.entropy),
+        DevicePlatform::Android,
+        tenant.id.clone(),
+        None,
+    );
     let outcome = state
         .depot
-        .device_enroll(NewDeviceEnrollment {
-            tenant_id: tenant.id.clone(),
-            device_id: DeviceId::generate(&*state.clock, &*state.entropy),
-            mode: grant.mode,
-            device_public_key_spki: device_key,
-            handoff_id: enrollment_id.clone(),
-            enrolled_user: grant.enrolled_user,
-            max_devices,
-            now: state.now(),
-        })
+        .device_enroll(
+            &enrolling,
+            NewDeviceEnrollment {
+                mode: grant.mode,
+                device_public_key_spki: device_key,
+                handoff_id: enrollment_id.clone(),
+                enrolled_user: grant.enrolled_user,
+                max_devices,
+                now: state.now(),
+            },
+        )
         .await
         .map_err(internal_error)?;
     match outcome {

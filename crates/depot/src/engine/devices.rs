@@ -7,10 +7,21 @@ use crate::machines::device as machine;
 use crate::machines::device_action::DeviceAction;
 use crate::machines::step;
 use crate::sql::sql_list;
-use android_dm_protocol::{Command, CommandId};
-use mttx_authz::{DevicesManage, DevicesRead, Grant, Granted, On, Requirement, Tenant};
-use mttx_domain::audit::{AuditData, Outcome};
+use android_dm_declarations::{DeclarationState, DeclarationStatus};
+use android_dm_policy::DeviceFacts;
+use android_dm_protocol::{Command, CommandId, CommandOutcome};
+use mttx_authz::{
+    Device as DevicePrincipal, DeviceProtocol, DevicesManage, DevicesRead, Grant, Granted, On,
+    Requirement, Tenant,
+};
+use mttx_domain::audit::{
+    AuditData, CheckinMessage, CommandStatus, DeviceError, FactChange, Outcome, SettingFailure,
+};
 use mttx_domain::{CommandKind, DeviceActionKind};
+
+/// The grant an Android device holds once it has authenticated: the device itself, in its tenant.
+/// Protocol methods take it, so the device and tenant they act on come from the proof.
+pub(crate) type DeviceGrant = Grant<DeviceProtocol, Tenant, DevicePrincipal>;
 
 sql_row! {
     pub(super) struct DeviceRow {
@@ -425,6 +436,113 @@ pub(super) async fn move_for_action(
     Ok(())
 }
 
+/// The report a device gave for one command: its status, the outcome the event records, and
+/// the errors it reported.
+fn command_report(
+    outcome: CommandOutcome,
+    detail: Option<&str>,
+) -> (CommandStatus, Outcome, Vec<DeviceError>) {
+    let errors: Vec<DeviceError> = detail
+        .map(|message| DeviceError {
+            domain: None,
+            code: None,
+            message: message.to_owned(),
+        })
+        .into_iter()
+        .collect();
+    let failure = |code: &str| Outcome::Failure {
+        code: code.to_owned(),
+        message: detail.unwrap_or(code).to_owned(),
+    };
+    match outcome {
+        CommandOutcome::Received => (
+            CommandStatus::Other("received".to_owned()),
+            Outcome::Success,
+            errors,
+        ),
+        CommandOutcome::Completed => (CommandStatus::Acknowledged, Outcome::Success, errors),
+        CommandOutcome::Failed => (CommandStatus::Error, failure("failed"), errors),
+        CommandOutcome::Unsupported => (
+            CommandStatus::Other("unsupported".to_owned()),
+            failure("unsupported"),
+            errors,
+        ),
+    }
+}
+
+/// The applied count and the failed settings of a device's status report. A declaration
+/// that is failed or unsupported is a failure, carrying the device's code or reason.
+fn declaration_report(statuses: &[DeclarationStatus]) -> (u32, Vec<SettingFailure>) {
+    let applied = statuses
+        .iter()
+        .filter(|status| matches!(status.state, DeclarationState::Applied))
+        .count();
+    let failures = statuses
+        .iter()
+        .filter_map(|status| {
+            let setting = status.id.to_string();
+            match &status.state {
+                DeclarationState::Failed { code } => Some(SettingFailure {
+                    setting,
+                    code: Some(code.clone()),
+                    message: code.clone(),
+                }),
+                DeclarationState::Unsupported { reason } => Some(SettingFailure {
+                    setting,
+                    code: None,
+                    message: reason.clone(),
+                }),
+                _ => None,
+            }
+        })
+        .collect();
+    (u32::try_from(applied).unwrap_or(u32::MAX), failures)
+}
+
+/// The facts whose value differs between two syncs, with their values before and after.
+fn fact_changes(before: &DeviceFacts, after: &DeviceFacts) -> Vec<FactChange> {
+    [
+        (
+            "os_version",
+            before.os_version.clone(),
+            after.os_version.clone(),
+        ),
+        (
+            "sdk_int",
+            before.sdk_int.map(|level| level.to_string()),
+            after.sdk_int.map(|level| level.to_string()),
+        ),
+        (
+            "management_mode",
+            before.management_mode.map(|mode| mode.as_str().to_owned()),
+            after.management_mode.map(|mode| mode.as_str().to_owned()),
+        ),
+        (
+            "capabilities",
+            capabilities_text(&before.capabilities),
+            capabilities_text(&after.capabilities),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, before, after)| before != after)
+    .map(|(name, before, after)| FactChange {
+        name: name.to_owned(),
+        before,
+        after,
+    })
+    .collect()
+}
+
+fn capabilities_text(capabilities: &BTreeSet<String>) -> Option<String> {
+    (!capabilities.is_empty()).then(|| capabilities.iter().cloned().collect::<Vec<_>>().join(","))
+}
+
+/// The user a device is enrolled for, as the audit trail names them: their email when they
+/// have one, otherwise their subject.
+fn enrolled_user_label(user: &EnrolledUser) -> String {
+    user.email.clone().unwrap_or_else(|| user.subject.clone())
+}
+
 impl Depot {
     /// Devices that count against the tenant's limits: Android devices that are
     /// enrolled or unenrolling, and Apple devices that are enrolling or enrolled.
@@ -479,33 +597,33 @@ impl Depot {
         .await
     }
 
-    /// Creates the device for a confirmed enrollment. Reads the tenant's device
-    /// count under the tenant's row lock, so `max_devices` is never exceeded.
+    /// Creates the device for a confirmed enrollment. The grant's principal is the new device and
+    /// its tenant is where the device enrolls. Reads the tenant's device count under the tenant's
+    /// row lock, so `max_devices` is never exceeded. Records `device.enrolled` in the device's
+    /// transaction; a retry or a refusal records nothing.
     pub async fn device_enroll(
         &self,
+        grant: &DeviceGrant,
         enrollment: NewDeviceEnrollment,
     ) -> Result<DeviceEnrollOutcome, Error> {
         op("enroll device", async {
+            let tenant = grant.tenant();
             let mut tx = begin_tx(&self.pool).await?;
             let tenant_sql = format!(
                 "SELECT 1 FROM tenants WHERE id = ?{}",
                 self.pool.dialect().lock()
             );
             mttx_sql::query(tenant_sql.as_str())
-                .bind(&enrollment.tenant_id)
+                .bind(tenant)
                 .fetch_optional::<(i64,)>(&mut tx)
                 .await?;
-            if let Some(existing) = load_device_by_key(
-                &mut tx,
-                &enrollment.tenant_id,
-                &enrollment.device_public_key_spki,
-            )
-            .await?
+            if let Some(existing) =
+                load_device_by_key(&mut tx, tenant, &enrollment.device_public_key_spki).await?
             {
                 return Ok(classify_existing_device(existing, &enrollment.handoff_id));
             }
             if enrollment.max_devices.is_some() {
-                let counted = count_tenant_devices(&mut tx, &enrollment.tenant_id).await?;
+                let counted = count_tenant_devices(&mut tx, tenant).await?;
                 if !crate::admit(false, counted, enrollment.max_devices) {
                     return Ok(DeviceEnrollOutcome::LimitReached);
                 }
@@ -513,9 +631,10 @@ impl Depot {
             let (state, unenroll_resume) =
                 machine::start(machine::Event::EnrollAndroid, enrollment.now)
                     .map_err(|_| Error::data("Android enrollment was refused"))?;
+            let user = enrollment.enrolled_user.as_ref().map(enrolled_user_label);
             let device = Device {
-                tenant_id: enrollment.tenant_id,
-                id: enrollment.device_id,
+                tenant_id: tenant.clone(),
+                id: grant.principal().device.clone(),
                 state,
                 unenroll_resume,
                 version: 0,
@@ -535,6 +654,17 @@ impl Depot {
                 }),
             };
             insert_device(&mut tx, &device).await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceEnrolled {
+                    device: device.id.clone(),
+                    platform: DevicePlatform::Android,
+                    user,
+                },
+            )
+            .await?;
             tx.commit().await?;
             Ok(DeviceEnrollOutcome::Enrolled(device))
         })
@@ -590,22 +720,28 @@ impl Depot {
         .await
     }
 
+    /// Applies one Android sync for the grant's device: the command acknowledgements it carries,
+    /// its status report and facts, and the commands now due. Records in the same transaction:
+    /// `device.command_result` for each acknowledgement that moved a command,
+    /// `device.command_delivered` for each command that moved to delivered, `device.sync` when
+    /// the sync carried a status report or changed facts, and `device.checkin`.
     pub async fn device_sync(
         &self,
+        grant: &DeviceGrant,
         update: DeviceSyncUpdate,
     ) -> Result<Option<DeviceSyncOutcome>, Error> {
         op("sync Android device", async {
+            let tenant = grant.tenant();
+            let device_id = grant.principal().device.clone();
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut device) = load_device(&mut tx, &update.tenant_id, &update.device_id)
+            let Some(mut device) = load_device(&mut tx, tenant, &device_id)
                 .await?
                 .filter(|device| device.android().is_some())
             else {
                 return Ok(None);
             };
             for ack in &update.command_acks {
-                let Some(record) =
-                    load_device_action(&mut tx, &update.tenant_id, &update.device_id, &ack.id)
-                        .await?
+                let Some(record) = load_device_action(&mut tx, tenant, &device_id, &ack.id).await?
                 else {
                     continue;
                 };
@@ -618,6 +754,20 @@ impl Depot {
                     continue;
                 };
                 write_device_action_state(&mut tx, &mut next).await?;
+                let (status, outcome, errors) = command_report(ack.outcome, ack.detail.as_deref());
+                self.record(
+                    &mut tx,
+                    grant,
+                    outcome,
+                    AuditData::DeviceCommandResult {
+                        device: device_id.clone(),
+                        command: ack.id.clone(),
+                        request_type: Some(record.action_type.as_str().to_owned()),
+                        status,
+                        errors,
+                    },
+                )
+                .await?;
                 let point = match ack.outcome {
                     CommandOutcome::Received => machine::ActionPoint::Received,
                     CommandOutcome::Completed => machine::ActionPoint::Completed,
@@ -629,7 +779,17 @@ impl Depot {
                     .await?;
             }
 
+            let facts_before = device
+                .android()
+                .map(|android| android.facts.clone())
+                .unwrap_or_default();
             apply_sync_metadata(&mut device, &update)?;
+            let facts = fact_changes(&facts_before, &update.facts);
+            let (applied, failures) = update
+                .statuses
+                .as_deref()
+                .map(declaration_report)
+                .unwrap_or_default();
 
             let command_records: Vec<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
@@ -642,8 +802,8 @@ impl Depot {
                 DeviceActionRow::COLUMNS,
                 android = sql_list(DeviceActionKind::ANDROID, DeviceActionKind::as_str),
             ))
-            .bind(&update.tenant_id)
-            .bind(Text(update.device_id.clone()))
+            .bind(tenant)
+            .bind(Text(device_id.clone()))
             .fetch_all::<DeviceActionRow>(&mut tx)
             .await?
             .into_iter()
@@ -662,6 +822,17 @@ impl Depot {
                     let event = crate::machines::device_action::Event::Delivered { at: update.now };
                     if let Some(mut next) = step::<DeviceAction, _>(record, event, update.now)? {
                         write_device_action_state(&mut tx, &mut next).await?;
+                        self.record(
+                            &mut tx,
+                            grant,
+                            Outcome::Success,
+                            AuditData::DeviceCommandDelivered {
+                                device: device_id.clone(),
+                                command: record.id.clone(),
+                                request_type: record.action_type.as_str().to_owned(),
+                            },
+                        )
+                        .await?;
                     }
                 }
                 commands.push(command);
@@ -671,6 +842,40 @@ impl Depot {
                 .android()
                 .and_then(|android| android.last_status_token.clone());
             write_device(&mut tx, &mut device).await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCheckin {
+                    device: device_id.clone(),
+                    platform: DevicePlatform::Android,
+                    message: CheckinMessage::AndroidSync,
+                },
+            )
+            .await?;
+            if update.statuses.is_some() || !facts.is_empty() {
+                let outcome = if failures.is_empty() {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure {
+                        code: "settings_failed".to_owned(),
+                        message: format!("{} setting(s) failed to apply", failures.len()),
+                    }
+                };
+                self.record(
+                    &mut tx,
+                    grant,
+                    outcome,
+                    AuditData::DeviceSync {
+                        device: device_id,
+                        platform: DevicePlatform::Android,
+                        applied,
+                        failures,
+                        facts,
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             Ok(Some(DeviceSyncOutcome {
                 device,
@@ -747,21 +952,38 @@ impl Depot {
         .await
     }
 
-    /// Record that an Android device has left management, completing its pending unenroll and wipe actions.
+    /// Records that the grant's Android device has left management, completing its pending
+    /// unenroll and wipe actions. Records `device.checkin` with `checkin` in the same
+    /// transaction, and `device.unenrolled` with `reason` when the device changes state.
     pub async fn device_unenrolled(
         &self,
-        tenant: &TenantId,
-        id: &DeviceId,
+        grant: &DeviceGrant,
+        checkin: CheckinMessage,
+        reason: Option<String>,
         now: Timestamp,
     ) -> Result<Option<Device>, Error> {
         op("record device unenrolled", async {
+            let tenant = grant.tenant();
+            let device_id = grant.principal().device.clone();
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut device) = load_device(&mut tx, tenant, id)
+            let Some(mut device) = load_device(&mut tx, tenant, &device_id)
                 .await?
                 .filter(|device| device.android().is_some())
             else {
                 return Ok(None);
             };
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCheckin {
+                    device: device_id.clone(),
+                    platform: DevicePlatform::Android,
+                    message: checkin,
+                },
+            )
+            .await?;
+            let before = device.state;
             if machine::step(&mut device, machine::Event::UnenrollCompleted, now).is_err() {
                 tx.commit().await?;
                 return Ok(Some(device));
@@ -776,7 +998,7 @@ impl Depot {
                 terminal = sql_list(CommandState::TERMINAL, CommandState::as_str),
             ))
             .bind(tenant)
-            .bind(Text(id.clone()))
+            .bind(Text(device_id.clone()))
             .fetch_all::<DeviceActionRow>(&mut tx)
             .await?
             .into_iter()
@@ -789,6 +1011,19 @@ impl Depot {
                 }
             }
             write_device(&mut tx, &mut device).await?;
+            if device.state != before {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DeviceUnenrolled {
+                        device: device_id,
+                        platform: DevicePlatform::Android,
+                        reason,
+                    },
+                )
+                .await?;
+            }
             tx.commit().await?;
             Ok(Some(device))
         })

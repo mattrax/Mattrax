@@ -47,10 +47,18 @@ pub(crate) fn admin_request(
     }
 }
 
-pub(crate) fn device_events_of(events: Vec<AuditEvent>) -> Vec<AuditEvent> {
+/// The events of administrator device mutations: action requests and cancels, and deletes.
+pub(crate) fn admin_device_events(events: Vec<AuditEvent>) -> Vec<AuditEvent> {
     events
         .into_iter()
-        .filter(|event| event.data.kind().as_str().starts_with("device"))
+        .filter(|event| {
+            matches!(
+                event.data.kind(),
+                AuditKind::DeviceActionCreated
+                    | AuditKind::DeviceActionCancelled
+                    | AuditKind::DeviceDeleted
+            )
+        })
         .collect()
 }
 
@@ -220,17 +228,18 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let deliver_now = now.add_seconds(4);
     let delivered = some(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: device.id.clone(),
-                manifest_token: None,
-                status_token: None,
-                statuses: None,
-                facts: DeviceFacts::default(),
-                command_acks: Vec::new(),
-                last_error: None,
-                now: deliver_now,
-            })
+            .device_sync(
+                &protocol_grant(&tenant, &device.id),
+                DeviceSyncUpdate {
+                    manifest_token: None,
+                    status_token: None,
+                    statuses: None,
+                    facts: DeviceFacts::default(),
+                    command_acks: Vec::new(),
+                    last_error: None,
+                    now: deliver_now,
+                },
+            )
             .await),
         "deliver actions",
     );
@@ -255,21 +264,22 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let ack_now = now.add_seconds(5);
     let acknowledged = some(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: device.id.clone(),
-                manifest_token: None,
-                status_token: None,
-                statuses: None,
-                facts: DeviceFacts::default(),
-                command_acks: vec![CommandAck {
-                    id: CommandId::from_label("act-wipe-2"),
-                    outcome: CommandOutcome::Received,
-                    detail: None,
-                }],
-                last_error: None,
-                now: ack_now,
-            })
+            .device_sync(
+                &protocol_grant(&tenant, &device.id),
+                DeviceSyncUpdate {
+                    manifest_token: None,
+                    status_token: None,
+                    statuses: None,
+                    facts: DeviceFacts::default(),
+                    command_acks: vec![CommandAck {
+                        id: CommandId::from_label("act-wipe-2"),
+                        outcome: CommandOutcome::Received,
+                        detail: None,
+                    }],
+                    last_error: None,
+                    now: ack_now,
+                },
+            )
             .await),
         "acknowledge action",
     );
@@ -294,28 +304,29 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let complete_now = now.add_seconds(6);
     let completed = some(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: device.id.clone(),
-                manifest_token: None,
-                status_token: None,
-                statuses: None,
-                facts: DeviceFacts::default(),
-                command_acks: vec![
-                    CommandAck {
-                        id: CommandId::from_label("act-wipe-2"),
-                        outcome: CommandOutcome::Completed,
-                        detail: Some("done".to_owned()),
-                    },
-                    CommandAck {
-                        id: CommandId::from_label("act-lock-1"),
-                        outcome: CommandOutcome::Completed,
-                        detail: None,
-                    },
-                ],
-                last_error: None,
-                now: complete_now,
-            })
+            .device_sync(
+                &protocol_grant(&tenant, &device.id),
+                DeviceSyncUpdate {
+                    manifest_token: None,
+                    status_token: None,
+                    statuses: None,
+                    facts: DeviceFacts::default(),
+                    command_acks: vec![
+                        CommandAck {
+                            id: CommandId::from_label("act-wipe-2"),
+                            outcome: CommandOutcome::Completed,
+                            detail: Some("done".to_owned()),
+                        },
+                        CommandAck {
+                            id: CommandId::from_label("act-lock-1"),
+                            outcome: CommandOutcome::Completed,
+                            detail: None,
+                        },
+                    ],
+                    last_error: None,
+                    now: complete_now,
+                },
+            )
             .await),
         "complete actions",
     );
@@ -366,17 +377,18 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     ));
     let delivered = some(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: failed_device.id.clone(),
-                manifest_token: None,
-                status_token: None,
-                statuses: None,
-                facts: DeviceFacts::default(),
-                command_acks: Vec::new(),
-                last_error: None,
-                now: failed_now.add_seconds(1),
-            })
+            .device_sync(
+                &protocol_grant(&tenant, &failed_device.id),
+                DeviceSyncUpdate {
+                    manifest_token: None,
+                    status_token: None,
+                    statuses: None,
+                    facts: DeviceFacts::default(),
+                    command_acks: Vec::new(),
+                    last_error: None,
+                    now: failed_now.add_seconds(1),
+                },
+            )
             .await),
         "deliver failed action",
     );
@@ -387,21 +399,22 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         }]
     );
     ok(depot
-        .device_sync(DeviceSyncUpdate {
-            tenant_id: tenant.clone(),
-            device_id: failed_device.id.clone(),
-            manifest_token: None,
-            status_token: None,
-            statuses: None,
-            facts: DeviceFacts::default(),
-            command_acks: vec![CommandAck {
-                id: CommandId::from_label("act-fail-1"),
-                outcome: CommandOutcome::Failed,
-                detail: Some("boom".to_owned()),
-            }],
-            last_error: None,
-            now: failed_now.add_seconds(2),
-        })
+        .device_sync(
+            &protocol_grant(&tenant, &failed_device.id),
+            DeviceSyncUpdate {
+                manifest_token: None,
+                status_token: None,
+                statuses: None,
+                facts: DeviceFacts::default(),
+                command_acks: vec![CommandAck {
+                    id: CommandId::from_label("act-fail-1"),
+                    outcome: CommandOutcome::Failed,
+                    detail: Some("boom".to_owned()),
+                }],
+                last_error: None,
+                now: failed_now.add_seconds(2),
+            },
+        )
         .await);
     let failed_action = some(
         ok(depot
@@ -428,34 +441,36 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         DeviceActionCreateOutcome::Created(_)
     ));
     ok(depot
-        .device_sync(DeviceSyncUpdate {
-            tenant_id: tenant.clone(),
-            device_id: failed_device.id.clone(),
-            manifest_token: None,
-            status_token: None,
-            statuses: None,
-            facts: DeviceFacts::default(),
-            command_acks: Vec::new(),
-            last_error: None,
-            now: failed_now.add_seconds(4),
-        })
+        .device_sync(
+            &protocol_grant(&tenant, &failed_device.id),
+            DeviceSyncUpdate {
+                manifest_token: None,
+                status_token: None,
+                statuses: None,
+                facts: DeviceFacts::default(),
+                command_acks: Vec::new(),
+                last_error: None,
+                now: failed_now.add_seconds(4),
+            },
+        )
         .await);
     ok(depot
-        .device_sync(DeviceSyncUpdate {
-            tenant_id: tenant.clone(),
-            device_id: failed_device.id.clone(),
-            manifest_token: None,
-            status_token: None,
-            statuses: None,
-            facts: DeviceFacts::default(),
-            command_acks: vec![CommandAck {
-                id: CommandId::from_label("act-fail-2"),
-                outcome: CommandOutcome::Unsupported,
-                detail: None,
-            }],
-            last_error: None,
-            now: failed_now.add_seconds(5),
-        })
+        .device_sync(
+            &protocol_grant(&tenant, &failed_device.id),
+            DeviceSyncUpdate {
+                manifest_token: None,
+                status_token: None,
+                statuses: None,
+                facts: DeviceFacts::default(),
+                command_acks: vec![CommandAck {
+                    id: CommandId::from_label("act-fail-2"),
+                    outcome: CommandOutcome::Unsupported,
+                    detail: None,
+                }],
+                last_error: None,
+                now: failed_now.add_seconds(5),
+            },
+        )
         .await);
     let unsupported_action = some(
         ok(depot
@@ -490,17 +505,18 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     ));
     let delivered = some(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: sync_device.id.clone(),
-                manifest_token: None,
-                status_token: None,
-                statuses: None,
-                facts: DeviceFacts::default(),
-                command_acks: Vec::new(),
-                last_error: None,
-                now: sync_now.add_seconds(1),
-            })
+            .device_sync(
+                &protocol_grant(&tenant, &sync_device.id),
+                DeviceSyncUpdate {
+                    manifest_token: None,
+                    status_token: None,
+                    statuses: None,
+                    facts: DeviceFacts::default(),
+                    command_acks: Vec::new(),
+                    last_error: None,
+                    now: sync_now.add_seconds(1),
+                },
+            )
             .await),
         "sync outcome",
     );
@@ -522,21 +538,22 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(sync_action.delivered_at, Some(sync_now.add_seconds(1)));
     assert_eq!(sync_action.completed_at, None);
     ok(depot
-        .device_sync(DeviceSyncUpdate {
-            tenant_id: tenant.clone(),
-            device_id: sync_device.id.clone(),
-            manifest_token: None,
-            status_token: None,
-            statuses: None,
-            facts: DeviceFacts::default(),
-            command_acks: vec![CommandAck {
-                id: CommandId::from_label("act-sync-1"),
-                outcome: CommandOutcome::Completed,
-                detail: None,
-            }],
-            last_error: None,
-            now: sync_now.add_seconds(2),
-        })
+        .device_sync(
+            &protocol_grant(&tenant, &sync_device.id),
+            DeviceSyncUpdate {
+                manifest_token: None,
+                status_token: None,
+                statuses: None,
+                facts: DeviceFacts::default(),
+                command_acks: vec![CommandAck {
+                    id: CommandId::from_label("act-sync-1"),
+                    outcome: CommandOutcome::Completed,
+                    detail: None,
+                }],
+                last_error: None,
+                now: sync_now.add_seconds(2),
+            },
+        )
         .await);
     let sync_action = some(
         ok(depot
@@ -663,7 +680,14 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     ));
     let user_updated = some(
         ok(depot
-            .device_unenrolled(&tenant, &user_device.id, user_now.add_seconds(1))
+            .device_unenrolled(
+                &protocol_grant(&tenant, &user_device.id),
+                CheckinMessage::AndroidEvent {
+                    event: "unenroll_request".to_owned(),
+                },
+                None,
+                user_now.add_seconds(1),
+            )
             .await),
         "user unenroll",
     );
@@ -697,37 +721,39 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         DeviceActionCreateOutcome::Created(_)
     ));
     ok(depot
-        .device_sync(DeviceSyncUpdate {
-            tenant_id: tenant.clone(),
-            device_id: unconfirmed_device.id.clone(),
-            manifest_token: None,
-            status_token: None,
-            statuses: None,
-            facts: DeviceFacts::default(),
-            command_acks: Vec::new(),
-            last_error: None,
-            now: base.add_seconds(1),
-        })
+        .device_sync(
+            &protocol_grant(&tenant, &unconfirmed_device.id),
+            DeviceSyncUpdate {
+                manifest_token: None,
+                status_token: None,
+                statuses: None,
+                facts: DeviceFacts::default(),
+                command_acks: Vec::new(),
+                last_error: None,
+                now: base.add_seconds(1),
+            },
+        )
         .await);
     ok(depot
-        .device_sync(DeviceSyncUpdate {
-            tenant_id: tenant.clone(),
-            device_id: unconfirmed_device.id.clone(),
-            manifest_token: None,
-            status_token: None,
-            statuses: None,
-            facts: DeviceFacts::default(),
-            command_acks: vec![CommandAck {
-                id: CommandId::from_label("act-unconfirmed-1"),
-                outcome: CommandOutcome::Received,
-                detail: None,
-            }],
-            last_error: None,
-            now: base.add_seconds(2),
-        })
+        .device_sync(
+            &protocol_grant(&tenant, &unconfirmed_device.id),
+            DeviceSyncUpdate {
+                manifest_token: None,
+                status_token: None,
+                statuses: None,
+                facts: DeviceFacts::default(),
+                command_acks: vec![CommandAck {
+                    id: CommandId::from_label("act-unconfirmed-1"),
+                    outcome: CommandOutcome::Received,
+                    detail: None,
+                }],
+                last_error: None,
+                now: base.add_seconds(2),
+            },
+        )
         .await);
     ok(depot
-        .android_cleanup(base.add_days(1), base.add_seconds(3))
+        .android_cleanup(&sweep_grant(), base.add_days(1), base.add_seconds(3))
         .await);
     let unconfirmed = some(
         ok(depot.device_get(&tenant, &unconfirmed_device.id).await),
@@ -1026,7 +1052,7 @@ pub(crate) async fn test_device_admin_mutations_record_audit_events(depot: &Depo
     let now = test_now();
 
     assert!(
-        device_events_of(
+        admin_device_events(
             ok(depot
                 .audit_list(&tenant, &AuditFilter::All, None, 500)
                 .await)
@@ -1061,7 +1087,14 @@ pub(crate) async fn test_device_admin_mutations_record_audit_events(depot: &Depo
         admin_request("act-admin-unenroll", DeviceActionType::Unenroll, now.add_seconds(4)),
     ), DeviceActionCreateOutcome::Created(_) => {});
     ok(depot
-        .device_unenrolled(&tenant, &doomed.id, now.add_seconds(5))
+        .device_unenrolled(
+            &protocol_grant(&tenant, &doomed.id),
+            CheckinMessage::AndroidEvent {
+                event: "unenroll_request".to_owned(),
+            },
+            None,
+            now.add_seconds(5),
+        )
         .await);
     assert_eq!(
         ok(depot.device_delete(&bound_doomed).await),
@@ -1072,7 +1105,7 @@ pub(crate) async fn test_device_admin_mutations_record_audit_events(depot: &Depo
         DeviceDeleteOutcome::NotFound
     );
 
-    let events = device_events_of(
+    let events = admin_device_events(
         ok(depot
             .audit_list(&tenant, &AuditFilter::All, None, 500)
             .await)

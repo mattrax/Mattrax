@@ -1,4 +1,9 @@
 use super::*;
+use mttx_domain::DeviceActionType;
+use mttx_domain::audit::{
+    AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind, CommandStatus, DeviceError,
+    FactChange, Outcome, SettingFailure, SystemTask,
+};
 
 pub(crate) async fn create_enrolled_device(
     depot: &Depot,
@@ -11,20 +16,17 @@ pub(crate) async fn create_enrolled_device(
         DeviceId::generate(&SystemClock, &SystemEntropy)
     );
     expect!(depot
-        .device_enroll(new_enrollment(tenant, mode, &key, &handoff, None)), DeviceEnrollOutcome::Enrolled(device) => device)
+        .device_enroll(&enrollment_grant(tenant), new_enrollment(mode, &key, &handoff, None)), DeviceEnrollOutcome::Enrolled(device) => device)
 }
 
 /// An approved enrollment for one device key.
 pub(crate) fn new_enrollment(
-    tenant: &TenantId,
     mode: ManagementMode,
     key: &str,
     handoff: &str,
     max_devices: Option<u32>,
 ) -> NewDeviceEnrollment {
     NewDeviceEnrollment {
-        tenant_id: tenant.clone(),
-        device_id: DeviceId::generate(&SystemClock, &SystemEntropy),
         mode,
         device_public_key_spki: key.to_owned(),
         handoff_id: EnrollmentSessionId::from_label(handoff),
@@ -34,22 +36,38 @@ pub(crate) fn new_enrollment(
     }
 }
 
+/// The grant an Android device holds once it has authenticated, for device protocol methods.
+pub(crate) fn protocol_grant(
+    tenant: &TenantId,
+    device: &DeviceId,
+) -> Grant<DeviceProtocol, Tenant, mttx_authz::Device> {
+    mint(
+        mttx_authz::Device {
+            device: device.clone(),
+            platform: DevicePlatform::Android,
+            origin: None,
+        },
+        Tenant { id: tenant.clone() },
+    )
+}
+
+/// The grant for a device that is about to enroll under a fresh identifier.
+pub(crate) fn enrollment_grant(
+    tenant: &TenantId,
+) -> Grant<DeviceProtocol, Tenant, mttx_authz::Device> {
+    protocol_grant(tenant, &DeviceId::generate(&SystemClock, &SystemEntropy))
+}
+
 pub(crate) async fn test_android_device_enrollment(depot: &Depot) {
     let tenant = create_test_tenant(depot, "enrollment").await;
     let key = format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy));
-    let mut first = new_enrollment(
-        &tenant,
-        ManagementMode::WorkProfile,
-        &key,
-        "handoff-a",
-        None,
-    );
+    let mut first = new_enrollment(ManagementMode::WorkProfile, &key, "handoff-a", None);
     first.enrolled_user = Some(EnrolledUser {
         provider: "provider".to_owned(),
         subject: "subject".to_owned(),
         email: Some("owner@example.com".to_owned()),
     });
-    let device = expect!(depot.device_enroll(first.clone()), DeviceEnrollOutcome::Enrolled(device) => device);
+    let device = expect!(depot.device_enroll(&enrollment_grant(&tenant), first.clone()), DeviceEnrollOutcome::Enrolled(device) => device);
     assert_eq!(device.enrolled_user, first.enrolled_user);
     assert_eq!(
         device.android().expect("Android fields").handoff_id,
@@ -60,36 +78,23 @@ pub(crate) async fn test_android_device_enrollment(depot: &Depot) {
         Some(device.id.clone())
     );
 
-    let retry = new_enrollment(
-        &tenant,
-        ManagementMode::WorkProfile,
-        &key,
-        "handoff-a",
-        None,
-    );
-    expect!(depot.device_enroll(retry), DeviceEnrollOutcome::Existing(found) => assert_eq!(found.id, device.id));
+    let retry = new_enrollment(ManagementMode::WorkProfile, &key, "handoff-a", None);
+    expect!(depot.device_enroll(&enrollment_grant(&tenant), retry), DeviceEnrollOutcome::Existing(found) => assert_eq!(found.id, device.id));
 
-    let other = new_enrollment(
-        &tenant,
-        ManagementMode::WorkProfile,
-        &key,
-        "handoff-b",
-        None,
-    );
+    let other = new_enrollment(ManagementMode::WorkProfile, &key, "handoff-b", None);
     assert!(matches!(
-        ok(depot.device_enroll(other).await),
+        ok(depot.device_enroll(&enrollment_grant(&tenant), other).await),
         DeviceEnrollOutcome::Retired(_)
     ));
 
     let full = new_enrollment(
-        &tenant,
         ManagementMode::WorkProfile,
         &format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy)),
         "handoff-c",
         Some(1),
     );
     assert!(matches!(
-        ok(depot.device_enroll(full).await),
+        ok(depot.device_enroll(&enrollment_grant(&tenant), full).await),
         DeviceEnrollOutcome::LimitReached
     ));
 }
@@ -197,17 +202,18 @@ pub(crate) async fn test_android_devices(depot: &Depot) {
     let now = test_now();
     let outcome = some(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: device.id.clone(),
-                manifest_token: Some(manifest_token.clone()),
-                status_token: Some(status_token.clone()),
-                statuses: Some(statuses.clone()),
-                facts: facts.clone(),
-                command_acks: Vec::new(),
-                last_error: Some("first-error".to_owned()),
-                now,
-            })
+            .device_sync(
+                &protocol_grant(&tenant, &device.id),
+                DeviceSyncUpdate {
+                    manifest_token: Some(manifest_token.clone()),
+                    status_token: Some(status_token.clone()),
+                    statuses: Some(statuses.clone()),
+                    facts: facts.clone(),
+                    command_acks: Vec::new(),
+                    last_error: Some("first-error".to_owned()),
+                    now,
+                },
+            )
             .await),
         "sync outcome",
     );
@@ -239,17 +245,18 @@ pub(crate) async fn test_android_devices(depot: &Depot) {
     let now2 = now.add_seconds(5);
     let outcome2 = some(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: device.id.clone(),
-                manifest_token: None,
-                status_token: None,
-                statuses: None,
-                facts: facts.clone(),
-                command_acks: Vec::new(),
-                last_error: None,
-                now: now2,
-            })
+            .device_sync(
+                &protocol_grant(&tenant, &device.id),
+                DeviceSyncUpdate {
+                    manifest_token: None,
+                    status_token: None,
+                    statuses: None,
+                    facts: facts.clone(),
+                    command_acks: Vec::new(),
+                    last_error: None,
+                    now: now2,
+                },
+            )
             .await),
         "second sync outcome",
     );
@@ -278,17 +285,18 @@ pub(crate) async fn test_android_devices(depot: &Depot) {
     assert_eq!(outcome2.stored_status_token, Some(status_token));
     assert!(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: DeviceId::generate(&SystemClock, &SystemEntropy),
-                manifest_token: None,
-                status_token: None,
-                statuses: None,
-                facts: DeviceFacts::default(),
-                command_acks: Vec::new(),
-                last_error: None,
-                now: now2,
-            })
+            .device_sync(
+                &protocol_grant(&tenant, &DeviceId::generate(&SystemClock, &SystemEntropy)),
+                DeviceSyncUpdate {
+                    manifest_token: None,
+                    status_token: None,
+                    statuses: None,
+                    facts: DeviceFacts::default(),
+                    command_acks: Vec::new(),
+                    last_error: None,
+                    now: now2,
+                }
+            )
             .await)
         .is_none()
     );
@@ -342,7 +350,14 @@ pub(crate) async fn test_device_delete(depot: &Depot) {
         DeviceActionCreateOutcome::Created(_)
     ));
     ok(depot
-        .device_unenrolled(&tenant, &android.id, now.add_seconds(1))
+        .device_unenrolled(
+            &protocol_grant(&tenant, &android.id),
+            CheckinMessage::AndroidEvent {
+                event: "unenroll_request".to_owned(),
+            },
+            None,
+            now.add_seconds(1),
+        )
         .await);
     let stale = bound_manage(depot, &tenant, &android.id).await;
     assert_eq!(
@@ -463,7 +478,8 @@ pub(crate) async fn test_android_pki_state(depot: &Depot) {
 }
 
 pub(crate) async fn device_wake(depot: &Depot, tenant: &TenantId, device: &DeviceId) -> DeviceWake {
-    ok(depot.device_wake_get(tenant, device).await).unwrap_or_else(|| panic!("device is missing"))
+    ok(depot.device_wake_get(&protocol_grant(tenant, device)).await)
+        .unwrap_or_else(|| panic!("device is missing"))
 }
 
 pub(crate) fn wake_seq(wake: &DeviceWake) -> u64 {
@@ -522,7 +538,10 @@ pub(crate) async fn test_android_wake_sequence(depot: &Depot) {
     );
     assert_eq!(
         ok(depot
-            .device_wake_get(&tenant, &DeviceId::generate(&SystemClock, &SystemEntropy))
+            .device_wake_get(&protocol_grant(
+                &tenant,
+                &DeviceId::generate(&SystemClock, &SystemEntropy)
+            ))
             .await),
         None
     );
@@ -534,7 +553,14 @@ pub(crate) async fn test_android_deployment_wakes(depot: &Depot) {
     let device_b = create_enrolled_device(depot, &tenant, ManagementMode::DeviceOwner).await;
     let device_c = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     ok(depot
-        .device_unenrolled(&tenant, &device_c.id, test_now())
+        .device_unenrolled(
+            &protocol_grant(&tenant, &device_c.id),
+            CheckinMessage::AndroidEvent {
+                event: "unenroll_request".to_owned(),
+            },
+            None,
+            test_now(),
+        )
         .await);
     let owner = email("android-deployment-wakes");
     let actor = account(&owner);
@@ -582,4 +608,346 @@ pub(crate) async fn test_android_deployment_wakes(depot: &Depot) {
         DeploymentApprove::AlreadyActive
     );
     assert_eq!(wake_seqs(depot, &tenant, &devices).await, before);
+}
+
+async fn android_events_of(depot: &Depot, tenant: &TenantId, kind: AuditKind) -> Vec<AuditEvent> {
+    ok(depot.audit_list(tenant, &AuditFilter::All, None, 500).await)
+        .items
+        .into_iter()
+        .filter(|event| event.data.kind() == kind)
+        .collect()
+}
+
+fn only(events: Vec<AuditEvent>) -> AuditEvent {
+    assert_eq!(events.len(), 1, "exactly one event");
+    events.into_iter().next().expect("one event")
+}
+
+fn assert_event(
+    event: &AuditEvent,
+    tenant: &TenantId,
+    actor: &AuditActor,
+    outcome: &Outcome,
+    data: &AuditData,
+) {
+    assert_eq!(&event.tenant, tenant);
+    assert_eq!(&event.actor, actor);
+    assert_eq!(&event.outcome, outcome);
+    assert_eq!(&event.data, data);
+}
+
+fn android_sync(
+    statuses: Option<Vec<DeclarationStatus>>,
+    facts: DeviceFacts,
+    command_acks: Vec<CommandAck>,
+    now: Timestamp,
+) -> DeviceSyncUpdate {
+    DeviceSyncUpdate {
+        manifest_token: None,
+        status_token: None,
+        statuses,
+        facts,
+        command_acks,
+        last_error: None,
+        now,
+    }
+}
+
+pub(crate) async fn test_android_device_audit(depot: &Depot) {
+    let tenant = create_test_tenant(depot, "Android Audit").await;
+    let key = format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy));
+    let mut enrollment = new_enrollment(ManagementMode::WorkProfile, &key, "handoff-audit", None);
+    enrollment.enrolled_user = Some(EnrolledUser {
+        provider: "provider".to_owned(),
+        subject: "subject".to_owned(),
+        email: Some("owner@example.com".to_owned()),
+    });
+    let device = expect!(depot.device_enroll(&enrollment_grant(&tenant), enrollment.clone()), DeviceEnrollOutcome::Enrolled(device) => device);
+    let grant = protocol_grant(&tenant, &device.id);
+    let actor = AuditActor::Device {
+        device: device.id.clone(),
+        platform: DevicePlatform::Android,
+    };
+    let facts = DeviceFacts {
+        os_version: Some("14".to_owned()),
+        ..DeviceFacts::default()
+    };
+
+    assert_event(
+        &only(android_events_of(depot, &tenant, AuditKind::DeviceEnrolled).await),
+        &tenant,
+        &actor,
+        &Outcome::Success,
+        &AuditData::DeviceEnrolled {
+            device: device.id.clone(),
+            platform: DevicePlatform::Android,
+            user: Some("owner@example.com".to_owned()),
+        },
+    );
+    expect!(depot.device_enroll(&enrollment_grant(&tenant), enrollment.clone()), DeviceEnrollOutcome::Existing(_) => {});
+    assert_eq!(
+        android_events_of(depot, &tenant, AuditKind::DeviceEnrolled)
+            .await
+            .len(),
+        1
+    );
+
+    let wifi = declaration_id("wifi");
+    let report = vec![
+        DeclarationStatus {
+            id: declaration_id("camera"),
+            token: sha("camera-token"),
+            state: DeclarationState::Applied,
+        },
+        DeclarationStatus {
+            id: wifi.clone(),
+            token: sha("wifi-token"),
+            state: DeclarationState::Failed {
+                code: "wifi_error".to_owned(),
+            },
+        },
+    ];
+    ok(depot
+        .device_sync(
+            &grant,
+            android_sync(Some(report), facts.clone(), Vec::new(), test_now()),
+        )
+        .await);
+    assert_event(
+        &only(android_events_of(depot, &tenant, AuditKind::DeviceSync).await),
+        &tenant,
+        &actor,
+        &Outcome::Failure {
+            code: "settings_failed".to_owned(),
+            message: "1 setting(s) failed to apply".to_owned(),
+        },
+        &AuditData::DeviceSync {
+            device: device.id.clone(),
+            platform: DevicePlatform::Android,
+            applied: 1,
+            failures: vec![SettingFailure {
+                setting: wifi.to_string(),
+                code: Some("wifi_error".to_owned()),
+                message: "wifi_error".to_owned(),
+            }],
+            facts: vec![FactChange {
+                name: "os_version".to_owned(),
+                before: None,
+                after: Some("14".to_owned()),
+            }],
+        },
+    );
+    ok(depot
+        .device_sync(
+            &grant,
+            android_sync(None, facts.clone(), Vec::new(), test_now().add_seconds(1)),
+        )
+        .await);
+    assert_eq!(
+        android_events_of(depot, &tenant, AuditKind::DeviceSync)
+            .await
+            .len(),
+        1
+    );
+    let checkins = android_events_of(depot, &tenant, AuditKind::DeviceCheckin).await;
+    assert_eq!(checkins.len(), 2);
+    assert!(checkins.iter().all(|event| event.actor == actor
+        && event.data
+            == AuditData::DeviceCheckin {
+                device: device.id.clone(),
+                platform: DevicePlatform::Android,
+                message: CheckinMessage::AndroidSync
+            }));
+
+    let admin = actor_for(email("android-audit-admin"));
+    let now = test_now();
+    expect!(depot.device_action_create(action_request(&tenant, "act-audit-lock", &device.id, "lock", now, &admin)), DeviceActionCreateOutcome::Created(_) => {});
+    expect!(depot.device_action_create(action_request(&tenant, "act-audit-wipe", &device.id, "wipe", now, &admin)), DeviceActionCreateOutcome::Created(_) => {});
+    let due = some(
+        ok(depot
+            .device_sync(
+                &grant,
+                android_sync(None, facts.clone(), Vec::new(), now.add_seconds(1)),
+            )
+            .await),
+        "deliver commands",
+    );
+    assert_eq!(due.commands.len(), 2);
+    let deliveries = android_events_of(depot, &tenant, AuditKind::DeviceCommandDelivered).await;
+    assert_eq!(deliveries.len(), 2);
+    assert!(
+        deliveries
+            .iter()
+            .all(|event| event.actor == actor && event.outcome == Outcome::Success)
+    );
+    assert!(deliveries.iter().any(|event| event.data
+        == AuditData::DeviceCommandDelivered {
+            device: device.id.clone(),
+            command: CommandId::from_label("act-audit-lock"),
+            request_type: "lock".to_owned()
+        }));
+
+    let completed = CommandAck {
+        id: CommandId::from_label("act-audit-lock"),
+        outcome: CommandOutcome::Completed,
+        detail: None,
+    };
+    let failed = CommandAck {
+        id: CommandId::from_label("act-audit-wipe"),
+        outcome: CommandOutcome::Failed,
+        detail: Some("policy_denied".to_owned()),
+    };
+    ok(depot
+        .device_sync(
+            &grant,
+            android_sync(
+                None,
+                facts.clone(),
+                vec![completed.clone(), failed],
+                now.add_seconds(2),
+            ),
+        )
+        .await);
+    let results = android_events_of(depot, &tenant, AuditKind::DeviceCommandResult).await;
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().any(|event| event.data
+        == AuditData::DeviceCommandResult {
+            device: device.id.clone(),
+            command: CommandId::from_label("act-audit-lock"),
+            request_type: Some("lock".to_owned()),
+            status: CommandStatus::Acknowledged,
+            errors: Vec::new(),
+        }
+        && event.outcome == Outcome::Success));
+    assert!(results.iter().any(|event| event.data
+        == AuditData::DeviceCommandResult {
+            device: device.id.clone(),
+            command: CommandId::from_label("act-audit-wipe"),
+            request_type: Some("wipe".to_owned()),
+            status: CommandStatus::Error,
+            errors: vec![DeviceError {
+                domain: None,
+                code: None,
+                message: "policy_denied".to_owned()
+            }],
+        }
+        && event.outcome
+            == Outcome::Failure {
+                code: "failed".to_owned(),
+                message: "policy_denied".to_owned()
+            }));
+    ok(depot
+        .device_sync(
+            &grant,
+            android_sync(None, facts.clone(), vec![completed], now.add_seconds(3)),
+        )
+        .await);
+    assert_eq!(
+        android_events_of(depot, &tenant, AuditKind::DeviceCommandResult)
+            .await
+            .len(),
+        2
+    );
+
+    ok(depot
+        .device_unenrolled(
+            &grant,
+            CheckinMessage::AndroidEvent {
+                event: "unenroll_request".to_owned(),
+            },
+            Some("user asked".to_owned()),
+            now.add_seconds(4),
+        )
+        .await);
+    assert_event(
+        &only(android_events_of(depot, &tenant, AuditKind::DeviceUnenrolled).await),
+        &tenant,
+        &actor,
+        &Outcome::Success,
+        &AuditData::DeviceUnenrolled {
+            device: device.id.clone(),
+            platform: DevicePlatform::Android,
+            reason: Some("user asked".to_owned()),
+        },
+    );
+    ok(depot
+        .device_unenrolled(
+            &grant,
+            CheckinMessage::AndroidEvent {
+                event: "unenroll_report".to_owned(),
+            },
+            None,
+            now.add_seconds(5),
+        )
+        .await);
+    assert_eq!(
+        android_events_of(depot, &tenant, AuditKind::DeviceUnenrolled)
+            .await
+            .len(),
+        1
+    );
+    let unenroll_checkins = android_events_of(depot, &tenant, AuditKind::DeviceCheckin).await;
+    assert_eq!(unenroll_checkins.len(), 7);
+}
+
+pub(crate) async fn test_android_cleanup_audit(depot: &Depot) {
+    let tenant = create_test_tenant(depot, "Android Cleanup Audit").await;
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let grant = protocol_grant(&tenant, &device.id);
+    let base = test_now();
+    expect!(depot.device_action_request(
+        &bound_manage(depot, &tenant, &device.id).await,
+        admin_request("act-cleanup-unenroll", DeviceActionType::Unenroll, base),
+    ), DeviceActionCreateOutcome::Created(_) => {});
+    ok(depot
+        .device_sync(
+            &grant,
+            android_sync(
+                None,
+                DeviceFacts::default(),
+                Vec::new(),
+                base.add_seconds(1),
+            ),
+        )
+        .await);
+    ok(depot
+        .device_sync(
+            &grant,
+            android_sync(
+                None,
+                DeviceFacts::default(),
+                vec![CommandAck {
+                    id: CommandId::from_label("act-cleanup-unenroll"),
+                    outcome: CommandOutcome::Received,
+                    detail: None,
+                }],
+                base.add_seconds(2),
+            ),
+        )
+        .await);
+    ok(depot
+        .android_cleanup(&sweep_grant(), base.add_days(1), base.add_seconds(3))
+        .await);
+    assert_event(
+        &only(android_events_of(depot, &tenant, AuditKind::DeviceUnenrolled).await),
+        &tenant,
+        &AuditActor::System {
+            task: SystemTask::Sweep,
+        },
+        &Outcome::Success,
+        &AuditData::DeviceUnenrolled {
+            device: device.id.clone(),
+            platform: DevicePlatform::Android,
+            reason: Some("unenroll_unconfirmed".to_owned()),
+        },
+    );
+    ok(depot
+        .android_cleanup(&sweep_grant(), base.add_days(2), base.add_seconds(3))
+        .await);
+    assert_eq!(
+        android_events_of(depot, &tenant, AuditKind::DeviceUnenrolled)
+            .await
+            .len(),
+        1
+    );
 }

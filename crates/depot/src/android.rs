@@ -5,16 +5,14 @@ use std::num::NonZeroU64;
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, WakeReason};
-use mttx_domain::{DeviceId, EnrollmentSessionId};
-use mttx_domain::{Sha256, TenantId, Timestamp};
+use mttx_domain::{DeviceId, EnrollmentSessionId, Sha256, Timestamp};
 
 use crate::device::{Device, EnrolledUser};
 
-/// Everything needed to create a device for a confirmed enrollment.
+/// Everything needed to create a device for a confirmed enrollment. The grant the depot takes names
+/// the device and its tenant.
 #[derive(Clone, Debug)]
 pub struct NewDeviceEnrollment {
-    pub tenant_id: TenantId,
-    pub device_id: DeviceId,
     pub mode: ManagementMode,
     pub device_public_key_spki: String,
     pub handoff_id: EnrollmentSessionId,
@@ -56,11 +54,9 @@ pub struct DeviceListPage {
     pub next_cursor: Option<DeviceId>,
 }
 
-/// Device sync state changes performed atomically.
+/// Device sync state changes performed atomically. The grant the depot takes names the device.
 #[derive(Clone, Debug)]
 pub struct DeviceSyncUpdate {
-    pub tenant_id: TenantId,
-    pub device_id: DeviceId,
     pub manifest_token: Option<Sha256>,
     pub status_token: Option<Sha256>,
     pub statuses: Option<Vec<DeclarationStatus>>,

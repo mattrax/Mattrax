@@ -23,7 +23,7 @@ use mttx_domain::{SystemClock, SystemEntropy};
 use super::{
     action_request, create_enrolled_device, create_test_tenant, email, envelope, ok, secret,
 };
-use super::{new_enrollment, new_id, test_now};
+use super::{enrollment_grant, new_enrollment, new_id, test_now};
 use mttx_depot::{
     DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, Error, Expect,
     NewTenant, TenantCreate,
@@ -140,13 +140,16 @@ async fn concurrent_device_enrollments_of_one_key_create_one_device(depot: &Depo
         DeviceId::generate(&SystemClock, &SystemEntropy)
     );
     let results = race(|_| {
-        depot.device_enroll(new_enrollment(
-            &tenant,
-            ManagementMode::WorkProfile,
-            &key,
-            "race",
-            None,
-        ))
+        let grant = enrollment_grant(&tenant);
+        let key = key.clone();
+        async move {
+            depot
+                .device_enroll(
+                    &grant,
+                    new_enrollment(ManagementMode::WorkProfile, &key, "race", None),
+                )
+                .await
+        }
     })
     .await;
     assert_eq!(
@@ -169,13 +172,15 @@ async fn concurrent_device_enrollments_respect_max_devices(depot: &Depot) {
     let tenant = create_test_tenant(depot, "race limit").await;
     let results = race(|index| {
         let key = format!("spki-limit-{index}");
-        depot.device_enroll(new_enrollment(
-            &tenant,
-            ManagementMode::WorkProfile,
-            &key,
-            "limit",
-            Some(2),
-        ))
+        let grant = enrollment_grant(&tenant);
+        async move {
+            depot
+                .device_enroll(
+                    &grant,
+                    new_enrollment(ManagementMode::WorkProfile, &key, "limit", Some(2)),
+                )
+                .await
+        }
     })
     .await;
     assert_eq!(
