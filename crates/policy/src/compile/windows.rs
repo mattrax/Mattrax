@@ -61,6 +61,10 @@ pub(super) fn compile(
     let mut written: Vec<Written> = Vec::new();
     for entry in settings {
         let pointer = child(&settings_pointer, &entry.key);
+        if let Some(message) = path_error(&entry.key) {
+            errors.push(invalid(&pointer, message));
+            continue;
+        }
         let declared_format = catalog
             .windows_setting(&entry.key)
             .and_then(|(_, setting)| setting)
@@ -280,6 +284,34 @@ fn xml_escape(text: &str) -> String {
     escaped
 }
 
+/// Why a settings key isn't a CSP path relative to the scope's `Vendor/MSFT` root.
+fn path_error(key: &str) -> Option<String> {
+    let relative = [
+        "./Device/Vendor/MSFT/",
+        "./User/Vendor/MSFT/",
+        "./Vendor/MSFT/",
+        "Vendor/MSFT/",
+    ]
+    .iter()
+    .find_map(|prefix| key.strip_prefix(prefix));
+    if let Some(relative) = relative {
+        return Some(format!(
+            "write the CSP path without the scope prefix, as `{relative}`; `scope` decides between ./Device and ./User"
+        ));
+    }
+    if key.is_empty()
+        || key.starts_with('.')
+        || key.starts_with('/')
+        || key.ends_with('/')
+        || key.contains("//")
+    {
+        return Some(format!(
+            "`{key}` isn't a CSP path such as `Policy/Config/DeviceLock/MinDevicePasswordLength`"
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -349,6 +381,22 @@ mod tests {
             .map(|command| command.uri)
             .collect();
         assert_eq!(uris, expected);
+    }
+
+    #[test]
+    fn a_full_uri_key_is_invalid_and_names_the_relative_path() {
+        let errors = compile_windows(
+            &parse("settings:\n  ./Device/Vendor/MSFT/Policy/Config/DeviceLock/MinDevicePasswordLength: 8\n"),
+            &Catalog::default(),
+            "policy",
+        )
+        .expect_err("a full URI isn't a CSP path");
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0]
+                .message
+                .contains("`Policy/Config/DeviceLock/MinDevicePasswordLength`")
+        );
     }
 
     #[test]

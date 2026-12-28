@@ -1,0 +1,78 @@
+[package]
+name = "mattrax-editor"
+description = "Native policy editor for Mattrax policies, built on mttx's policy crates"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81", default-features = false, features = ["embedded-fonts", "metal-backend", "accessibility", "native-file-dialog", "tooling"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+mttx-client = { path = "../../crates/client" }
+mttx-config = { path = "../../crates/config" }
+mttx-config-schema = { path = "../../crates/config-schema", features = ["schema"] }
+mttx-definitions = { path = "../../crates/definitions" }
+mttx-domain = { path = "../../crates/domain" }
+mttx-egress = { path = "../../crates/egress" }
+mttx-policy = { path = "../../crates/policy" }
+mttx-source = { path = "../../crates/source" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+plist = "1.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+
+[patch.crates-io]
+# Specta main + syn 3 update for specta-macros.
+specta = { git = "https://github.com/specta-rs/specta", rev = "f47039c3d23083f76d25843cc3237a5af496c2e0" }
+# Upstream PR #3103: upgrade wasm-streams to 0.7 (no source changes vs 0.13.5).
+reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bca285066518c7216e3ffbd3832e9" }
+# Upstream master 8c40a10: mysql_common 0.38 (sha1/sha2 0.11) and the rustls skip-domain-validation fix, before zero-config TLS added sha2 0.10 and x509-parser.
+mysql_async = { git = "https://github.com/blackbeam/mysql_async", rev = "8c40a107b8371fe45d5cb1dfbe477d1ff1f91a71" }
+# Upstream mysql_common v0.38.2 with base64 0.23; no upstream PR yet.
+mysql_common = { git = "https://github.com/oscartbeaumont/rust_mysql_common", rev = "3f427913750a44e44524baf898911f0787cbe412" }
+# Upstream ring main 2fe4f13 (getrandom 0.4) with windows-link 0.101; no upstream PR yet.
+ring = { git = "https://github.com/oscartbeaumont/ring", rev = "231b4c64cb15bf611737bd317d83cf56c1403397" }
+# Upstream saml v0.1.0-alpha.6 with base64 0.23 and quick-xml 0.43; no upstream PR yet.
+saml = { git = "https://github.com/oscartbeaumont/saml", rev = "531adbc3b9c4fd979073fb5a0ff3bf3bd4f7aaa8" }
+# Upstream PR #3808: opentelemetry_sdk on rand 0.10.
+opentelemetry = { git = "https://github.com/scottgerring/opentelemetry-rust", rev = "531005c4094cfbda27aa3749a20e487b660b5281" }
+opentelemetry_sdk = { git = "https://github.com/scottgerring/opentelemetry-rust", rev = "531005c4094cfbda27aa3749a20e487b660b5281" }
+# Upstream jni v0.22.5 using raw-dylib externs instead of windows-link 0.100; no upstream PR yet.
+jni = { git = "https://github.com/oscartbeaumont/jni-rs", rev = "719e4fae758b8befbedce3f0aa409acbe39a8446" }
+# Upstream der_derive v0.8.0 with syn 3; no upstream PR yet.
+der_derive = { git = "https://github.com/oscartbeaumont/formats", rev = "a8f3da4de8725e31db50f04255f1b2bf7609c3e8" }
+# Upstream main 9edc936 (rsa 0.10, fixing RUSTSEC-2023-0071) with thiserror 2, base64 0.23, rand 0.10, sha2 0.11 and
+# no serde-value; its oauth2 fork (same author) is pinned by Cargo.lock. No upstream PR yet.
+openidconnect = { git = "https://github.com/explodingcamera-contrib/openidconnect-rs", rev = "c563e433d962" }
+# Upstream PR #56: jni-sys-macros with syn 3.
+jni-sys-macros = { git = "https://github.com/jni-rs/jni-sys", rev = "733f7ab59b8a298e17a40c1ab64d03c4f0fab5fd" }
+# Upstream prost-derive v0.14.6 with syn 3 (and without itertools); upstream PR #1446 is based on 0.14.4.
+prost-derive = { git = "https://github.com/oscartbeaumont/prost", rev = "f42641f11e9966f9f9ef13c3cb5ef246eedbf45c" }
+# Upstream main: zeroize_derive and curve25519-dalek-derive on syn 3.
+zeroize_derive = { git = "https://github.com/RustCrypto/utils", rev = "5d39a06558fec48de10b0bf5b82bccbd5ef3357f" }
+curve25519-dalek-derive = { git = "https://github.com/dalek-cryptography/curve25519-dalek", rev = "0040d7b05578ea801be17184cf0017e4bc365f54" }
+# Upstream plist v1.11.0 with quick-xml 0.43; no upstream PR yet.
+plist = { git = "https://github.com/oscartbeaumont/rust-plist", rev = "11e859c5daa58c8134d718361e524496a32adbaa" }
+# Upstream main: errno allows windows-sys 0.101.
+errno = { git = "https://github.com/lambda-fairy/rust-errno", rev = "909aa99f02cf6edf30002563127485c6add7db31" }
+# Upstream mio v1.2.6 allowing windows-sys 0.101; upstream PR #2061 does the same but is based on 1.2.5.
+mio = { git = "https://github.com/oscartbeaumont/mio", rev = "8180512d17cb25645be4d304bc7ab01d8cdc7ece" }
+# Upstream PR #74: allow windows-sys 0.101.
+nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term", rev = "1881830e5c485b8bab473cb370a8b2ff4c0ae054" }
+# Upstream main: rustls-platform-verifier on windows-link 0.101.
+rustls-platform-verifier = { git = "https://github.com/rustls/rustls-platform-verifier", rev = "3394da20674614b1d4b6f9c872e010d9cb3adb14" }
+# Upstream socket2 v0.6.7 allowing windows-sys 0.101; upstream PR #696 is based on 0.6.5 and #715 uses windows-link 0.2.
+socket2 = { git = "https://github.com/oscartbeaumont/socket2", rev = "3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2

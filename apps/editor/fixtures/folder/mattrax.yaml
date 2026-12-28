@@ -1,0 +1,11 @@
+tenant:
+  name: Fixture tenant
+  access:
+    - provider: mattrax
+      role: administrator
+      email: admin@example.com
+policies:
+  - path: policies/restrictions.apple.yaml
+  - path: policies/device-lock.windows.yaml
+definitions:
+  - github: mattrax/configurations@1.0.0-beta.1
