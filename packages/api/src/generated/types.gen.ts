@@ -1871,35 +1871,6 @@ export type DownloadTarget = {
 };
 
 /**
- * EnrollmentInfo
- *
- * What an enrollment URL offers. Returned without signing in.
- */
-export type EnrollmentInfo = {
-    /**
-     * Whether Android enrollment is enabled in the tenant's active deployment.
-     */
-    android: boolean;
-    /**
-     * Base64url SHA-256 pin of the server's management key, which the Mattrax
-     * app checks before enrolling. Present when Android enrollment is enabled.
-     */
-    android_key_pin: string | null;
-    /**
-     * Whether Apple enrollment is enabled in the tenant's active deployment.
-     */
-    apple: boolean;
-    /**
-     * Sign-in options for the tenant.
-     */
-    providers: Array<SignInProvider>;
-    /**
-     * The tenant the enrollment is for.
-     */
-    tenant: TenantBranding;
-};
-
-/**
  * FileInfo
  *
  * A stored file.
@@ -2327,18 +2298,18 @@ export type GetDomainsError = {
  */
 export type GetEnrollmentError = {
     code: 'enrollment-not-found';
-    detail?: string;
+    detail: string;
 } | {
     code: 'tenant-not-found';
-    detail?: string;
+    detail: string;
 } | {
     code: 'internal-error';
-    detail?: string;
+    detail: string;
 } | {
     code: 'http-error';
-    detail?: string;
+    detail: string;
 } | {
-    code: string;
+    code: 'Unrecognised';
 };
 
 /**
@@ -3815,6 +3786,28 @@ export type TenantCreation = {
 };
 
 /**
+ * TenantEnrollment
+ *
+ * The platforms devices can enroll on in a tenant. Returned only to a signed-in
+ * caller who may enroll devices there.
+ */
+export type TenantEnrollment = {
+    /**
+     * Whether Android enrollment is enabled in the tenant's active deployment.
+     */
+    android: boolean;
+    /**
+     * Base64url SHA-256 pin of the server's management key, which the Mattrax
+     * app checks before enrolling. Present when Android enrollment is enabled.
+     */
+    android_key_pin: string | null;
+    /**
+     * Whether Apple enrollment is enabled in the tenant's active deployment.
+     */
+    apple: boolean;
+};
+
+/**
  * TenantEntry
  *
  * A tenant the caller can reach, with what the caller may do in it.
@@ -4285,42 +4278,6 @@ export type GetSessionResponses = {
 };
 
 export type GetSessionResponse = GetSessionResponses[keyof GetSessionResponses];
-
-export type GetEnrollmentData = {
-    body?: never;
-    path: {
-        tenant: string;
-    };
-    query?: never;
-    url: '/api/v1/enrollments/{tenant}';
-};
-
-export type GetEnrollmentErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     */
-    400: DecodeError;
-    /**
-     * - `enrollment-not-found` — No tenant uses this enrollment URL. The URL may have been rotated; ask an administrator for the current one.
-     * - `tenant-not-found` — The tenant behind this enrollment URL no longer exists. Ask an administrator for the current URL.
-     */
-    404: GetEnrollmentError;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: GetEnrollmentError;
-};
-
-export type GetEnrollmentError2 = GetEnrollmentErrors[keyof GetEnrollmentErrors];
-
-export type GetEnrollmentResponses = {
-    /**
-     * The enrollment's tenant and options.
-     */
-    200: EnrollmentInfo;
-};
-
-export type GetEnrollmentResponse = GetEnrollmentResponses[keyof GetEnrollmentResponses];
 
 export type GetHealthData = {
     body?: never;
@@ -5855,6 +5812,33 @@ export type GetDomainStatusResponses = {
 };
 
 export type GetDomainStatusResponse = GetDomainStatusResponses[keyof GetDomainStatusResponses];
+
+export type GetTenantEnrollmentData = {
+    body?: never;
+    path: {
+        tenant: string;
+    };
+    query?: never;
+    url: '/api/v1/tenants/{tenant}/enrollment';
+};
+
+export type GetTenantEnrollmentErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     */
+    400: DecodeError;
+};
+
+export type GetTenantEnrollmentError = GetTenantEnrollmentErrors[keyof GetTenantEnrollmentErrors];
+
+export type GetTenantEnrollmentResponses = {
+    /**
+     * The enrollment options.
+     */
+    200: TenantEnrollment;
+};
+
+export type GetTenantEnrollmentResponse = GetTenantEnrollmentResponses[keyof GetTenantEnrollmentResponses];
 
 export type RestoreTenantData = {
     body?: never;

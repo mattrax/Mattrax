@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ApproveDeploymentData, ApproveDeploymentErrors, ApproveDeploymentResponses, CancelDeviceActionData, CancelDeviceActionErrors, CancelDeviceActionResponses, CommitDeploymentData, CommitDeploymentErrors, CommitDeploymentResponses, CreateDeploymentData, CreateDeploymentDownloadsData, CreateDeploymentDownloadsErrors, CreateDeploymentDownloadsResponses, CreateDeploymentErrors, CreateDeploymentResponses, CreateDeviceActionData, CreateDeviceActionErrors, CreateDeviceActionResponses, CreateSecretVersionData, CreateSecretVersionErrors, CreateSecretVersionResponses, CreateTenantData, CreateTenantErrors, CreateTenantResponses, DeleteDeviceData, DeleteDeviceErrors, DeleteDeviceResponses, DeleteSecretData, DeleteSecretErrors, DeleteSecretResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionResponses, DeleteTenantData, DeleteTenantErrors, DeleteTenantResponses, GetAppleApnsData, GetAppleApnsErrors, GetAppleApnsResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetAuthProvidersData, GetAuthProvidersErrors, GetAuthProvidersResponses, GetDeploymentConfigData, GetDeploymentConfigErrors, GetDeploymentConfigResponses, GetDeploymentData, GetDeploymentErrors, GetDeploymentResponses, GetDeviceActionData, GetDeviceActionErrors, GetDeviceActionResponses, GetDeviceData, GetDeviceErrors, GetDeviceResponses, GetDomainsData, GetDomainsErrors, GetDomainsResponses, GetDomainStatusData, GetDomainStatusErrors, GetDomainStatusResponses, GetEnrollmentData, GetEnrollmentErrors, GetEnrollmentResponses, GetHealthData, GetHealthErrors, GetHealthResponses, GetSecretData, GetSecretErrors, GetSecretResponses, GetSessionData, GetSessionErrors, GetSessionResponses, GetSsoCallbackData, GetSsoCallbackErrors, GetSsoCallbackResponses, GetSsoMetadataData, GetSsoMetadataErrors, GetSsoMetadataResponses, GetTenantData, GetTenantErrors, GetTenantResponses, ImportAppleApnsCertificateData, ImportAppleApnsCertificateErrors, ImportAppleApnsCertificateResponses, ListDeploymentsData, ListDeploymentsErrors, ListDeploymentsResponses, ListDeviceActionsData, ListDeviceActionsErrors, ListDeviceActionsResponses, ListDevicesData, ListDevicesErrors, ListDevicesResponses, ListSecretsData, ListSecretsErrors, ListSecretsResponses, ListTenantsData, ListTenantsErrors, ListTenantsResponses, OauthDeviceAuthorizationData, OauthDeviceAuthorizationErrors, OauthDeviceAuthorizationResponses, OauthTokenData, OauthTokenErrors, OauthTokenResponses, PostApprovalData, PostApprovalErrors, PostApprovalResponses, PostSsoAcsData, PostSsoAcsErrors, PostSsoAcsResponses, PostSsoStartData, PostSsoStartErrors, PostSsoStartResponses, RefreshDeploymentUploadsData, RefreshDeploymentUploadsErrors, RefreshDeploymentUploadsResponses, RestoreTenantData, RestoreTenantErrors, RestoreTenantResponses, StartAppleApnsRequestData, StartAppleApnsRequestErrors, StartAppleApnsRequestResponses } from './types.gen';
+import type { ApproveDeploymentData, ApproveDeploymentErrors, ApproveDeploymentResponses, CancelDeviceActionData, CancelDeviceActionErrors, CancelDeviceActionResponses, CommitDeploymentData, CommitDeploymentErrors, CommitDeploymentResponses, CreateDeploymentData, CreateDeploymentDownloadsData, CreateDeploymentDownloadsErrors, CreateDeploymentDownloadsResponses, CreateDeploymentErrors, CreateDeploymentResponses, CreateDeviceActionData, CreateDeviceActionErrors, CreateDeviceActionResponses, CreateSecretVersionData, CreateSecretVersionErrors, CreateSecretVersionResponses, CreateTenantData, CreateTenantErrors, CreateTenantResponses, DeleteDeviceData, DeleteDeviceErrors, DeleteDeviceResponses, DeleteSecretData, DeleteSecretErrors, DeleteSecretResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionResponses, DeleteTenantData, DeleteTenantErrors, DeleteTenantResponses, GetAppleApnsData, GetAppleApnsErrors, GetAppleApnsResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetAuthProvidersData, GetAuthProvidersErrors, GetAuthProvidersResponses, GetDeploymentConfigData, GetDeploymentConfigErrors, GetDeploymentConfigResponses, GetDeploymentData, GetDeploymentErrors, GetDeploymentResponses, GetDeviceActionData, GetDeviceActionErrors, GetDeviceActionResponses, GetDeviceData, GetDeviceErrors, GetDeviceResponses, GetDomainsData, GetDomainsErrors, GetDomainsResponses, GetDomainStatusData, GetDomainStatusErrors, GetDomainStatusResponses, GetHealthData, GetHealthErrors, GetHealthResponses, GetSecretData, GetSecretErrors, GetSecretResponses, GetSessionData, GetSessionErrors, GetSessionResponses, GetSsoCallbackData, GetSsoCallbackErrors, GetSsoCallbackResponses, GetSsoMetadataData, GetSsoMetadataErrors, GetSsoMetadataResponses, GetTenantData, GetTenantEnrollmentData, GetTenantEnrollmentErrors, GetTenantEnrollmentResponses, GetTenantErrors, GetTenantResponses, ImportAppleApnsCertificateData, ImportAppleApnsCertificateErrors, ImportAppleApnsCertificateResponses, ListDeploymentsData, ListDeploymentsErrors, ListDeploymentsResponses, ListDeviceActionsData, ListDeviceActionsErrors, ListDeviceActionsResponses, ListDevicesData, ListDevicesErrors, ListDevicesResponses, ListSecretsData, ListSecretsErrors, ListSecretsResponses, ListTenantsData, ListTenantsErrors, ListTenantsResponses, OauthDeviceAuthorizationData, OauthDeviceAuthorizationErrors, OauthDeviceAuthorizationResponses, OauthTokenData, OauthTokenErrors, OauthTokenResponses, PostApprovalData, PostApprovalErrors, PostApprovalResponses, PostSsoAcsData, PostSsoAcsErrors, PostSsoAcsResponses, PostSsoStartData, PostSsoStartErrors, PostSsoStartResponses, RefreshDeploymentUploadsData, RefreshDeploymentUploadsErrors, RefreshDeploymentUploadsResponses, RestoreTenantData, RestoreTenantErrors, RestoreTenantResponses, StartAppleApnsRequestData, StartAppleApnsRequestErrors, StartAppleApnsRequestResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -84,17 +84,6 @@ export const getSession = <ThrowOnError extends boolean = true>(options?: Option
             type: 'apiKey'
         }, { name: 'Authorization', type: 'apiKey' }],
     url: '/api/v1/auth/session',
-    ...options
-});
-
-/**
- * Get an enrollment URL
- *
- * Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown or deleted tenant.
- */
-export const getEnrollment = <ThrowOnError extends boolean = true>(options: Options<GetEnrollmentData, ThrowOnError>): RequestResult<GetEnrollmentResponses, GetEnrollmentErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetEnrollmentResponses, GetEnrollmentErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/enrollments/{tenant}',
     ...options
 });
 
@@ -601,6 +590,26 @@ export const getDomainStatus = <ThrowOnError extends boolean = true>(options: Op
         { scheme: 'bearer', type: 'http' }
     ],
     url: '/api/v1/tenants/{tenant}/domains/{domain}',
+    ...options
+});
+
+/**
+ * Get enrollment options
+ *
+ * Returns the platforms enrollment is enabled on in the tenant's active deployment, and the Android key pin. Needs `devices:self-enroll` or `devices:manage`.
+ */
+export const getTenantEnrollment = <ThrowOnError extends boolean = true>(options: Options<GetTenantEnrollmentData, ThrowOnError>): RequestResult<GetTenantEnrollmentResponses, GetTenantEnrollmentErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetTenantEnrollmentResponses, GetTenantEnrollmentErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    security: [
+        {
+            in: 'cookie',
+            name: '__Host-mattrax_session',
+            type: 'apiKey'
+        },
+        { name: 'Authorization', type: 'apiKey' },
+        { scheme: 'bearer', type: 'http' }
+    ],
+    url: '/api/v1/tenants/{tenant}/enrollment',
     ...options
 });
 

@@ -5905,51 +5905,6 @@
         "title": "DownloadTarget",
         "type": "object"
       },
-      "EnrollmentInfo": {
-        "additionalProperties": false,
-        "description": "What an enrollment URL offers. Returned without signing in.",
-        "properties": {
-          "android": {
-            "description": "Whether Android enrollment is enabled in the tenant's active deployment.",
-            "type": "boolean"
-          },
-          "android_key_pin": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Base64url SHA-256 pin of the server's management key, which the Mattrax\napp checks before enrolling. Present when Android enrollment is enabled."
-          },
-          "apple": {
-            "description": "Whether Apple enrollment is enabled in the tenant's active deployment.",
-            "type": "boolean"
-          },
-          "providers": {
-            "description": "Sign-in options for the tenant.",
-            "items": {
-              "$ref": "#/components/schemas/SignInProvider"
-            },
-            "type": "array"
-          },
-          "tenant": {
-            "$ref": "#/components/schemas/TenantBranding",
-            "description": "The tenant the enrollment is for."
-          }
-        },
-        "required": [
-          "tenant",
-          "providers",
-          "android",
-          "android_key_pin",
-          "apple"
-        ],
-        "title": "EnrollmentInfo",
-        "type": "object"
-      },
       "FileInfo": {
         "additionalProperties": false,
         "description": "A stored file.",
@@ -7996,7 +7951,8 @@
         "title": "GetDomainsError"
       },
       "GetEnrollmentError": {
-        "anyOf": [
+        "description": "A typed error response, decoded by its `code`.",
+        "oneOf": [
           {
             "additionalProperties": false,
             "description": "No tenant uses this enrollment URL. The URL may have been rotated; ask an administrator for the current one.",
@@ -8009,7 +7965,8 @@
               }
             },
             "required": [
-              "code"
+              "code",
+              "detail"
             ],
             "type": "object"
           },
@@ -8025,7 +7982,8 @@
               }
             },
             "required": [
-              "code"
+              "code",
+              "detail"
             ],
             "type": "object"
           },
@@ -8041,7 +7999,8 @@
               }
             },
             "required": [
-              "code"
+              "code",
+              "detail"
             ],
             "type": "object"
           },
@@ -8057,7 +8016,8 @@
               }
             },
             "required": [
-              "code"
+              "code",
+              "detail"
             ],
             "type": "object"
           },
@@ -8066,15 +8026,7 @@
             "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
             "properties": {
               "code": {
-                "not": {
-                  "enum": [
-                    "enrollment-not-found",
-                    "http-error",
-                    "internal-error",
-                    "tenant-not-found"
-                  ]
-                },
-                "type": "string"
+                "const": "Unrecognised"
               }
             },
             "required": [
@@ -8083,7 +8035,6 @@
             "type": "object"
           }
         ],
-        "description": "A typed error response, decoded by its `code`.",
         "title": "GetEnrollmentError"
       },
       "GetSecretError": {
@@ -13335,6 +13286,38 @@
         "title": "TenantCreation",
         "type": "object"
       },
+      "TenantEnrollment": {
+        "additionalProperties": false,
+        "description": "The platforms devices can enroll on in a tenant. Returned only to a signed-in\ncaller who may enroll devices there.",
+        "properties": {
+          "android": {
+            "description": "Whether Android enrollment is enabled in the tenant's active deployment.",
+            "type": "boolean"
+          },
+          "android_key_pin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Base64url SHA-256 pin of the server's management key, which the Mattrax\napp checks before enrolling. Present when Android enrollment is enabled."
+          },
+          "apple": {
+            "description": "Whether Apple enrollment is enabled in the tenant's active deployment.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "android",
+          "android_key_pin",
+          "apple"
+        ],
+        "title": "TenantEnrollment",
+        "type": "object"
+      },
       "TenantEntry": {
         "additionalProperties": false,
         "description": "A tenant the caller can reach, with what the caller may do in it.",
@@ -14355,68 +14338,6 @@
         "summary": "Get the current session",
         "tags": [
           "Auth"
-        ]
-      }
-    },
-    "/api/v1/enrollments/{tenant}": {
-      "get": {
-        "description": "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown or deleted tenant.",
-        "operationId": "getEnrollment",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EnrollmentInfo"
-                }
-              }
-            },
-            "description": "The enrollment's tenant and options."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecodeError"
-                }
-              }
-            },
-            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry."
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetEnrollmentError"
-                }
-              }
-            },
-            "description": "- `enrollment-not-found` — No tenant uses this enrollment URL. The URL may have been rotated; ask an administrator for the current one.\n- `tenant-not-found` — The tenant behind this enrollment URL no longer exists. Ask an administrator for the current URL."
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetEnrollmentError"
-                }
-              }
-            },
-            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
-          }
-        },
-        "summary": "Get an enrollment URL",
-        "tags": [
-          "Enrollment"
         ]
       }
     },
@@ -17440,6 +17361,59 @@
         ]
       }
     },
+    "/api/v1/tenants/{tenant}/enrollment": {
+      "get": {
+        "description": "Returns the platforms enrollment is enabled on in the tenant's active deployment, and the Android key pin. Needs `devices:self-enroll` or `devices:manage`.",
+        "operationId": "getTenantEnrollment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantEnrollment"
+                }
+              }
+            },
+            "description": "The enrollment options."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "dpopToken": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Get enrollment options",
+        "tags": [
+          "Tenants"
+        ]
+      }
+    },
     "/api/v1/tenants/{tenant}/restore": {
       "post": {
         "description": "Restores a soft-deleted tenant under its last active configuration, before its `restore_by` time.",
@@ -18596,10 +18570,6 @@
     {
       "description": "Sign-in options, sessions and approvals.",
       "name": "Auth"
-    },
-    {
-      "description": "Enrollment URLs for devices.",
-      "name": "Enrollment"
     },
     {
       "description": "Apple MDM push certificate linking and certificate status.",

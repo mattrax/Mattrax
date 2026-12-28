@@ -97,7 +97,7 @@ Anyone with `devices:manage` can also see it in the dashboard. Share it with the
 ### Enroll an iPhone or iPad
 
 1. Open the enrollment URL in **Safari** on the device. Other browsers can't install profiles.
-2. Choose Apple, then sign in with your organisation's account when asked. The device is recorded as yours. Someone with `devices:manage` can choose **Shared device** instead.
+2. Sign in with your organisation's account when asked, then choose Apple. The device is recorded as yours. Someone with `devices:manage` can choose **Shared device** instead.
 3. Tap **Download enrollment profile** and allow the download.
 4. Open **Settings**. Tap **Profile Downloaded** near the top, or go to **General** > **VPN & Device Management**.
 5. Tap the Mattrax profile, then **Install**. The device sends Mattrax its UDID and serial number, signed by Apple, and receives the enrollment profile.

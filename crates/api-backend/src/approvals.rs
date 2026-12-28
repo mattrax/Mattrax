@@ -376,16 +376,10 @@ fn authorize_device_user(
     requested: Option<DeviceOwnership>,
 ) -> Result<Option<DeviceOwnership>, Refusal> {
     let granted = access.permissions(&Caller::__new(identity.clone(), None));
-    let may_enroll = granted.iter().any(|permission| {
-        matches!(
-            permission,
-            Permission::DevicesSelfEnroll | Permission::DevicesManage
-        )
-    });
     let may_manage = granted
         .iter()
         .any(|permission| *permission == Permission::DevicesManage);
-    if !may_enroll {
+    if !mttx_domain::may_enroll(&granted) {
         return Err(Refusal {
             code: "not-granted",
             detail: "this sign-in can't enroll devices in this tenant",

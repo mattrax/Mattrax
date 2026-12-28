@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 use std::str::FromStr;
 
 pub mod permissions;
-pub use permissions::{Permission, PermissionSet, built_in_role, is_administrator};
+pub use permissions::{Permission, PermissionSet, built_in_role, is_administrator, may_enroll};
 mod fixed_hash;
 pub use fixed_hash::{FixedHashMap, FixedHashSet, FixedHasher};
 mod device;

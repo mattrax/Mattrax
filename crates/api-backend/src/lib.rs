@@ -84,7 +84,6 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .group(handlers_domains::domains(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))
         .group(handlers_auth::auth(Arc::clone(&state)))
-        .group(enrollment::enrollments(Arc::clone(&state)))
         .group(apple_admin::apple(Arc::clone(&state)))
         .group(system::system(state))
         .into_router()

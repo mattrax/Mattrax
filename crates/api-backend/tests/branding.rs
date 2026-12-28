@@ -10,21 +10,15 @@ use serde_json::{Value, json};
 /// Bytes that start with a PNG signature.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nlogo";
 
-/// Public pages' branding: the sign-in providers for `tenant` and its enrollment info.
-async fn public_branding(server: &TestServer, tenant: &TestTenant) -> (Value, Value) {
+/// The branding public sign-in pages show for `tenant`, read without signing in.
+async fn public_branding(server: &TestServer, tenant: &TestTenant) -> Value {
     let providers = server
         .get(format!("/api/v1/auth/providers?tenant={}", tenant.id))
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    let enrollment = server
-        .get(format!("/api/v1/enrollments/{}", tenant.id))
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    (providers["tenant"].clone(), enrollment["tenant"].clone())
+    providers["tenant"].clone()
 }
 
 #[tokio::test]
@@ -43,16 +37,14 @@ async fn branding_shows_the_icon_and_support_contact_without_signing_in() {
     });
     server.deploy(&tenant, &config).await;
 
-    let (sign_in, enrollment) = public_branding(&server, &tenant).await;
-    assert_eq!(sign_in["name"], "Acme");
-    assert_eq!(enrollment["name"], "Acme");
-    assert_eq!(sign_in, enrollment);
+    let branding = public_branding(&server, &tenant).await;
+    assert_eq!(branding["name"], "Acme");
     assert_eq!(
-        sign_in["support"],
+        branding["support"],
         json!({ "name": "IT Help Desk", "email": "help@acme.example" })
     );
 
-    let icon_url = sign_in["icon_url"].as_str().expect("icon url");
+    let icon_url = branding["icon_url"].as_str().expect("icon url");
     let path = icon_url
         .strip_prefix(PUBLIC_URL)
         .expect("icon url on this server");
@@ -66,12 +58,10 @@ async fn branding_leaves_out_what_the_deployment_does_not_set() {
     let tenant = server.tenant().await;
     server.deploy(&tenant, &config_json(&tenant)).await;
 
-    let (sign_in, enrollment) = public_branding(&server, &tenant).await;
-    for branding in [&sign_in, &enrollment] {
-        assert_eq!(branding["name"], "Acme");
-        assert_eq!(branding["icon_url"], Value::Null);
-        assert_eq!(branding["support"], Value::Null);
-    }
+    let branding = public_branding(&server, &tenant).await;
+    assert_eq!(branding["name"], "Acme");
+    assert_eq!(branding["icon_url"], Value::Null);
+    assert_eq!(branding["support"], Value::Null);
 }
 
 #[tokio::test]

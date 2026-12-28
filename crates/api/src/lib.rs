@@ -403,6 +403,17 @@ pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (InTe
         "The tenant.",
     );
 
+pub const GET_TENANT_ENROLLMENT: OkRoute<
+    Input<TenantPath>,
+    TenantEnrollment,
+    With<Tenants, (InTenant<Enroll>,)>,
+> = described(
+    Endpoint::get("getTenantEnrollment", "/tenants/:tenant/enrollment"),
+    "Get enrollment options",
+    "Returns the platforms enrollment is enabled on in the tenant's active deployment, and the Android key pin. Needs `devices:self-enroll` or `devices:manage`.",
+    "The enrollment options.",
+);
+
 pub const DELETE_TENANT: OkRoute<
     Input<TenantPath>,
     Tenant,
@@ -813,8 +824,6 @@ pub const DELETE_SECRET: NoContentRoute<
 
 public_group!(Devices, "Devices", V1);
 
-public_group!(Enrollments, "Enrollment", V1);
-
 /// How an Android device is managed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type, StoredState)]
 #[serde(rename_all = "snake_case")]
@@ -1122,13 +1131,10 @@ pub const DELETE_DEVICE: NoContentRoute<
     "The device was removed.",
 );
 
-/// What an enrollment URL offers. Returned without signing in.
+/// The platforms devices can enroll on in a tenant. Returned only to a signed-in
+/// caller who may enroll devices there.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct EnrollmentInfo {
-    /// The tenant the enrollment is for.
-    pub tenant: TenantBranding,
-    /// Sign-in options for the tenant.
-    pub providers: Vec<SignInProvider>,
+pub struct TenantEnrollment {
     /// Whether Android enrollment is enabled in the tenant's active deployment.
     pub android: bool,
     /// Base64url SHA-256 pin of the server's management key, which the Mattrax
@@ -1419,14 +1425,6 @@ pub const POST_APPROVAL: OkRoute<
     "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
     "The decision.",
 );
-
-pub const GET_ENROLLMENT: OkRoute<Input<TenantPath>, EnrollmentInfo, With<Enrollments, (Public,)>> =
-    described(
-        Endpoint::get("getEnrollment", "/enrollments/:tenant"),
-        "Get an enrollment URL",
-        "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown or deleted tenant.",
-        "The enrollment's tenant and options.",
-    );
 
 public_group!(OAuth, "OAuth", V1);
 
