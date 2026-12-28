@@ -206,6 +206,15 @@ id_type!(
     "An APNs signing request or certificate identifier: `aar_` followed by a ULID."
 );
 
+id_type!(
+    AuditEventId,
+    "aud_",
+    "An audit event identifier: `aud_` followed by a ULID."
+);
+
+pub mod audit;
+pub use audit::{AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind, Outcome};
+
 /// A secret version: a positive number, starting at 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SecretVersion(NonZeroU32);

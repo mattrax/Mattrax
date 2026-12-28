@@ -404,6 +404,34 @@ pub fn parse_max_session_age(value: &str) -> Option<u64> {
         .filter(|seconds| *seconds > 0)
 }
 
+/// The retention a tenant gets when it sets none, in days.
+pub const DEFAULT_AUDIT_RETENTION_DAYS: u32 = 90;
+
+/// The longest retention a tenant may set, in days.
+pub const MAX_AUDIT_RETENTION_DAYS: u32 = 3650;
+
+/// Parses an audit retention: a whole number of days and `d`, from 1 to 3650, such as `90d`.
+pub fn parse_audit_retention(value: &str) -> Option<u32> {
+    let digits = value.strip_suffix('d')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits
+        .parse::<u32>()
+        .ok()
+        .filter(|days| (1..=MAX_AUDIT_RETENTION_DAYS).contains(days))
+}
+
+/// How many days a tenant's audit events are kept. An invalid retention is reported by validation and falls back to the default here.
+pub fn audit_retention_days(tenant: &TenantConfig) -> u32 {
+    tenant
+        .audit
+        .as_ref()
+        .and_then(|audit| audit.retention.as_deref())
+        .and_then(parse_audit_retention)
+        .unwrap_or(DEFAULT_AUDIT_RETENTION_DAYS)
+}
+
 impl Provider {
     /// Token providers are OIDC providers without a `client_id`. They accept bearer tokens and can't sign people in.
     pub fn is_token_provider(&self) -> bool {
@@ -494,6 +522,7 @@ impl ResolvedConfig {
             access: _,
             android: _,
             apple: _,
+            audit: _,
         } = tenant;
         if let Some(asset) = icon {
             references.file(&asset.file, "/tenant/icon".to_owned());
@@ -650,6 +679,19 @@ impl ResolvedConfig {
                     "support email must be an email address".to_owned(),
                 );
             }
+        }
+
+        if let Some(audit) = &self.tenant.audit
+            && let Some(retention) = &audit.retention
+            && parse_audit_retention(retention).is_none()
+        {
+            issue(
+                "audit-invalid-retention",
+                "/tenant/audit/retention".to_owned(),
+                format!(
+                    "`{retention}` is not a retention; write whole days and d, from 1d to 3650d, such as 90d"
+                ),
+            );
         }
 
         let public_url = match server {
@@ -1271,6 +1313,19 @@ pub struct TenantConfig {
     pub android: Option<AndroidConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple: Option<AppleConfig>,
+    /// Audit log settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<AuditConfig>,
+}
+
+/// The `audit:` block: how long the tenant's audit log keeps events.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AuditConfig {
+    /// How long audit events are kept, such as `90d`. Default `90d`, from `1d` to `3650d`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<String>,
 }
 
 /// One entry in `tenant.providers`.
@@ -1578,10 +1633,16 @@ mod tests {
                 access: Vec::new(),
                 android: None,
                 apple: None,
+                audit: None,
             },
             policies: Vec::new(),
             definitions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn audit_retention_defaults_to_ninety_days() {
+        assert_eq!(audit_retention_days(&base().tenant), 90);
     }
 
     /// A configuration with a sign-in provider, custom roles and access
@@ -1822,5 +1883,26 @@ mod tests {
                 "{pointer}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_retention_tests {
+    use super::*;
+
+    #[tear_pbt::test]
+    fn retention_is_accepted_exactly_from_one_to_3650_days(days: u32) {
+        assert_eq!(
+            parse_audit_retention(&format!("{days}d")).is_some(),
+            (1..=MAX_AUDIT_RETENTION_DAYS).contains(&days)
+        );
+    }
+
+    #[test]
+    fn retention_must_be_whole_days() {
+        assert_eq!(parse_audit_retention("90"), None);
+        assert_eq!(parse_audit_retention("36h"), None);
+        assert_eq!(parse_audit_retention("-1d"), None);
+        assert_eq!(parse_audit_retention("d"), None);
     }
 }
