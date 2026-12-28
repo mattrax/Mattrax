@@ -18,6 +18,22 @@ const sync = (data: object) =>
   }) as AuditEvent;
 
 describe("describeEvent", () => {
+  it("does not repeat the acting device or its platform in the data", () => {
+    const blocks = describeEvent(
+      sync({ device: "dev_1", platform: "apple", applied: 3, facts: [], failures: [] }),
+    );
+    const labels = blocks.flatMap((block) => (block.type === "fields" ? block.fields : []));
+    expect(labels.map((item) => item.label)).toEqual(["Settings applied"]);
+  });
+
+  it("keeps the device when it is a different one from the actor", () => {
+    const blocks = describeEvent(
+      sync({ device: "dev_2", platform: "apple", applied: 3, facts: [], failures: [] }),
+    );
+    const labels = blocks.flatMap((block) => (block.type === "fields" ? block.fields : []));
+    expect(labels.map((item) => item.label)).toEqual(["Device", "Platform", "Settings applied"]);
+  });
+
   it("lists each failed setting and each fact that changed", () => {
     const blocks = describeEvent(
       sync({

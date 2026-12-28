@@ -77,16 +77,20 @@ function AuditRow(props: { event: AuditEvent; now: number; onOpen: () => void })
   const family = () => kindFamily(props.event.kind);
   const outcome = () => outcomeView(props.event.outcome);
   return (
-    <TableRow class="cursor-pointer" data-outcome={outcome().tone} onClick={() => props.onOpen()}>
+    <TableRow
+      class="h-14 cursor-pointer"
+      data-outcome={outcome().tone}
+      onClick={() => props.onOpen()}
+    >
       <TableCell class="whitespace-nowrap text-muted-foreground">
         <time datetime={props.event.at} title={absoluteTime(props.event.at)}>
           {relativeTime(props.event.at, props.now)}
         </time>
       </TableCell>
       <TableCell>
-        <div class="flex flex-col items-start gap-1">
+        <div class="flex items-center gap-2">
           <Badge variant={family().variant}>{family().label}</Badge>
-          <span class="font-mono text-[11px] text-muted-foreground">{props.event.kind}</span>
+          <span class="font-mono text-xs text-muted-foreground">{props.event.kind}</span>
         </div>
       </TableCell>
       <TableCell>
@@ -98,10 +102,10 @@ function AuditRow(props: { event: AuditEvent; now: number; onOpen: () => void })
           {outcome().label}
         </Badge>
       </TableCell>
-      <TableCell class="max-w-56">
+      <TableCell class="w-56 max-w-0 overflow-hidden">
         <ActorCell actor={props.event.actor} />
       </TableCell>
-      <TableCell class="max-w-md">
+      <TableCell class="w-full max-w-0 overflow-hidden">
         <button
           type="button"
           class="block w-full truncate text-left text-foreground outline-none hover:underline focus-visible:underline"

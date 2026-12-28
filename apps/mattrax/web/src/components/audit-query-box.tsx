@@ -1,21 +1,21 @@
 import { Button, Input } from "@mattrax/ui";
 import { createMemo, createUniqueId, For, Show } from "solid-js";
 import type { AuditQueryIssue } from "~/lib/api";
-import { AUDIT_EXAMPLES, issueSpan } from "~/lib/audit";
+import { AUDIT_EXAMPLES, issueParts } from "~/lib/audit";
 
 function IssueCaret(props: { query: string; issue: AuditQueryIssue }) {
-  const span = createMemo(() => issueSpan(props.query, props.issue));
+  const parts = createMemo(() => issueParts(props.query, props.issue));
   return (
     <pre
       aria-hidden="true"
       class="overflow-x-auto font-mono text-xs leading-5 whitespace-pre text-foreground"
     >
-      {span().before}
-      <mark class="rounded-sm bg-destructive/15 text-destructive">{span().bad}</mark>
-      {span().after}
+      {parts().before}
+      <mark class="rounded-sm bg-destructive/15 text-destructive">{parts().bad}</mark>
+      {parts().after}
       {"\n"}
-      {" ".repeat(span().column)}
-      <span class="text-destructive">^</span>
+      {" ".repeat(parts().column)}
+      <span class="text-destructive">{"^".repeat(parts().width)}</span>
     </pre>
   );
 }

@@ -177,8 +177,7 @@ export function actorFields(actor: AuditActor): Field[] {
   }
 }
 
-export function originFields(origin: RequestOrigin | null): Field[] {
-  if (origin === null) return [{ label: "Request", value: "None, such as background work" }];
+export function originFields(origin: RequestOrigin): Field[] {
   const place = [origin.location?.city, origin.location?.region, origin.location?.country]
     .filter((part): part is string => Boolean(part))
     .join(", ");
@@ -210,55 +209,56 @@ export function relativeTime(at: string, now: number): string {
 
 const encoder = new TextEncoder();
 
-export function caretIndex(query: string, byteOffset: number): number {
+export function indexAtByte(query: string, byteOffset: number): number {
   let bytes = 0;
   let index = 0;
   for (const char of query) {
     if (bytes >= byteOffset) return index;
     bytes += encoder.encode(char).length;
-    index += 1;
+    index += char.length;
   }
   return index;
 }
 
-const isBreak = (char: string) => /\s/.test(char) || char === "(" || char === ")";
+export type IssueSpan = { start: number; end: number };
 
-function tokenEnd(chars: readonly string[], start: number): number {
-  let end = Math.min(start + 1, chars.length);
-  while (end < chars.length && !isBreak(chars[end])) end += 1;
-  return end;
+function tokenAt(query: string, start: number): string {
+  const rest = query.slice(start);
+  const word = /^[^\s()]*/.exec(rest)?.[0] ?? "";
+  if (word !== "") return word;
+  const [first = ""] = rest;
+  return first;
 }
 
-export function issueSpan(
-  query: string,
-  issue: AuditQueryIssue,
-): { before: string; bad: string; after: string; column: number } {
-  const chars = Array.from(query);
-  const start = caretIndex(query, issue.position);
-  const end = tokenEnd(chars, start);
+export function issueSpan(query: string, issue: AuditQueryIssue): IssueSpan {
+  const start = indexAtByte(query, issue.position);
+  const token = tokenAt(query, start);
+  const whole = { start, end: start + token.length };
+  const colon = token.indexOf(":");
+  if (colon === -1) return whole;
+  const part = AUDIT_KEYS.includes(token.slice(0, colon).toLowerCase())
+    ? { start: start + colon + 1, end: whole.end }
+    : { start, end: start + colon };
+  return part.end > part.start ? part : whole;
+}
+
+export function issueParts(query: string, issue: AuditQueryIssue) {
+  const { start, end } = issueSpan(query, issue);
+  const before = query.slice(0, start);
+  const bad = query.slice(start, end);
   return {
-    before: chars.slice(0, start).join(""),
-    bad: chars.slice(start, end).join(""),
-    after: chars.slice(end).join(""),
-    column: start,
+    before,
+    bad,
+    after: query.slice(end),
+    column: Array.from(before).length,
+    width: Math.max(1, Array.from(bad).length),
   };
 }
 
 export function applySuggestion(query: string, issue: AuditQueryIssue): string | undefined {
   if (issue.suggestion === undefined) return undefined;
-  const suggestion = issue.suggestion;
-  const chars = Array.from(query);
-  const start = caretIndex(query, issue.position);
-  const end = tokenEnd(chars, start);
-  const token = chars.slice(start, end).join("");
-  const colon = token.indexOf(":");
-  const replacement =
-    colon === -1
-      ? suggestion
-      : AUDIT_KEYS.includes(token.slice(0, colon))
-        ? `${token.slice(0, colon)}:${suggestion}`
-        : `${suggestion}${token.slice(colon)}`;
-  return chars.slice(0, start).join("") + replacement + chars.slice(end).join("");
+  const { start, end } = issueSpan(query, issue);
+  return query.slice(0, start) + issue.suggestion + query.slice(end);
 }
 
 export function quoteValue(value: string): string {

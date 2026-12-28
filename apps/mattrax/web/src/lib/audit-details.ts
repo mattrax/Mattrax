@@ -1,4 +1,5 @@
 import type {
+  AuditActor,
   AuditEvent,
   CheckinMessage,
   DeclarationChange,
@@ -118,6 +119,26 @@ function declarationItems(changes: DeclarationChange[]): ListItem[] {
 }
 
 export function describeEvent(event: AuditEvent): DetailBlock[] {
+  return withoutActorRepeats(describeData(event), event.actor);
+}
+
+function withoutActorRepeats(blocks: DetailBlock[], actor: AuditActor): DetailBlock[] {
+  if (actor.type !== "device") return blocks;
+  return blocks.flatMap((block): DetailBlock[] => {
+    if (block.type !== "fields") return [block];
+    const sameDevice = block.fields.some(
+      (item) => item.label === "Device" && item.value === actor.device,
+    );
+    const repeats = (item: Field) =>
+      sameDevice &&
+      (item.label === "Device" ||
+        (item.label === "Platform" && item.value === platformLabel(actor.platform)));
+    const remaining = block.fields.filter((item) => !repeats(item));
+    return remaining.length > 0 ? [{ ...block, fields: remaining }] : [];
+  });
+}
+
+function describeData(event: AuditEvent): DetailBlock[] {
   switch (event.kind) {
     case "deployment.created":
       return [

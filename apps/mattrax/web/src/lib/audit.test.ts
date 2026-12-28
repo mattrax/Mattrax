@@ -1,14 +1,26 @@
-import { array, assert, emailAddress, integer, nat, property, record, string } from "fast-check";
+import {
+  array,
+  assert,
+  constantFrom,
+  emailAddress,
+  integer,
+  nat,
+  oneof,
+  property,
+  record,
+  string,
+} from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 import type { AuditEvent } from "~/lib/api";
 import {
   actorView,
   appendTerm,
   applySuggestion,
-  caretIndex,
+  indexAtByte,
   failureMessage,
   filterActions,
   filterTerm,
+  issueParts,
   issueSpan,
   mergeEvents,
   outcomeView,
@@ -38,45 +50,99 @@ const arbEvent = record({ id: integer({ min: 0, max: 12 }), at: integer({ min: 0
 );
 const arbEvents = array(arbEvent, { maxLength: 20 });
 
-describe("caretIndex", () => {
-  it("maps the byte offset of every character boundary back to its character index", async () => {
+const queryText = array(
+  oneof(string({ unit: "binary" }), constantFrom("k", ":", " ", "(", ")", "é", "🙂", "𝔸")),
+  { maxLength: 12 },
+).map((pieces) => pieces.join(""));
+
+const splitsPair = (text: string, index: number) =>
+  index > 0 &&
+  index < text.length &&
+  /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(text.slice(index - 1, index + 1));
+
+describe("indexAtByte", () => {
+  it("maps the byte offset of every character boundary to its UTF-16 index", async () => {
     await assert(
-      property(string({ unit: "grapheme" }), (query) => {
+      property(queryText, (query) => {
         let bytes = 0;
         let index = 0;
         for (const char of query) {
-          if (caretIndex(query, bytes) !== index) return false;
+          if (indexAtByte(query, bytes) !== index) return false;
           bytes += utf8(char);
-          index += 1;
+          index += char.length;
         }
-        return caretIndex(query, bytes) === index;
+        return indexAtByte(query, bytes) === index && index === query.length;
       }),
     );
   });
-});
 
-describe("issueSpan", () => {
-  it("splits the query around the token at the position without losing text", async () => {
+  it("never moves backwards, and stops at the end of the query", async () => {
     await assert(
-      property(string(), nat(), (query, position) => {
-        const span = issueSpan(query, { message: "m", position });
+      property(queryText, nat(), nat(), (query, a, b) => {
+        const [low, high] = a <= b ? [a, b] : [b, a];
         return (
-          span.before + span.bad + span.after === query &&
-          Array.from(span.before).length === span.column
+          indexAtByte(query, low) <= indexAtByte(query, high) &&
+          indexAtByte(query, utf8(query) + high) === query.length
         );
       }),
     );
   });
+
+  it("counts a character outside the BMP as two UTF-16 units", () => {
+    expect(indexAtByte("🙂 knd:x", 5)).toBe(3);
+  });
+});
+
+describe("issueSpan", () => {
+  it("cuts the query into before, the bad span and after without losing text or splitting a character", async () => {
+    await assert(
+      property(queryText, nat(), (query, position) => {
+        const issue = { message: "m", position };
+        const { start, end } = issueSpan(query, issue);
+        const parts = issueParts(query, issue);
+        return (
+          start <= end &&
+          end <= query.length &&
+          parts.before + parts.bad + parts.after === query &&
+          Array.from(parts.before).length === parts.column &&
+          !splitsPair(query, start) &&
+          !splitsPair(query, end)
+        );
+      }),
+    );
+  });
+
+  it("points at the value of a known key and at the key of an unknown one", () => {
+    expect(issueParts("kind:device.sycn", { message: "m", position: 0 }).bad).toBe("device.sycn");
+    expect(issueParts("knd:x", { message: "m", position: 0 }).bad).toBe("knd");
+    expect(issueParts("🙂 kind:device.sycn", { message: "m", position: 5 }).bad).toBe(
+      "device.sycn",
+    );
+  });
+
+  it("points at the whole term when there is no value to point at", () => {
+    expect(issueParts("kind: x", { message: "m", position: 0 }).bad).toBe("kind:");
+    expect(issueParts("a (b", { message: "m", position: 2 }).bad).toBe("(");
+  });
 });
 
 describe("applySuggestion", () => {
-  it("replaces only the offending token", async () => {
+  it("replaces only the offending span", async () => {
     await assert(
-      property(string(), nat(), string({ minLength: 1 }), (query, position, suggestion) => {
+      property(queryText, nat(), string({ minLength: 1 }), (query, position, suggestion) => {
         const issue = { message: "m", position, suggestion };
-        const span = issueSpan(query, issue);
+        const parts = issueParts(query, issue);
         const next = applySuggestion(query, issue) ?? "";
-        return next.startsWith(span.before) && next.endsWith(span.after);
+        return next.startsWith(parts.before) && next.endsWith(parts.after);
+      }),
+    );
+  });
+
+  it("changes nothing when the suggestion is the text already there", async () => {
+    await assert(
+      property(queryText, nat(), (query, position) => {
+        const parts = issueParts(query, { message: "m", position });
+        return applySuggestion(query, { message: "m", position, suggestion: parts.bad }) === query;
       }),
     );
   });

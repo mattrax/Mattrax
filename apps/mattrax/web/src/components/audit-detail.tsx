@@ -125,9 +125,18 @@ export default function AuditDetail(props: {
         <FieldList fields={actorFields(props.event.actor)} />
       </Section>
 
-      <Section title="Origin">
-        <FieldList fields={originFields(props.event.origin)} />
-      </Section>
+      <Show
+        when={props.event.origin}
+        fallback={
+          <p class="text-sm text-muted-foreground">No client request recorded for this event.</p>
+        }
+      >
+        {(origin) => (
+          <Section title="Origin">
+            <FieldList fields={originFields(origin())} />
+          </Section>
+        )}
+      </Show>
 
       <div class="space-y-4">
         <For each={blocks()}>{(block) => renderBlock(block)}</For>
