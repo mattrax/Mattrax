@@ -244,28 +244,38 @@ impl Depot {
         .await
     }
 
-    /// The events that match `filter` and happened at or after `from`, oldest first, for a
-    /// stream that re-reads an overlap window. `limit` is clamped to 1 to 500.
+    /// The events that match `filter`, happened at or after `from`, and sort after `after` in
+    /// `(at, id)` order, oldest first. A stream reads a burst through by passing the last event of each
+    /// page back as `after`. `limit` is clamped to 1 to 500.
     pub async fn audit_since(
         &self,
         tenant: &TenantId,
         filter: &AuditFilter,
         from: Timestamp,
+        after: Option<&AuditCursor>,
         limit: u32,
     ) -> Result<Vec<AuditEvent>, Error> {
         op("read audit events since", async {
+            let limit = clamp_page(limit);
             let (condition, params) = audit_sql::compile(filter);
             let mut query = mttx_sql::query(format!(
-                "SELECT data FROM audit_events WHERE tenant_id = ? AND at >= ? AND {condition} \
-                 ORDER BY at ASC, id ASC LIMIT ?"
+                "SELECT data FROM audit_events WHERE tenant_id = ? AND at >= ? AND {condition}"
             ))
             .bind(tenant)
             .bind(from);
             for value in params {
                 query = query.bind(value);
             }
+            if let Some(cursor) = after {
+                query = query
+                    .push(" AND (at > ? OR (at = ? AND id > ?))")
+                    .bind(cursor.at)
+                    .bind(cursor.at)
+                    .bind(cursor.id.to_string());
+            }
             let rows: Vec<(Json<AuditEvent>,)> = query
-                .bind(i64::from(clamp_page(limit)))
+                .push(" ORDER BY at ASC, id ASC LIMIT ?")
+                .bind(i64::from(limit))
                 .fetch_all(&self.pool)
                 .await?;
             Ok(rows.into_iter().map(|(Json(event),)| event).collect())

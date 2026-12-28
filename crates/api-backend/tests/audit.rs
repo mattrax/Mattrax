@@ -13,13 +13,18 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
+use mttx_domain::AuditEventId;
 use mttx_domain::Clock;
 use mttx_domain::TenantId;
-use mttx_domain::audit::{AuditFilter, AuditKind};
+use mttx_domain::audit::{
+    AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind, Outcome, SystemTask,
+};
 use mttx_testkit::{
-    DpopKey, OidcIssuer, TestClock, TestServer, TestTenant, minimal_config, now, unique_email,
+    DpopKey, OidcIssuer, TestClock, TestServer, TestTenant, minimal_config, new_id, now,
+    unique_email,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const SECRET_EVENTS: &str = "kind:secret.version_created";
 const FRAME_LIMIT: Duration = Duration::from_secs(10);
@@ -564,4 +569,51 @@ async fn a_mattrax_token_stream_ends_at_the_tokens_expiry() {
     assert_eq!(failure.data["status"], 401);
     assert_eq!(failure.data["code"], "token-expired");
     assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn a_burst_at_one_time_is_streamed_exactly_once_each() {
+    const BURST: usize = 4200;
+    let clock = TestClock::start();
+    let server = TestServer::builder()
+        .listening()
+        .clock(clock.clone())
+        .build()
+        .await;
+    let tenant = server.tenant().await;
+    let at = clock.now();
+    let event = || {
+        AuditEvent::new(
+            new_id::<AuditEventId>(),
+            tenant.id.clone(),
+            at,
+            AuditActor::System {
+                task: SystemTask::Sweep,
+            },
+            None,
+            Outcome::Success,
+            AuditData::TenantDeleted {},
+        )
+    };
+    let mut created = BTreeSet::new();
+    for _ in 0..BURST {
+        let event = event();
+        created.insert(event.id.to_string());
+        server.depot().audit_append(&event).await.unwrap();
+    }
+    let mut stream = Stream::connect(&server, &tenant, "q=kind:tenant.deleted", None).await;
+
+    let mut seen = BTreeSet::new();
+    for _ in 0..BURST {
+        let id = stream.next().await.expect("an event").id.expect("an id");
+        assert!(seen.insert(id.clone()), "{id} was delivered twice");
+    }
+    assert_eq!(seen, created);
+
+    let late = event();
+    let late_id = late.id.to_string();
+    server.depot().audit_append(&late).await.unwrap();
+    server.polls.release().await;
+    let frame = stream.next().await.expect("the late event");
+    assert_eq!(frame.id, Some(late_id));
 }

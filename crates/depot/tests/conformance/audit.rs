@@ -653,7 +653,7 @@ async fn since_is_ascending_and_inclusive(depot: &Depot) {
         .collect();
     expected.sort_by(|left, right| (left.at, &left.id).cmp(&(right.at, &right.id)));
     let got = ok(depot
-        .audit_since(&tenant, &AuditFilter::All, from, 100)
+        .audit_since(&tenant, &AuditFilter::All, from, None, 100)
         .await);
     assert_eq!(got, expected);
     assert_eq!(got.len(), 4);
@@ -955,9 +955,63 @@ pub(crate) async fn run(depot: &Depot) {
     long_and_padded_actor_values_are_exact(depot).await;
     get_is_scoped_to_the_tenant(depot).await;
     since_is_ascending_and_inclusive(depot).await;
+    since_pages_through_a_burst_at_one_time(depot).await;
     session_first_use_is_true_once_per_tenant(depot).await;
     ephemeral_revocation_records_once_while_live(depot).await;
     retention_is_kept_per_tenant(depot).await;
     activation_sets_the_retention(depot).await;
     tenant_purge_removes_its_events(depot).await;
+}
+
+async fn since_pages_through_a_burst_at_one_time(depot: &Depot) {
+    const BURST: usize = 1200;
+    let tenant = create_test_tenant(depot, "Burst").await;
+    let actor = AuditActor::System {
+        task: SystemTask::ALL[0],
+    };
+    let mut stored = Vec::new();
+    for _ in 0..BURST {
+        stored.push(event(
+            &tenant,
+            T0,
+            actor.clone(),
+            None,
+            Outcome::Success,
+            AuditData::TenantDeleted {},
+        ));
+    }
+    stored.push(event(
+        &tenant,
+        T0 + 1,
+        actor.clone(),
+        None,
+        Outcome::Success,
+        AuditData::TenantDeleted {},
+    ));
+    for event in &stored {
+        ok(depot.audit_append(event).await);
+    }
+    let from = Timestamp::from_unix_timestamp(T0).expect("time");
+    let mut got: Vec<AuditEvent> = Vec::new();
+    let mut after: Option<AuditCursor> = None;
+    loop {
+        let page = ok(depot
+            .audit_since(&tenant, &AuditFilter::All, from, after.as_ref(), 500)
+            .await);
+        let full = page.len() == 500;
+        let last = page.last().map(|event| AuditCursor {
+            at: event.at,
+            id: event.id.clone(),
+        });
+        got.extend(page);
+        match last {
+            Some(cursor) if full => after = Some(cursor),
+            _ => break,
+        }
+    }
+    let mut delivered: Vec<AuditEventId> = got.iter().map(|event| event.id.clone()).collect();
+    let mut expected: Vec<AuditEventId> = stored.iter().map(|event| event.id.clone()).collect();
+    delivered.sort();
+    expected.sort();
+    assert_eq!(delivered, expected);
 }

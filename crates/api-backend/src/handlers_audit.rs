@@ -30,6 +30,8 @@ const MAX_LIMIT: u32 = 500;
 /// The most events one read asks the depot for. A stream's poll delivers at most this many, and reads on
 /// without waiting while a read is full.
 const PAGE: usize = 500;
+/// The most pages one poll reads. A pass with more follows on the next poll, without waiting.
+const PAGES_PER_POLL: usize = 8;
 /// How long a stream waits between polls of the log.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a stream stays quiet before a comment keeps its connection open.
@@ -153,6 +155,7 @@ fn stream_audit_events(state: Arc<ApiState>) -> Handled<Audit> {
                 follow,
                 pending: VecDeque::new(),
                 polled: false,
+                more: false,
                 done: false,
             };
             let events = stream::unfold(tail, next_event);
@@ -174,13 +177,15 @@ struct Tail {
     pending: VecDeque<AuditEvent>,
     /// Whether a poll has happened, so the next one waits first.
     polled: bool,
+    /// Whether the last poll stopped with pages still to read, so the next one follows without waiting.
+    more: bool,
     /// Set after the stream ends with a failure.
     done: bool,
 }
 
 impl Tail {
     /// Re-checks access, reads the log from where the stream is, and returns the events to send.
-    async fn poll(&mut self) -> Result<Vec<AuditEvent>, Box<Problem>> {
+    async fn poll(&mut self) -> Result<(Vec<AuditEvent>, bool), Box<Problem>> {
         stream_access::<AuditRead>(
             &self.state,
             &self.tenant,
@@ -189,19 +194,31 @@ impl Tail {
             &self.path,
         )
         .await?;
-        let page = self
-            .state
-            .depot
-            .audit_since(
-                &self.tenant,
-                &self.filter,
-                self.follow.read_from(),
-                u32::try_from(PAGE).unwrap_or(u32::MAX),
-            )
-            .await
-            .map_err(internal_problem)?;
-        let full = page.len() >= PAGE;
-        Ok(self.follow.accept(&page, full))
+        let mut fresh = Vec::new();
+        let mut more = false;
+        for _ in 0..PAGES_PER_POLL {
+            let read = self.follow.next_read();
+            let after = read.after.map(|(at, id)| AuditCursor { at, id });
+            let page = self
+                .state
+                .depot
+                .audit_since(
+                    &self.tenant,
+                    &self.filter,
+                    read.from,
+                    after.as_ref(),
+                    u32::try_from(PAGE).unwrap_or(u32::MAX),
+                )
+                .await
+                .map_err(internal_problem)?;
+            let step = self.follow.accept(&page, page.len() >= PAGE);
+            fresh.extend(step.fresh);
+            more = step.more;
+            if !more {
+                break;
+            }
+        }
+        Ok((fresh, more))
     }
 }
 
@@ -215,12 +232,15 @@ async fn next_event(mut tail: Tail) -> Option<(Result<Event<AuditEvent>, Problem
             let id = event.id.to_string();
             return Some((Ok(Event::new(event).id(id)), tail));
         }
-        if tail.polled {
+        if tail.polled && !tail.more {
             tail.state.sleep(POLL_INTERVAL).await;
         }
         tail.polled = true;
         match tail.poll().await {
-            Ok(fresh) => tail.pending.extend(fresh),
+            Ok((fresh, more)) => {
+                tail.pending.extend(fresh);
+                tail.more = more;
+            }
             Err(problem) => {
                 tail.done = true;
                 return Some((Err(*problem), tail));
