@@ -132,11 +132,7 @@ macro_rules! public_group {
 /// Marks an operation as internal: the public API document leaves it out. Not `x-internal`, which Scalar hides from every page.
 const INTERNAL_OPERATION: &str = r#"{"x-mattrax-internal": true}"#;
 
-public_group!(System, "System", V1);
-
 public_group!(Tenants, "Tenants", V1);
-
-public_group!(Blobs, "Blobs", V1);
 
 public_group!(Internal, "Internal", V1);
 
@@ -293,7 +289,7 @@ pub const GET_HEALTH: Endpoint<
     Input,
     response::Ok<Health>,
     response::Of<HealthUnavailable>,
-    With<System, (Public,)>,
+    With<(), (Public,)>,
 > = Endpoint::get("getHealth", "/health")
     .annotate(OpenAPI::Summary("Check server health"))
     .annotate(OpenAPI::Description(
@@ -450,7 +446,7 @@ pub struct BlobPath {
     pub token: String,
 }
 
-pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Blobs, (Public,)>> =
+pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Internal, (Public,)>> =
     described(
         Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
         "Upload a file to a signed URL",
@@ -458,7 +454,7 @@ pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Blobs,
         "The file was stored.",
     );
 
-pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Bytes<Vec<u8>>, With<Blobs, (Public,)>> =
+pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Bytes<Vec<u8>>, With<Internal, (Public,)>> =
     described(
         Endpoint::get("downloadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
         "Download a file from a signed URL",

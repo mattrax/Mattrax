@@ -7,14 +7,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _};
-use mttx_api::{Blobs, DOWNLOAD_BLOB, Issue, Problem, UPLOAD_BLOB};
+use mttx_api::{DOWNLOAD_BLOB, Internal, Issue, Problem, UPLOAD_BLOB};
 use mttx_domain::{
     DownloadTarget, FileInfo, MultipartUpload as ApiMultipartUpload, PartUpload, Sha256,
     SingleUpload, TenantId, Timestamp, UploadTarget,
 };
 use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
-use ruse::{Errors, Group, Handled, Responses, StatusCode};
-use ruse_openapi::OpenAPI;
+use ruse::{Errors, Handled, Responses, StatusCode};
 
 use crate::auth::{PublicLayer, internal, problem, problem_with, tenant_not_found};
 use crate::blob_token::{self, Token};
@@ -42,13 +41,8 @@ const LOCAL_PART_SIZE: u64 = 4 * MIB;
 const STORAGE_CHECKS: usize = 16;
 const PART_SIGNINGS: usize = 8;
 
-pub fn blobs(state: Arc<ApiState>) -> Group<Blobs> {
-    Group::<Blobs>::new()
-        .annotate(OpenAPI::Description(
-            "The signed URLs that receive and serve files when the server stores them on its local filesystem.",
-        ))
-        .with(upload_blob(Arc::clone(&state)))
-        .with(download_blob(state))
+pub fn blob_endpoints(state: Arc<ApiState>) -> Vec<Handled<Internal>> {
+    vec![upload_blob(Arc::clone(&state)), download_blob(state)]
 }
 
 /// The part size and part count for uploading a file of `size` bytes in parts,
@@ -529,7 +523,7 @@ pub(crate) async fn download_url(
     })
 }
 
-fn upload_blob(state: Arc<ApiState>) -> Handled<Blobs> {
+fn upload_blob(state: Arc<ApiState>) -> Handled<Internal> {
     UPLOAD_BLOB.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -612,7 +606,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Blobs> {
     })
 }
 
-fn download_blob(state: Arc<ApiState>) -> Handled<Blobs> {
+fn download_blob(state: Arc<ApiState>) -> Handled<Internal> {
     DOWNLOAD_BLOB.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {

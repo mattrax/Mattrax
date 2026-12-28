@@ -1,24 +1,16 @@
-//! The System tag: health and status.
+//! Server health: whether the server and its dependencies are reachable.
 
 use std::sync::Arc;
 
 use mttx_api::{
-    GET_HEALTH, Health, HealthStatus, HealthUnavailable, ServicesHealth, System, TenantCreation,
-    Version,
+    GET_HEALTH, Health, HealthStatus, HealthUnavailable, ServicesHealth, TenantCreation, Version,
 };
-use ruse::{Errors, Group, Handled, Responses};
-use ruse_openapi::OpenAPI;
+use ruse::{ErasedEndpoint, Errors, Responses};
 
 use crate::auth::PublicLayer;
 use crate::state::ApiState;
 
-pub fn system(state: Arc<ApiState>) -> Group<System> {
-    Group::<System>::new()
-        .annotate(OpenAPI::Description("Server health and status."))
-        .with(health(state))
-}
-
-fn health(state: Arc<ApiState>) -> Handled<System> {
+pub fn health(state: Arc<ApiState>) -> ErasedEndpoint {
     GET_HEALTH.handle_with((PublicLayer,), move |_request| {
         let state = Arc::clone(&state);
         async move {

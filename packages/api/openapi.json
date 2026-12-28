@@ -14392,10 +14392,7 @@
             "description": "A dependency is unavailable."
           }
         },
-        "summary": "Check server health",
-        "tags": [
-          "System"
-        ]
+        "summary": "Check server health"
       }
     },
     "/api/v1/tenants": {
@@ -18879,12 +18876,12 @@
       "name": "Tenants"
     },
     {
-      "description": "Manage the encrypted secrets that configuration refers to by name.",
-      "name": "Secrets"
-    },
-    {
       "description": "Create, upload, commit, list and approve deployments: immutable snapshots of a tenant's configuration, files and secrets. A deployment is created as a draft, its files are uploaded, and it is committed. Approving one activates it.",
       "name": "Deployments"
+    },
+    {
+      "description": "Manage the encrypted secrets that configuration refers to by name.",
+      "name": "Secrets"
     },
     {
       "description": "Read the DNS records a tenant's domains need, with their live status.",
@@ -18895,28 +18892,24 @@
       "name": "Devices"
     },
     {
-      "description": "Sign-in options and sessions.",
-      "name": "Auth"
-    },
-    {
       "description": "Apple MDM push certificate linking and certificate status.",
       "name": "Apple"
     },
     {
-      "description": "Server health and status.",
-      "name": "System"
+      "description": "Sign-in options and sessions.",
+      "name": "Auth"
     },
     {
-      "description": "Web UI routes with no stability promise: starting a sign-in and confirming or denying handoffs.",
-      "name": "Internal"
+      "description": "The device-code grant for mttx.",
+      "name": "OAuth"
     },
     {
       "description": "Sign-in protocol endpoints identity providers call. Register these URLs with each identity provider.",
       "name": "Protocol"
     },
     {
-      "description": "The device-code grant for mttx.",
-      "name": "OAuth"
+      "description": "Web UI routes with no stability promise: starting a sign-in, confirming or denying handoffs, and the signed URLs that receive and serve files when the server stores them on its local filesystem.",
+      "name": "Internal"
     }
   ]
 }

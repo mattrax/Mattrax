@@ -12,6 +12,35 @@ use serde_json::{Map, Value, json};
 
 const SCHEMA_REF: &str = "#/components/schemas/";
 
+const TAG_ORDER: [&str; 10] = [
+    "Tenants",
+    "Deployments",
+    "Secrets",
+    "Domains",
+    "Devices",
+    "Apple",
+    "Auth",
+    "OAuth",
+    "Protocol",
+    "Internal",
+];
+
+/// Puts the document's tags in the order of [`TAG_ORDER`], so the API's sidebar lists its groups the same way every time.
+/// A tag that `TAG_ORDER` doesn't name goes after the ones it does.
+///
+/// Registered as an `OpenAPI::Transform` on the router, so it runs on the finished document.
+pub fn order_tags(document: &mut Value) {
+    let Some(tags) = document.get_mut("tags").and_then(Value::as_array_mut) else {
+        return;
+    };
+    tags.sort_by_key(|tag| {
+        tag.get("name")
+            .and_then(Value::as_str)
+            .and_then(|name| TAG_ORDER.iter().position(|ordered| *ordered == name))
+            .unwrap_or(TAG_ORDER.len())
+    });
+}
+
 /// Collapses every phase twin in the document into one component per type.
 ///
 /// Each `<Name>_Deserialize` and `<Name>_Serialize` pair becomes a `<Name>` component taken from its

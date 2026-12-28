@@ -513,3 +513,45 @@ async fn public_document_leaves_out_internal_operations() {
     );
     assert!(public["paths"]["/auth/sso/callback"]["get"].is_object());
 }
+
+fn tag_names(document: &Value) -> Vec<&str> {
+    document["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tag| tag["name"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn tags_are_in_sidebar_order_with_internal_last() {
+    let document = document().await;
+    let tags = tag_names(&document);
+    assert_eq!(
+        tags,
+        [
+            "Tenants",
+            "Deployments",
+            "Secrets",
+            "Domains",
+            "Devices",
+            "Apple",
+            "Auth",
+            "OAuth",
+            "Protocol",
+            "Internal",
+        ]
+    );
+
+    let mut public = document.clone();
+    mttx_api::openapi::hide_internal(&mut public);
+    assert_eq!(tag_names(&public), &tags[..9]);
+}
+
+#[tokio::test]
+async fn health_is_untagged() {
+    let document = document().await;
+    let health = &document["paths"]["/api/v1/health"]["get"];
+    assert_eq!(health["operationId"], "getHealth");
+    assert!(health.get("tags").is_none(), "health has tags: {health}");
+}

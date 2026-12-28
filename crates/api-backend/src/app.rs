@@ -27,6 +27,7 @@ pub fn app_router(state: Arc<ApiState>) -> Router {
         .with(tls::ask_endpoint(Arc::clone(&state)))
         .with(root())
         .annotate(OpenAPI::Transform(mttx_api::openapi::collapse_phase_twins))
+        .annotate(OpenAPI::Transform(mttx_api::openapi::order_tags))
         .annotate(OpenAPI::Summary(
             "Open-source device management for Windows, Apple and Android.",
         ))

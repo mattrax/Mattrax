@@ -25,6 +25,7 @@ use crate::auth::{
 };
 use crate::branding::tenant_branding;
 use crate::dpop;
+use crate::handlers_files;
 use crate::handoff_machine::{CLI_TTL_SECONDS, Decision};
 use crate::handoffs::{self, HANDOFF_COOKIE};
 use crate::http_util::build;
@@ -43,15 +44,18 @@ pub fn sso_protocol(state: Arc<ApiState>) -> Group<Protocol> {
         .with(metadata(state))
 }
 
-pub fn internal_auth(state: Arc<ApiState>) -> Group<Internal> {
-    Group::<Internal>::new()
-        .annotate(OpenAPI::Description(
-            "Web UI routes with no stability promise: starting a sign-in and confirming or denying handoffs.",
-        ))
-        .with(start_sign_in(Arc::clone(&state)))
-        .with(get_handoff(Arc::clone(&state)))
-        .with(confirm_handoff(Arc::clone(&state)))
-        .with(deny_handoff(state))
+pub fn web_ui(state: Arc<ApiState>) -> Group<Internal> {
+    handlers_files::blob_endpoints(Arc::clone(&state)).into_iter().fold(
+        Group::<Internal>::new()
+            .annotate(OpenAPI::Description(
+                "Web UI routes with no stability promise: starting a sign-in, confirming or denying handoffs, and the signed URLs that receive and serve files when the server stores them on its local filesystem.",
+            ))
+            .with(start_sign_in(Arc::clone(&state)))
+            .with(get_handoff(Arc::clone(&state)))
+            .with(confirm_handoff(Arc::clone(&state)))
+            .with(deny_handoff(state)),
+        |group, endpoint| group.with(endpoint),
+    )
 }
 
 pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
