@@ -74,10 +74,10 @@ pub struct Problem {
     /// Problems with individual fields, or warnings that must be acknowledged. Present on `422` responses and on approval conflicts.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub issues: Option<Vec<Issue>>,
-    /// On `401 session-expired`, the tenant to send with `POST /internal/auth/sso/start` to sign in again. Absent for `mattrax` outside a tenant.
+    /// On `401 session-expired`, the tenant to sign in to again. Absent for `mattrax` outside a tenant.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tenant: Option<TenantId>,
-    /// On `401 session-expired`, the provider `id` to send with `POST /internal/auth/sso/start` to sign in again: `mattrax` or a tenant provider's `id`. Absent when no provider can renew the session.
+    /// On `401 session-expired`, the provider to sign in through again: `mattrax` or a tenant provider's `id`. Absent when no provider can renew the session.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub provider: Option<String>,
 }
@@ -1171,7 +1171,7 @@ pub enum SignInProtocol {
 /// One way to sign in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SignInProvider {
-    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`. Sent as `provider` in `POST /internal/auth/sso/start`.
+    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`.
     pub id: String,
     /// Name shown on the sign-in screen.
     pub name: String,
