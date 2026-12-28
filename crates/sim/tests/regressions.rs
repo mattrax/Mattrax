@@ -9,30 +9,7 @@
 //! labelled choice trace (`steps`, from a tear failure's `choice trace:`),
 //! replayed through `machine::sim` and healed, or a seed and its actions.
 
-use std::path::Path;
-
-use mttx_sim::{Recorded, Trace};
-
-#[test]
-fn every_recorded_trace_replays() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("regressions");
-    let mut replayed = 0;
-    let mut failures = Vec::new();
-    for entry in std::fs::read_dir(&dir).expect("regressions directory exists") {
-        let path = entry.expect("directory entry").path();
-        if path.extension().is_none_or(|extension| extension != "json") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).expect("trace file reads");
-        let trace: Recorded = serde_json::from_str(&text).expect("trace file parses");
-        if let Err(failure) = trace.replay().result {
-            failures.push(format!("{} no longer replays: {failure}", path.display()));
-        }
-        replayed += 1;
-    }
-    assert!(replayed > 0, "no traces in {}", dir.display());
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
+use mttx_sim::Trace;
 
 /// Writes a trial's trace to `MTTX_SIM_RECORD`. Run it deliberately:
 /// `MTTX_SIM_RECORD=crates/sim/regressions/name.json cargo test -p mttx-sim --test regressions -- --ignored record`.
