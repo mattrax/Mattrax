@@ -42,7 +42,9 @@ use deployments::*;
 use devices::*;
 use ephemeral::*;
 use mttx_authz::{
-    CallerIdentity, Grant, Identity, Requirement, SecretsRead, SecretsWrite, Tenant, testing::mint,
+    AllowanceRefresh, CallerIdentity, DeletedTenant, DeploymentsApprove, DeploymentsRead,
+    DeploymentsWrite, Grant, Identity, Purge, Requirement, SecretsRead, SecretsWrite, Sweep,
+    System, SystemCapability, Tenant, TenantsCreate, TenantsWrite, testing::mint,
 };
 use mttx_domain::audit::Credential;
 use secrets::*;
@@ -130,6 +132,29 @@ fn grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R> {
     )
 }
 
+fn default_actor() -> Actor {
+    actor_for(email("depot-test"))
+}
+
+fn deleted_grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R, DeletedTenant> {
+    mint(
+        Identity::new(
+            CallerIdentity {
+                actor: actor.clone(),
+                claims: BTreeMap::new(),
+            },
+            Credential::Cookie,
+            None,
+            None,
+        ),
+        DeletedTenant { id: tenant.clone() },
+    )
+}
+
+fn system_grant<C: SystemCapability>(tenant: &TenantId) -> Grant<C, Tenant, System> {
+    mint(System { task: C::TASK }, Tenant { id: tenant.clone() })
+}
+
 fn sha(tag: &str) -> Sha256 {
     Sha256::from_bytes(tag.as_bytes())
 }
@@ -172,6 +197,9 @@ pub async fn run(depot: &Depot) {
     test_tenants(depot).await;
     test_tenant_list(depot).await;
     test_tenant_lifecycle(depot).await;
+    test_tenant_audit_events(depot).await;
+    test_deployment_audit_events(depot).await;
+    test_domain_and_file_audit_events(depot).await;
     test_deployments(depot).await;
     drafts::test_drafts(depot).await;
     test_secret_versions_are_never_reused(depot).await;
@@ -203,13 +231,14 @@ pub(crate) async fn create_tenant(
 ) -> TenantCreate {
     ok(depot
         .tenant_create(
+            &grant_as::<TenantsCreate>(&id.clone(), &actor_for(owner.clone())),
             NewTenant {
                 id: id.clone(),
                 name: name.to_owned(),
                 created_at: test_now(),
+                audit_retention_days: 90,
             },
             genesis(&format!("config-genesis-{id}")),
-            &actor_for(owner.clone()),
         )
         .await)
 }
@@ -235,6 +264,7 @@ fn plan(force: bool, domain: Option<&str>) -> ActivationPlan {
         management_host: None,
         warnings: Vec::new(),
         audit_retention_days: 90,
+        verified_domain: false,
     }
 }
 
@@ -306,20 +336,20 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
         let now = test_now();
         if depot.tenant_get(&id).await.expect("read tenant").is_some() {
             depot
-                .tenant_transition(&id, LifecycleEvent::Delete, now)
+                .tenant_delete(&grant_as::<TenantsWrite>(&id, &default_actor()), now)
                 .await
                 .expect("delete tenant")
                 .expect("delete tenant");
         }
         let later = now.add_days(31);
         depot
-            .tenant_transition(&id, LifecycleEvent::BeginPurge, later)
+            .tenant_purge_begin(&system_grant::<Purge>(&id), later)
             .await
             .expect("begin purge")
             .expect("begin purge");
         assert_eq!(
             depot
-                .tenant_transition(&id, LifecycleEvent::FinishPurge, later)
+                .tenant_purge_finish(&system_grant::<Purge>(&id), later)
                 .await
                 .expect("purge tenant"),
             Ok(None)

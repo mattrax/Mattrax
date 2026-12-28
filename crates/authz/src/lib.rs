@@ -70,7 +70,7 @@ pub use capability::{
     AllowanceRefresh, ApnsRead, ApnsWrite, AuditRead, BillingManage, DeploymentsApprove,
     DeploymentsRead, DeploymentsWrite, DeviceProtocol, DevicesManage, DevicesRead,
     DevicesSelfEnroll, MARKED_PERMISSIONS, PermissionMarker, Purge, SecretsRead, SecretsWrite,
-    Sweep, SystemCapability, TenantsWrite,
+    Sweep, SystemCapability, TenantsCreate, TenantsWrite,
 };
 pub use grant::{AnyOf, Capability, Denied, Implies, Mismatch, On, Requirement, Within};
 pub use granted::{Granted, audit_event};

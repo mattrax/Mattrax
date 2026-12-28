@@ -7,6 +7,10 @@ use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_access};
+use mttx_authz::{
+    CallerIdentity, DeploymentsApprove, DeploymentsWrite, Grant, Identity, Requirement,
+    TenantsCreate, testing::mint,
+};
 use mttx_depot::Depot;
 use mttx_domain::{Clock, Email, SystemClock, TenantId};
 use mttx_egress::{Egress, ReqwestEgress};
@@ -400,10 +404,12 @@ impl TestServer {
         let created = self
             .depot()
             .tenant_create(
+                &tenant_grant::<TenantsCreate>(&id),
                 mttx_depot::NewTenant {
                     id: id.clone(),
                     name: name.to_owned(),
                     created_at: crate::now(),
+                    audit_retention_days: mttx_config_schema::DEFAULT_AUDIT_RETENTION_DAYS,
                 },
                 mttx_depot::NewDeployment {
                     message: Some("genesis".to_owned()),
@@ -412,7 +418,6 @@ impl TestServer {
                         sha,
                     )
                 },
-                &genesis_actor(),
             )
             .await
             .expect("create tenant");
@@ -448,7 +453,7 @@ impl TestServer {
         let created = self
             .depot()
             .deployment_create(
-                tenant,
+                &tenant_grant::<DeploymentsWrite>(tenant),
                 mttx_depot::NewDeployment {
                     message: Some("test deployment".to_owned()),
                     ..mttx_depot::NewDeployment::of(
@@ -456,7 +461,6 @@ impl TestServer {
                         sha,
                     )
                 },
-                &genesis_actor(),
             )
             .await
             .expect("create deployment");
@@ -465,15 +469,15 @@ impl TestServer {
         };
         self.depot()
             .deployment_approve(
-                tenant,
+                &tenant_grant::<DeploymentsApprove>(tenant),
                 deployment.id,
-                &genesis_actor(),
                 mttx_depot::ActivationPlan {
                     force: true,
                     domain: None,
                     management_host: None,
                     warnings: Vec::new(),
                     audit_retention_days: mttx_config_schema::DEFAULT_AUDIT_RETENTION_DAYS,
+                    verified_domain: false,
                 },
             )
             .await
@@ -622,6 +626,28 @@ fn offline_config(tenant: &TenantId, owner: &Email) -> mttx_config_schema::Resol
 }
 
 /// The actor that records the genesis deployment.
+pub fn system_grant<C: mttx_authz::SystemCapability>(
+    tenant: &TenantId,
+) -> Grant<C, mttx_authz::Tenant, mttx_authz::System> {
+    mint(
+        mttx_authz::System { task: C::TASK },
+        mttx_authz::Tenant { id: tenant.clone() },
+    )
+}
+
+pub fn tenant_grant<R: Requirement>(tenant: &TenantId) -> Grant<R> {
+    let identity = Identity::new(
+        CallerIdentity {
+            actor: genesis_actor(),
+            claims: BTreeMap::new(),
+        },
+        mttx_domain::audit::Credential::Cookie,
+        None,
+        None,
+    );
+    mint(identity, mttx_authz::Tenant { id: tenant.clone() })
+}
+
 fn genesis_actor() -> mttx_domain::Actor {
     mttx_domain::Actor {
         provider: "test".to_owned(),

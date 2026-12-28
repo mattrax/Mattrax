@@ -5,7 +5,7 @@ use mttx_domain::{PermissionSet, TenantId};
 
 use crate::{
     DeletedTenant, Denied, Device, DeviceProtocol, Grant, Held, Identity, MattraxAuthority, Server,
-    System, SystemCapability, Tenant,
+    System, SystemCapability, Tenant, TenantsCreate,
 };
 
 /// Mints every Mattrax grant. It holds the only [`Minter`] for
@@ -64,6 +64,19 @@ impl Authority {
             identity.with_permissions(permissions.clone()),
             DeletedTenant { id: tenant },
         )
+    }
+
+    /// Mints the grant for the creator of a new tenant. Creating a tenant has no
+    /// permission to check: the server's creation module verifies the setup secret
+    /// or creation grant first, and that verification is the requirement, as device
+    /// authentication is for [`device`](Self::device). `creator` is who the verified
+    /// credential names, and `tenant` the tenant it may create.
+    pub fn create_tenant(
+        &self,
+        creator: Identity,
+        tenant: TenantId,
+    ) -> Grant<TenantsCreate, Tenant> {
+        self.minter.mint(creator, Tenant { id: tenant })
     }
 
     /// Mints the grant for a device that has authenticated over the device

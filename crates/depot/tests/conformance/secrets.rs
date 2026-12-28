@@ -21,14 +21,10 @@ pub(crate) async fn test_secret_detail(depot: &Depot) {
     assert_eq!(first.created_by, first_by);
     let actor = actor_for(email("secret-detail-owner"));
     let created = expect!(depot
-        .deployment_create(
-            &tenant_id,
-            NewDeployment { secrets: vec![SecretRef {
+        .deployment_create(&grant_as::<DeploymentsWrite>(&tenant_id, &actor), NewDeployment { secrets: vec![SecretRef {
                     name: name.clone(),
                     version: SecretVersion::new(1).expect("version"),
-                }], ..deployment_of(sha("config-secret-detail")) },
-            &actor,
-        ), DeploymentCreate::Created(deployment) => deployment);
+                }], ..deployment_of(sha("config-secret-detail")) }), DeploymentCreate::Created(deployment) => deployment);
 
     let second_by = actor_for(email("secret-second-author"));
     ok(depot

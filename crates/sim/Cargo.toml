@@ -37,6 +37,7 @@ mttx-machine = { workspace = true, features = ["sim"] }
 mttx-services-sdk = { path = "../services-sdk" }
 mttx-sql = { workspace = true, features = ["sqlite"] }
 mttx-storage.workspace = true
+mttx-authz.workspace = true
 mttx-testkit.workspace = true
 p256 = { version = "0.14", features = ["ecdsa"] }
 p384 = { version = "0.14", features = ["ecdsa"] }

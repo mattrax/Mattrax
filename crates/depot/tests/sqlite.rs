@@ -2,9 +2,37 @@ mod common;
 
 use std::sync::Arc;
 
-use mttx_depot::machines::tenant::Event;
+use mttx_authz::{
+    CallerIdentity, Grant, Identity, Requirement, Tenant as AuthzTenant, TenantsCreate,
+    TenantsWrite, testing::mint,
+};
 use mttx_depot::{Depot, NewTenant};
+use mttx_domain::audit::Credential;
 use mttx_domain::{Actor, Clock, Email, TenantId, Timestamp};
+use std::collections::BTreeMap;
+
+fn default_actor() -> Actor {
+    Actor {
+        provider: "oidc:https://idp.example.test#sqlite".to_owned(),
+        subject: "sqlite".to_owned(),
+        email: None,
+    }
+}
+
+fn grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R> {
+    mint(
+        Identity::new(
+            CallerIdentity {
+                actor: actor.clone(),
+                claims: BTreeMap::new(),
+            },
+            Credential::Cookie,
+            None,
+            None,
+        ),
+        AuthzTenant { id: tenant.clone() },
+    )
+}
 
 use common::{genesis, new_id, remove_database, system_clock, temp_database_path};
 
@@ -30,22 +58,26 @@ async fn time_dependent_operations_use_the_injected_clock() {
     let tenant: TenantId = new_id();
     depot
         .tenant_create(
+            &grant_as::<TenantsCreate>(
+                &tenant.clone(),
+                &Actor {
+                    provider: "oidc:https://idp.example.test#clock".to_owned(),
+                    subject: owner.as_str().to_owned(),
+                    email: Some(owner.clone()),
+                },
+            ),
             NewTenant {
                 id: tenant.clone(),
                 name: "Clock".to_owned(),
                 created_at: now,
+                audit_retention_days: 90,
             },
             genesis("clock-genesis"),
-            &Actor {
-                provider: "oidc:https://idp.example.test#clock".to_owned(),
-                subject: owner.as_str().to_owned(),
-                email: Some(owner.clone()),
-            },
         )
         .await
         .expect("create tenant");
     let deleted = depot
-        .tenant_transition(&tenant, Event::Delete, now)
+        .tenant_delete(&grant_as::<TenantsWrite>(&tenant, &default_actor()), now)
         .await
         .expect("delete tenant")
         .expect("delete tenant")

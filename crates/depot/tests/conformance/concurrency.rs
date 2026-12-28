@@ -9,8 +9,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 
-use super::{create_tenant, deployment_of, genesis, grant_as};
-use mttx_authz::SecretsWrite;
+use super::{create_tenant, default_actor, deployment_of, genesis, grant_as, system_grant};
+use mttx_authz::{DeploymentsWrite, Purge, SecretsWrite, TenantsCreate, TenantsWrite};
 
 use super::actor_for;
 use android_dm_policy::ManagementMode;
@@ -22,7 +22,6 @@ use super::{
     action_request, create_enrolled_device, create_test_tenant, email, envelope, ok, secret,
 };
 use super::{new_enrollment, new_id, test_now};
-use mttx_depot::machines::tenant::Event as LifecycleEvent;
 use mttx_depot::{
     DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, Error, Expect,
     NewTenant, TenantCreate,
@@ -106,13 +105,14 @@ async fn concurrent_creates_of_one_id_create_one_tenant(depot: &Depot) {
         async move {
             depot
                 .tenant_create(
+                    &grant_as::<TenantsCreate>(&id.clone(), &actor_for(owner)),
                     NewTenant {
                         id: id.clone(),
                         name: "Race".to_owned(),
                         created_at: test_now(),
+                        audit_retention_days: 90,
                     },
                     genesis("race-genesis"),
-                    &actor_for(owner),
                 )
                 .await
         }
@@ -216,18 +216,19 @@ async fn concurrent_purge_finishes_once(depot: &Depot) {
     let now = test_now();
     assert!(
         ok(depot
-            .tenant_transition(&id, LifecycleEvent::Delete, now)
+            .tenant_delete(&grant_as::<TenantsWrite>(&id, &default_actor()), now)
             .await)
         .is_ok()
     );
     let later = now.add_days(31);
-    let begun = race(|_| depot.tenant_transition(&id, LifecycleEvent::BeginPurge, later)).await;
+    let purge = system_grant::<Purge>(&id);
+    let begun = race(|_| depot.tenant_purge_begin(&purge, later)).await;
     assert_eq!(
         count(&begun, |result| matches!(result, Ok(Ok(Some(_))))),
         RACERS,
         "a racing purge begin was refused: {begun:?}"
     );
-    let finished = race(|_| depot.tenant_transition(&id, LifecycleEvent::FinishPurge, later)).await;
+    let finished = race(|_| depot.tenant_purge_finish(&purge, later)).await;
     let winners = count(&finished, |result| matches!(result, Ok(Ok(None))));
     assert_eq!(
         winners, 1,
@@ -238,9 +239,10 @@ async fn concurrent_purge_finishes_once(depot: &Depot) {
 async fn concurrent_deployments_get_distinct_versions(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Race deployments").await;
     let actor = actor_for(email("race-deployer"));
+    let writer = grant_as::<DeploymentsWrite>(&tenant, &actor);
     let results = race(|i| {
         let deployment = deployment_of(Sha256::from_bytes(format!("race-config-{i}").as_bytes()));
-        depot.deployment_create(&tenant, deployment, &actor)
+        depot.deployment_create(&writer, deployment)
     })
     .await;
     let mut versions: Vec<DeploymentId> = successes(results, "create deployment")

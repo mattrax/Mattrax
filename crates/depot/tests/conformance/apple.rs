@@ -1461,19 +1461,19 @@ pub(crate) async fn test_apple_purge(depot: &Depot) {
     let now = test_now();
     let later = now.add_days(31);
     let deleted = ok(depot
-        .tenant_transition(&tenant, LifecycleEvent::Delete, now)
+        .tenant_delete(&grant_as::<TenantsWrite>(&tenant, &default_actor()), now)
         .await);
     assert!(deleted.is_ok_and(|deleted| deleted.is_some()));
     assert!(
         ok(depot
-            .tenant_transition(&tenant, LifecycleEvent::BeginPurge, later)
+            .tenant_purge_begin(&system_grant::<Purge>(&tenant), later)
             .await)
         .is_ok()
     );
     assert!(ok(depot.tenant_purge_due(later, 10_000).await).contains(&tenant));
     assert_eq!(
         ok(depot
-            .tenant_transition(&tenant, LifecycleEvent::FinishPurge, later)
+            .tenant_purge_finish(&system_grant::<Purge>(&tenant), later)
             .await),
         Ok(None)
     );

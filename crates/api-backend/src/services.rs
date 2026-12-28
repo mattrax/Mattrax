@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
+use mttx_authz::AllowanceRefresh;
 use mttx_depot::machines::DomainEntropy;
 use mttx_domain::TenantId;
 use mttx_egress::{Policy, WebSocket, WebSocketRequest};
@@ -311,9 +312,10 @@ pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<Allowan
     let allowance: Allowance =
         serde_json::from_value(body).map_err(|error| internal(error.to_string()))?;
     let stored = serde_json::to_string(&allowance).map_err(|error| internal(error.to_string()))?;
+    let grant = state.authority.system::<AllowanceRefresh>(tenant.clone());
     state
         .depot
-        .tenant_services_allowance_set(tenant, &stored)
+        .tenant_services_allowance_set(&grant, &stored)
         .await
         .map_err(|error| internal(error.to_string()))?;
     Ok(allowance)

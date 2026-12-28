@@ -63,6 +63,8 @@ pub struct NewTenant {
     pub id: TenantId,
     pub name: String,
     pub created_at: Timestamp,
+    /// How many days the tenant keeps its audit events, from its genesis configuration.
+    pub audit_retention_days: u32,
 }
 
 /// The outcome of creating a tenant.
@@ -333,6 +335,8 @@ pub struct ActivationPlan {
     pub warnings: Vec<Issue>,
     /// How many days the tenant keeps its audit events, from its configuration.
     pub audit_retention_days: u32,
+    /// Whether the caller just checked `domain`'s DNS record, so activating it records that the domain was verified.
+    pub verified_domain: bool,
 }
 
 /// The outcome of approving a deployment.

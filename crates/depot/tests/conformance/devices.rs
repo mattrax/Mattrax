@@ -526,14 +526,14 @@ pub(crate) async fn test_android_deployment_wakes(depot: &Depot) {
     let actor = account(&owner);
     let make_deployment = |config: Sha256| deployment_of(config);
     let dep1 = expect!(depot
-        .deployment_create(&tenant, make_deployment(sha("android-wake-1")), &actor), DeploymentCreate::Created(deployment) => deployment);
+        .deployment_create(&grant_as::<DeploymentsWrite>(&tenant, &actor), make_deployment(sha("android-wake-1"))), DeploymentCreate::Created(deployment) => deployment);
     let dep2 = expect!(depot
-        .deployment_create(&tenant, make_deployment(sha("android-wake-2")), &actor), DeploymentCreate::Created(deployment) => deployment);
+        .deployment_create(&grant_as::<DeploymentsWrite>(&tenant, &actor), make_deployment(sha("android-wake-2"))), DeploymentCreate::Created(deployment) => deployment);
     let devices = [&device_a.id, &device_b.id, &device_c.id];
 
     let before = wake_seqs(depot, &tenant, &devices).await;
     expect!(depot
-        .deployment_approve(&tenant, dep1.id.clone(), &actor, plan(false, None)), DeploymentApprove::Approved(_) => {});
+        .deployment_approve(&grant_as::<DeploymentsApprove>(&tenant, &actor), dep1.id.clone(), plan(false, None)), DeploymentApprove::Approved(_) => {});
     let after = wake_seqs(depot, &tenant, &devices).await;
     assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
     assert!(matches!(
@@ -546,20 +546,24 @@ pub(crate) async fn test_android_deployment_wakes(depot: &Depot) {
 
     let before = after;
     expect!(depot
-        .deployment_approve(&tenant, dep2.id.clone(), &actor, plan(true, None)), DeploymentApprove::Approved(_) => {});
+        .deployment_approve(&grant_as::<DeploymentsApprove>(&tenant, &actor), dep2.id.clone(), plan(true, None)), DeploymentApprove::Approved(_) => {});
     let after = wake_seqs(depot, &tenant, &devices).await;
     assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
 
     let before = after;
     expect!(depot
-        .deployment_approve(&tenant, dep1.id.clone(), &actor, plan(false, None)), DeploymentApprove::Approved(_) => {});
+        .deployment_approve(&grant_as::<DeploymentsApprove>(&tenant, &actor), dep1.id.clone(), plan(false, None)), DeploymentApprove::Approved(_) => {});
     let after = wake_seqs(depot, &tenant, &devices).await;
     assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
 
     let before = after;
     assert_eq!(
         ok(depot
-            .deployment_approve(&tenant, dep1.id.clone(), &actor, plan(false, None))
+            .deployment_approve(
+                &grant_as::<DeploymentsApprove>(&tenant, &actor),
+                dep1.id.clone(),
+                plan(false, None)
+            )
             .await),
         DeploymentApprove::AlreadyActive
     );

@@ -289,6 +289,9 @@ async fn check_trial(
         create_test_tenant(depot, "Audit B").await,
     ];
     let mut stored = Vec::with_capacity(events.len());
+    for tenant in &tenants {
+        stored.extend(list_all(depot, tenant, &AuditFilter::All, 500).await);
+    }
     for spec in &events {
         let event = event_of(spec, &tenants);
         ok(depot.audit_append(&event).await);
@@ -538,25 +541,31 @@ fn queries(device_a: &DeviceId, device_b: &DeviceId) -> Vec<(String, usize)> {
 async fn queries_agree_with_the_reference(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Corpus A").await;
     let other = create_test_tenant(depot, "Corpus B").await;
+    let mut stored = list_all(depot, &tenant, &AuditFilter::All, 500).await;
+    stored.extend(list_all(depot, &other, &AuditFilter::All, 500).await);
     let events = corpus(&tenant, &other);
     for event in &events {
         ok(depot.audit_append(event).await);
     }
+    stored.extend(events.iter().cloned());
     let device_a = DeviceId::from_label("dev-a");
     let device_b = DeviceId::from_label("dev-b");
     for (query, expected_count) in queries(&device_a, &device_b) {
         let filter = ok(parse(&query, test_now()));
-        let mut expected: Vec<AuditEvent> = events
+        let corpus_matches = events
+            .iter()
+            .filter(|event| event.tenant == tenant && filter.matches(event))
+            .count();
+        assert_eq!(
+            corpus_matches, expected_count,
+            "reference count for {query}"
+        );
+        let mut expected: Vec<AuditEvent> = stored
             .iter()
             .filter(|event| event.tenant == tenant && filter.matches(event))
             .cloned()
             .collect();
         expected.sort_by(|left, right| (right.at, &right.id).cmp(&(left.at, &left.id)));
-        assert_eq!(
-            expected.len(),
-            expected_count,
-            "reference count for {query}"
-        );
         let listed = list_all(depot, &tenant, &filter, 2).await;
         assert_eq!(listed, expected, "stored events for {query}");
     }
@@ -564,6 +573,7 @@ async fn queries_agree_with_the_reference(depot: &Depot) {
 
 async fn list_clamps_the_page_size(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Clamp").await;
+    let baseline = list_all(depot, &tenant, &AuditFilter::All, 500).await.len();
     for _ in 0..3 {
         ok(depot
             .audit_append(&event(
@@ -584,7 +594,7 @@ async fn list_clamps_the_page_size(depot: &Depot) {
     let everything = ok(depot
         .audit_list(&tenant, &AuditFilter::All, None, 10_000)
         .await);
-    assert_eq!(everything.items.len(), 3);
+    assert_eq!(everything.items.len(), baseline + 3);
     assert!(everything.next.is_none());
 }
 
@@ -705,10 +715,11 @@ async fn retention_is_kept_per_tenant(depot: &Depot) {
     let purged = ok(depot.audit_purge_expired(now, 10_000).await);
     assert!(purged >= 2, "purged {purged}");
     let short_left = ok(depot.audit_list(&short, &AuditFilter::All, None, 100).await);
-    assert_eq!(short_left.items.len(), 1);
-    assert_eq!(short_left.items[0].at, young);
+    assert!(short_left.items.iter().any(|event| event.at == young));
+    assert!(short_left.items.iter().all(|event| event.at != old));
     let long_left = ok(depot.audit_list(&long, &AuditFilter::All, None, 100).await);
-    assert_eq!(long_left.items.len(), 2);
+    assert!(long_left.items.iter().any(|event| event.at == old));
+    assert!(long_left.items.iter().any(|event| event.at == young));
     assert!(ok(depot.audit_session_first_use(&short, &hint, now).await));
     assert!(!ok(depot.audit_session_first_use(&long, &hint, now).await));
 }
@@ -717,23 +728,15 @@ async fn activation_sets_the_retention(depot: &Depot) {
     let owner = email("retention");
     let tenant = new_id::<TenantId>();
     create_tenant(depot, &tenant, "Retention", &owner).await;
-    let created = expect!(depot.deployment_create(
-        &tenant,
-        deployment_of(sha("retention-2")),
-        &account(&owner),
-    ), DeploymentCreate::Created(deployment) => deployment);
-    expect!(depot.deployment_approve(
-        &tenant,
-        created.id,
-        &account(&owner),
-        ActivationPlan {
+    let created = expect!(depot.deployment_create(&grant_as::<DeploymentsWrite>(&tenant, &account(&owner)), deployment_of(sha("retention-2"))), DeploymentCreate::Created(deployment) => deployment);
+    expect!(depot.deployment_approve(&grant_as::<DeploymentsApprove>(&tenant, &account(&owner)), created.id, ActivationPlan {
             force: true,
             domain: None,
             management_host: None,
             warnings: Vec::new(),
             audit_retention_days: 30,
-        },
-    ), DeploymentApprove::Approved(_) => ());
+            verified_domain: false,
+        }), DeploymentApprove::Approved(_) => ());
     let (days,): (i64,) = ok(mttx_sql::query(
         "SELECT audit_retention_days FROM tenants WHERE id = ?",
     )
@@ -760,14 +763,14 @@ async fn tenant_purge_removes_its_events(depot: &Depot) {
     let now = test_now();
     let later = now.add_days(31);
     ok(ok(depot
-        .tenant_transition(&tenant, LifecycleEvent::Delete, now)
+        .tenant_delete(&grant_as::<TenantsWrite>(&tenant, &default_actor()), now)
         .await));
     ok(ok(depot
-        .tenant_transition(&tenant, LifecycleEvent::BeginPurge, later)
+        .tenant_purge_begin(&system_grant::<Purge>(&tenant), later)
         .await));
     assert_eq!(
         ok(depot
-            .tenant_transition(&tenant, LifecycleEvent::FinishPurge, later)
+            .tenant_purge_finish(&system_grant::<Purge>(&tenant), later)
             .await),
         Ok(None)
     );

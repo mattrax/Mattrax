@@ -185,6 +185,16 @@ impl PermissionMarker for AuditRead {
     const PERMISSION: Permission = Permission::AuditRead;
 }
 
+/// Creates a tenant on this server. Not a tenant permission: the creator has no
+/// tenant yet. Its grant comes from [`Authority::create_tenant`] once the
+/// creation credential has verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TenantsCreate;
+
+impl Capability for TenantsCreate {
+    const NAME: &'static str = "tenant:create";
+}
+
 /// A managed device speaking the device protocol. Not a tenant permission: a
 /// device's grant comes from [`Authority::device`](crate::Authority::device)
 /// once the device has authenticated.

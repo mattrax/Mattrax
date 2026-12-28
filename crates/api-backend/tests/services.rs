@@ -250,7 +250,10 @@ async fn store(server: &TestServer, tenant: &mttx_domain::TenantId, allowance: A
         server
             .state
             .depot
-            .tenant_services_allowance_set(tenant, &stored)
+            .tenant_services_allowance_set(
+                &mttx_testkit::system_grant::<mttx_authz::AllowanceRefresh>(tenant),
+                &stored
+            )
             .await
             .unwrap()
     );

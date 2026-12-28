@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mttx_depot::machines::tenant::Event;
+use mttx_authz::{Purge, Sweep};
 use mttx_depot::{DraftExpiry, ObjectKind};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 
@@ -97,9 +97,10 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
     };
 
     for (tenant, deployment) in drafts {
+        let sweep = state.authority.system::<Sweep>(tenant.clone());
         match state
             .depot
-            .deployment_draft_expire(&tenant, &deployment)
+            .deployment_draft_expire(&sweep, &deployment)
             .await
         {
             Ok(DraftExpiry::Expired(expired)) => {
@@ -128,9 +129,10 @@ async fn delete_recorded(state: &ApiState, tenant: &TenantId, kind: ObjectKind, 
         tracing::error!(%tenant, key, %error, "purge: could not delete a pending object");
         return;
     }
+    let sweep = state.authority.system::<Sweep>(tenant.clone());
     if let Err(error) = state
         .depot
-        .deployment_object_deletion_clear(tenant, kind, sha256)
+        .deployment_object_deletion_clear(&sweep, kind, sha256)
         .await
     {
         tracing::error!(%tenant, key, %error, "purge: could not clear a pending object deletion");
@@ -169,11 +171,8 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     };
 
     for tenant in tenants {
-        match state
-            .depot
-            .tenant_transition(&tenant, Event::BeginPurge, now)
-            .await
-        {
+        let purge = state.authority.system::<Purge>(tenant.clone());
+        match state.depot.tenant_purge_begin(&purge, now).await {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
                 tracing::error!(%tenant, ?error, "purge: machine refused to begin the purge");
@@ -189,11 +188,7 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
             tracing::error!(%tenant, %error, "purge: could not delete storage");
             continue;
         }
-        match state
-            .depot
-            .tenant_transition(&tenant, Event::FinishPurge, now)
-            .await
-        {
+        match state.depot.tenant_purge_finish(&purge, now).await {
             Ok(Ok(None)) => crate::services::purged(state, &tenant),
             Ok(Ok(Some(_))) => tracing::error!(%tenant, "purge: the tenant survived finishing"),
             Ok(Err(error)) => {
