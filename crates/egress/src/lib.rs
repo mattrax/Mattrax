@@ -143,9 +143,44 @@ impl fmt::Debug for WebSocket {
 
 pub type ConnectFuture<'a> = Pin<Box<dyn Future<Output = Result<WebSocket, Error>> + Send + 'a>>;
 
+/// A response body, read as its bytes arrive.
+pub type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>>;
+
+/// A response whose body is read as it arrives, such as a server-sent event stream.
+pub struct StreamingResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: BodyStream,
+}
+
+impl fmt::Debug for StreamingResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamingResponse")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
+}
+
+pub type StreamingFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<StreamingResponse, Error>> + Send + 'a>>;
+
 /// Sends one HTTP request and returns the whole response, or opens a WebSocket.
 pub trait Egress: Send + Sync + 'static {
     fn send(&self, policy: Policy, request: Request) -> SendFuture<'_>;
+
+    /// Sends one HTTP request and returns its response with the body unread, so a
+    /// long-lived stream arrives as the server sends it. Checks the request the same
+    /// way [`Egress::send`] does. An egress that can't stream refuses every request.
+    fn send_streaming(&self, policy: Policy, request: Request) -> StreamingFuture<'_> {
+        let _ = policy;
+        Box::pin(async move {
+            Err(Error::new(format!(
+                "{} can't be read as a stream",
+                request.url
+            )))
+        })
+    }
 
     /// Opens a WebSocket. An egress that knows no WebSocket host refuses every one.
     fn connect(&self, policy: Policy, request: WebSocketRequest) -> ConnectFuture<'_> {
@@ -265,9 +300,17 @@ fn check_literal_host(url: &Url) -> Result<(), Error> {
 pub struct ReqwestEgress {
     safe: reqwest::Client,
     trusted: reqwest::Client,
+    streaming_safe: reqwest::Client,
+    streaming_trusted: reqwest::Client,
     user_agent: String,
     unrestricted: bool,
 }
+
+/// How long a streaming connection may sit idle before it is abandoned. The
+/// server's keep-alive comments arrive every 15 seconds, so this is three of them.
+pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+
+const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl ReqwestEgress {
     pub fn new(user_agent: &str) -> Result<Self, Error> {
@@ -302,9 +345,23 @@ impl ReqwestEgress {
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|error| Error::new(error.to_string()))?;
+        let streaming_safe = stream_builder(user_agent).redirect(reqwest::redirect::Policy::none());
+        let streaming_safe = if unrestricted {
+            streaming_safe
+        } else {
+            streaming_safe.dns_resolver(Arc::new(SafeResolver))
+        };
+        let streaming_safe = streaming_safe
+            .build()
+            .map_err(|error| Error::new(error.to_string()))?;
+        let streaming_trusted = stream_builder(user_agent)
+            .build()
+            .map_err(|error| Error::new(error.to_string()))?;
         Ok(Self {
             safe,
             trusted,
+            streaming_safe,
+            streaming_trusted,
             user_agent: user_agent.to_owned(),
             unrestricted,
         })
@@ -316,6 +373,26 @@ impl ReqwestEgress {
             Policy::Trusted => &self.trusted,
         }
     }
+
+    fn streaming_client(&self, policy: Policy) -> &reqwest::Client {
+        match policy {
+            Policy::Safe => &self.streaming_safe,
+            Policy::Trusted => &self.streaming_trusted,
+        }
+    }
+}
+
+/// Settings for a streaming client. It has no total timeout, since a stream
+/// lasts as long as it is open; it gives up on a connection that goes silent.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the production implementation of Egress"
+)]
+fn stream_builder(user_agent: &str) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(user_agent)
+        .connect_timeout(STREAM_CONNECT_TIMEOUT)
+        .read_timeout(STREAM_IDLE_TIMEOUT)
 }
 
 #[expect(
@@ -329,6 +406,18 @@ fn identity_client(identity: &ClientIdentity, user_agent: &str) -> Result<reqwes
         .user_agent(user_agent)
         .identity(identity)
         .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| Error::new(error.to_string()))
+}
+
+fn identity_stream_client(
+    identity: &ClientIdentity,
+    user_agent: &str,
+) -> Result<reqwest::Client, Error> {
+    let identity = reqwest::Identity::from_pem(&identity.pem)
+        .map_err(|error| Error::new(format!("could not build client identity: {error}")))?;
+    stream_builder(user_agent)
+        .identity(identity)
         .build()
         .map_err(|error| Error::new(error.to_string()))
 }
@@ -366,6 +455,37 @@ impl Egress for ReqwestEgress {
                 status,
                 headers,
                 body,
+            })
+        })
+    }
+
+    fn send_streaming(&self, policy: Policy, request: Request) -> StreamingFuture<'_> {
+        let client = match &request.client_identity {
+            Some(identity) => identity_stream_client(identity, &self.user_agent),
+            None => Ok(self.streaming_client(policy).clone()),
+        };
+        let check = policy == Policy::Safe && !self.unrestricted;
+        Box::pin(async move {
+            if check {
+                check_safe_url(&request.url)?;
+            }
+            let client = client?;
+            let response = client
+                .request(request.method, request.url)
+                .headers(request.headers)
+                .body(request.body)
+                .send()
+                .await
+                .map_err(|error| Error::new(error.to_string()))?;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let body = response
+                .bytes_stream()
+                .map(|chunk| chunk.map_err(|error| Error::new(error.to_string())));
+            Ok(StreamingResponse {
+                status,
+                headers,
+                body: Box::pin(body),
             })
         })
     }
@@ -452,3 +572,59 @@ async fn connect_websocket(policy: Policy, request: WebSocketRequest) -> Result<
 }
 
 const WEBSOCKET_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "tests fail loudly when their setup is wrong"
+)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    #[allow(deprecated)]
+    fn egress() -> ReqwestEgress {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        ReqwestEgress::new("mttx-test").unwrap()
+    }
+
+    fn refused<T>(result: Result<T, Error>) -> String {
+        match result {
+            Ok(_) => panic!("the request was not refused"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[tear_pbt::test]
+    fn a_safe_stream_to_a_private_address_is_refused_before_it_connects(a: u8, b: u8, c: u8) {
+        let url = Url::parse(&format!("https://10.{a}.{b}.{c}/events")).unwrap();
+        let egress = egress();
+        let message = refused(
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(
+                    egress.send_streaming(Policy::Safe, Request::new(Method::GET, url.clone())),
+                ),
+        );
+        assert!(message.contains("private address"), "{message}");
+        assert!(!is_public_ip(IpAddr::V4(Ipv4Addr::new(10, a, b, c))));
+    }
+
+    #[tear_pbt::test]
+    fn a_safe_stream_must_use_https(a: u8, b: u8, c: u8, d: u8) {
+        let url = Url::parse(&format!("http://{a}.{b}.{c}.{d}/events")).unwrap();
+        let egress = egress();
+        let message = refused(
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(egress.send_streaming(Policy::Safe, Request::new(Method::GET, url))),
+        );
+        assert!(
+            message.contains("must use https") || message.contains("private address"),
+            "{message}"
+        );
+    }
+}

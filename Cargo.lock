@@ -1935,6 +1935,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
+ "tear-pbt",
  "tokio",
  "tokio-tungstenite",
  "url",
