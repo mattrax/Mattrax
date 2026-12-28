@@ -325,6 +325,46 @@ pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<Allowan
 /// without one on a server Cloud Services last called hosted, Cloud Services is asked
 /// first. When it can't answer, a valid allowance stays, an expired one falls back
 /// to its free devices, and a hosted tenant without one admits no new device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LimitPlan {
+    Use(Option<u32>),
+    Ask,
+}
+
+fn plan_limit(stored: Option<&Allowance>, active: u32, now: i64, hosted: bool) -> LimitPlan {
+    match stored {
+        Some(Allowance::Hosted(allowance))
+            if allowance.valid_at(now) && allowance.admits(active) =>
+        {
+            LimitPlan::Use(allowance.allowed_devices)
+        }
+        Some(Allowance::Unlimited) | None if !hosted => LimitPlan::Use(None),
+        _ => LimitPlan::Ask,
+    }
+}
+
+fn fresh_limit(allowance: Allowance) -> Option<u32> {
+    match allowance {
+        Allowance::Unlimited => None,
+        Allowance::Hosted(allowance) => allowance.allowed_devices,
+    }
+}
+
+fn fallback_limit(stored: Option<&Allowance>, now: i64) -> Option<u32> {
+    match stored {
+        Some(Allowance::Hosted(allowance)) if allowance.valid_at(now) => allowance.allowed_devices,
+        Some(Allowance::Hosted(allowance)) => Some(allowance.free_devices),
+        Some(Allowance::Unlimited) | None => Some(0),
+    }
+}
+
+fn effective_limit(max_devices: Option<u32>, limit: Option<u32>) -> Option<u32> {
+    match (max_devices, limit) {
+        (Some(max), Some(limit)) => Some(max.min(limit)),
+        (max, limit) => max.or(limit),
+    }
+}
+
 pub async fn device_limit(
     state: &ApiState,
     tenant: &TenantId,
@@ -337,30 +377,17 @@ pub async fn device_limit(
         .tenant_enrolled_device_count(tenant)
         .await
         .map_err(|error| error.to_string())?;
-    let limit = match stored {
-        Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) && hosted.admits(active) => {
-            hosted.allowed_devices
-        }
-        Some(Allowance::Unlimited) | None if !state.services.status().hosted => None,
-        _ => match report_usage(state, tenant).await {
-            Ok(Allowance::Unlimited) => None,
-            Ok(Allowance::Hosted(fresh)) => fresh.allowed_devices,
+    let limit = match plan_limit(stored.as_ref(), active, now, state.services.status().hosted) {
+        LimitPlan::Use(limit) => limit,
+        LimitPlan::Ask => match report_usage(state, tenant).await {
+            Ok(allowance) => fresh_limit(allowance),
             Err(error) => {
                 tracing::info!(%tenant, ?error, "services: enforced the stored allowance");
-                match stored {
-                    Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) => {
-                        hosted.allowed_devices
-                    }
-                    Some(Allowance::Hosted(hosted)) => Some(hosted.free_devices),
-                    Some(Allowance::Unlimited) | None => Some(0),
-                }
+                fallback_limit(stored.as_ref(), now)
             }
         },
     };
-    Ok(match (max_devices, limit) {
-        (Some(max), Some(limit)) => Some(max.min(limit)),
-        (max, limit) => max.or(limit),
-    })
+    Ok(effective_limit(max_devices, limit))
 }
 
 /// A device joined `tenant`: a hosted server reports its devices so Cloud Services
@@ -804,6 +831,80 @@ mod tests {
         Cx {
             now: time::OffsetDateTime::UNIX_EPOCH,
             entropy,
+        }
+    }
+
+    fn hosted(allowed_devices: Option<u32>, free_devices: u32, valid_until: i64) -> Allowance {
+        Allowance::Hosted(mttx_services_sdk::HostedAllowance {
+            allowed_devices,
+            free_devices,
+            valid_until,
+        })
+    }
+
+    #[tear_pbt::test]
+    fn a_valid_stored_allowance_is_reused_only_when_it_admits_another_device(
+        allowed: Option<u32>,
+        active: u32,
+        now: i64,
+        valid_until: i64,
+        hosted_server: bool,
+    ) {
+        let allowance = hosted(allowed, 3, valid_until);
+        let admits = match &allowance {
+            Allowance::Hosted(allowance) => allowance.admits(active),
+            Allowance::Unlimited => false,
+        };
+        let plan = plan_limit(Some(&allowance), active, now, hosted_server);
+        if now < valid_until && admits {
+            assert_eq!(plan, LimitPlan::Use(allowed));
+        } else {
+            assert_eq!(plan, LimitPlan::Ask);
+        }
+    }
+
+    #[tear_pbt::test]
+    fn a_self_hosted_server_without_a_stored_allowance_never_asks(hosted_server: bool) {
+        let plan = plan_limit(None, 100, 0, hosted_server);
+        assert_eq!(
+            plan,
+            if hosted_server {
+                LimitPlan::Ask
+            } else {
+                LimitPlan::Use(None)
+            }
+        );
+    }
+
+    #[tear_pbt::test]
+    fn fallback_keeps_a_valid_allowance_uses_free_devices_when_expired_and_asks_if_missing(
+        allowed: Option<u32>,
+        free_devices: u32,
+        now: i64,
+        valid_until: i64,
+    ) {
+        let allowance = hosted(allowed, free_devices, valid_until);
+        let expected = if now < valid_until {
+            allowed
+        } else {
+            Some(free_devices)
+        };
+        assert_eq!(fallback_limit(Some(&allowance), now), expected);
+        assert_eq!(fallback_limit(None, now), Some(0));
+        assert_eq!(fallback_limit(Some(&Allowance::Unlimited), now), Some(0));
+    }
+
+    #[tear_pbt::test]
+    fn effective_limit_is_the_lower_configured_or_allowance_limit(
+        max_devices: Option<u32>,
+        limit: Option<u32>,
+    ) {
+        let effective = effective_limit(max_devices, limit);
+        match (max_devices, limit) {
+            (Some(max), Some(limit)) => assert_eq!(effective, Some(max.min(limit))),
+            (Some(max), None) => assert_eq!(effective, Some(max)),
+            (None, Some(limit)) => assert_eq!(effective, Some(limit)),
+            (None, None) => assert_eq!(effective, None),
         }
     }
 

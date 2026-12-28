@@ -13,6 +13,22 @@ use crate::state::ApiState;
 
 const MAX_SECRET_BYTES: usize = 64 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SecretValueError {
+    TooLarge,
+    Nul,
+}
+
+fn validate_secret_value(value: &str) -> Result<(), SecretValueError> {
+    if value.len() > MAX_SECRET_BYTES {
+        return Err(SecretValueError::TooLarge);
+    }
+    if value.contains('\0') {
+        return Err(SecretValueError::Nul);
+    }
+    Ok(())
+}
+
 pub fn secrets(state: Arc<ApiState>) -> Group<Secrets> {
     Group::<Secrets>::new()
         .annotate(OpenAPI::Description(
@@ -83,19 +99,19 @@ fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
             let name = req.path.name.clone();
             let caller: &mttx_api::TenantCaller = req.provided.get();
             let CreateSecretVersionRequest { value } = req.payload;
-            if value.len() > MAX_SECRET_BYTES {
-                return Err(problem(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "invalid-secret",
-                    format!("secret values must be at most {MAX_SECRET_BYTES} bytes"),
-                ));
-            }
-            if value.contains('\0') {
-                return Err(problem(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "invalid-secret",
-                    "secret values must be valid UTF-8 text without NUL bytes",
-                ));
+            if let Err(error) = validate_secret_value(&value) {
+                return Err(match error {
+                    SecretValueError::TooLarge => problem(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "invalid-secret",
+                        format!("secret values must be at most {MAX_SECRET_BYTES} bytes"),
+                    ),
+                    SecretValueError::Nul => problem(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "invalid-secret",
+                        "secret values must be valid UTF-8 text without NUL bytes",
+                    ),
+                });
             }
             let envelope = state.crypto.encrypt(&tenant, &name, &value).or_internal()?;
             let info = state
@@ -132,4 +148,23 @@ fn delete_secret(state: Arc<ApiState>) -> Handled<Secrets> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_values_reject_nuls_and_bodies_larger_than_the_limit() {
+        assert_eq!(validate_secret_value("value"), Ok(()));
+        assert_eq!(validate_secret_value(""), Ok(()));
+        assert_eq!(validate_secret_value("a\0b"), Err(SecretValueError::Nul));
+        let at_limit = "a".repeat(MAX_SECRET_BYTES);
+        assert_eq!(validate_secret_value(&at_limit), Ok(()));
+        let over_limit = "a".repeat(MAX_SECRET_BYTES + 1);
+        assert_eq!(
+            validate_secret_value(&over_limit),
+            Err(SecretValueError::TooLarge)
+        );
+    }
 }

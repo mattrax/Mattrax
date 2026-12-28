@@ -76,9 +76,10 @@ function loadPostHog(): void {
         capture_performance: { web_vitals: true },
         before_send: (event) => {
           if (!event) return null;
-          event.properties = redact(event.properties);
-          if (event.$set) event.$set = redact(event.$set);
-          if (event.$set_once) event.$set_once = redact(event.$set_once);
+          const origin = window.location.origin;
+          event.properties = redact(event.properties, origin);
+          if (event.$set) event.$set = redact(event.$set, origin);
+          if (event.$set_once) event.$set_once = redact(event.$set_once, origin);
           return event;
         },
       });
@@ -87,7 +88,7 @@ function loadPostHog(): void {
     .catch(() => undefined);
 }
 
-function encodePath(path: string): string {
+export function encodePath(path: string): string {
   return btoa(path).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
@@ -96,11 +97,11 @@ function encodePath(path: string): string {
  * approval paths carry tokens, so URLs on this origin are reduced to a
  * redacted path before an event leaves the browser.
  */
-function redact(properties: Properties): Properties {
+export function redact(properties: Properties, origin: string): Properties {
   const result: Properties = { ...properties };
   for (const [key, value] of Object.entries(result)) {
     if (typeof value !== "string") continue;
-    if (value.startsWith(window.location.origin)) {
+    if (value.startsWith(origin)) {
       const url = new URL(value);
       result[key] = `${url.origin}${redactPath(url.pathname)}`;
     } else if (key.endsWith("pathname")) {
@@ -110,7 +111,7 @@ function redact(properties: Properties): Properties {
   return result;
 }
 
-function redactPath(path: string): string {
+export function redactPath(path: string): string {
   return path
     .replace(/^\/enroll\/[^/]+/, "/enroll/:tenant")
     .replace(/^\/approvals\/[^/]+/, "/approvals/:id");

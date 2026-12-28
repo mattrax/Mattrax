@@ -585,7 +585,7 @@ async fn verify_domain(
         })?;
     if records
         .iter()
-        .any(|record| record.contains(tenant.as_str()))
+        .any(|record| crate::handlers_domains::verification_matches(tenant, record))
     {
         return Ok(());
     }
@@ -594,18 +594,6 @@ async fn verify_domain(
         "domain-unverified",
         format!("add a TXT record at {name} containing the tenant ID {tenant}"),
     ))
-}
-
-/// The warning for changing a tenant's management host while devices are enrolled: Apple
-/// devices keep the URL they enrolled with, so they stay on the old host.
-fn management_host_changed(enrolled: u32) -> Issue {
-    Issue::warning(
-        "management-host-changed",
-        "/tenant/management_host",
-        format!(
-            "{enrolled} enrolled devices would be left on the old management host: Apple devices keep the management URL they enrolled with and can't move without re-enrolling. Approve with force to continue."
-        ),
-    )
 }
 
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
@@ -655,7 +643,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     .await
                     .or_internal()?;
                 if enrolled > 0 {
-                    warnings.push(management_host_changed(enrolled));
+                    warnings.push(crate::warnings::management_host_changed(enrolled));
                 }
             }
             let access = state

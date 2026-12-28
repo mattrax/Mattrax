@@ -34,6 +34,47 @@ const customerId = (customer: string | { readonly id: string }) => (typeof custo
 
 export const customerQuery = (keyId: string, tenantId: string) => `metadata['server_key']:'${keyId}' AND metadata['tenant_id']:'${tenantId}'`;
 
+type SubscriptionLike = {
+  readonly customer: string | { readonly id: string };
+  readonly items: { readonly data: readonly { readonly current_period_end: number }[] };
+};
+
+interface BillingCustomerLike {
+  readonly id: string;
+}
+
+interface BillingSubscriptionLike {
+  readonly status: string;
+}
+
+interface BillingData {
+  readonly customers: readonly BillingCustomerLike[];
+  readonly subscriptions: readonly BillingSubscriptionLike[];
+  readonly live: readonly SubscriptionLike[];
+}
+
+export type BillingAction =
+  | { readonly kind: "portal"; readonly customer: string }
+  | { readonly kind: "checkout"; readonly existingCustomer: string | null; readonly trial: boolean };
+
+export const planBilling = (billing: BillingData): BillingAction => {
+  const live = billing.live[0];
+  if (live) return { kind: "portal", customer: customerId(live.customer) };
+  return { kind: "checkout", existingCustomer: billing.customers[0]?.id ?? null, trial: billing.subscriptions.length === 0 };
+};
+
+export type BillingAccess =
+  | { readonly kind: "ok"; readonly tenant: { readonly tenant_id: string; readonly name: string; readonly permissions: readonly string[] } }
+  | { readonly kind: "unreachable" }
+  | { readonly kind: "forbidden" };
+
+export const billingAccess = (answer: { readonly tenants: readonly { readonly tenant_id: string; readonly name: string; readonly permissions: readonly string[] }[] } | null, tenantId: string): BillingAccess => {
+  if (answer === null) return { kind: "unreachable" };
+  const tenant = answer.tenants.find((entry) => entry.tenant_id === tenantId);
+  if (!tenant?.permissions.includes(BILLING_PERMISSION)) return { kind: "forbidden" };
+  return { kind: "ok", tenant };
+};
+
 const tenantBilling = (keyId: string, tenantId: string) =>
   Effect.gen(function* () {
     const customers = (yield* stripe((client) => client.customers.search({ query: customerQuery(keyId, tenantId), limit: 100 }))).data;
@@ -47,12 +88,12 @@ export const billingPermitted = (account: Account, keyId: string, tenantId: stri
     const answer = yield* askAccess(keyId, account).pipe(
       Effect.catchTag("ServerRequestFailed", (error) => Effect.logInfo("A server did not answer access for billing", { keyId, error: error.error }).pipe(Effect.as(null))),
     );
-    if (answer === null) return yield* servicesUnavailable(UNREACHABLE_MESSAGE);
-    const tenant = answer.tenants.find((entry) => entry.tenant_id === tenantId);
-    if (!tenant?.permissions.includes(BILLING_PERMISSION)) {
+    const access = billingAccess(answer, tenantId);
+    if (access.kind === "unreachable") return yield* servicesUnavailable(UNREACHABLE_MESSAGE);
+    if (access.kind === "forbidden") {
       return yield* new Forbidden({ code: "not_allowed", message: "You need the billing:manage permission on this tenant to manage its billing." });
     }
-    return tenant;
+    return access.tenant;
   });
 
 export const startBilling = (account: Account, server: string, tenant: string) =>
@@ -66,14 +107,14 @@ export const startBilling = (account: Account, server: string, tenant: string) =
     const billing = yield* tenantBilling(server, tenantId);
     const config = yield* ServicesConfig;
     const returnUrl = `${config.publicUrl}/services/t/${encodeURIComponent(server)}/${encodeURIComponent(tenantId)}`;
-    const live = billing.live[0];
-    if (live) {
-      const portal = yield* stripe((client) => client.billingPortal.sessions.create({ customer: customerId(live.customer), return_url: returnUrl }));
+    const action = planBilling(billing);
+    if (action.kind === "portal") {
+      const portal = yield* stripe((client) => client.billingPortal.sessions.create({ customer: action.customer, return_url: returnUrl }));
       return { kind: "portal", url: portal.url } satisfies BillingSession;
     }
     const metadata = { server_key: server, tenant_id: tenantId };
     const customer =
-      billing.customers[0]?.id ??
+      action.existingCustomer ??
       (yield* stripe((client) => client.customers.create({ metadata }, { idempotencyKey: `customer:${server}:${tenantId}` }))).id;
     const prices = yield* stripe((client) => stripePriceIds(client));
     const session = yield* stripe((client) =>
@@ -85,7 +126,7 @@ export const startBilling = (account: Account, server: string, tenant: string) =
         allow_promotion_codes: true,
         customer_update: { address: "auto", name: "auto" },
         metadata,
-        subscription_data: { metadata, ...(billing.subscriptions.length === 0 ? { trial_period_days: TRIAL_DAYS } : null) },
+        subscription_data: { metadata, ...(action.trial ? { trial_period_days: TRIAL_DAYS } : null) },
         success_url: returnUrl,
         cancel_url: returnUrl,
       }),
@@ -102,22 +143,64 @@ export const endTenantBilling = (keyId: string, tenantId: string) =>
     }
   });
 
-const periodEnd = (subscription: Stripe.Subscription) => {
+const periodEnd = (subscription: SubscriptionLike) => {
   const ends = subscription.items.data.map((item) => item.current_period_end);
   return ends.length === 0 ? null : Math.min(...ends);
 };
 
+export interface UsageDecision {
+  readonly allowance: Allowance;
+  readonly meter: { readonly customer: string; readonly value: number } | null;
+}
+
+export const decideUsage = (options: {
+  readonly hosted: boolean;
+  readonly activeDevices: number;
+  readonly freeDevices: number;
+  readonly now: number;
+  readonly live: SubscriptionLike | null;
+}): UsageDecision | null => {
+  const { hosted, activeDevices, freeDevices, now, live } = options;
+  if (!hosted) return null;
+  if (!live) {
+    return {
+      allowance: { allowed_devices: freeDevices, free_devices: freeDevices, valid_until: now + UNSUBSCRIBED_ALLOWANCE_SECONDS },
+      meter: null,
+    };
+  }
+  return {
+    allowance: {
+      allowed_devices: null,
+      free_devices: freeDevices,
+      valid_until: periodEnd(live) ?? now + UNSUBSCRIBED_ALLOWANCE_SECONDS,
+    },
+    meter: { customer: customerId(live.customer), value: Math.max(0, activeDevices - freeDevices) },
+  };
+};
+
 export const tenantUsage = (keyId: string, usage: Usage) =>
   Effect.gen(function* () {
-    if (!(yield* isHosted(keyId))) return null satisfies Allowance;
+    const hosted = yield* isHosted(keyId);
+    if (!hosted) return null satisfies Allowance;
     const config = yield* ServicesConfig;
     const now = yield* nowSeconds;
-    const live = (yield* tenantBilling(keyId, usage.tenant_id)).live[0];
-    const unsubscribed = { allowed_devices: config.freeDevices, free_devices: config.freeDevices, valid_until: now + UNSUBSCRIBED_ALLOWANCE_SECONDS };
-    if (!live) return unsubscribed satisfies Allowance;
-    const value = Math.max(0, usage.active_devices - config.freeDevices);
-    yield* stripe((client) =>
-      client.billing.meterEvents.create({ event_name: METER_EVENT_NAME, payload: { stripe_customer_id: customerId(live.customer), value: String(value) } }),
-    );
-    return { allowed_devices: null, free_devices: config.freeDevices, valid_until: periodEnd(live) ?? now + UNSUBSCRIBED_ALLOWANCE_SECONDS } satisfies Allowance;
+    const live = (yield* tenantBilling(keyId, usage.tenant_id)).live[0] ?? null;
+    const decision = decideUsage({
+      hosted,
+      activeDevices: usage.active_devices,
+      freeDevices: config.freeDevices,
+      now,
+      live,
+    });
+    if (decision === null) return null satisfies Allowance;
+    const meter = decision.meter;
+    if (meter) {
+      yield* stripe((client) =>
+        client.billing.meterEvents.create({
+          event_name: METER_EVENT_NAME,
+          payload: { stripe_customer_id: meter.customer, value: String(meter.value) },
+        }),
+      );
+    }
+    return decision.allowance;
   });

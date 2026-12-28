@@ -2,7 +2,7 @@ import { Clock, Effect } from "effect";
 import type { Layer } from "effect";
 import Stripe from "stripe";
 import { describe, expect, it } from "vite-plus/test";
-import { customerQuery, startBilling } from "./billing";
+import { billingAccess, customerQuery, decideUsage, planBilling, startBilling } from "./billing";
 import type { RequestOutcome } from "./connections";
 import { Connections } from "./connections";
 import type { CloudRequest } from "./protocol";
@@ -210,5 +210,51 @@ describe("usage", () => {
     const world = setup();
     world.stub.down = true;
     expect(await world.send(HOSTED, "usage", { tenant_id: TENANT, active_devices: 12 })).toMatchObject({ error: { code: "services_unavailable" } });
+  });
+});
+
+describe("billing decisions", () => {
+  const customer = (id: string) => ({ id });
+  const subscription = (customerId: string, ends: readonly number[] = [NOW + 900]) => ({
+    customer: customerId,
+    items: { data: ends.map((current_period_end) => ({ current_period_end })) },
+  });
+
+  it("chooses the portal for a live subscription and checkout with a trial only for a first subscription", () => {
+    expect(planBilling({ customers: [customer("cus_1")], subscriptions: [{ status: "canceled" }], live: [subscription("cus_1")] })).toEqual({
+      kind: "portal",
+      customer: "cus_1",
+    });
+    expect(planBilling({ customers: [], subscriptions: [], live: [] })).toEqual({ kind: "checkout", existingCustomer: null, trial: true });
+    expect(planBilling({ customers: [customer("cus_2")], subscriptions: [{ status: "canceled" }], live: [] })).toEqual({
+      kind: "checkout",
+      existingCustomer: "cus_2",
+      trial: false,
+    });
+  });
+
+  it("derives the allowance and metered usage from the live subscription and free device count", () => {
+    expect(
+      decideUsage({ hosted: false, activeDevices: 100, freeDevices: 5, now: NOW, live: subscription("cus_1") }),
+    ).toBeNull();
+    expect(decideUsage({ hosted: true, activeDevices: 12, freeDevices: 5, now: NOW, live: null })).toEqual({
+      allowance: { allowed_devices: 5, free_devices: 5, valid_until: NOW + 3600 },
+      meter: null,
+    });
+    expect(decideUsage({ hosted: true, activeDevices: 12, freeDevices: 5, now: NOW, live: subscription("cus_1", [NOW + 900, NOW + 600]) })).toEqual({
+      allowance: { allowed_devices: null, free_devices: 5, valid_until: NOW + 600 },
+      meter: { customer: "cus_1", value: 7 },
+    });
+    expect(decideUsage({ hosted: true, activeDevices: 3, freeDevices: 5, now: NOW, live: subscription("cus_1", []) })).toEqual({
+      allowance: { allowed_devices: null, free_devices: 5, valid_until: NOW + 3600 },
+      meter: { customer: "cus_1", value: 0 },
+    });
+  });
+
+  it("classifies an access answer as unreachable, forbidden or permitted", () => {
+    const tenant = { tenant_id: TENANT, name: "Acme", permissions: ["billing:manage"] };
+    expect(billingAccess(null, TENANT)).toEqual({ kind: "unreachable" });
+    expect(billingAccess({ tenants: [{ tenant_id: TENANT, name: "Acme", permissions: [] }] }, TENANT)).toEqual({ kind: "forbidden" });
+    expect(billingAccess({ tenants: [tenant] }, TENANT)).toEqual({ kind: "ok", tenant });
   });
 });

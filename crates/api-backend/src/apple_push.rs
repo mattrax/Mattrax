@@ -98,6 +98,33 @@ impl std::fmt::Display for PushError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApnsOutcome {
+    Delivered,
+    Rejected,
+    Retryable,
+}
+
+fn classify_apns_response(status: StatusCode, body: &str) -> ApnsOutcome {
+    if status.is_success() {
+        return ApnsOutcome::Delivered;
+    }
+    if status == StatusCode::GONE
+        || body.contains("BadDeviceToken")
+        || body.contains("Unregistered")
+        || body.contains("DeviceTokenNotForTopic")
+    {
+        return ApnsOutcome::Rejected;
+    }
+    ApnsOutcome::Retryable
+}
+
+const PUSH_ATTEMPTS: u32 = 3;
+
+fn retry_delay(attempt: u32) -> Option<Duration> {
+    (attempt + 1 < PUSH_ATTEMPTS).then(|| Duration::from_millis(250 * (1 << attempt.min(16))))
+}
+
 async fn send_once(
     state: &ApiState,
     identity: &ClientIdentity,
@@ -133,20 +160,14 @@ async fn send_once(
         .await
         .map_err(|error| PushError::Failed(format!("APNs request failed: {error}")))?;
     let status = response.status;
-    if status.is_success() {
-        return Ok(status);
-    }
     let text = String::from_utf8_lossy(&response.body).into_owned();
-    if status == StatusCode::GONE
-        || text.contains("BadDeviceToken")
-        || text.contains("Unregistered")
-        || text.contains("DeviceTokenNotForTopic")
-    {
-        return Err(PushError::Rejected(format!("{status}:{text}")));
+    match classify_apns_response(status, &text) {
+        ApnsOutcome::Delivered => Ok(status),
+        ApnsOutcome::Rejected => Err(PushError::Rejected(format!("{status}:{text}"))),
+        ApnsOutcome::Retryable => Err(PushError::Failed(format!(
+            "APNs rejected push ({status}): {text}"
+        ))),
     }
-    Err(PushError::Failed(format!(
-        "APNs rejected push ({status}): {text}"
-    )))
 }
 
 async fn send_with_retries(
@@ -157,7 +178,7 @@ async fn send_with_retries(
 ) -> Result<(), PushError> {
     let identity = client_identity(credentials);
     let mut last_error = PushError::Failed(String::new());
-    for attempt in 0..3u32 {
+    for attempt in 0..PUSH_ATTEMPTS {
         match send_once(
             state,
             &identity,
@@ -172,8 +193,8 @@ async fn send_with_retries(
             Err(error @ PushError::Rejected(_)) => return Err(error),
             Err(error) => {
                 last_error = error;
-                if attempt < 2 {
-                    tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
+                if let Some(delay) = retry_delay(attempt) {
+                    tokio::time::sleep(delay).await;
                 }
             }
         }
@@ -352,5 +373,43 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
         if cursor.is_none() {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tear_pbt::test]
+    fn every_successful_apns_response_is_delivered(body: String) {
+        assert_eq!(
+            classify_apns_response(StatusCode::OK, &body),
+            ApnsOutcome::Delivered
+        );
+        assert_eq!(
+            classify_apns_response(StatusCode::ACCEPTED, &body),
+            ApnsOutcome::Delivered
+        );
+    }
+
+    #[tear_pbt::test]
+    fn gone_and_rejected_tokens_are_rejected_while_other_failures_retry(status: u16, body: String) {
+        let Ok(status) = StatusCode::from_u16(status) else {
+            return;
+        };
+        let outcome = classify_apns_response(status, &body);
+        if status.is_success() {
+            assert_eq!(outcome, ApnsOutcome::Delivered);
+        } else if status == StatusCode::GONE || body.contains("BadDeviceToken") {
+            assert_eq!(outcome, ApnsOutcome::Rejected);
+        }
+    }
+
+    #[test]
+    fn retries_are_delayed_twice_then_stopped() {
+        assert_eq!(retry_delay(0), Some(Duration::from_millis(250)));
+        assert_eq!(retry_delay(1), Some(Duration::from_millis(500)));
+        assert_eq!(retry_delay(2), None);
+        assert_eq!(retry_delay(100), None);
     }
 }

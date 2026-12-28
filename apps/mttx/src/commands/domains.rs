@@ -145,12 +145,7 @@ fn connect(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Err
             .await
             .map_err(crate::error::client)?;
         let Some(setup) = &status.domain_connect else {
-            let pending = status
-                .records
-                .iter()
-                .filter(|record| record.status != DnsRecordState::Ok)
-                .cloned()
-                .collect::<Vec<_>>();
+            let pending = pending_records(&status.records);
             if pending.is_empty() {
                 println!("All records for {domain} are in place. Nothing to add.");
                 return Ok(());
@@ -266,6 +261,14 @@ fn table_row(cells: [&str; 5], widths: [usize; 5]) -> String {
         .to_owned()
 }
 
+fn pending_records(records: &[DnsRecordStatus]) -> Vec<DnsRecordStatus> {
+    records
+        .iter()
+        .filter(|record| record.status != DnsRecordState::Ok)
+        .cloned()
+        .collect()
+}
+
 /// The records that are missing or have the wrong value. Records whose
 /// lookup failed don't count: they couldn't be checked.
 fn unresolved(records: &[DnsRecordStatus]) -> usize {
@@ -346,7 +349,7 @@ mod tests {
 
     use mttx_domain::Domain;
 
-    use super::unresolved;
+    use super::{pending_records, unresolved};
 
     fn record(status: DnsRecordState) -> DnsRecordStatus {
         DnsRecordStatus {
@@ -371,6 +374,18 @@ mod tests {
             ]),
             2
         );
+    }
+
+    #[test]
+    fn pending_lists_every_record_not_yet_ok() {
+        let records = [
+            record(DnsRecordState::Ok),
+            record(DnsRecordState::Missing),
+            record(DnsRecordState::Mismatch),
+            record(DnsRecordState::Unknown),
+        ];
+        assert_eq!(pending_records(&records).len(), 3);
+        assert!(pending_records(&records[..1]).is_empty());
     }
 
     #[test]

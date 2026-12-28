@@ -168,28 +168,16 @@ fn update(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
                 .await
                 .map_err(crate::error::client)
         })?;
-        let mut versions: Vec<Version> = releases
-            .iter()
-            .filter(|release| !release.draft && !release.prerelease)
-            .filter_map(|release| release.tag_name.strip_prefix('v'))
-            .filter_map(|tag| Version::parse(tag).ok())
-            .filter(|version| version.pre.is_empty())
-            .collect();
-        versions.sort();
+        let plan = plan_update(&current, &releases);
         let repository = format!("{}/{}", current.owner, current.repo);
-        if let Some(newer) = versions.iter().rev().find(|version| version.major > FORMAT) {
+        if let Some(newer) = &plan.newer {
             println!("{repository} {newer} needs a newer mttx; upgrade mttx to use it");
         }
-        let newest = versions
-            .iter()
-            .rev()
-            .find(|version| version.major == FORMAT)
-            .filter(|version| **version > current.version);
-        let Some(newest) = newest else {
+        let Some(newest) = &plan.update else {
             println!("{repository} {} is up to date", current.version);
             continue;
         };
-        let target = format!("{repository}@{newest}");
+        let target = update_spec(&current, newest);
         match replace_spec(&text, &github, &target) {
             Some(updated) => {
                 println!("{repository} {} -> {newest}", current.version);
@@ -202,6 +190,42 @@ fn update(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
     }
     crate::host::write_file(&path, text.as_bytes())?;
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpdatePlan {
+    newer: Option<Version>,
+    update: Option<Version>,
+}
+
+fn plan_update(
+    current: &mttx_config::GithubSource,
+    releases: &[mttx_client::definitions::Release],
+) -> UpdatePlan {
+    let mut versions: Vec<Version> = releases
+        .iter()
+        .filter(|release| !release.draft && !release.prerelease)
+        .filter_map(|release| release.tag_name.strip_prefix('v'))
+        .filter_map(|tag| Version::parse(tag).ok())
+        .filter(|version| version.pre.is_empty())
+        .collect();
+    versions.sort();
+    UpdatePlan {
+        newer: versions
+            .iter()
+            .rev()
+            .find(|version| version.major > FORMAT)
+            .cloned(),
+        update: versions
+            .iter()
+            .rev()
+            .find(|version| version.major == FORMAT && **version > current.version)
+            .cloned(),
+    }
+}
+
+fn update_spec(current: &mttx_config::GithubSource, version: &Version) -> String {
+    format!("{}/{}@{version}", current.owner, current.repo)
 }
 
 /// Replaces each whole occurrence of `old` in `text`: one that no version character follows.
@@ -255,5 +279,82 @@ fn render_or_fallback(diagnostics: &Diagnostics, path: &Path) -> String {
         format!("'{}' has no valid definitions", path.display())
     } else {
         diagnostics.render()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mttx_client::definitions::Release;
+
+    use super::*;
+
+    fn release(tag: &str, draft: bool, prerelease: bool) -> Release {
+        Release {
+            tag_name: tag.to_owned(),
+            draft,
+            prerelease,
+        }
+    }
+
+    #[test]
+    fn update_plans_the_newest_stable_release_of_the_supported_major() {
+        let current = mttx_config::parse_github("acme/rules@1.0.0").expect("a valid source");
+        let plan = plan_update(
+            &current,
+            &[
+                release("v2.0.0", false, false),
+                release("v1.2.0", false, false),
+                release("v1.3.0-rc.1", false, true),
+                release("v1.9.0", true, false),
+                release("v1.1.0", false, false),
+            ],
+        );
+        assert_eq!(
+            plan,
+            UpdatePlan {
+                newer: Some(Version::new(2, 0, 0)),
+                update: Some(Version::new(1, 2, 0)),
+            }
+        );
+        assert_eq!(
+            update_spec(&current, &Version::new(1, 2, 0)),
+            "acme/rules@1.2.0"
+        );
+    }
+
+    #[test]
+    fn update_plans_nothing_when_the_current_version_is_newest() {
+        let current = mttx_config::parse_github("acme/rules@1.2.0").expect("a valid source");
+        assert_eq!(
+            plan_update(&current, &[release("v1.2.0", false, false)]),
+            UpdatePlan {
+                newer: None,
+                update: None,
+            }
+        );
+    }
+
+    #[test]
+    fn replace_spec_only_replaces_whole_versions() {
+        assert_eq!(
+            replace_spec(
+                "a: acme/rules@1.0.0",
+                "acme/rules@1.0.0",
+                "acme/rules@1.2.0"
+            ),
+            Some("a: acme/rules@1.2.0".to_owned())
+        );
+        assert_eq!(
+            replace_spec(
+                "acme/rules@1.0.0\nacme/rules@1.0.0.1",
+                "acme/rules@1.0.0",
+                "acme/rules@1.2.0"
+            ),
+            Some("acme/rules@1.2.0\nacme/rules@1.0.0.1".to_owned())
+        );
+        assert_eq!(
+            replace_spec("acme/rules@1.0.0.1", "acme/rules@1.0.0", "acme/rules@1.2.0"),
+            None
+        );
     }
 }

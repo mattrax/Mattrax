@@ -8,6 +8,9 @@ export const CLOSE_PROTOCOL_ERROR = 4002;
 export const CLOSE_LOST = 4004;
 export const LOST_AFTER_MS = 75_000;
 
+export const expiredNonces = (seen: ReadonlyMap<string, number>, staleBefore: number): string[] =>
+  [...seen].flatMap(([key, at]) => (at < staleBefore ? [key] : []));
+
 export interface ConnectionSocket {
   send(message: string): void;
   close(code?: number, reason?: string): void;

@@ -113,9 +113,13 @@ fn judge(
     }
 }
 
+pub(crate) fn verification_matches(tenant: &TenantId, value: &str) -> bool {
+    value.contains(tenant.as_str())
+}
+
 fn matches(record: &RequiredRecord, tenant: &TenantId, value: &str) -> bool {
     match record.record_type {
-        DnsRecordType::Txt => value.contains(tenant.as_str()),
+        DnsRecordType::Txt => verification_matches(tenant, value),
         DnsRecordType::Cname => same_name(value, &record.value),
     }
 }
@@ -123,6 +127,55 @@ fn matches(record: &RequiredRecord, tenant: &TenantId, value: &str) -> bool {
 fn same_name(left: &str, right: &str) -> bool {
     left.trim_end_matches('.')
         .eq_ignore_ascii_case(right.trim_end_matches('.'))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DomainQuery {
+    domain: String,
+    management_host: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DomainQueryError {
+    Domain,
+    ManagementHost,
+    ManagementHostOutside { domain: String },
+}
+
+fn parse_domain_query(
+    domain: &str,
+    management_host: Option<&str>,
+) -> Result<DomainQuery, DomainQueryError> {
+    let domain = normalise_hostname(domain).ok_or(DomainQueryError::Domain)?;
+    let management_host = match management_host {
+        Some(host) => {
+            let host = normalise_hostname(host).ok_or(DomainQueryError::ManagementHost)?;
+            if host != domain && !host.ends_with(&format!(".{domain}")) {
+                return Err(DomainQueryError::ManagementHostOutside {
+                    domain: domain.clone(),
+                });
+            }
+            Some(host)
+        }
+        None => None,
+    };
+    Ok(DomainQuery {
+        domain,
+        management_host,
+    })
+}
+
+fn resolve_management_host(
+    requested: Option<String>,
+    active_domain: Option<&str>,
+    active_management_host: Option<String>,
+    domain: &str,
+) -> Option<String> {
+    requested.or_else(|| {
+        (active_domain == Some(domain))
+            .then_some(active_management_host)
+            .flatten()
+    })
 }
 
 /// A domain's status for a tenant: its records judged against live DNS, and its Domain Connect offer.
@@ -213,27 +266,21 @@ fn get_domain_status(state: Arc<ApiState>) -> Handled<Domains> {
             let _caller: &mttx_api::TenantCaller = req.provided.get();
             let DomainPath { tenant: id, domain } = &req.path;
             let DomainStatusQuery { management_host } = req.query;
-            let domain = normalise_hostname(domain).ok_or_else(|| {
-                invalid_domain(
-                    "/domain",
-                    "the domain must be a hostname such as acme.example",
-                )
-            })?;
-            let management_host = match management_host {
-                Some(host) => {
-                    let host = normalise_hostname(&host).ok_or_else(|| {
+            let query = parse_domain_query(domain, management_host.as_deref()).map_err(
+                |error| match error {
+                    DomainQueryError::Domain => invalid_domain(
+                        "/domain",
+                        "the domain must be a hostname such as acme.example",
+                    ),
+                    DomainQueryError::ManagementHost => {
                         invalid_domain("/management_host", "management_host must be a hostname")
-                    })?;
-                    if host != domain && !host.ends_with(&format!(".{domain}")) {
-                        return Err(invalid_domain(
-                            "/management_host",
-                            format!("management_host must be {domain} or a subdomain of it"),
-                        ));
                     }
-                    Some(host)
-                }
-                None => None,
-            };
+                    DomainQueryError::ManagementHostOutside { domain } => invalid_domain(
+                        "/management_host",
+                        format!("management_host must be {domain} or a subdomain of it"),
+                    ),
+                },
+            )?;
             let tenant = state
                 .depot
                 .tenant_get(id)
@@ -244,13 +291,17 @@ fn get_domain_status(state: Arc<ApiState>) -> Handled<Domains> {
                 .active_config_and_version(id)
                 .await
                 .map_err(internal)?;
-            let active = active
+            let (active_domain, active_management) = active
                 .map(|(config, _)| declared(&config.config))
-                .filter(|(active, _)| active.as_deref() == Some(domain.as_str()));
-            let management_host =
-                management_host.or_else(|| active.and_then(|(_, management)| management));
+                .unwrap_or((None, None));
+            let management_host = resolve_management_host(
+                query.management_host,
+                active_domain.as_deref(),
+                active_management,
+                &query.domain,
+            );
             Ok(Responses::new(
-                status(&state, &tenant, &domain, management_host.as_deref()).await,
+                status(&state, &tenant, &query.domain, management_host.as_deref()).await,
             ))
         }
     })
@@ -440,5 +491,52 @@ mod tests {
         let status = judge(record, &id, Ok(vec!["mattrax.example.test.".to_owned()]));
         assert_eq!(status.status, DnsRecordState::Ok);
         assert_eq!(status.found, vec!["mattrax.example.test.".to_owned()]);
+    }
+
+    #[tear_pbt::test]
+    fn a_domain_query_accepts_only_a_management_host_under_the_domain(label: u8) {
+        let domain = "acme.example";
+        let valid = format!("mdm{label}.acme.example");
+        let outside = format!("mdm{label}.other.example");
+        let parsed = parse_domain_query(domain, Some(&valid)).expect("a valid management host");
+        assert_eq!(parsed.domain, domain);
+        assert_eq!(parsed.management_host, Some(valid));
+        assert!(matches!(
+            parse_domain_query(domain, Some(&outside)),
+            Err(DomainQueryError::ManagementHostOutside { .. })
+        ));
+        assert_eq!(
+            parse_domain_query(domain, Some(domain))
+                .expect("the domain is a valid management host")
+                .management_host
+                .as_deref(),
+            Some(domain)
+        );
+        assert!(matches!(
+            parse_domain_query("not a host", None),
+            Err(DomainQueryError::Domain)
+        ));
+    }
+
+    #[tear_pbt::test]
+    fn the_management_host_is_inherited_only_from_the_same_active_domain(
+        requested: Option<String>,
+        active_management: Option<String>,
+        active_matches: bool,
+    ) {
+        let active_domain = active_matches.then_some("acme.example");
+        let resolved = resolve_management_host(
+            requested.clone(),
+            active_domain,
+            active_management.clone(),
+            "acme.example",
+        );
+        if requested.is_some() {
+            assert_eq!(resolved, requested);
+        } else if active_matches {
+            assert_eq!(resolved, active_management);
+        } else {
+            assert_eq!(resolved, None);
+        }
     }
 }

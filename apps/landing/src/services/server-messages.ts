@@ -10,6 +10,20 @@ import { signPushCsr } from "./vendor";
 
 export const APNS_SIGNS_PER_DAY = 20;
 
+export interface ApnsQuotaDecision {
+  readonly key: string;
+  readonly allowed: boolean;
+  readonly nextUsed: number;
+}
+
+export const apnsQuotaKey = (nowMs: number) => `apns:${new Date(nowMs).toISOString().slice(0, 10)}`;
+
+export const apnsQuota = (used: number, nowMs: number): ApnsQuotaDecision => ({
+  key: apnsQuotaKey(nowMs),
+  allowed: used < APNS_SIGNS_PER_DAY,
+  nextUsed: used + 1,
+});
+
 export interface MessageResult {
   readonly reply: RequestOutcome;
   readonly origin?: string;

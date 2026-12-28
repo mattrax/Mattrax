@@ -1,15 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
-import { ConnectionCore } from "./connection";
+import { ConnectionCore, expiredNonces } from "./connection";
 import type { RequestOutcome } from "./connections";
 import { CONNECT_PATH } from "./paths";
 import type { CloudRequest } from "./protocol";
 import { REQUEST_TIMEOUT_MS } from "./protocol";
-import { APNS_SIGNS_PER_DAY } from "./server-messages";
+import { apnsQuota, apnsQuotaKey } from "./server-messages";
 import { claimedKeyId, CONNECT_SKEW_SECONDS, KEY_HEADER } from "./signing";
 
 const services = () => import("./worker").then((module) => module.servicesApp());
-
-const today = () => new Date().toISOString().slice(0, 10);
 
 const NONCE_PREFIX = "nonce:";
 
@@ -38,7 +36,7 @@ export class ServerConnection extends DurableObject<Env> {
   private async remember(nonce: string, timestamp: number): Promise<boolean> {
     const stale = Math.floor(Date.now() / 1000) - CONNECT_SKEW_SECONDS;
     const seen = await this.ctx.storage.list<number>({ prefix: NONCE_PREFIX });
-    const expired = [...seen].flatMap(([key, at]) => (at < stale ? [key] : []));
+    const expired = expiredNonces(seen, stale);
     if (expired.length > 0) await this.ctx.storage.delete(expired);
     if (seen.has(NONCE_PREFIX + nonce)) return false;
     await this.ctx.storage.put(NONCE_PREFIX + nonce, timestamp);
@@ -46,10 +44,11 @@ export class ServerConnection extends DurableObject<Env> {
   }
 
   private async reserveApns(): Promise<boolean> {
-    const key = `apns:${today()}`;
-    const used = (await this.ctx.storage.get<number>(key)) ?? 0;
-    if (used >= APNS_SIGNS_PER_DAY) return false;
-    await this.ctx.storage.put(key, used + 1);
+    const now = Date.now();
+    const used = (await this.ctx.storage.get<number>(apnsQuotaKey(now))) ?? 0;
+    const decision = apnsQuota(used, now);
+    if (!decision.allowed) return false;
+    await this.ctx.storage.put(decision.key, decision.nextUsed);
     return true;
   }
 

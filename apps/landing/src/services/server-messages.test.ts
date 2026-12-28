@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
-import { APNS_SIGNS_PER_DAY, handleServerRequest } from "./server-messages";
+import { APNS_SIGNS_PER_DAY, apnsQuota, apnsQuotaKey, handleServerRequest } from "./server-messages";
 import type { MessageResult } from "./server-messages";
 import { migratedDatabase, testServices } from "./test-d1";
 
@@ -49,5 +49,20 @@ describe("server requests", () => {
     expect((await send(KEY, "apns_sign", body, { ip: "198.51.100.9" })).reply).toMatchObject({ error: { code: "rate_limited" } });
     expect((await send(KEY, "apns_sign", { tenant_id: "contoso", csr: "MIIB" })).reply).toMatchObject({ error: { code: "invalid_request" } });
     expect(APNS_SIGNS_PER_DAY).toBe(20);
+  });
+
+  it("allows only the daily APNs signing quota and keys it by UTC day", () => {
+    const now = Date.UTC(2026, 0, 2, 12, 0, 0);
+    expect(apnsQuotaKey(now)).toBe("apns:2026-01-02");
+    expect(apnsQuota(APNS_SIGNS_PER_DAY - 1, now)).toEqual({
+      key: "apns:2026-01-02",
+      allowed: true,
+      nextUsed: APNS_SIGNS_PER_DAY,
+    });
+    expect(apnsQuota(APNS_SIGNS_PER_DAY, now)).toEqual({
+      key: "apns:2026-01-02",
+      allowed: false,
+      nextUsed: APNS_SIGNS_PER_DAY + 1,
+    });
   });
 });

@@ -44,25 +44,45 @@ export type ServerView =
     }
   | { readonly status: "offline"; readonly server_key: string; readonly origin: string | null };
 
+export interface ServerViewDecision {
+  readonly view: ServerView | null;
+  readonly forget: boolean;
+}
+
+export const serverViewFrom = (
+  keyId: string,
+  origin: string | null,
+  answer: { readonly tenants: readonly { readonly tenant_id: string; readonly name: string; readonly permissions: readonly string[] }[] } | null,
+  hosted: boolean,
+): ServerViewDecision => {
+  const offline: ServerView = { status: "offline", server_key: keyId, origin };
+  if (origin === null || answer === null) return { view: offline, forget: false };
+  if (answer.tenants.length === 0) return { view: null, forget: true };
+  const tenants = answer.tenants
+    .map((tenant): TenantView => ({ tenant_id: tenant.tenant_id, name: tenant.name, permissions: tenant.permissions }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.tenant_id.localeCompare(b.tenant_id));
+  return {
+    view: { status: "connected", server_key: keyId, origin, hosted, tenants } satisfies ServerView,
+    forget: false,
+  };
+};
+
 const serverView = (account: Account, keyId: string) =>
   Effect.gen(function* () {
     const connections = yield* Connections;
     const origin = yield* connections.origin(keyId);
-    const offline: ServerView = { status: "offline", server_key: keyId, origin };
-    if (origin === null) return offline;
-    const answer = yield* askAccess(keyId, account).pipe(
-      Effect.catchTag("ServerRequestFailed", (error) => Effect.logInfo("A server did not answer access", { keyId, error: error.error }).pipe(Effect.as(null))),
-    );
-    if (answer === null) return offline;
-    if (answer.tenants.length === 0) {
+    const answer =
+      origin === null
+        ? null
+        : yield* askAccess(keyId, account).pipe(
+            Effect.catchTag("ServerRequestFailed", (error) => Effect.logInfo("A server did not answer access", { keyId, error: error.error }).pipe(Effect.as(null))),
+          );
+    const decision = serverViewFrom(keyId, origin, answer, yield* isHosted(keyId));
+    if (decision.forget) {
       const store = yield* TenantStore;
       yield* store.forgetRoute(account.id, keyId);
-      return null;
     }
-    const tenants = answer.tenants
-      .map((tenant): TenantView => ({ tenant_id: tenant.tenant_id, name: tenant.name, permissions: tenant.permissions }))
-      .sort((a, b) => a.name.localeCompare(b.name) || a.tenant_id.localeCompare(b.tenant_id));
-    return { status: "connected", server_key: keyId, origin, hosted: yield* isHosted(keyId), tenants } satisfies ServerView;
+    return decision.view;
   });
 
 export const myTenants = (account: Account) =>

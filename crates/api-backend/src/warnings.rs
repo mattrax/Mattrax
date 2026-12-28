@@ -39,6 +39,18 @@ pub(crate) fn apns_expiry_warning(not_after: Timestamp, now: Timestamp) -> Optio
     ))
 }
 
+/// The warning for changing a tenant's management host while devices are enrolled: Apple
+/// devices keep the URL they enrolled with, so they stay on the old host.
+pub(crate) fn management_host_changed(enrolled: u32) -> Issue {
+    Issue::warning(
+        "management-host-changed",
+        "/tenant/management_host",
+        format!(
+            "{enrolled} enrolled devices would be left on the old management host: Apple devices keep the management URL they enrolled with and can't move without re-enrolling. Approve with force to continue."
+        ),
+    )
+}
+
 /// The warnings for a tenant: the APNs certificate's expiry.
 pub(crate) async fn warnings(state: &ApiState, tenant: &TenantId) -> Result<Vec<Issue>, String> {
     let mut warnings = Vec::new();

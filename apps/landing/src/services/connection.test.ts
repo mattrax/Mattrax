@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { bytesToBase64 } from "./apple";
 import type { ConnectionSocket, Handled, SocketContext, SocketState } from "./connection";
-import { CLOSE_LOST, CLOSE_PROTOCOL_ERROR, ConnectionCore, LOST_AFTER_MS } from "./connection";
+import { CLOSE_LOST, CLOSE_PROTOCOL_ERROR, ConnectionCore, LOST_AFTER_MS, expiredNonces } from "./connection";
 import type { CloudRequest, JsonObject } from "./protocol";
 import { connectMessage, CONNECT_SKEW_SECONDS, KEY_HEADER, keyFingerprint, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER } from "./signing";
 
@@ -226,5 +226,15 @@ describe("server connection", () => {
     world.tick(LOST_AFTER_MS);
     expect(await world.core.request(ACCESS)).toMatchObject({ error: { code: "not_connected" } });
     expect(pinging.closed?.code).toBe(CLOSE_LOST);
+  });
+
+  it("prunes only nonces older than the stale threshold", () => {
+    const seen = new Map([
+      ["nonce:a", 99],
+      ["nonce:b", 100],
+      ["nonce:c", 101],
+    ]);
+    expect(expiredNonces(seen, 100)).toEqual(["nonce:a"]);
+    expect(expiredNonces(new Map(), 100)).toEqual([]);
   });
 });
