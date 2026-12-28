@@ -3,20 +3,23 @@
 //! Every `/api/v1` endpoint names exactly one of [`Public`], [`Session`] or
 //! [`InTenant`] with a [`Requirement`]. The [`V1`] API's policy makes the
 //! compiler reject an endpoint without one.
+//!
+//! The permission markers, principals and grant types are defined in
+//! `mttx-authz` and re-exported here under their existing names.
 
-use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use mttx_domain::{Actor, Email, Permission, PermissionSet, Timestamp, may_enroll};
+use mttx_domain::{Actor, Email, Permission, PermissionSet, is_administrator, may_enroll};
 use ruse::middleware::list::{Cons, Nil};
 use ruse::security::{ApiKey, ApiKeyIn, ApiKeyName, Bearer, Name};
 use ruse::{ApiDef, Middleware};
-use serde::{Deserialize, Serialize};
 
-/// A permission as a type, so a route can name it.
-pub trait PermissionMarker: 'static {
-    const PERMISSION: Permission;
-}
+pub use mttx_authz::{
+    Admin, ApnsRead, ApnsWrite, AuditRead, BillingManage, Caller, CallerIdentity as Identity,
+    DeploymentsApprove, DeploymentsRead, DeploymentsWrite, DevicesManage, DevicesRead,
+    DevicesSelfEnroll, Enroll, MARKED_PERMISSIONS, PermissionMarker, SecretsRead, SecretsWrite,
+    SessionKey, SessionRef, TenantsWrite,
+};
 
 /// Why a caller's permissions don't meet a [`Requirement`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,21 +45,13 @@ fn require<P: PermissionMarker>(granted: &PermissionSet) -> Result<(), Denied> {
         .ok_or(Denied::Missing(P::PERMISSION))
 }
 
-/// Any permission in the tenant except `devices:self-enroll` alone.
-pub struct Admin;
-
 impl Requirement for Admin {
     fn check(granted: &PermissionSet) -> Result<(), Denied> {
-        granted
-            .iter()
-            .any(|permission| *permission != Permission::DevicesSelfEnroll)
+        is_administrator(granted)
             .then_some(())
             .ok_or(Denied::SelfEnrollOnly)
     }
 }
-
-/// Enrolling devices in the tenant: `devices:self-enroll` or `devices:manage`.
-pub struct Enroll;
 
 impl Requirement for Enroll {
     fn check(granted: &PermissionSet) -> Result<(), Denied> {
@@ -77,42 +72,82 @@ impl<P: PermissionMarker> Requirement for Restore<P> {
     }
 }
 
-macro_rules! define_permissions {
-    ($($ty:ident => $variant:ident;)+) => {
-        $(
-            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            pub struct $ty;
-
-            impl PermissionMarker for $ty {
-                const PERMISSION: Permission = Permission::$variant;
-            }
-
-            impl Requirement for $ty {
-                fn check(granted: &PermissionSet) -> Result<(), Denied> {
-                    require::<$ty>(granted)
-                }
-            }
-        )+
-
-        /// Every permission that has a marker. The catalogue is `mttx_domain::Permission::ALL`.
-        pub const MARKED_PERMISSIONS: &[Permission] = &[$(Permission::$variant),+];
-    };
+impl Requirement for DeploymentsRead {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<DeploymentsRead>(granted)
+    }
 }
 
-define_permissions! {
-    DeploymentsRead => DeploymentsRead;
-    DeploymentsWrite => DeploymentsWrite;
-    DeploymentsApprove => DeploymentsApprove;
-    SecretsRead => SecretsRead;
-    SecretsWrite => SecretsWrite;
-    DevicesRead => DevicesRead;
-    DevicesManage => DevicesManage;
-    DevicesSelfEnroll => DevicesSelfEnroll;
-    ApnsRead => ApnsRead;
-    ApnsWrite => ApnsWrite;
-    TenantsWrite => TenantsWrite;
-    BillingManage => BillingManage;
-    AuditRead => AuditRead;
+impl Requirement for DeploymentsWrite {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<DeploymentsWrite>(granted)
+    }
+}
+
+impl Requirement for DeploymentsApprove {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<DeploymentsApprove>(granted)
+    }
+}
+
+impl Requirement for SecretsRead {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<SecretsRead>(granted)
+    }
+}
+
+impl Requirement for SecretsWrite {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<SecretsWrite>(granted)
+    }
+}
+
+impl Requirement for DevicesRead {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<DevicesRead>(granted)
+    }
+}
+
+impl Requirement for DevicesManage {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<DevicesManage>(granted)
+    }
+}
+
+impl Requirement for DevicesSelfEnroll {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<DevicesSelfEnroll>(granted)
+    }
+}
+
+impl Requirement for ApnsRead {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<ApnsRead>(granted)
+    }
+}
+
+impl Requirement for ApnsWrite {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<ApnsWrite>(granted)
+    }
+}
+
+impl Requirement for TenantsWrite {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<TenantsWrite>(granted)
+    }
+}
+
+impl Requirement for BillingManage {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<BillingManage>(granted)
+    }
+}
+
+impl Requirement for AuditRead {
+    fn check(granted: &PermissionSet) -> Result<(), Denied> {
+        require::<AuditRead>(granted)
+    }
 }
 
 /// The browser's session cookie.
@@ -164,105 +199,6 @@ pub type TenantSecurity = (
     ApiKey<DpopToken>,
     Bearer<BearerToken>,
 );
-
-/// Who signed in or presented a token: the provider's identity and its verified claims.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Identity {
-    #[serde(flatten)]
-    pub actor: Actor,
-    /// The verified claims, as JSON.
-    #[serde(default)]
-    pub claims: BTreeMap<String, serde_json::Value>,
-}
-
-/// The stored session a request used, as the server keys it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionKey(pub String);
-
-/// A caller's sign-in: its session and when the session's claims were last
-/// checked with the provider.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionRef {
-    /// The stored session. `None` for a Mattrax SSO ID token, which has none.
-    pub key: Option<SessionKey>,
-    pub claims_checked_at: Timestamp,
-}
-
-/// One caller, as the request's credential showed it: who it is, and the
-/// session it came through, if any. Built only by the auth guards.
-#[derive(Clone, Debug)]
-pub struct Caller {
-    identity: Identity,
-    session: Option<SessionRef>,
-}
-
-impl Caller {
-    #[doc(hidden)]
-    pub fn __new(identity: Identity, session: Option<SessionRef>) -> Self {
-        Self { identity, session }
-    }
-
-    /// Who is calling: the identity the provider asserted.
-    pub fn identity(&self) -> &Identity {
-        &self.identity
-    }
-
-    /// Who is calling, as the audit trail records it.
-    pub fn actor(&self) -> &Actor {
-        &self.identity.actor
-    }
-
-    /// The verified email address, if the provider asserted one.
-    pub fn email(&self) -> Option<&Email> {
-        self.identity.actor.email.as_ref()
-    }
-
-    /// The session the request used. Absent for bearer tokens.
-    pub fn session(&self) -> Option<&SessionRef> {
-        self.session.as_ref()
-    }
-}
-
-/// A caller in one tenant, with the permissions its roles grant there.
-#[derive(Clone, Debug)]
-pub struct TenantCaller {
-    caller: Caller,
-    permissions: PermissionSet,
-}
-
-impl TenantCaller {
-    #[doc(hidden)]
-    pub fn __new(caller: Caller, permissions: PermissionSet) -> Self {
-        Self {
-            caller,
-            permissions,
-        }
-    }
-
-    pub fn caller(&self) -> &Caller {
-        &self.caller
-    }
-
-    pub fn actor(&self) -> &Actor {
-        self.caller.actor()
-    }
-
-    pub fn email(&self) -> Option<&Email> {
-        self.caller.email()
-    }
-
-    pub fn session(&self) -> Option<&SessionRef> {
-        self.caller.session()
-    }
-
-    pub fn permissions(&self) -> &PermissionSet {
-        &self.permissions
-    }
-
-    pub fn has(&self, permission: Permission) -> bool {
-        self.permissions.contains(&permission)
-    }
-}
 
 /// Endpoints anyone may call, with or without a credential.
 #[derive(Clone, Copy, Debug)]
@@ -359,6 +295,47 @@ macro_rules! api_client {
             .authenticate::<InTenant<Restore<SecretsWrite>>>(tenant_credentials())
             .authenticate::<InTenant<Restore<TenantsWrite>>>(tenant_credentials())
     }};
+}
+
+/// A caller in one tenant, with the permissions its roles grant there.
+#[derive(Clone, Debug)]
+pub struct TenantCaller {
+    caller: Caller,
+    permissions: PermissionSet,
+}
+
+impl TenantCaller {
+    #[doc(hidden)]
+    pub fn __new(caller: Caller, permissions: PermissionSet) -> Self {
+        Self {
+            caller,
+            permissions,
+        }
+    }
+
+    pub fn caller(&self) -> &Caller {
+        &self.caller
+    }
+
+    pub fn actor(&self) -> &Actor {
+        self.caller.actor()
+    }
+
+    pub fn email(&self) -> Option<&Email> {
+        self.caller.email()
+    }
+
+    pub fn session(&self) -> Option<&SessionRef> {
+        self.caller.session()
+    }
+
+    pub fn permissions(&self) -> &PermissionSet {
+        &self.permissions
+    }
+
+    pub fn has(&self, permission: Permission) -> bool {
+        self.permissions.contains(&permission)
+    }
 }
 
 #[cfg(test)]

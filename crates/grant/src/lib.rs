@@ -113,4 +113,4 @@ mod tests;
 pub use grant::{Grant, Mismatch, On, Within};
 pub use implies::{Here, Implies, There};
 pub use minter::{Brand, Minter};
-pub use requirement::{AnyOf, Capability, Denied, Holds, Requirement};
+pub use requirement::{AnyOf, Capability, Denied, Holds, Requirement, require_any};

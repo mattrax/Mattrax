@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/deleted_as_live.rs:25:10
+   |
+25 |     live(&deleted);
+   |     ---- ^^^^^^^^ expected `&Grant<SecretsRead, Identity, Tenant, _>`, found `&Grant<SecretsRead, Identity, _, _>`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected reference `&Grant<SecretsRead, Identity, mttx_authz::Tenant, MattraxAuthority>`
+              found reference `&Grant<SecretsRead, Identity, DeletedTenant, MattraxAuthority>`
+note: function defined here
+  --> tests/ui/deleted_as_live.rs:5:4
+   |
+ 5 | fn live(_grant: &Grant<SecretsRead>) {}
+   |    ^^^^ ---------------------------

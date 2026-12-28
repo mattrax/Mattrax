@@ -199,13 +199,19 @@ fn all<const N: usize>(results: [Result<(), Denied>; N]) -> Result<(), Denied> {
     denied.map_or(Ok(()), Err)
 }
 
-fn any<const N: usize, H: Holds + ?Sized>(
-    names: [&'static str; N],
-    held: &H,
-) -> Result<(), Denied> {
-    if names.into_iter().any(|name| held.holds(name)) {
+/// Checks that `held` has at least one of `names`. Custom requirements use it
+/// for alternatives that don't fit an [`AnyOf`] impl.
+pub fn require_any<H: Holds + ?Sized>(names: &[&'static str], held: &H) -> Result<(), Denied> {
+    if names.iter().any(|&name| held.holds(name)) {
         Ok(())
     } else {
         Err(Denied::lacking_any(names.to_vec()))
     }
+}
+
+fn any<const N: usize, H: Holds + ?Sized>(
+    names: [&'static str; N],
+    held: &H,
+) -> Result<(), Denied> {
+    require_any(&names, held)
 }

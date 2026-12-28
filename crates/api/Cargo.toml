@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 mttx-config-schema.workspace = true
 android-dm-policy = { path = "../android-dm-policy", default-features = false }
+mttx-authz.workspace = true
 mttx-domain.workspace = true
 mttx-machine.workspace = true
 ruse.workspace = true

@@ -13,6 +13,7 @@ members = [
     "crates/policy",
     "crates/source",
     "crates/api-backend",
+    "crates/authz",
     "crates/depot",
     "crates/sql",
     "crates/domain",
@@ -45,9 +46,11 @@ edition = "2024"
 
 [workspace.dependencies]
 async-trait = "0.1"
+grant = { path = "crates/grant" }
 lexopt = "0.3"
 mttx-api = { path = "crates/api" }
 mttx-api-backend = { path = "crates/api-backend" }
+mttx-authz = { path = "crates/authz" }
 mttx-aws = { path = "crates/aws" }
 mttx-client = { path = "crates/client" }
 mttx-config = { path = "crates/config" }

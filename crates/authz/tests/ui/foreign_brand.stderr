@@ -1,0 +1,12 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/ui/foreign_brand.rs:4:18
+  |
+4 |     let _brand = MattraxAuthority(());
+  |                  ^^^^^^^^^^^^^^^^
+  |
+  = note: a struct named `MattraxAuthority` exists in another namespace
+note: constructor is not visible here due to private fields
+ --> src/brand.rs
+  |
+  | pub struct MattraxAuthority(pub(crate) ());
+  |                             ^^^^^^^^^^^^^ private field

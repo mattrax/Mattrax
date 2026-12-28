@@ -1712,6 +1712,7 @@ name = "mttx-api"
 version = "0.0.0"
 dependencies = [
  "android-dm-policy",
+ "mttx-authz",
  "mttx-config-schema",
  "mttx-domain",
  "mttx-machine",
@@ -1785,6 +1786,18 @@ dependencies = [
  "tracing",
  "ulid",
  "url",
+]
+
+[[package]]
+name = "mttx-authz"
+version = "0.0.0"
+dependencies = [
+ "grant",
+ "mttx-domain",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "trybuild",
 ]
 
 [[package]]

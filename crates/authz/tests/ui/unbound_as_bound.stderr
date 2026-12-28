@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/unbound_as_bound.rs:27:12
+   |
+27 |     manage(&grant);
+   |     ------ ^^^^^^ expected `&Grant<DevicesManage, Identity, _, _>`, found `&Grant<DevicesManage, _, Tenant, _>`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected reference `&Grant<DevicesManage, Identity, On<Thing, Tenant>, MattraxAuthority>`
+              found reference `&Grant<DevicesManage, Identity, Tenant, MattraxAuthority>`
+note: function defined here
+  --> tests/ui/unbound_as_bound.rs:7:4
+   |
+ 7 | fn manage(_grant: &Grant<DevicesManage, On<Thing, Tenant>>) {}
+   |    ^^^^^^ ------------------------------------------------
