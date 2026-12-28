@@ -1,5 +1,5 @@
-//! Android enrollment (part 05, "Android"). The device starts an approval
-//! for its key, the person approves it in a browser, and the device completes
+//! Android enrollment (part 05, "Android"). The device starts an handoff
+//! for its key, the person confirms it in a browser, and the device completes
 //! it with a proof signed by the same key.
 
 use android_dm_policy::ManagementMode;
@@ -12,7 +12,7 @@ use mttx_depot::{Android, Device, DeviceEnrollOutcome, DeviceState, NewDeviceEnr
 use mttx_domain::{Identifier as _, Tenant, TenantId};
 
 use super::*;
-use crate::approvals::{self, AndroidDevice, GrantError};
+use crate::handoffs::{self, AndroidDevice, GrantError};
 
 fn conflict(code: &str, detail: impl Into<String>) -> Response<RespBody> {
     problem(StatusCode::CONFLICT, code, detail)
@@ -196,16 +196,16 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
         os: request.device.os.clone(),
         mode,
     };
-    let started = approvals::create_android(state, &tenant.id, device)
+    let started = handoffs::create_android(state, &tenant.id, device)
         .await
-        .map_err(|_| internal_error("could not record the enrollment approval"))?;
+        .map_err(|_| internal_error("could not record the enrollment handoff"))?;
     let key = state.management_key.info().await.map_err(internal_error)?;
     Ok(ok(&EnrollmentStartResponse {
         session_id: started.id.clone(),
         tenant_id: tenant.id.clone(),
         user_code: started.user_code,
         authorization_url: format!(
-            "{}/approvals/{}",
+            "{}/handoff/{}",
             state.base_url().trim_end_matches('/'),
             started.id
         ),
@@ -258,7 +258,7 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
     {
         if let Some(android) = existing.android()
             && existing.state == DeviceState::Enrolled
-            && android.approval_id == enrollment_id
+            && android.handoff_id == enrollment_id
         {
             return Ok(ok(&response(&existing, android)));
         }
@@ -268,19 +268,19 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         ));
     }
 
-    let grant = match approvals::android_grant(state, raw_id, &tenant.id, &device_key).await {
+    let grant = match handoffs::android_grant(state, raw_id, &tenant.id, &device_key).await {
         Ok(grant) => grant,
         Err(GrantError::Pending) => {
             return Err(conflict(
-                "approval-pending",
-                "the enrollment hasn't been approved yet",
+                "handoff-pending",
+                "the enrollment hasn't been confirmed yet",
             ));
         }
         Err(GrantError::Gone) => {
             return Err(problem(
                 StatusCode::GONE,
-                "approval-gone",
-                "the enrollment approval has expired or was denied",
+                "handoff-gone",
+                "the enrollment handoff has expired or was denied",
             ));
         }
         Err(GrantError::WrongTenant) => {
@@ -313,7 +313,7 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
             device_id: DeviceId::generate(&*state.clock, &*state.entropy),
             mode: grant.mode,
             device_public_key_spki: device_key,
-            approval_id: enrollment_id.clone(),
+            handoff_id: enrollment_id.clone(),
             enrolled_user: grant.enrolled_user,
             max_devices,
             now: state.now(),

@@ -475,8 +475,9 @@ async fn sign_in_protocol_is_its_own_group_and_internal_routes_are_marked() {
     }
     for (path, method) in [
         ("/internal/auth/sso/start", "post"),
-        ("/internal/auth/approvals/{approval}", "get"),
-        ("/internal/auth/approvals/{approval}", "post"),
+        ("/internal/handoffs/{handoff}", "get"),
+        ("/internal/handoffs/{handoff}/confirm", "post"),
+        ("/internal/handoffs/{handoff}/deny", "post"),
     ] {
         assert_eq!(
             document["paths"][path][method]["x-mattrax-internal"],

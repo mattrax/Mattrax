@@ -372,8 +372,8 @@ endpoint_error!(GetSsoCallbackError [] {
     "idp-unavailable" => IdpUnavailable {} @ 502 : "The identity provider couldn't be reached to finish sign-in. Retry shortly.",
     "services-unavailable" => ServicesUnavailable {} @ 503 : "Mattrax Cloud Services is needed to finish Mattrax SSO and couldn't be reached. Try again shortly.",
     "tenant-not-found" => TenantNotFound {} @ 404 : "No tenant with this ID exists on this server. Check the tenant ID.",
-    "approval-not-found" => ApprovalNotFound {} @ 401 : "The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again.",
-    "approval-finished" => ApprovalFinished {} @ 409 : "The device approval was already decided. Start a new device sign-in.",
+    "handoff-not-found" => HandoffNotFound {} @ 401 : "The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again.",
+    "handoff-finished" => HandoffFinished {} @ 409 : "The device handoff was already decided. Start a new device sign-in.",
     "not-granted" => NotGranted {} @ 403 : "The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.",
 });
 endpoint_error!(PostSsoAcsError [] {
@@ -384,8 +384,8 @@ endpoint_error!(PostSsoAcsError [] {
     "provider-removed" => ProviderRemoved {} @ 401 : "The provider was removed from the tenant's configuration during sign-in. Sign in again with another provider.",
     "sign-in-binding" => SignInBinding {} @ 401 : "The sign-in belongs to another browser or session. Finish it in the browser that started it.",
     "tenant-not-found" => TenantNotFound {} @ 404 : "No tenant with this ID exists on this server. Check the tenant ID.",
-    "approval-not-found" => ApprovalNotFound {} @ 401 : "The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again.",
-    "approval-finished" => ApprovalFinished {} @ 409 : "The device approval was already decided. Start a new device sign-in.",
+    "handoff-not-found" => HandoffNotFound {} @ 401 : "The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again.",
+    "handoff-finished" => HandoffFinished {} @ 409 : "The device handoff was already decided. Start a new device sign-in.",
     "not-granted" => NotGranted {} @ 403 : "The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.",
 });
 endpoint_error!(GetSsoMetadataError [] {});
@@ -393,21 +393,31 @@ endpoint_error!(GetSessionError [session] {
     "session-required" => SessionRequired {} @ 401 : "This endpoint needs a session, and the request had none. Sign in first.",
 });
 endpoint_error!(DeleteSessionError [session] {});
-endpoint_error!(GetApprovalError [] {
-    "approval-not-found" => ApprovalNotFound {} @ 401 : "This device approval has ended or never existed. Start the device sign-in again.",
-    "tenant-not-found" => TenantNotFound {} @ 404 : "The tenant this approval is for no longer exists. Start the device sign-in again.",
+endpoint_error!(GetHandoffError [] {
+    "handoff-not-found" => HandoffNotFound {} @ 401 : "This device handoff has ended or never existed. Start the device sign-in again.",
+    "tenant-not-found" => TenantNotFound {} @ 404 : "The tenant this handoff is for no longer exists. Start the device sign-in again.",
 });
-endpoint_error!(PostApprovalError [] {
-    "origin-mismatch" => OriginMismatch {} @ 403 : "The request's `Origin` isn't this server's origin, so the approval was refused. Decide it from the server's own origin.",
-    "approval-not-found" => ApprovalNotFound {} @ 401 : "This device approval has ended or never existed. Start the device sign-in again.",
-    "approval-changed" => ApprovalChanged {} @ 409 : "The approval changed while it was being decided. Reload it and decide again.",
-    "approval-finished" => ApprovalFinished {} @ 409 : "The approval was already decided. Start a new device sign-in if the device still needs one.",
-    "approval-binding" => ApprovalBinding {} @ 401 : "The approval must be decided from the browser that signed in to it. Sign in in this browser first.",
-    "approval-not-signed-in" => ApprovalNotSignedIn {} @ 400 : "Sign in before approving: the approval has no signed-in identity yet.",
-    "approval-invalid" => ApprovalInvalid {} @ 401 : "The approval can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.",
+endpoint_error!(ConfirmHandoffError [] {
+    "origin-mismatch" => OriginMismatch {} @ 403 : "The request's `Origin` isn't this server's origin, so the handoff was refused. Confirm it from the server's own origin.",
+    "handoff-not-found" => HandoffNotFound {} @ 401 : "This handoff has ended or never existed. Start the device sign-in again.",
+    "handoff-changed" => HandoffChanged {} @ 409 : "The handoff changed while it was being confirmed. Reload it and confirm again.",
+    "handoff-finished" => HandoffFinished {} @ 409 : "The handoff was already decided. Start a new device sign-in if the device still needs one.",
+    "handoff-binding" => HandoffBinding {} @ 401 : "The handoff must be confirmed from the browser that signed in to it. Sign in in this browser first.",
+    "handoff-not-signed-in" => HandoffNotSignedIn {} @ 400 : "Sign in before confirming: the handoff has no signed-in identity yet.",
+    "handoff-invalid" => HandoffInvalid {} @ 401 : "The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.",
     "not-granted" => NotGranted {} @ 403 : "The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.",
     "shared-needs-manage" => SharedNeedsManage {} @ 403 : "Only people who manage devices can enroll a shared device. Ask an administrator with device management permission.",
-    "tenant-not-found" => TenantNotFound {} @ 404 : "The tenant this approval is for no longer exists. Start the device sign-in again.",
+    "tenant-not-found" => TenantNotFound {} @ 404 : "The tenant this handoff is for no longer exists. Start the device sign-in again.",
+});
+endpoint_error!(DenyHandoffError [] {
+    "origin-mismatch" => OriginMismatch {} @ 403 : "The request's `Origin` isn't this server's origin, so the handoff was refused. Deny it from the server's own origin.",
+    "handoff-not-found" => HandoffNotFound {} @ 401 : "This handoff has ended or never existed. Start the device sign-in again.",
+    "handoff-changed" => HandoffChanged {} @ 409 : "The handoff changed while it was being denied. Reload it and deny it again.",
+    "handoff-finished" => HandoffFinished {} @ 409 : "The handoff was already decided. Start a new device sign-in if the device still needs one.",
+    "handoff-binding" => HandoffBinding {} @ 401 : "The handoff must be denied from the browser that signed in to it. Sign in in this browser first.",
+    "handoff-not-signed-in" => HandoffNotSignedIn {} @ 400 : "Sign in before denying: the handoff has no signed-in identity yet.",
+    "handoff-invalid" => HandoffInvalid {} @ 401 : "The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.",
+    "tenant-not-found" => TenantNotFound {} @ 404 : "The tenant this handoff is for no longer exists. Start the device sign-in again.",
 });
 endpoint_error!(GetEnrollmentError [] {
     "enrollment-not-found" => EnrollmentNotFound {} @ 404 : "No tenant uses this enrollment URL. The URL may have been rotated; ask an administrator for the current one.",
@@ -421,7 +431,7 @@ endpoint_error!(PostOAuthDeviceAuthorizationError [] {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "error")]
 pub enum PostOAuthTokenError {
-    /// The user hasn't approved the sign-in yet. Wait for the poll interval and poll again.
+    /// The user hasn't confirmed the sign-in yet. Wait for the poll interval and poll again.
     #[serde(rename = "authorization_pending")]
     AuthorizationPending,
     /// The user refused the sign-in. Stop polling; the device code can't be used again.
@@ -446,7 +456,7 @@ impl EndpointError for PostOAuthTokenError {
         ErrorInfo {
             code: "authorization_pending",
             status: 400,
-            description: "The user hasn't approved the sign-in yet. Wait for the poll interval and poll again.",
+            description: "The user hasn't confirmed the sign-in yet. Wait for the poll interval and poll again.",
         },
         ErrorInfo {
             code: "access_denied",
@@ -484,7 +494,7 @@ impl EndpointError for PostOAuthTokenError {
 
     fn detail(&self) -> &str {
         match self {
-            Self::AuthorizationPending => "the sign-in is waiting for approval",
+            Self::AuthorizationPending => "the sign-in is waiting for confirmation",
             Self::AccessDenied => "the sign-in was refused",
             Self::ExpiredToken => "the sign-in expired",
             Self::InvalidGrant => "the sign-in is no longer valid",
@@ -553,8 +563,9 @@ error_operations! {
     "getSsoMetadata" => GetSsoMetadataError,
     "getSession" => GetSessionError,
     "deleteSession" => DeleteSessionError,
-    "getApproval" => GetApprovalError,
-    "postApproval" => PostApprovalError,
+    "getHandoff" => GetHandoffError,
+    "confirmHandoff" => ConfirmHandoffError,
+    "denyHandoff" => DenyHandoffError,
     "getEnrollment" => GetEnrollmentError,
     "oauthDeviceAuthorization" => PostOAuthDeviceAuthorizationError,
     "oauthToken" => PostOAuthTokenError,

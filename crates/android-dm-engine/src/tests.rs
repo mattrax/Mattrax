@@ -136,7 +136,7 @@ struct RecordedRequest {
 struct ServerPendingEnrollment {
     request: EnrollmentStartRequest,
     user_code: String,
-    approved: bool,
+    confirmed: bool,
 }
 
 #[derive(Clone)]
@@ -641,7 +641,7 @@ fn route(
             session_id: session_id.clone(),
             tenant_id: TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id"),
             user_code: user_code.clone(),
-            authorization_url: format!("{}/approvals/{session_id}", state.origin),
+            authorization_url: format!("{}/handoff/{session_id}", state.origin),
             expires_at: Timestamp::now().add_minutes(10),
             server_key_id: state.key_id.clone(),
             server_public_key_spki_b64: state.public_key_spki_b64.clone(),
@@ -651,7 +651,7 @@ fn route(
             ServerPendingEnrollment {
                 request,
                 user_code,
-                approved: false,
+                confirmed: false,
             },
         );
         return json_response(200, &response);
@@ -666,8 +666,8 @@ fn route(
         let Some(pending) = state.pending.get(session_id).cloned() else {
             return json_response(404, &serde_json::json!({"error": "unknown session"}));
         };
-        if !pending.approved {
-            return json_response(409, &serde_json::json!({"code": "approval-pending"}));
+        if !pending.confirmed {
+            return json_response(409, &serde_json::json!({"code": "handoff-pending"}));
         }
         let Ok(device_key) = envelope::verify_enrollment_proof(&request.proof, session_id) else {
             return json_response(400, &serde_json::json!({"code": "invalid-proof"}));
@@ -816,7 +816,7 @@ fn enroll_with_url(
         uri: server.enrollment_link(token, mode),
     });
     let session_id = awaiting_session(&snapshot);
-    approve_pending(server, &session_id);
+    confirm_pending(server, &session_id);
     let snapshot = engine.submit_intent(Intent::EnrollCallback {
         uri: format!("mattrax://enroll/callback?id={session_id}"),
     });
@@ -828,40 +828,40 @@ fn enroll_with_url(
     engine
 }
 
-/// The session the device is waiting on, read from the approval URL the
+/// The session the device is waiting on, read from the handoff URL the
 /// snapshot shows.
 fn awaiting_session(snapshot: &Snapshot) -> String {
     let Snapshot::Enrolling { progress, .. } = snapshot else {
-        panic!("expected an enrollment awaiting approval, got {snapshot:?}");
+        panic!("expected an enrollment awaiting handoff, got {snapshot:?}");
     };
-    assert_eq!(progress.step, "awaiting_approval");
+    assert_eq!(progress.step, "awaiting_handoff");
     assert!(progress.user_code.is_some(), "the user code is shown");
     progress
         .authorization_url
         .as_deref()
         .and_then(|url| url.rsplit('/').next())
-        .expect("session in the approval URL")
+        .expect("session in the handoff URL")
         .to_owned()
 }
 
 /// Approves the enrollment the snapshot is waiting on, then delivers the
 /// browser callback.
-fn complete_approval(server: &TestServer, engine: &Engine, snapshot: &Snapshot) -> Snapshot {
+fn complete_handoff(server: &TestServer, engine: &Engine, snapshot: &Snapshot) -> Snapshot {
     let session_id = awaiting_session(snapshot);
-    approve_pending(server, &session_id);
+    confirm_pending(server, &session_id);
     engine.submit_intent(Intent::EnrollCallback {
         uri: format!("mattrax://enroll/callback?id={session_id}"),
     })
 }
 
-/// Stands in for the person approving the enrollment in the browser.
-fn approve_pending(server: &TestServer, session_id: &str) {
+/// Stands in for the person confirming the enrollment in the browser.
+fn confirm_pending(server: &TestServer, session_id: &str) {
     server
         .state()
         .pending
         .get_mut(session_id)
         .expect("pending session")
-        .approved = true;
+        .confirmed = true;
 }
 
 impl Snapshot {
@@ -1870,7 +1870,7 @@ fn email_discovery_and_browser_callback_enroll() {
     assert!(!snapshot.enrolled());
     let session_id = awaiting_session(&snapshot);
     let Snapshot::Enrolling { progress, .. } = &snapshot else {
-        panic!("expected an enrollment awaiting approval");
+        panic!("expected an enrollment awaiting handoff");
     };
     assert_eq!(progress.flow, "email");
     assert_eq!(
@@ -1895,7 +1895,7 @@ fn email_discovery_and_browser_callback_enroll() {
         failed.last_error()
     );
 
-    approve_pending(&server, &session_id);
+    confirm_pending(&server, &session_id);
     let snapshot = engine.submit_intent(Intent::EnrollCallback {
         uri: format!("mattrax://enroll/callback?id={session_id}"),
     });
@@ -1928,7 +1928,7 @@ fn token_enrollment_shows_the_code_the_server_issued() {
     });
     let session_id = awaiting_session(&snapshot);
     let Snapshot::Enrolling { progress, .. } = &snapshot else {
-        panic!("expected an enrollment awaiting approval");
+        panic!("expected an enrollment awaiting handoff");
     };
     let issued = server
         .state()
@@ -1940,7 +1940,7 @@ fn token_enrollment_shows_the_code_the_server_issued() {
     assert_eq!(progress.user_code.as_deref(), Some(issued.as_str()));
     assert_eq!(progress.flow, "url");
     assert!(!snapshot.enrolled());
-    assert_eq!(platform.key_count(), 1, "the key waits for the approval");
+    assert_eq!(platform.key_count(), 1, "the key waits for the handoff");
     engine.stop().expect("stop");
 }
 
@@ -2061,7 +2061,7 @@ fn state_persists_across_engine_restart() {
             ManagementMode::DeviceOwner,
         ),
     });
-    let snapshot = complete_approval(&server, &engine, &snapshot);
+    let snapshot = complete_handoff(&server, &engine, &snapshot);
     assert!(snapshot.enrolled());
     assert_eq!(platform.applied_settings().len(), 1);
     engine.stop().expect("stop");
@@ -2100,7 +2100,7 @@ fn sse_stream_syncs_on_connect_and_on_wake_event() {
             ManagementMode::DeviceOwner,
         ),
     });
-    let snapshot = complete_approval(&server, &engine, &snapshot);
+    let snapshot = complete_handoff(&server, &engine, &snapshot);
     assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
@@ -2143,7 +2143,7 @@ fn wrong_key_pin_refuses_enrollment() {
 }
 
 #[test]
-fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_approval() {
+fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_handoff() {
     let server = TestServer::new();
     server.enroll_by_url(
         "tnt_01J00000000000000000000005",
@@ -2166,7 +2166,7 @@ fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_approval() {
         snapshot.last_error()
     );
     let Snapshot::Enrolling { progress, .. } = &snapshot else {
-        panic!("expected an enrollment awaiting approval, got {snapshot:?}");
+        panic!("expected an enrollment awaiting handoff, got {snapshot:?}");
     };
     assert_eq!(progress.flow, "url");
     assert_eq!(progress.mode, Some(ManagementMode::DeviceOwner));
@@ -2186,7 +2186,7 @@ fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_approval() {
     assert_eq!(starts[0].email, None);
     assert_eq!(starts[0].mode, ManagementMode::DeviceOwner);
 
-    let snapshot = complete_approval(&server, &engine, &snapshot);
+    let snapshot = complete_handoff(&server, &engine, &snapshot);
     assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
     engine.stop().expect("stop");
 }
@@ -2205,7 +2205,7 @@ fn enrollment_url_without_a_pin_or_mode_uses_the_tenants_only_mode() {
     let snapshot = engine.submit_intent(Intent::EnrollUri {
         uri: server.url_link("tnt_01J00000000000000000000006", None, None),
     });
-    let snapshot = complete_approval(&server, &engine, &snapshot);
+    let snapshot = complete_handoff(&server, &engine, &snapshot);
     assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
     assert_eq!(server.start_requests()[0].mode, ManagementMode::WorkProfile);
     engine.stop().expect("stop");
@@ -2319,7 +2319,7 @@ fn provisioning_extras_with_the_enrollment_url_enroll() {
             ..ProvisioningExtras::default()
         },
     });
-    let snapshot = complete_approval(&server, &engine, &snapshot);
+    let snapshot = complete_handoff(&server, &engine, &snapshot);
     assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
     assert_eq!(
         server.start_requests()[0]

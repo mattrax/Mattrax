@@ -57,5 +57,5 @@ Both run the same software with the same features. See [Pricing](./pricing.md) a
 - Running your own server? Start with [Self-hosting](./self-hosting.md).
 
 :::info
-The web UI covers sign-in, approving device enrollment, creating and switching tenants, and each tenant's overview. Devices, deployments and policies are managed with `mttx`.
+The web UI covers sign-in, confirming device enrollment, creating and switching tenants, and each tenant's overview. Devices, deployments and policies are managed with `mttx`.
 :::

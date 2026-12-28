@@ -7,10 +7,10 @@
 ///
 /// ```ignore
 /// transitions! {
-///     Approval {
+///     Handoff {
 ///         _ : start => Pending,
 ///         Pending : sign_in => SignedIn,
-///         SignedIn : approve => Approved,
+///         SignedIn : confirm => Confirmed,
 ///         Pending : deny => _,
 ///     }
 /// }

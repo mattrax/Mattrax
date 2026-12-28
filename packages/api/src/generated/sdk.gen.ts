@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ApproveDeploymentData, ApproveDeploymentErrors, ApproveDeploymentResponses, CancelDeviceActionData, CancelDeviceActionErrors, CancelDeviceActionResponses, CommitDeploymentData, CommitDeploymentErrors, CommitDeploymentResponses, CreateDeploymentData, CreateDeploymentDownloadsData, CreateDeploymentDownloadsErrors, CreateDeploymentDownloadsResponses, CreateDeploymentErrors, CreateDeploymentResponses, CreateDeviceActionData, CreateDeviceActionErrors, CreateDeviceActionResponses, CreateSecretVersionData, CreateSecretVersionErrors, CreateSecretVersionResponses, CreateTenantData, CreateTenantErrors, CreateTenantResponses, DeleteDeviceData, DeleteDeviceErrors, DeleteDeviceResponses, DeleteSecretData, DeleteSecretErrors, DeleteSecretResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionResponses, DeleteTenantData, DeleteTenantErrors, DeleteTenantResponses, GetAppleApnsData, GetAppleApnsErrors, GetAppleApnsResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetAuthProvidersData, GetAuthProvidersErrors, GetAuthProvidersResponses, GetDeploymentConfigData, GetDeploymentConfigErrors, GetDeploymentConfigResponses, GetDeploymentData, GetDeploymentErrors, GetDeploymentResponses, GetDeviceActionData, GetDeviceActionErrors, GetDeviceActionResponses, GetDeviceData, GetDeviceErrors, GetDeviceResponses, GetDomainsData, GetDomainsErrors, GetDomainsResponses, GetDomainStatusData, GetDomainStatusErrors, GetDomainStatusResponses, GetHealthData, GetHealthErrors, GetHealthResponses, GetSecretData, GetSecretErrors, GetSecretResponses, GetSessionData, GetSessionErrors, GetSessionResponses, GetSsoCallbackData, GetSsoCallbackErrors, GetSsoCallbackResponses, GetSsoMetadataData, GetSsoMetadataErrors, GetSsoMetadataResponses, GetTenantData, GetTenantEnrollmentData, GetTenantEnrollmentErrors, GetTenantEnrollmentResponses, GetTenantErrors, GetTenantResponses, ImportAppleApnsCertificateData, ImportAppleApnsCertificateErrors, ImportAppleApnsCertificateResponses, ListDeploymentsData, ListDeploymentsErrors, ListDeploymentsResponses, ListDeviceActionsData, ListDeviceActionsErrors, ListDeviceActionsResponses, ListDevicesData, ListDevicesErrors, ListDevicesResponses, ListSecretsData, ListSecretsErrors, ListSecretsResponses, ListTenantsData, ListTenantsErrors, ListTenantsResponses, OauthDeviceAuthorizationData, OauthDeviceAuthorizationErrors, OauthDeviceAuthorizationResponses, OauthTokenData, OauthTokenErrors, OauthTokenResponses, PostApprovalData, PostApprovalErrors, PostApprovalResponses, PostSsoAcsData, PostSsoAcsErrors, PostSsoAcsResponses, PostSsoStartData, PostSsoStartErrors, PostSsoStartResponses, RefreshDeploymentUploadsData, RefreshDeploymentUploadsErrors, RefreshDeploymentUploadsResponses, RestoreTenantData, RestoreTenantErrors, RestoreTenantResponses, StartAppleApnsRequestData, StartAppleApnsRequestErrors, StartAppleApnsRequestResponses } from './types.gen';
+import type { ApproveDeploymentData, ApproveDeploymentErrors, ApproveDeploymentResponses, CancelDeviceActionData, CancelDeviceActionErrors, CancelDeviceActionResponses, CommitDeploymentData, CommitDeploymentErrors, CommitDeploymentResponses, ConfirmHandoffData, ConfirmHandoffErrors, ConfirmHandoffResponses, CreateDeploymentData, CreateDeploymentDownloadsData, CreateDeploymentDownloadsErrors, CreateDeploymentDownloadsResponses, CreateDeploymentErrors, CreateDeploymentResponses, CreateDeviceActionData, CreateDeviceActionErrors, CreateDeviceActionResponses, CreateSecretVersionData, CreateSecretVersionErrors, CreateSecretVersionResponses, CreateTenantData, CreateTenantErrors, CreateTenantResponses, DeleteDeviceData, DeleteDeviceErrors, DeleteDeviceResponses, DeleteSecretData, DeleteSecretErrors, DeleteSecretResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionResponses, DeleteTenantData, DeleteTenantErrors, DeleteTenantResponses, DenyHandoffData, DenyHandoffErrors, DenyHandoffResponses, GetAppleApnsData, GetAppleApnsErrors, GetAppleApnsResponses, GetAuthProvidersData, GetAuthProvidersErrors, GetAuthProvidersResponses, GetDeploymentConfigData, GetDeploymentConfigErrors, GetDeploymentConfigResponses, GetDeploymentData, GetDeploymentErrors, GetDeploymentResponses, GetDeviceActionData, GetDeviceActionErrors, GetDeviceActionResponses, GetDeviceData, GetDeviceErrors, GetDeviceResponses, GetDomainsData, GetDomainsErrors, GetDomainsResponses, GetDomainStatusData, GetDomainStatusErrors, GetDomainStatusResponses, GetHandoffData, GetHandoffErrors, GetHandoffResponses, GetHealthData, GetHealthErrors, GetHealthResponses, GetSecretData, GetSecretErrors, GetSecretResponses, GetSessionData, GetSessionErrors, GetSessionResponses, GetSsoCallbackData, GetSsoCallbackErrors, GetSsoCallbackResponses, GetSsoMetadataData, GetSsoMetadataErrors, GetSsoMetadataResponses, GetTenantData, GetTenantEnrollmentData, GetTenantEnrollmentErrors, GetTenantEnrollmentResponses, GetTenantErrors, GetTenantResponses, ImportAppleApnsCertificateData, ImportAppleApnsCertificateErrors, ImportAppleApnsCertificateResponses, ListDeploymentsData, ListDeploymentsErrors, ListDeploymentsResponses, ListDeviceActionsData, ListDeviceActionsErrors, ListDeviceActionsResponses, ListDevicesData, ListDevicesErrors, ListDevicesResponses, ListSecretsData, ListSecretsErrors, ListSecretsResponses, ListTenantsData, ListTenantsErrors, ListTenantsResponses, OauthDeviceAuthorizationData, OauthDeviceAuthorizationErrors, OauthDeviceAuthorizationResponses, OauthTokenData, OauthTokenErrors, OauthTokenResponses, PostSsoAcsData, PostSsoAcsErrors, PostSsoAcsResponses, PostSsoStartData, PostSsoStartErrors, PostSsoStartResponses, RefreshDeploymentUploadsData, RefreshDeploymentUploadsErrors, RefreshDeploymentUploadsResponses, RestoreTenantData, RestoreTenantErrors, RestoreTenantResponses, StartAppleApnsRequestData, StartAppleApnsRequestErrors, StartAppleApnsRequestResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -710,7 +710,7 @@ export const postSsoAcs = <ThrowOnError extends boolean = true>(options: Options
 /**
  * Receive an OpenID Connect response
  *
- * OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for an approval.
+ * OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for a handoff.
  */
 export const getSsoCallback = <ThrowOnError extends boolean = true>(options?: Options<GetSsoCallbackData, ThrowOnError>): RequestResult<GetSsoCallbackResponses, GetSsoCallbackErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<GetSsoCallbackResponses, GetSsoCallbackErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -730,32 +730,6 @@ export const getSsoMetadata = <ThrowOnError extends boolean = true>(options?: Op
 });
 
 /**
- * Get an approval
- *
- * Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.
- */
-export const getApproval = <ThrowOnError extends boolean = true>(options: Options<GetApprovalData, ThrowOnError>): RequestResult<GetApprovalResponses, GetApprovalErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetApprovalResponses, GetApprovalErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/internal/auth/approvals/{approval}',
-    ...options
-});
-
-/**
- * Approve or deny an approval
- *
- * Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.
- */
-export const postApproval = <ThrowOnError extends boolean = true>(options: Options<PostApprovalData, ThrowOnError>): RequestResult<PostApprovalResponses, PostApprovalErrors, ThrowOnError, 'data'> => (options.client ?? client).post<PostApprovalResponses, PostApprovalErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/internal/auth/approvals/{approval}',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-/**
  * Start a sign-in
  *
  * Redirects the browser to the identity provider. Takes the HTML form the sign-in page posts, or the same fields as JSON. Requires a same-origin `Origin` header, so a cross-site page can't start a sign-in.
@@ -771,9 +745,50 @@ export const postSsoStart = <ThrowOnError extends boolean = true>(options: Optio
 });
 
 /**
+ * Get a handoff
+ *
+ * Returns what the handoff page shows. Never returns the code, which the person types. After signing in, the browser that started the sign-in also sees the identity it signed in as.
+ */
+export const getHandoff = <ThrowOnError extends boolean = true>(options: Options<GetHandoffData, ThrowOnError>): RequestResult<GetHandoffResponses, GetHandoffErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetHandoffResponses, GetHandoffErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/internal/handoffs/{handoff}',
+    ...options
+});
+
+/**
+ * Confirm a handoff
+ *
+ * Confirms a terminal or device sign-in. Needs the handoff cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the handoff.
+ */
+export const confirmHandoff = <ThrowOnError extends boolean = true>(options: Options<ConfirmHandoffData, ThrowOnError>): RequestResult<ConfirmHandoffResponses, ConfirmHandoffErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ConfirmHandoffResponses, ConfirmHandoffErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/internal/handoffs/{handoff}/confirm',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Deny a handoff
+ *
+ * Denies a terminal or device sign-in, so it can't be confirmed. Needs the handoff cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device.
+ */
+export const denyHandoff = <ThrowOnError extends boolean = true>(options: Options<DenyHandoffData, ThrowOnError>): RequestResult<DenyHandoffResponses, DenyHandoffErrors, ThrowOnError, 'data'> => (options.client ?? client).post<DenyHandoffResponses, DenyHandoffErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/internal/handoffs/{handoff}/deny',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Start device authorization
  *
- * Starts the device authorization grant (RFC 8628) for `mttx`. Returns a code for the terminal to show and a URL for the approver.
+ * Starts the device authorization grant (RFC 8628) for `mttx`. Returns a code for the terminal to show and a URL for the person to confirm the sign-in.
  */
 export const oauthDeviceAuthorization = <ThrowOnError extends boolean = true>(options: Options<OauthDeviceAuthorizationData, ThrowOnError>): RequestResult<OauthDeviceAuthorizationResponses, OauthDeviceAuthorizationErrors, ThrowOnError, 'data'> => (options.client ?? client).post<OauthDeviceAuthorizationResponses, OauthDeviceAuthorizationErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -788,7 +803,7 @@ export const oauthDeviceAuthorization = <ThrowOnError extends boolean = true>(op
 /**
  * Poll for a token
  *
- * Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.
+ * Exchanges a confirmed device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.
  */
 export const oauthToken = <ThrowOnError extends boolean = true>(options: Options<OauthTokenData, ThrowOnError>): RequestResult<OauthTokenResponses, OauthTokenErrors, ThrowOnError, 'data'> => (options.client ?? client).post<OauthTokenResponses, OauthTokenErrors, ThrowOnError, 'data'>({
     bodySerializer: null,

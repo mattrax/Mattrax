@@ -55,6 +55,7 @@ const MIGRATIONS_MYSQL: &[(i64, &str)] = &[
         2,
         include_str!("../../migrations/mysql/0002_windows_bundle.sql"),
     ),
+    (3, include_str!("../../migrations/mysql/0003_handoffs.sql")),
 ];
 const MIGRATIONS_SQLITE: &[(i64, &str)] = &[
     (1, include_str!("../../migrations/sqlite/0001_init.sql")),
@@ -62,6 +63,7 @@ const MIGRATIONS_SQLITE: &[(i64, &str)] = &[
         2,
         include_str!("../../migrations/sqlite/0002_windows_bundle.sql"),
     ),
+    (3, include_str!("../../migrations/sqlite/0003_handoffs.sql")),
 ];
 
 /// A depot: Mattrax's metadata in one SQL database, SQLite or MySQL.

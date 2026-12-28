@@ -10,28 +10,28 @@ use mttx_domain::{Sha256, TenantId, Timestamp};
 
 use crate::device::{Device, EnrolledUser};
 
-/// Everything needed to create a device for an approved enrollment.
+/// Everything needed to create a device for a confirmed enrollment.
 #[derive(Clone, Debug)]
 pub struct NewDeviceEnrollment {
     pub tenant_id: TenantId,
     pub device_id: DeviceId,
     pub mode: ManagementMode,
     pub device_public_key_spki: String,
-    pub approval_id: EnrollmentSessionId,
+    pub handoff_id: EnrollmentSessionId,
     pub enrolled_user: Option<EnrolledUser>,
     /// The tenant's `max_devices`, read under the tenant row lock.
     pub max_devices: Option<u32>,
     pub now: Timestamp,
 }
 
-/// The outcome of creating a device for an approved enrollment.
+/// The outcome of creating a device for a confirmed enrollment.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DeviceEnrollOutcome {
     /// The device was created.
     Enrolled(Device),
-    /// The key already belongs to a device this approval enrolled: a retry.
+    /// The key already belongs to a device this handoff enrolled: a retry.
     Existing(Device),
-    /// The key belongs to a device another approval created, or one that has
+    /// The key belongs to a device another handoff created, or one that has
     /// left management.
     Retired(Device),
     /// The tenant has reached `max_devices`.

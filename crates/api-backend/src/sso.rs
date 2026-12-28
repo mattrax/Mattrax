@@ -303,7 +303,7 @@ pub struct SignInState {
     /// The tenant whose start URL began the sign-in, if any.
     pub tenant: Option<TenantId>,
     pub return_to: String,
-    pub approval: Option<String>,
+    pub handoff: Option<String>,
     pub nonce: String,
     pub pkce_verifier: String,
     /// SHA-256 (hex) of the binding cookie's secret.
@@ -316,7 +316,7 @@ pub struct SignInState {
 pub struct SignedIn {
     pub sign_in: SignIn,
     pub tenant: Option<TenantId>,
-    pub approval: Option<String>,
+    pub handoff: Option<String>,
     pub return_to: String,
 }
 
@@ -386,7 +386,7 @@ pub async fn start(
     origin: Origin,
     tenant: Option<&TenantId>,
     return_to: &str,
-    approval: Option<String>,
+    handoff: Option<String>,
 ) -> Result<Started, Errors<()>> {
     let return_to = safe_return(return_to)?;
     let id = random_text(state, 24);
@@ -397,7 +397,7 @@ pub async fn start(
         provider: origin,
         tenant: tenant.cloned(),
         return_to,
-        approval,
+        handoff,
         nonce: nonce.clone(),
         pkce_verifier: verifier.clone(),
         binding: hex::encode(crypto::hash_secret(&binding_secret)),
@@ -746,7 +746,7 @@ pub async fn acs(
             idp_refresh_token: None,
         },
         tenant,
-        approval: sign_in.approval,
+        handoff: sign_in.handoff,
         return_to: sign_in.return_to,
     })
 }
@@ -902,7 +902,7 @@ pub async fn callback(
             idp_refresh_token: Some(sealed),
         },
         tenant,
-        approval: sign_in.approval,
+        handoff: sign_in.handoff,
         return_to: sign_in.return_to,
     })
 }

@@ -335,7 +335,7 @@ async fn a_device_sign_in_polls_until_granted_and_binds_the_session_to_its_key()
         if seen.url.ends_with("/oauth/device_authorization") {
             return (
                 200,
-                r#"{"device_code":"dc-1","user_code":"ABCD-1234","verification_uri_complete":"https://mdm.example/approvals/a1","expires_in":600,"interval":1}"#
+                r#"{"device_code":"dc-1","user_code":"ABCD-1234","verification_uri_complete":"https://mdm.example/handoff/a1","expires_in":600,"interval":1}"#
                     .to_owned(),
             );
         }

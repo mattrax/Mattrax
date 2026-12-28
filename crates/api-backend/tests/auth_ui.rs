@@ -87,7 +87,7 @@ async fn dpop_requests_need_no_origin_because_no_browser_sends_them() {
 }
 
 #[tokio::test]
-async fn sign_in_starts_and_approval_decisions_need_the_origin_even_with_a_cookie() {
+async fn sign_in_starts_and_handoff_decisions_need_the_origin_even_with_a_cookie() {
     let server = TestServer::builder().build().await;
     let alice = unique_email("alice");
     let secret = cookie_session(&server, alice.as_str()).await;
@@ -109,9 +109,9 @@ async fn sign_in_starts_and_approval_decisions_need_the_origin_even_with_a_cooki
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .post("/internal/auth/approvals/anything")
+        .post("/internal/handoffs/anything/confirm")
         .header("cookie", &cookie)
-        .json(json!({ "decision": "approve", "user_code": "ABCD" }))
+        .json(json!({ "user_code": "ABCD" }))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");

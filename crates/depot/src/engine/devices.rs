@@ -23,7 +23,7 @@ sql_row! {
         enrolled_at: Timestamp,
         last_check_in_at: Option<Timestamp>,
         request_sequence: Option<u64>,
-        approval_id: Option<EnrollmentSessionId>,
+        handoff_id: Option<EnrollmentSessionId>,
         mode: Option<Text<ManagementMode>>,
         hardware_id: Option<String>,
         public_key_spki: Option<Vec<u8>>,
@@ -56,9 +56,9 @@ impl TryFrom<DeviceRow> for Device {
                 Platform::Android(Android {
                     mode,
                     public_key_spki,
-                    approval_id: row
-                        .approval_id
-                        .ok_or_else(|| Error::data("android device has no approval"))?,
+                    handoff_id: row
+                        .handoff_id
+                        .ok_or_else(|| Error::data("android device has no handoff"))?,
                     request_sequence: row.request_sequence.unwrap_or(0),
                     facts: serde_json::from_str(&row.facts)?,
                     last_status_token: stored.last_status_token,
@@ -103,7 +103,7 @@ impl TryFrom<DeviceRow> for Device {
 struct PlatformColumns {
     platform: DevicePlatform,
     request_sequence: Option<u64>,
-    approval_id: Option<EnrollmentSessionId>,
+    handoff_id: Option<EnrollmentSessionId>,
     mode: Option<Text<ManagementMode>>,
     hardware_id: Option<String>,
     public_key_spki: Option<Vec<u8>>,
@@ -117,7 +117,7 @@ fn platform_columns(device: &Device) -> Result<PlatformColumns, Error> {
         Platform::Android(android) => PlatformColumns {
             platform: DevicePlatform::Android,
             request_sequence: Some(android.request_sequence),
-            approval_id: Some(android.approval_id.clone()),
+            handoff_id: Some(android.handoff_id.clone()),
             mode: Some(Text(android.mode)),
             hardware_id: None,
             public_key_spki: Some(android.public_key_spki.clone().into_bytes()),
@@ -133,7 +133,7 @@ fn platform_columns(device: &Device) -> Result<PlatformColumns, Error> {
         Platform::Apple(apple) => PlatformColumns {
             platform: DevicePlatform::Apple,
             request_sequence: None,
-            approval_id: None,
+            handoff_id: None,
             mode: None,
             hardware_id: Some(apple.udid.clone()),
             public_key_spki: None,
@@ -153,7 +153,7 @@ fn platform_columns(device: &Device) -> Result<PlatformColumns, Error> {
 }
 
 /// Inserts a new device. Its identity columns (platform, UDID, public key, mode,
-/// approval and request sequence) are set here and never written again.
+/// handoff and request sequence) are set here and never written again.
 pub(super) async fn insert_device<E>(executor: E, device: &Device) -> Result<(), Error>
 where
     E: mttx_sql::Executor,
@@ -162,7 +162,7 @@ where
     mttx_sql::query(
         "INSERT INTO devices
             (tenant_id, id, platform, state, unenroll_resume, version, request_sequence,
-             manifest_token, approval_id, mode, hardware_id, public_key_spki, certificate_id,
+             manifest_token, handoff_id, mode, hardware_id, public_key_spki, certificate_id,
              enrolled_user, enrolled_at, last_check_in_at, facts, platform_state)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -174,7 +174,7 @@ where
     .bind(device.version)
     .bind(columns.request_sequence)
     .bind(device.manifest_token.clone())
-    .bind(columns.approval_id)
+    .bind(columns.handoff_id)
     .bind(columns.mode)
     .bind(columns.hardware_id)
     .bind(columns.public_key_spki)
@@ -244,12 +244,12 @@ where
 
 pub(super) fn classify_existing_device(
     device: Device,
-    approval_id: &EnrollmentSessionId,
+    handoff_id: &EnrollmentSessionId,
 ) -> DeviceEnrollOutcome {
-    let same_approval = device
+    let same_handoff = device
         .android()
-        .is_some_and(|android| &android.approval_id == approval_id);
-    if device.state == DeviceState::Enrolled && same_approval {
+        .is_some_and(|android| &android.handoff_id == handoff_id);
+    if device.state == DeviceState::Enrolled && same_handoff {
         DeviceEnrollOutcome::Existing(device)
     } else {
         DeviceEnrollOutcome::Retired(device)
@@ -457,7 +457,7 @@ impl Depot {
         .await
     }
 
-    /// Creates the device for an approved enrollment. Reads the tenant's device
+    /// Creates the device for a confirmed enrollment. Reads the tenant's device
     /// count under the tenant's row lock, so `max_devices` is never exceeded.
     pub async fn device_enroll(
         &self,
@@ -480,7 +480,7 @@ impl Depot {
             )
             .await?
             {
-                return Ok(classify_existing_device(existing, &enrollment.approval_id));
+                return Ok(classify_existing_device(existing, &enrollment.handoff_id));
             }
             if enrollment.max_devices.is_some() {
                 let counted = count_tenant_devices(&mut tx, &enrollment.tenant_id).await?;
@@ -504,7 +504,7 @@ impl Depot {
                 platform: Platform::Android(Android {
                     mode: enrollment.mode,
                     public_key_spki: enrollment.device_public_key_spki,
-                    approval_id: enrollment.approval_id,
+                    handoff_id: enrollment.handoff_id,
                     request_sequence: 0,
                     facts: DeviceFacts::default(),
                     last_status_token: None,

@@ -64,7 +64,7 @@ pub const REQUIRED: &[&str] = &[
     "enrolled-shared",
     "enrollment-disabled",
     "enroll-not-granted",
-    "complete-before-approval",
+    "complete-before-handoff",
     "completion-retried",
     "cli-sign-in",
     "cli-list",

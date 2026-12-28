@@ -297,7 +297,7 @@ mod tests {
             Platform::Android(Android {
                 mode: ManagementMode::WorkProfile,
                 public_key_spki: "key".to_owned(),
-                approval_id: mttx_domain::EnrollmentSessionId::from_label("approval"),
+                handoff_id: mttx_domain::EnrollmentSessionId::from_label("handoff"),
                 request_sequence: 0,
                 facts: DeviceFacts::default(),
                 last_status_token: None,

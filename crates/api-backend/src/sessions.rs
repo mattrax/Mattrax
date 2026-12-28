@@ -32,7 +32,7 @@ pub const PURGE_AFTER_SECONDS: i64 = 90 * 24 * 3600;
 
 pub const SECRET_PURPOSE: &str = "idp-refresh-token";
 
-/// A finished sign-in, as an approval or a session records it. `idp_refresh_token`
+/// A finished sign-in, as an handoff or a session records it. `idp_refresh_token`
 /// is sealed under `SECRET_PURPOSE`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignIn {

@@ -1,5 +1,5 @@
 //! Device sign-in (RFC 8628) to a server or to the Mattrax account: the
-//! terminal shows a code and a link, the person approves it in a browser, and
+//! terminal shows a code and a link, the person confirms it in a browser, and
 //! the terminal polls until it is granted. A server session is bound to a new
 //! DPoP key, which never leaves this machine.
 
@@ -18,15 +18,15 @@ use crate::credentials::{StoredAccount, StoredCredential};
 use crate::dpop::{DpopKey, KeyStore, create_key};
 use crate::error::{CallError, Error};
 use crate::machines::{
-    AccountFlow, AccountSave, Approval, Authorization, Flow, GoneReason, Poll, ServerFlow,
+    AccountFlow, AccountSave, Authorization, Flow, GoneReason, Handoff, Poll, ServerFlow,
     ServerGrant, SignIn, SignInEffect, SignInEvent,
 };
 use crate::services::Services;
 
 /// What a sign-in tells the person running it.
 pub enum Notice<'a> {
-    /// The code and link to approve, before the first poll.
-    Approve(&'a Approval),
+    /// The code and link to confirm, before the first poll.
+    Handoff(&'a Handoff),
     /// A hardware key was asked for, and a software key made instead.
     SoftwareKey { reason: &'a str },
 }
@@ -70,7 +70,7 @@ impl Remote<ServerFlow> for ServerRemote {
             .await
             .map(|authorization| Authorization {
                 device_code: authorization.device_code,
-                approval: Approval {
+                handoff: Handoff {
                     user_code: authorization.user_code,
                     verification_uri_complete: authorization.verification_uri_complete,
                 },
@@ -188,10 +188,10 @@ pub(crate) async fn sign_in_to<F: Flow, R: Remote<F>>(
                 SignInEffect::RequestAuthorization { start } => {
                     Some(SignInEvent::Authorized(remote.authorize(&start).await))
                 }
-                SignInEffect::Announce(approval) => {
+                SignInEffect::Announce(handoff) => {
                     if !announced {
                         announced = true;
-                        notify(Notice::Approve(&approval));
+                        notify(Notice::Handoff(&handoff));
                     }
                     next_event
                 }
@@ -217,9 +217,9 @@ pub(crate) async fn sign_in_to<F: Flow, R: Remote<F>>(
                 SignInEffect::Abort(reason) => {
                     return Err(Error::Other(match reason {
                         GoneReason::Denied => {
-                            "the sign-in was denied on the approval page".to_owned()
+                            "the sign-in was denied on the handoff page".to_owned()
                         }
-                        GoneReason::Expired | GoneReason::TimedOut => "the sign-in request expired before it was approved; run `mttx auth login` again".to_owned(),
+                        GoneReason::Expired | GoneReason::TimedOut => "the sign-in request expired before it was confirmed; run `mttx auth login` again".to_owned(),
                     }));
                 }
             };
@@ -251,14 +251,14 @@ pub async fn sign_in(
     context: &Context,
     server: &str,
     tenant: Option<&TenantId>,
-    announce: impl FnOnce(&Approval),
+    announce: impl FnOnce(&Handoff),
 ) -> Result<StoredCredential, Error> {
     let mut announce = Some(announce);
     sign_in_stored(context, server, tenant, KeyStore::Software, |notice| {
-        if let Notice::Approve(approval) = notice
+        if let Notice::Handoff(handoff) = notice
             && let Some(announce) = announce.take()
         {
-            announce(approval);
+            announce(handoff);
         }
     })
     .await

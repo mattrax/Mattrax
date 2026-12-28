@@ -3,7 +3,7 @@ use crate::credentials::{StoredAccount, StoredCredential, StoredKey};
 use crate::init::{AdministratorBy, GenesisProvider};
 use crate::machines::CreationCredential;
 use crate::machines::{
-    AccountFlow, AccountSave, Approval, Authorization, Flow, GenesisAnswer, GoneReason, Init,
+    AccountFlow, AccountSave, Authorization, Flow, GenesisAnswer, GoneReason, Handoff, Init,
     InitContext, InitEffect, InitError, InitEvent, InitState, Poll, ServerFlow, ServerGrant,
     SignIn, SignInEffect, SignInError, SignInEvent, SignInState,
 };
@@ -126,9 +126,9 @@ impl Sample for AccountFlow {
 fn authorization_with(expires_in: u64, interval: u64) -> Authorization {
     Authorization {
         device_code: "secret-device-code".to_owned(),
-        approval: Approval {
+        handoff: Handoff {
             user_code: "ABCD-1234".to_owned(),
-            verification_uri_complete: "https://mdm.example/approve".to_owned(),
+            verification_uri_complete: "https://mdm.example/confirm".to_owned(),
         },
         expires_in,
         interval,
@@ -727,7 +727,7 @@ fn shifted(at: OffsetDateTime, seconds: i64) -> OffsetDateTime {
 
 fn deadline_of<F: Flow>(state: &SignInState<F>) -> Option<OffsetDateTime> {
     match state {
-        SignInState::AwaitingApproval {
+        SignInState::AwaitingHandoff {
             wait: WaitState::Polling { deadline, .. } | WaitState::Sleeping { deadline, .. },
             ..
         } => Some(*deadline),
@@ -744,9 +744,9 @@ impl<F: Sample> Spec for SignInSpec<F> {
             None => "_".to_owned(),
             Some(SignInState::CreatingKey { start }) => format!("CreatingKey {start:?}"),
             Some(SignInState::Starting { .. }) => "Starting".to_owned(),
-            Some(SignInState::AwaitingApproval {
+            Some(SignInState::AwaitingHandoff {
                 device_code, wait, ..
-            }) => format!("AwaitingApproval {device_code} {wait:?}"),
+            }) => format!("AwaitingHandoff {device_code} {wait:?}"),
             Some(SignInState::Granted { pending }) => format!("Granted {pending:?}"),
             Some(SignInState::Saving) => "Saving".to_owned(),
             Some(SignInState::Saved) => "Saved".to_owned(),
@@ -757,11 +757,11 @@ impl<F: Sample> Spec for SignInSpec<F> {
     fn clocks(&self, state: Option<&SignInState<F>>) -> Vec<OffsetDateTime> {
         let start = OffsetDateTime::UNIX_EPOCH;
         match state {
-            Some(SignInState::AwaitingApproval {
+            Some(SignInState::AwaitingHandoff {
                 wait: WaitState::Polling { deadline, .. },
                 ..
             }) => vec![start, shifted(*deadline, -1), *deadline],
-            Some(SignInState::AwaitingApproval {
+            Some(SignInState::AwaitingHandoff {
                 wait:
                     WaitState::Sleeping {
                         deadline, next_at, ..
@@ -822,7 +822,7 @@ impl<F: Sample> Spec for SignInSpec<F> {
 
     fn invariant(&self, state: Option<&SignInState<F>>) -> Result<(), String> {
         match state {
-            Some(SignInState::AwaitingApproval { wait, .. }) => match wait {
+            Some(SignInState::AwaitingHandoff { wait, .. }) => match wait {
                 WaitState::Polling { interval, .. } | WaitState::Sleeping { interval, .. }
                     if interval.is_positive() =>
                 {

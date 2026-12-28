@@ -6,12 +6,12 @@ pub(crate) async fn create_enrolled_device(
     mode: ManagementMode,
 ) -> Device {
     let key = format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy));
-    let approval = format!(
-        "approval-{}",
+    let handoff = format!(
+        "handoff-{}",
         DeviceId::generate(&SystemClock, &SystemEntropy)
     );
     expect!(depot
-        .device_enroll(new_enrollment(tenant, mode, &key, &approval, None)), DeviceEnrollOutcome::Enrolled(device) => device)
+        .device_enroll(new_enrollment(tenant, mode, &key, &handoff, None)), DeviceEnrollOutcome::Enrolled(device) => device)
 }
 
 /// An approved enrollment for one device key.
@@ -19,7 +19,7 @@ pub(crate) fn new_enrollment(
     tenant: &TenantId,
     mode: ManagementMode,
     key: &str,
-    approval: &str,
+    handoff: &str,
     max_devices: Option<u32>,
 ) -> NewDeviceEnrollment {
     NewDeviceEnrollment {
@@ -27,7 +27,7 @@ pub(crate) fn new_enrollment(
         device_id: DeviceId::generate(&SystemClock, &SystemEntropy),
         mode,
         device_public_key_spki: key.to_owned(),
-        approval_id: EnrollmentSessionId::from_label(approval),
+        handoff_id: EnrollmentSessionId::from_label(handoff),
         enrolled_user: None,
         max_devices,
         now: test_now(),
@@ -41,7 +41,7 @@ pub(crate) async fn test_android_device_enrollment(depot: &Depot) {
         &tenant,
         ManagementMode::WorkProfile,
         &key,
-        "approval-a",
+        "handoff-a",
         None,
     );
     first.enrolled_user = Some(EnrolledUser {
@@ -52,8 +52,8 @@ pub(crate) async fn test_android_device_enrollment(depot: &Depot) {
     let device = expect!(depot.device_enroll(first.clone()), DeviceEnrollOutcome::Enrolled(device) => device);
     assert_eq!(device.enrolled_user, first.enrolled_user);
     assert_eq!(
-        device.android().expect("Android fields").approval_id,
-        EnrollmentSessionId::from_label("approval-a")
+        device.android().expect("Android fields").handoff_id,
+        EnrollmentSessionId::from_label("handoff-a")
     );
     assert_eq!(
         ok(depot.device_by_key(&tenant, &key).await).map(|found| found.id),
@@ -64,7 +64,7 @@ pub(crate) async fn test_android_device_enrollment(depot: &Depot) {
         &tenant,
         ManagementMode::WorkProfile,
         &key,
-        "approval-a",
+        "handoff-a",
         None,
     );
     expect!(depot.device_enroll(retry), DeviceEnrollOutcome::Existing(found) => assert_eq!(found.id, device.id));
@@ -73,7 +73,7 @@ pub(crate) async fn test_android_device_enrollment(depot: &Depot) {
         &tenant,
         ManagementMode::WorkProfile,
         &key,
-        "approval-b",
+        "handoff-b",
         None,
     );
     assert!(matches!(
@@ -85,7 +85,7 @@ pub(crate) async fn test_android_device_enrollment(depot: &Depot) {
         &tenant,
         ManagementMode::WorkProfile,
         &format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy)),
-        "approval-c",
+        "handoff-c",
         Some(1),
     );
     assert!(matches!(

@@ -39,8 +39,8 @@ object UserErrors {
                 "We couldn't connect to Mattrax" to
                     "Check your internet connection and try again."
             "enrollment_denied" ->
-                "Enrollment wasn't approved" to
-                    "Sign in with an account that can approve this device and try again."
+                "Enrollment wasn't confirmed" to
+                    "Sign in with an account that can confirm this device and try again."
             "enrollment_expired" ->
                 "This enrollment request expired" to
                     "Start again with a fresh enrollment link or QR code."

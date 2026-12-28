@@ -113,8 +113,8 @@ impl TestServerBuilder {
     }
 
     /// Make a fake OIDC issuer Mattrax SSO: Cloud Services' URL is its URL,
-    /// so `mattrax` signs people in through it. Needed to approve enrollments
-    /// with [`TestServer::approve_enrollment`].
+    /// so `mattrax` signs people in through it. Needed to confirm enrollments
+    /// with [`TestServer::confirm_enrollment`].
     pub fn fake_oidc(mut self) -> Self {
         self.fake_oidc = true;
         self

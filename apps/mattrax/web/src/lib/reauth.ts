@@ -2,7 +2,7 @@ import type { SignInAgain } from "@mattrax/api";
 
 export const RENEW_COOLDOWN_MS = 60_000;
 
-const SIGN_IN_PAGES = [/^\/login(\/|$)/, /^\/approvals\//, /^\/enroll\//, /^\/error$/];
+const SIGN_IN_PAGES = [/^\/login(\/|$)/, /^\/handoff\//, /^\/enroll\//, /^\/error$/];
 
 /** The `/internal/auth/sso/start` fields that sign an expired session in again, or null when the page must not redirect. */
 export function renewFields(input: {

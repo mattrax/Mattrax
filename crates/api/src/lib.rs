@@ -1217,8 +1217,8 @@ pub struct SsoStartRequest {
     pub tenant: Option<TenantId>,
     /// Path on this server to return to after signing in. Must be on the same origin.
     pub return_to: String,
-    /// The approval this sign-in serves, if any.
-    pub approval: Option<String>,
+    /// The handoff this sign-in serves, if any.
+    pub handoff: Option<String>,
 }
 
 /// The OpenID Connect authorization response.
@@ -1241,10 +1241,10 @@ pub struct SessionInfo {
     pub claims_checked_at: Timestamp,
 }
 
-/// What an approval is for.
+/// What a handoff is for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-pub enum ApprovalSubject {
+pub enum HandoffSubject {
     /// A terminal running `mttx`.
     Cli,
     /// An Android device enrolling.
@@ -1256,38 +1256,30 @@ pub enum ApprovalSubject {
     },
 }
 
-/// The tenant an approval is for.
+/// The tenant a handoff is for.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalTenant {
+pub struct HandoffTenant {
     pub id: TenantId,
     pub name: String,
 }
 
-/// What an approval page shows.
+/// What a handoff page shows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalContext {
-    pub subject: ApprovalSubject,
-    /// The tenant the approval is for. Absent for a tenantless sign-in, such as `mttx init`.
-    pub tenant: Option<ApprovalTenant>,
-    /// Sign-in options for this approval.
+pub struct HandoffContext {
+    pub subject: HandoffSubject,
+    /// The tenant the handoff is for. Absent for a tenantless sign-in, such as `mttx init`.
+    pub tenant: Option<HandoffTenant>,
+    /// Sign-in options for this handoff.
     pub providers: Vec<SignInProvider>,
     /// The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
     pub signed_in: Option<Actor>,
-    /// When the approval request started.
+    /// When the handoff request started.
     pub started_at: Timestamp,
-    /// When the approval stops working.
+    /// When the handoff stops working.
     pub expires_at: Timestamp,
 }
 
-/// What the approver decided.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalChoice {
-    Approve,
-    Deny,
-}
-
-/// Which people may use an Android device, chosen on approval.
+/// Which people may use an Android device, chosen when the sign-in is confirmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceOwnership {
@@ -1298,28 +1290,34 @@ pub enum DeviceOwnership {
     Shared,
 }
 
-/// The approver's answer. The approver types the code shown on the terminal or device.
+/// The request to confirm a handoff. The person types the code shown on the terminal or device.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalDecision {
-    pub decision: ApprovalChoice,
+pub struct ConfirmHandoffRequest {
     /// The code shown by the terminal or the device.
     pub user_code: String,
-    /// For Android, whether the device is the approver's or shared.
+    /// For Android, whether the device is the person's or shared.
     pub ownership: Option<DeviceOwnership>,
 }
 
-/// The result of an approval decision.
+/// The request to deny a handoff. The person types the same code as for confirming it.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct DenyHandoffRequest {
+    /// The code shown by the terminal or the device.
+    pub user_code: String,
+}
+
+/// The result of confirming or denying a handoff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
-pub enum ApprovalState {
-    Approved,
+pub enum HandoffOutcome {
+    Confirmed,
     Denied,
 }
 
-/// The approval to show or decide.
+/// The handoff to show or decide.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalPath {
-    pub approval: String,
+pub struct HandoffPath {
+    pub handoff: String,
 }
 
 /// The device authorization request, for `POST /oauth/device_authorization`.
@@ -1346,9 +1344,9 @@ pub struct TokenResponse {
 pub struct DeviceAuthorization {
     /// Secret the CLI polls `POST /oauth/token` with.
     pub device_code: String,
-    /// Code the terminal shows and the approver types.
+    /// Code the terminal shows and the person types in the browser.
     pub user_code: String,
-    /// Where the approver goes.
+    /// Where the person goes to confirm the sign-in.
     pub verification_uri_complete: String,
     /// Seconds until the request expires.
     pub expires_in: u64,
@@ -1383,7 +1381,7 @@ pub const GET_SSO_CALLBACK: OkRoute<Input<(), SsoCallbackQuery>, Body, With<Prot
     described(
         Endpoint::get("getSsoCallback", "/auth/sso/callback"),
         "Receive an OpenID Connect response",
-        "OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for an approval.",
+        "OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for a handoff.",
         "A redirect after signing in.",
     );
 
@@ -1416,25 +1414,37 @@ pub const DELETE_SESSION: NoContentRoute<Input, With<Auth, (Session,)>> = descri
     "The session was revoked.",
 );
 
-pub const GET_APPROVAL: OkRoute<Input<ApprovalPath>, ApprovalContext, With<Internal, (Public,)>> =
+pub const GET_HANDOFF: OkRoute<Input<HandoffPath>, HandoffContext, With<Internal, (Public,)>> =
     described(
-        Endpoint::get("getApproval", "/auth/approvals/:approval")
+        Endpoint::get("getHandoff", "/handoffs/:handoff")
             .annotate(OpenAPI::Override(INTERNAL_OPERATION)),
-        "Get an approval",
-        "Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
-        "The approval.",
+        "Get a handoff",
+        "Returns what the handoff page shows. Never returns the code, which the person types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
+        "The handoff.",
     );
 
-pub const POST_APPROVAL: OkRoute<
-    Input<ApprovalPath, (), (), Json<ApprovalDecision>>,
-    ApprovalState,
+pub const CONFIRM_HANDOFF: OkRoute<
+    Input<HandoffPath, (), (), Json<ConfirmHandoffRequest>>,
+    HandoffOutcome,
     With<Internal, (Public,)>,
 > = described(
-    Endpoint::post("postApproval", "/auth/approvals/:approval")
+    Endpoint::post("confirmHandoff", "/handoffs/:handoff/confirm")
         .annotate(OpenAPI::Override(INTERNAL_OPERATION)),
-    "Approve or deny an approval",
-    "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
-    "The decision.",
+    "Confirm a handoff",
+    "Confirms a terminal or device sign-in. Needs the handoff cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the handoff.",
+    "The outcome. `denied` when the code was wrong.",
+);
+
+pub const DENY_HANDOFF: OkRoute<
+    Input<HandoffPath, (), (), Json<DenyHandoffRequest>>,
+    HandoffOutcome,
+    With<Internal, (Public,)>,
+> = described(
+    Endpoint::post("denyHandoff", "/handoffs/:handoff/deny")
+        .annotate(OpenAPI::Override(INTERNAL_OPERATION)),
+    "Deny a handoff",
+    "Denies a terminal or device sign-in, so it can't be confirmed. Needs the handoff cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device.",
+    "The outcome, `denied`.",
 );
 
 public_group!(OAuth, "OAuth", V1);
@@ -1446,7 +1456,7 @@ pub const POST_OAUTH_DEVICE_AUTHORIZATION: OkRoute<
 > = described(
     Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization"),
     "Start device authorization",
-    "Starts the device authorization grant (RFC 8628) for `mttx`. Returns a code for the terminal to show and a URL for the approver.",
+    "Starts the device authorization grant (RFC 8628) for `mttx`. Returns a code for the terminal to show and a URL for the person to confirm the sign-in.",
     "The device code, user code and verification URL.",
 );
 
@@ -1454,7 +1464,7 @@ pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (
     described(
         Endpoint::post("oauthToken", "/oauth/token"),
         "Poll for a token",
-        "Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
+        "Exchanges a confirmed device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
         "The issued token and the identity it was issued for.",
     );
 

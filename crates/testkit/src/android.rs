@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::server::{PUBLIC_URL, TestServer, TestTenant};
-use mttx_api_backend::approvals::APPROVAL_COOKIE;
+use mttx_api_backend::handoffs::HANDOFF_COOKIE;
 use mttx_api_backend::sso::BINDING_COOKIE;
 use ruse::test::TestResponse;
 
@@ -180,7 +180,7 @@ impl EnrollmentStart {
         )
     }
 
-    /// Start with email discovery and browser approval.
+    /// Start with email discovery and browser handoff.
     pub fn email(email: &str, mode: ManagementMode) -> Self {
         Self::new(mode, None, Some(Email::parse(email).expect("email")))
     }
@@ -443,12 +443,12 @@ impl TestServer {
             .await
     }
 
-    /// Approve an enrollment in the browser: sign in as `email` through the fake
-    /// issuer, then approve with the code the device shows. `ownership` is
+    /// Confirm an enrollment in the browser: sign in as `email` through the fake
+    /// issuer, then confirm with the code the device shows. `ownership` is
     /// `"self"` or `"shared"`. Needs [`TestServerBuilder::fake_oidc`].
-    pub async fn approve_enrollment(
+    pub async fn confirm_enrollment(
         &self,
-        approval: &str,
+        handoff: &str,
         user_code: &str,
         email: &Email,
         ownership: &str,
@@ -456,11 +456,11 @@ impl TestServer {
         let fake = self
             .oidc
             .as_ref()
-            .expect("build the server with fake_oidc() to approve enrollments");
+            .expect("build the server with fake_oidc() to confirm enrollments");
         let start = self
             .post("/internal/auth/sso/start")
             .header("origin", PUBLIC_URL)
-            .json(json!({ "provider": "mattrax", "return_to": "/", "approval": approval }))
+            .json(json!({ "provider": "mattrax", "return_to": "/", "handoff": handoff }))
             .send()
             .await
             .assert_status(StatusCode::SEE_OTHER);
@@ -479,16 +479,16 @@ impl TestServer {
             .send()
             .await
             .assert_status(StatusCode::SEE_OTHER);
-        let approval_cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
-        self.post(format!("/internal/auth/approvals/{approval}"))
-            .header("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}"))
+        let handoff_cookie = callback.cookie(HANDOFF_COOKIE).expect("handoff cookie");
+        self.post(format!("/internal/handoffs/{handoff}/confirm"))
+            .header("cookie", format!("{HANDOFF_COOKIE}={handoff_cookie}"))
             .header("origin", PUBLIC_URL)
-            .json(json!({ "decision": "approve", "user_code": user_code, "ownership": ownership }))
+            .json(json!({ "user_code": user_code, "ownership": ownership }))
             .send()
             .await
     }
 
-    /// Complete an approved enrollment with a proof signed by `key`.
+    /// Complete a confirmed enrollment with a proof signed by `key`.
     pub async fn complete_enrollment(
         &self,
         tenant: &TenantId,
@@ -514,7 +514,7 @@ impl TestServer {
     }
 
     /// Enroll an Android device in `tenant` with `mode`, through the full flow:
-    /// start with the tenant's ID, approve as its owner, and complete.
+    /// start with the tenant's ID, confirm as its owner, and complete.
     /// Needs [`TestServerBuilder::fake_oidc`].
     pub async fn enroll_android(&self, tenant: &TestTenant, mode: ManagementMode) -> AndroidDevice {
         let start = EnrollmentStart::tenant(tenant.id.as_str(), mode);
@@ -523,7 +523,7 @@ impl TestServer {
             .await
             .assert_status(StatusCode::OK)
             .json();
-        self.approve_enrollment(
+        self.confirm_enrollment(
             started.session_id.as_str(),
             &started.user_code,
             &tenant.owner,

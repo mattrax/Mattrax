@@ -10,7 +10,7 @@ data class DiscoveryUi(
     val supportedModes: List<String>,
 )
 
-/** The enrollment in progress: the code the approver types, and where to approve. */
+/** The enrollment in progress: the code the person types, and where to confirm. */
 data class EnrollmentUi(
     val flow: String?, val step: String?, val mode: String?, val userCode: String?,
     val authorizationUrl: String?, val discovery: DiscoveryUi?,

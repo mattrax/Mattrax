@@ -246,7 +246,7 @@ impl Client {
         }
     }
 
-    /// Starts a device sign-in. With a tenant, the approval offers that tenant's
+    /// Starts a device sign-in. With a tenant, the handoff offers that tenant's
     /// sign-in options. Without one, it offers Mattrax SSO when Cloud Services
     /// is on.
     pub async fn device_authorization(

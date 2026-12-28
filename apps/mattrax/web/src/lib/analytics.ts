@@ -94,7 +94,7 @@ export function encodePath(path: string): string {
 
 /**
  * Query strings carry sign-in state and device codes, and enrollment and
- * approval paths carry tokens, so URLs on this origin are reduced to a
+ * handoff paths carry tokens, so URLs on this origin are reduced to a
  * redacted path before an event leaves the browser.
  */
 export function redact(properties: Properties, origin: string): Properties {
@@ -114,5 +114,5 @@ export function redact(properties: Properties, origin: string): Properties {
 export function redactPath(path: string): string {
   return path
     .replace(/^\/enroll\/[^/]+/, "/enroll/:tenant")
-    .replace(/^\/approvals\/[^/]+/, "/approvals/:id");
+    .replace(/^\/handoff\/[^/]+/, "/handoff/:id");
 }

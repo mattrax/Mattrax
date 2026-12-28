@@ -13,7 +13,7 @@ use crate::client::{header_value, json_request, normalise_server, parse_url};
 use crate::context::Context;
 use crate::dpop::DpopKey;
 use crate::error::Error;
-use crate::machines::{Approval, Authorization, Poll};
+use crate::machines::{Authorization, Handoff, Poll};
 
 /// Mattrax Cloud Services. Only debug builds may point elsewhere, with `MATTRAX_SERVICES_URL`.
 pub const DEFAULT_SERVICES_URL: &str = "https://mattrax.app";
@@ -134,14 +134,14 @@ impl Services {
             )
             .await?;
         let code: DeviceCode = decode(&response)?;
-        let approve_url = code
+        let confirm_url = code
             .verification_uri_complete
             .unwrap_or(code.verification_uri);
         Ok(Authorization {
             device_code: code.device_code,
-            approval: Approval {
+            handoff: Handoff {
                 user_code: code.user_code,
-                verification_uri_complete: self.absolute(&approve_url)?,
+                verification_uri_complete: self.absolute(&confirm_url)?,
             },
             expires_in: code.expires_in,
             interval: code.interval,
@@ -155,7 +155,7 @@ impl Services {
             .map_err(|error| Error::Other(format!("invalid URL '{uri}': {error}")))
     }
 
-    /// Polls the device sign-in, returning the account's bearer token once approved.
+    /// Polls the device sign-in, returning the account's bearer token once confirmed.
     pub async fn device_token(&self, device_code: &str) -> Result<String, Poll> {
         let response = self
             .post(

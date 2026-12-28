@@ -273,20 +273,20 @@ mod tests {
                         "responses": { "200": { "$ref": "#/components/schemas/Providers" } }
                     }
                 },
-                "/internal/auth/approvals/{approval}": {
+                "/internal/handoffs/{handoff}": {
                     "parameters": [],
                     "get": {
-                        "operationId": "getApproval",
+                        "operationId": "getHandoff",
                         "tags": ["Internal"],
                         "x-mattrax-internal": true,
-                        "responses": { "200": { "$ref": "#/components/schemas/Approval" } }
+                        "responses": { "200": { "$ref": "#/components/schemas/Handoff" } }
                     }
                 }
             },
             "components": {
                 "schemas": {
                     "Providers": { "properties": { "name": { "$ref": "#/components/schemas/Name" } } },
-                    "Approval": { "properties": { "name": { "$ref": "#/components/schemas/Name" } } },
+                    "Handoff": { "properties": { "name": { "$ref": "#/components/schemas/Name" } } },
                     "Name": { "type": "string" },
                     "Orphan": { "type": "string" }
                 }

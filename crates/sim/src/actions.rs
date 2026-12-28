@@ -135,7 +135,7 @@ pub enum Action {
     /// refresh interval and past `max_session_age`.
     Advance { seconds: u64 },
     /// `mttx auth login` on the actor's CLI: the server's device sign-in,
-    /// approved in a browser through the IdP, after a wrong code first when
+    /// confirmed in a browser through the IdP, after a wrong code first when
     /// `wrong_code`. With `account`, the Mattrax account's sign-in on Cloud
     /// Services, denied there when `wrong_code`.
     CliSignIn {
@@ -163,7 +163,7 @@ pub enum Action {
         account: bool,
     },
     /// An Android device enrolls with the tenant's enrollment URL, and
-    /// `actor` approves it in a browser, for themself or as a shared device.
+    /// `actor` confirms it in a browser, for themself or as a shared device.
     EnrollAndroid {
         actor: Actor,
         replica: usize,
@@ -299,11 +299,11 @@ pub enum CsrfTarget {
 pub enum EnrollTwist {
     #[default]
     None,
-    /// The device tries to complete before the approval.
+    /// The device tries to complete before the handoff is confirmed.
     CompleteEarly,
     /// The device completes, loses the response and completes again.
     CompleteTwice,
-    /// Two completions of the same approval race on two replicas.
+    /// Two completions of the same handoff race on two replicas.
     ConcurrentComplete,
     /// The agent persists its completing state, sends the completion and
     /// crashes before the reply. On restart it abandons the enrollment and

@@ -54,7 +54,7 @@ implementation, or that check an external library's behaviour.
 
 The generator offers only actions that are valid in the current state. It also
 offers invalid-looking ones on purpose: stale IDs, wrong codes and expired
-approvals.
+handoffs.
 
 A concurrent step runs several actions together: `tear`'s `round`, or a
 choice-trace step that lists other offers under `with`. Their requests run on
@@ -159,7 +159,7 @@ A property nobody has seen fail proves nothing. Two checks keep the suites
 honest:
 
 - **Mutation testing.** `cargo-mutants` runs nightly over access matching,
-  session acceptance and refresh, approvals, activation, and
+  session acceptance and refresh, handoffs, activation, and
   the depot's ephemeral-value and activation SQL. A mutant that survives points to
   a missing property, or to dead code.
 - **Adversarial fakes.** The identity-provider and Cloud Services fakes have

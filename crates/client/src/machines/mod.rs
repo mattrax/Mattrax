@@ -8,6 +8,6 @@ pub use init::{
     InitEvent, InitState,
 };
 pub use sign_in::{
-    AccountFlow, AccountSave, Approval, Authorization, Flow, GoneReason, Poll, ServerFlow,
+    AccountFlow, AccountSave, Authorization, Flow, GoneReason, Handoff, Poll, ServerFlow,
     ServerGrant, SignIn, SignInEffect, SignInError, SignInEvent, SignInState,
 };

@@ -64,8 +64,8 @@ impl EnrollFlow {
         match self {
             Self::Discovering { .. } | Self::GeneratingKey(_) => None,
             Self::Signing { key, .. } | Self::Starting { key, .. } => Some(key),
-            Self::AwaitingApproval(pending)
-            | Self::Approved(pending)
+            Self::AwaitingHandoff(pending)
+            | Self::Confirmed(pending)
             | Self::Completing(pending) => Some(&pending.key),
         }
     }
@@ -97,10 +97,10 @@ pub(crate) enum EnrollFlow {
     Signing { plan: Plan, key: KeyFacts },
     /// The start request is in flight.
     Starting { plan: Plan, key: KeyFacts },
-    /// Waiting for the person to approve in the browser.
-    AwaitingApproval(Pending),
-    /// Approved. The completion proof is being signed.
-    Approved(Pending),
+    /// Waiting for the person to confirm in the browser.
+    AwaitingHandoff(Pending),
+    /// Confirmed. The completion proof is being signed.
+    Confirmed(Pending),
     /// The completion request is in flight.
     Completing(Pending),
 }
@@ -171,7 +171,7 @@ pub(crate) struct KeyFacts {
     pub backing: KeyBacking,
 }
 
-/// An enrollment the server has accepted, waiting for its approval.
+/// An enrollment the server has accepted, waiting for its handoff.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pending {
     pub plan: Plan,
@@ -219,13 +219,13 @@ pub(crate) enum Event {
     KeyReady(Result<KeyFacts, EngineError>),
     /// A signature finished, or failed.
     Signed(Result<Vec<u8>, EngineError>),
-    /// The shell started again with an enrollment in progress. An approval
+    /// The shell started again with an enrollment in progress. An handoff
     /// still waiting for its callback is kept; any other step's answer was
     /// lost with the process, so the enrollment stops.
     Restarted,
     /// The server answered the start request.
     Started(Result<EnrollmentStartResponse, EngineError>),
-    /// The browser called back with the approval.
+    /// The browser called back with the handoff.
     Callback(EnrollCallback),
     /// The server answered the completion request.
     Completed(Result<EnrollmentCompleteResponse, EngineError>),
@@ -325,9 +325,9 @@ impl Machine for Agent {
                     online,
                 },
             ) => start_enrollment(request, device, role, online),
-            (AgentState::Enrolling(EnrollFlow::AwaitingApproval(pending)), Event::Restarted) => {
+            (AgentState::Enrolling(EnrollFlow::AwaitingHandoff(pending)), Event::Restarted) => {
                 Ok(next(
-                    AgentState::Enrolling(EnrollFlow::AwaitingApproval(pending)),
+                    AgentState::Enrolling(EnrollFlow::AwaitingHandoff(pending)),
                     Vec::new(),
                 ))
             }
@@ -552,12 +552,12 @@ fn step_enrollment(
                         server_public_key_spki_b64: response.server_public_key_spki_b64,
                         complete_url,
                     };
-                    enrolling(EnrollFlow::AwaitingApproval(pending), Vec::new())
+                    enrolling(EnrollFlow::AwaitingHandoff(pending), Vec::new())
                 }
                 Err(error) => Ok(abort(Some(&key), error)),
             }
         }
-        (EnrollFlow::AwaitingApproval(pending), Event::Callback(callback)) => {
+        (EnrollFlow::AwaitingHandoff(pending), Event::Callback(callback)) => {
             if callback.id != pending.session_id {
                 return Err(EngineError::new(
                     "enrollment_session_mismatch",
@@ -578,14 +578,14 @@ fn step_enrollment(
             };
             let alias = pending.key.alias.clone();
             enrolling(
-                EnrollFlow::Approved(pending),
+                EnrollFlow::Confirmed(pending),
                 vec![Effect::Sign {
                     alias,
                     message: message.into_bytes(),
                 }],
             )
         }
-        (EnrollFlow::Approved(pending), Event::Signed(result)) => match result {
+        (EnrollFlow::Confirmed(pending), Event::Signed(result)) => match result {
             Ok(signature) => {
                 let assembled = proof_input(&pending).and_then(|input| {
                     envelope::assemble_enrollment_proof(&input, &signature)
@@ -971,7 +971,7 @@ mod tests {
     fn started(fixture: &Fixture) -> EnrollmentStartResponse {
         let session_id = EnrollmentSessionId::from_label("ens_1");
         EnrollmentStartResponse {
-            authorization_url: format!("https://mdm.example/approvals/{session_id}"),
+            authorization_url: format!("https://mdm.example/handoff/{session_id}"),
             session_id,
             tenant_id: tenant(),
             user_code: "CODE-1".into(),
@@ -1028,8 +1028,8 @@ mod tests {
             .expect("discovered")
     }
 
-    /// Runs a tenant URL enrollment up to the approval.
-    fn await_approval(world: &mut World, fixture: &Fixture) {
+    /// Runs a tenant URL enrollment up to the handoff.
+    fn await_handoff(world: &mut World, fixture: &Fixture) {
         let effects = enroll_discovered(world, fixture);
         assert_eq!(effects, vec![Effect::GenerateKey]);
         let effects = world.step(Event::KeyReady(Ok(key(fixture)))).expect("key");
@@ -1046,13 +1046,13 @@ mod tests {
         assert!(effects.is_empty());
         assert!(matches!(
             world.state(),
-            AgentState::Enrolling(EnrollFlow::AwaitingApproval(_))
+            AgentState::Enrolling(EnrollFlow::AwaitingHandoff(_))
         ));
     }
 
     /// Delivers the callback, signs the completion, and returns the effects of
     /// the completion request.
-    fn approve(world: &mut World, fixture: &Fixture) -> Vec<Effect> {
+    fn confirm(world: &mut World, fixture: &Fixture) -> Vec<Effect> {
         let effects = world
             .step(Event::Callback(EnrollCallback {
                 id: EnrollmentSessionId::from_label("ens_1"),
@@ -1066,8 +1066,8 @@ mod tests {
     }
 
     fn enrol_by_url(world: &mut World, fixture: &Fixture) {
-        await_approval(world, fixture);
-        approve(world, fixture);
+        await_handoff(world, fixture);
+        confirm(world, fixture);
         let effects = world
             .step(Event::Completed(Ok(completed(fixture))))
             .expect("completed");
@@ -1144,7 +1144,7 @@ mod tests {
             .expect("started");
         assert!(matches!(
             world.state(),
-            AgentState::Enrolling(EnrollFlow::AwaitingApproval(_))
+            AgentState::Enrolling(EnrollFlow::AwaitingHandoff(_))
         ));
     }
 
@@ -1262,7 +1262,7 @@ mod tests {
         world
             .step(Event::Started(Ok(started(&fixture))))
             .expect("started");
-        approve(&mut world, &fixture);
+        confirm(&mut world, &fixture);
         world
             .step(Event::Completed(Ok(completed(&fixture))))
             .expect("completed");
@@ -1337,7 +1337,7 @@ mod tests {
             coverage: world.coverage,
             ..World::new()
         };
-        await_approval(&mut world, &fixture);
+        await_handoff(&mut world, &fixture);
         world.now = OffsetDateTime::UNIX_EPOCH + time::Duration::hours(2);
         let effects = world
             .step(Event::Callback(EnrollCallback {
@@ -1351,8 +1351,8 @@ mod tests {
             coverage: world.coverage,
             ..World::new()
         };
-        await_approval(&mut world, &fixture);
-        approve(&mut world, &fixture);
+        await_handoff(&mut world, &fixture);
+        confirm(&mut world, &fixture);
         let effects = world
             .step(Event::Completed(Err(EngineError::new(
                 "tenant_mismatch",
@@ -1366,14 +1366,12 @@ mod tests {
             coverage: world.coverage,
             ..World::new()
         };
-        await_approval(&mut world, &fixture);
-        let effects = world
-            .step(Event::Restarted)
-            .expect("restart keeps approval");
+        await_handoff(&mut world, &fixture);
+        let effects = world.step(Event::Restarted).expect("restart keeps handoff");
         assert!(effects.is_empty());
         assert!(matches!(
             world.state(),
-            AgentState::Enrolling(EnrollFlow::AwaitingApproval(_))
+            AgentState::Enrolling(EnrollFlow::AwaitingHandoff(_))
         ));
         let effects = world
             .step(Event::Callback(EnrollCallback {
@@ -1423,8 +1421,8 @@ mod tests {
     fn a_completion_for_another_tenant_aborts_and_deletes_the_key() {
         let fixture = fixture();
         let mut world = World::new();
-        await_approval(&mut world, &fixture);
-        approve(&mut world, &fixture);
+        await_handoff(&mut world, &fixture);
+        confirm(&mut world, &fixture);
         let effects = world
             .step(Event::Completed(Ok(completed_for(
                 &fixture,
@@ -1476,7 +1474,7 @@ mod tests {
 
         fn clocks(&self, state: Option<&AgentState>) -> Vec<OffsetDateTime> {
             match state {
-                Some(AgentState::Enrolling(EnrollFlow::AwaitingApproval(pending))) => {
+                Some(AgentState::Enrolling(EnrollFlow::AwaitingHandoff(pending))) => {
                     let expires = OffsetDateTime::UNIX_EPOCH
                         + time::Duration::milliseconds(pending.expires_at.unix_millis());
                     let just_before = expires

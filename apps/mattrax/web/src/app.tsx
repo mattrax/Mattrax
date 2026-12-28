@@ -2,7 +2,7 @@ import { createRouter, defineRoutes } from "@solidjs/router";
 import { Errored } from "solid-js";
 import AppErrorFallback from "~/components/app-error-fallback";
 import AccountPage from "~/routes/account";
-import ApprovalPage from "~/routes/approval";
+import HandoffPage from "~/routes/handoff";
 import EnrollPage from "~/routes/enroll";
 import ErrorPage, { NotFoundPage } from "~/routes/error";
 import HomePage from "~/routes/home";
@@ -18,7 +18,7 @@ const routes = defineRoutes([
   { path: "/new", component: NewTenantPage },
   { path: "/t/:tenant", component: TenantOverviewPage },
   { path: "/account", component: AccountPage },
-  { path: "/approvals/:id", component: ApprovalPage },
+  { path: "/handoff/:id", component: HandoffPage },
   { path: "/enroll/:tenant", component: EnrollPage },
   { path: "/error", component: ErrorPage },
   { path: "*", component: NotFoundPage },

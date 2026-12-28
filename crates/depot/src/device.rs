@@ -18,7 +18,7 @@ pub enum Resume {
     Enrolled,
 }
 
-/// The person a device is recorded against: the identity that approved its
+/// The person a device is recorded against: the identity that confirmed its
 /// enrollment. Absent for shared devices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrolledUser {
@@ -57,8 +57,8 @@ pub struct Android {
     pub mode: ManagementMode,
     /// The device's P-256 public key, base64 SPKI. Unique per tenant.
     pub public_key_spki: String,
-    /// The approval that enrolled the device.
-    pub approval_id: EnrollmentSessionId,
+    /// The handoff that enrolled the device.
+    pub handoff_id: EnrollmentSessionId,
     pub request_sequence: u64,
     pub facts: DeviceFacts,
     pub last_status_token: Option<Sha256>,

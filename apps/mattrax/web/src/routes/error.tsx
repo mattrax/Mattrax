@@ -12,7 +12,7 @@ const ERRORS = {
   },
   expired: {
     title: "This request has expired",
-    message: "Sign-in and approval requests are short-lived. Start again to continue.",
+    message: "Sign-in and handoff requests are short-lived. Start again to continue.",
   },
   session_expired: {
     title: "Your session has expired",

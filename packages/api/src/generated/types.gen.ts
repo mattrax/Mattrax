@@ -280,95 +280,6 @@ export type ApplePolicyContent = {
 export type ApplePolicyKind = 'profile' | 'yaml_profile' | 'declaration' | 'certificate';
 
 /**
- * ApprovalChoice
- *
- * What the approver decided.
- */
-export type ApprovalChoice = 'approve' | 'deny';
-
-/**
- * ApprovalContext
- *
- * What an approval page shows.
- */
-export type ApprovalContext = {
-    /**
-     * When the approval stops working.
-     */
-    expires_at: string;
-    /**
-     * Sign-in options for this approval.
-     */
-    providers: Array<SignInProvider>;
-    /**
-     * The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
-     */
-    signed_in: Actor | null;
-    /**
-     * When the approval request started.
-     */
-    started_at: string;
-    subject: ApprovalSubject;
-    /**
-     * The tenant the approval is for. Absent for a tenantless sign-in, such as `mttx init`.
-     */
-    tenant: ApprovalTenant | null;
-};
-
-/**
- * ApprovalDecision
- *
- * The approver's answer. The approver types the code shown on the terminal or device.
- */
-export type ApprovalDecision = {
-    decision: ApprovalChoice;
-    /**
-     * For Android, whether the device is the approver's or shared.
-     */
-    ownership?: DeviceOwnership | null;
-    /**
-     * The code shown by the terminal or the device.
-     */
-    user_code: string;
-};
-
-/**
- * ApprovalState
- *
- * The result of an approval decision.
- */
-export type ApprovalState = 'approved' | 'denied';
-
-/**
- * ApprovalSubject
- *
- * What an approval is for.
- */
-export type ApprovalSubject = {
-    kind: 'cli';
-} | {
-    kind: 'android';
-    /**
-     * The device's model.
-     */
-    model: string;
-    /**
-     * The device's operating system.
-     */
-    os: string;
-};
-
-/**
- * ApprovalTenant
- *
- * The tenant an approval is for.
- */
-export type ApprovalTenant = {
-    id: string;
-    name: string;
-};
-
-/**
  * ApproveDeploymentError
  *
  * A typed error response, decoded by its `code`.
@@ -476,6 +387,18 @@ export type AssetFile = {
      * Size of the asset in bytes.
      */
     size: number;
+};
+
+/**
+ * AuditConfig
+ *
+ * The `audit:` block: how long the tenant's audit log keeps events.
+ */
+export type AuditConfig = {
+    /**
+     * How long audit events are kept, such as `90d`. Default `90d`, from `1d` to `3650d`.
+     */
+    retention?: string;
 };
 
 /**
@@ -652,6 +575,67 @@ export type Compliance = {
      * Why the device has not converged. Empty when `converged` is true.
      */
     issues: Array<Issue>;
+};
+
+/**
+ * ConfirmHandoffError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type ConfirmHandoffError = {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'handoff-not-found';
+    detail?: string;
+} | {
+    code: 'handoff-changed';
+    detail?: string;
+} | {
+    code: 'handoff-finished';
+    detail?: string;
+} | {
+    code: 'handoff-binding';
+    detail?: string;
+} | {
+    code: 'handoff-not-signed-in';
+    detail?: string;
+} | {
+    code: 'handoff-invalid';
+    detail?: string;
+} | {
+    code: 'not-granted';
+    detail?: string;
+} | {
+    code: 'shared-needs-manage';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
+ * ConfirmHandoffRequest
+ *
+ * The request to confirm a handoff. The person types the code shown on the terminal or device.
+ */
+export type ConfirmHandoffRequest = {
+    /**
+     * For Android, whether the device is the person's or shared.
+     */
+    ownership?: DeviceOwnership | null;
+    /**
+     * The code shown by the terminal or the device.
+     */
+    user_code: string;
 };
 
 /**
@@ -1258,6 +1242,57 @@ export type DeleteTenantError = {
 };
 
 /**
+ * DenyHandoffError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type DenyHandoffError = {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'handoff-not-found';
+    detail?: string;
+} | {
+    code: 'handoff-changed';
+    detail?: string;
+} | {
+    code: 'handoff-finished';
+    detail?: string;
+} | {
+    code: 'handoff-binding';
+    detail?: string;
+} | {
+    code: 'handoff-not-signed-in';
+    detail?: string;
+} | {
+    code: 'handoff-invalid';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
+ * DenyHandoffRequest
+ *
+ * The request to deny a handoff. The person types the same code as for confirming it.
+ */
+export type DenyHandoffRequest = {
+    /**
+     * The code shown by the terminal or the device.
+     */
+    user_code: string;
+};
+
+/**
  * Deployment
  *
  * A snapshot of a tenant's configuration, files and secrets.
@@ -1510,11 +1545,11 @@ export type DeviceAuthorization = {
      */
     interval: number;
     /**
-     * Code the terminal shows and the approver types.
+     * Code the terminal shows and the person types in the browser.
      */
     user_code: string;
     /**
-     * Where the approver goes.
+     * Where the person goes to confirm the sign-in.
      */
     verification_uri_complete: string;
 };
@@ -1639,7 +1674,7 @@ export type DeviceMode = 'device_owner' | 'work_profile';
 /**
  * DeviceOwnership
  *
- * Which people may use an Android device, chosen on approval.
+ * Which people may use an Android device, chosen when the sign-in is confirmed.
  */
 export type DeviceOwnership = 'self' | 'shared';
 
@@ -1922,27 +1957,6 @@ export type GetAppleApnsError = {
     detail?: string;
 } | {
     code: 'idp-unavailable';
-    detail?: string;
-} | {
-    code: 'internal-error';
-    detail?: string;
-} | {
-    code: 'http-error';
-    detail?: string;
-} | {
-    code: string;
-};
-
-/**
- * GetApprovalError
- *
- * A typed error response, decoded by its `code`.
- */
-export type GetApprovalError = {
-    code: 'approval-not-found';
-    detail?: string;
-} | {
-    code: 'tenant-not-found';
     detail?: string;
 } | {
     code: 'internal-error';
@@ -2313,6 +2327,27 @@ export type GetEnrollmentError = {
 };
 
 /**
+ * GetHandoffError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type GetHandoffError = {
+    code: 'handoff-not-found';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
  * GetSecretError
  *
  * A typed error response, decoded by its `code`.
@@ -2439,10 +2474,10 @@ export type GetSsoCallbackError = {
     code: 'tenant-not-found';
     detail?: string;
 } | {
-    code: 'approval-not-found';
+    code: 'handoff-not-found';
     detail?: string;
 } | {
-    code: 'approval-finished';
+    code: 'handoff-finished';
     detail?: string;
 } | {
     code: 'not-granted';
@@ -2520,6 +2555,71 @@ export type GetTenantError = {
     detail?: string;
 } | {
     code: string;
+};
+
+/**
+ * HandoffContext
+ *
+ * What a handoff page shows.
+ */
+export type HandoffContext = {
+    /**
+     * When the handoff stops working.
+     */
+    expires_at: string;
+    /**
+     * Sign-in options for this handoff.
+     */
+    providers: Array<SignInProvider>;
+    /**
+     * The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
+     */
+    signed_in: Actor | null;
+    /**
+     * When the handoff request started.
+     */
+    started_at: string;
+    subject: HandoffSubject;
+    /**
+     * The tenant the handoff is for. Absent for a tenantless sign-in, such as `mttx init`.
+     */
+    tenant: HandoffTenant | null;
+};
+
+/**
+ * HandoffOutcome
+ *
+ * The result of confirming or denying a handoff.
+ */
+export type HandoffOutcome = 'confirmed' | 'denied';
+
+/**
+ * HandoffSubject
+ *
+ * What a handoff is for.
+ */
+export type HandoffSubject = {
+    kind: 'cli';
+} | {
+    kind: 'android';
+    /**
+     * The device's model.
+     */
+    model: string;
+    /**
+     * The device's operating system.
+     */
+    os: string;
+};
+
+/**
+ * HandoffTenant
+ *
+ * The tenant a handoff is for.
+ */
+export type HandoffTenant = {
+    id: string;
+    name: string;
 };
 
 /**
@@ -3014,51 +3114,6 @@ export type PolicyEntry = AndroidPolicy | ApplePolicy | WindowsPolicy;
 export type PolicySource = string;
 
 /**
- * PostApprovalError
- *
- * A typed error response, decoded by its `code`.
- */
-export type PostApprovalError = {
-    code: 'origin-mismatch';
-    detail?: string;
-} | {
-    code: 'approval-not-found';
-    detail?: string;
-} | {
-    code: 'approval-changed';
-    detail?: string;
-} | {
-    code: 'approval-finished';
-    detail?: string;
-} | {
-    code: 'approval-binding';
-    detail?: string;
-} | {
-    code: 'approval-not-signed-in';
-    detail?: string;
-} | {
-    code: 'approval-invalid';
-    detail?: string;
-} | {
-    code: 'not-granted';
-    detail?: string;
-} | {
-    code: 'shared-needs-manage';
-    detail?: string;
-} | {
-    code: 'tenant-not-found';
-    detail?: string;
-} | {
-    code: 'internal-error';
-    detail?: string;
-} | {
-    code: 'http-error';
-    detail?: string;
-} | {
-    code: string;
-};
-
-/**
  * PostOAuthDeviceAuthorizationError
  *
  * A typed error response, decoded by its `code`.
@@ -3122,10 +3177,10 @@ export type PostSsoAcsError = {
     code: 'tenant-not-found';
     detail?: string;
 } | {
-    code: 'approval-not-found';
+    code: 'handoff-not-found';
     detail?: string;
 } | {
-    code: 'approval-finished';
+    code: 'handoff-finished';
     detail?: string;
 } | {
     code: 'not-granted';
@@ -3543,9 +3598,9 @@ export type SignInProvidersResponse = {
  */
 export type SsoStartRequest = {
     /**
-     * The approval this sign-in serves, if any.
+     * The handoff this sign-in serves, if any.
      */
-    approval?: string | null;
+    handoff?: string | null;
     /**
      * `mattrax`, or a tenant provider's `id` from `GET /api/v1/auth/providers`.
      */
@@ -3727,6 +3782,10 @@ export type TenantConfig = {
     access?: Array<AccessEntry>;
     android?: AndroidConfig;
     apple?: AppleConfig;
+    /**
+     * Audit log settings.
+     */
+    audit?: AuditConfig;
     domain?: string;
     /**
      * Image used for branding.
@@ -6064,7 +6123,7 @@ export type PostSsoAcsErrors = {
      * - `saml-rejected` — The SAML response was refused, for example because its signature, audience or validity window doesn't match the provider. Check the provider's certificate and entity ID in the tenant's configuration.
      * - `provider-removed` — The provider was removed from the tenant's configuration during sign-in. Sign in again with another provider.
      * - `sign-in-binding` — The sign-in belongs to another browser or session. Finish it in the browser that started it.
-     * - `approval-not-found` — The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again.
+     * - `handoff-not-found` — The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again.
      */
     401: PostSsoAcsError;
     /**
@@ -6076,7 +6135,7 @@ export type PostSsoAcsErrors = {
      */
     404: PostSsoAcsError;
     /**
-     * - `approval-finished` — The device approval was already decided. Start a new device sign-in.
+     * - `handoff-finished` — The device handoff was already decided. Start a new device sign-in.
      */
     409: PostSsoAcsError;
     /**
@@ -6130,7 +6189,7 @@ export type GetSsoCallbackErrors = {
      * - `idp-no-refresh-token` — The identity provider didn't issue the refresh token a session needs. Allow offline access for the Mattrax client at the provider, then sign in again.
      * - `provider-removed` — The provider was removed from the tenant's configuration during sign-in. Sign in again with another provider.
      * - `sign-in-binding` — The sign-in belongs to another browser or session. Finish it in the browser that started it.
-     * - `approval-not-found` — The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again.
+     * - `handoff-not-found` — The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again.
      */
     401: GetSsoCallbackError;
     /**
@@ -6142,7 +6201,7 @@ export type GetSsoCallbackErrors = {
      */
     404: GetSsoCallbackError;
     /**
-     * - `approval-finished` — The device approval was already decided. Start a new device sign-in.
+     * - `handoff-finished` — The device handoff was already decided. Start a new device sign-in.
      */
     409: GetSsoCallbackError;
     /**
@@ -6194,107 +6253,6 @@ export type GetSsoMetadataResponses = {
 };
 
 export type GetSsoMetadataResponse = GetSsoMetadataResponses[keyof GetSsoMetadataResponses];
-
-export type GetApprovalData = {
-    body?: never;
-    path: {
-        approval: string;
-    };
-    query?: never;
-    url: '/internal/auth/approvals/{approval}';
-};
-
-export type GetApprovalErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     */
-    400: DecodeError;
-    /**
-     * - `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.
-     */
-    401: GetApprovalError;
-    /**
-     * - `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again.
-     */
-    404: GetApprovalError;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: GetApprovalError;
-};
-
-export type GetApprovalError2 = GetApprovalErrors[keyof GetApprovalErrors];
-
-export type GetApprovalResponses = {
-    /**
-     * The approval.
-     */
-    200: ApprovalContext;
-};
-
-export type GetApprovalResponse = GetApprovalResponses[keyof GetApprovalResponses];
-
-export type PostApprovalData = {
-    body: ApprovalDecision;
-    path: {
-        approval: string;
-    };
-    query?: never;
-    url: '/internal/auth/approvals/{approval}';
-};
-
-export type PostApprovalErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     *
-     * - `approval-not-signed-in` — Sign in before approving: the approval has no signed-in identity yet.
-     */
-    400: DecodeError;
-    /**
-     * - `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.
-     * - `approval-binding` — The approval must be decided from the browser that signed in to it. Sign in in this browser first.
-     * - `approval-invalid` — The approval can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.
-     */
-    401: PostApprovalError;
-    /**
-     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the approval was refused. Decide it from the server's own origin.
-     * - `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.
-     * - `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission.
-     */
-    403: PostApprovalError;
-    /**
-     * - `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again.
-     */
-    404: PostApprovalError;
-    /**
-     * - `approval-changed` — The approval changed while it was being decided. Reload it and decide again.
-     * - `approval-finished` — The approval was already decided. Start a new device sign-in if the device still needs one.
-     */
-    409: PostApprovalError;
-    /**
-     * The request body is larger than its limit.
-     */
-    413: unknown;
-    /**
-     * The request body is not `application/json`.
-     */
-    415: unknown;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: PostApprovalError;
-};
-
-export type PostApprovalError2 = PostApprovalErrors[keyof PostApprovalErrors];
-
-export type PostApprovalResponses = {
-    /**
-     * The decision.
-     */
-    200: ApprovalState;
-};
-
-export type PostApprovalResponse = PostApprovalResponses[keyof PostApprovalResponses];
 
 export type PostSsoStartData = {
     body: SsoStartRequest;
@@ -6355,6 +6313,167 @@ export type PostSsoStartResponses = {
 
 export type PostSsoStartResponse = PostSsoStartResponses[keyof PostSsoStartResponses];
 
+export type GetHandoffData = {
+    body?: never;
+    path: {
+        handoff: string;
+    };
+    query?: never;
+    url: '/internal/handoffs/{handoff}';
+};
+
+export type GetHandoffErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     */
+    400: DecodeError;
+    /**
+     * - `handoff-not-found` — This device handoff has ended or never existed. Start the device sign-in again.
+     */
+    401: GetHandoffError;
+    /**
+     * - `tenant-not-found` — The tenant this handoff is for no longer exists. Start the device sign-in again.
+     */
+    404: GetHandoffError;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: GetHandoffError;
+};
+
+export type GetHandoffError2 = GetHandoffErrors[keyof GetHandoffErrors];
+
+export type GetHandoffResponses = {
+    /**
+     * The handoff.
+     */
+    200: HandoffContext;
+};
+
+export type GetHandoffResponse = GetHandoffResponses[keyof GetHandoffResponses];
+
+export type ConfirmHandoffData = {
+    body: ConfirmHandoffRequest;
+    path: {
+        handoff: string;
+    };
+    query?: never;
+    url: '/internal/handoffs/{handoff}/confirm';
+};
+
+export type ConfirmHandoffErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `handoff-not-signed-in` — Sign in before confirming: the handoff has no signed-in identity yet.
+     */
+    400: DecodeError;
+    /**
+     * - `handoff-not-found` — This handoff has ended or never existed. Start the device sign-in again.
+     * - `handoff-binding` — The handoff must be confirmed from the browser that signed in to it. Sign in in this browser first.
+     * - `handoff-invalid` — The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.
+     */
+    401: ConfirmHandoffError;
+    /**
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the handoff was refused. Confirm it from the server's own origin.
+     * - `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.
+     * - `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission.
+     */
+    403: ConfirmHandoffError;
+    /**
+     * - `tenant-not-found` — The tenant this handoff is for no longer exists. Start the device sign-in again.
+     */
+    404: ConfirmHandoffError;
+    /**
+     * - `handoff-changed` — The handoff changed while it was being confirmed. Reload it and confirm again.
+     * - `handoff-finished` — The handoff was already decided. Start a new device sign-in if the device still needs one.
+     */
+    409: ConfirmHandoffError;
+    /**
+     * The request body is larger than its limit.
+     */
+    413: unknown;
+    /**
+     * The request body is not `application/json`.
+     */
+    415: unknown;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: ConfirmHandoffError;
+};
+
+export type ConfirmHandoffError2 = ConfirmHandoffErrors[keyof ConfirmHandoffErrors];
+
+export type ConfirmHandoffResponses = {
+    /**
+     * The outcome. `denied` when the code was wrong.
+     */
+    200: HandoffOutcome;
+};
+
+export type ConfirmHandoffResponse = ConfirmHandoffResponses[keyof ConfirmHandoffResponses];
+
+export type DenyHandoffData = {
+    body: DenyHandoffRequest;
+    path: {
+        handoff: string;
+    };
+    query?: never;
+    url: '/internal/handoffs/{handoff}/deny';
+};
+
+export type DenyHandoffErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `handoff-not-signed-in` — Sign in before denying: the handoff has no signed-in identity yet.
+     */
+    400: DecodeError;
+    /**
+     * - `handoff-not-found` — This handoff has ended or never existed. Start the device sign-in again.
+     * - `handoff-binding` — The handoff must be denied from the browser that signed in to it. Sign in in this browser first.
+     * - `handoff-invalid` — The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.
+     */
+    401: DenyHandoffError;
+    /**
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the handoff was refused. Deny it from the server's own origin.
+     */
+    403: DenyHandoffError;
+    /**
+     * - `tenant-not-found` — The tenant this handoff is for no longer exists. Start the device sign-in again.
+     */
+    404: DenyHandoffError;
+    /**
+     * - `handoff-changed` — The handoff changed while it was being denied. Reload it and deny it again.
+     * - `handoff-finished` — The handoff was already decided. Start a new device sign-in if the device still needs one.
+     */
+    409: DenyHandoffError;
+    /**
+     * The request body is larger than its limit.
+     */
+    413: unknown;
+    /**
+     * The request body is not `application/json`.
+     */
+    415: unknown;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: DenyHandoffError;
+};
+
+export type DenyHandoffError2 = DenyHandoffErrors[keyof DenyHandoffErrors];
+
+export type DenyHandoffResponses = {
+    /**
+     * The outcome, `denied`.
+     */
+    200: HandoffOutcome;
+};
+
+export type DenyHandoffResponse = DenyHandoffResponses[keyof DenyHandoffResponses];
+
 export type OauthDeviceAuthorizationData = {
     body: DeviceAuthorizationRequest;
     path?: never;
@@ -6407,7 +6526,7 @@ export type OauthTokenErrors = {
     /**
      * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
      *
-     * - `authorization_pending` — The user hasn't approved the sign-in yet. Wait for the poll interval and poll again.
+     * - `authorization_pending` — The user hasn't confirmed the sign-in yet. Wait for the poll interval and poll again.
      * - `access_denied` — The user refused the sign-in. Stop polling; the device code can't be used again.
      * - `expired_token` — The device code expired or was already used. Start a new device sign-in.
      * - `invalid_grant` — The request is malformed, or its device code or DPoP proof doesn't match the sign-in. Start the device sign-in again.

@@ -298,10 +298,10 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
         Modifier.fillMaxSize().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Approve enrollment", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Confirm enrollment", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(
             when (enrollment.step) {
-                "awaiting_approval" -> "Approve this device in the browser. The browser must show the same code as below."
+                "awaiting_handoff" -> "Confirm this device in the browser. The browser must show the same code as below."
                 else -> "Contacting your organisation..."
             },
             style = MaterialTheme.typography.bodyMedium,
@@ -350,7 +350,7 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
                 }
             }
             Text(
-                "If the embedded page is blocked, continue in your browser. The browser will return to Mattrax after approval.",
+                "If the embedded page is blocked, continue in your browser. The browser will return to Mattrax after you confirm.",
                 style = MaterialTheme.typography.bodySmall,
             )
         } else {
@@ -581,7 +581,7 @@ private fun PendingLinkDialog(link: PendingLink, onConfirm: () -> Unit, onDismis
                 link.summary.mode?.let { Text("Mode: " + EnrollUriSummary.modeLabel(it)) }
                 if (link.summary.kind == EnrollUriSummary.Kind.URL) {
                     Text(
-                        "This link names your organisation's tenant. You'll approve the enrollment in your browser.",
+                        "This link names your organisation's tenant. You'll confirm the enrollment in your browser.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
