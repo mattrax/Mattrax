@@ -89,6 +89,9 @@ where
     Ok(row.map(|(version,)| version))
 }
 
+/// A deployment's config and compiled artefacts: config, Android manifest, Apple bundle, Windows bundle.
+type ArtefactRow = (Sha256, Option<Sha256>, Option<Sha256>, Option<Sha256>);
+
 fn deployment_from_row(
     row: DeploymentRow,
     active_version: Option<DeploymentVersion>,
@@ -148,6 +151,7 @@ impl Depot {
                 android_manifest,
                 warnings,
                 apple_bundle,
+                windows_bundle,
                 policies,
             } = deployment;
             let created_at = self.clock.now();
@@ -202,8 +206,8 @@ impl Depot {
             mttx_sql::query(
                 "INSERT INTO deployments
             (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings,
-             android_manifest, apple_bundle)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             android_manifest, apple_bundle, windows_bundle)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(tenant)
             .bind(version)
@@ -215,6 +219,7 @@ impl Depot {
             .bind(Json(warnings.clone()))
             .bind(android_manifest.clone())
             .bind(apple_bundle.clone())
+            .bind(windows_bundle.clone())
             .execute(&mut tx)
             .await?;
             write_policy_mappings(&mut tx, tenant, &policies).await?;
@@ -475,17 +480,18 @@ impl Depot {
         version: DeploymentVersion,
     ) -> Result<Option<crate::DeploymentArtefacts>, Error> {
         op("get deployment artefacts", async {
-            let row: Option<(Sha256, Option<Sha256>, Option<Sha256>)> = mttx_sql::query(
-                "SELECT config_sha256, android_manifest, apple_bundle FROM deployments WHERE tenant_id = ? AND version = ?",
+            let row: Option<ArtefactRow> = mttx_sql::query(
+                "SELECT config_sha256, android_manifest, apple_bundle, windows_bundle FROM deployments WHERE tenant_id = ? AND version = ?",
             )
             .bind(tenant)
             .bind(version)
             .fetch_optional(&self.pool)
             .await?;
-            Ok(row.map(|(config, android_manifest, apple_bundle)| crate::DeploymentArtefacts {
+            Ok(row.map(|(config, android_manifest, apple_bundle, windows_bundle)| crate::DeploymentArtefacts {
                 config,
                 android_manifest,
                 apple_bundle,
+                windows_bundle,
             }))
         })
         .await

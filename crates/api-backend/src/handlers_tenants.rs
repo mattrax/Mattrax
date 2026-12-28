@@ -250,6 +250,7 @@ pub(crate) async fn create_genesis(
                 secrets: Vec::new(),
                 android_manifest,
                 apple_bundle,
+                windows_bundle: None,
                 warnings: prepared.warnings,
                 policies: prepared
                     .android

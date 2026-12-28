@@ -114,6 +114,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         secrets: prepared.secrets.keys().cloned().collect(),
                         android_manifest,
                         apple_bundle,
+                        windows_bundle: None,
                         warnings: prepared.warnings.clone(),
                         policies: prepared
                             .android

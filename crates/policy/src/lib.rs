@@ -9,6 +9,7 @@
 //! compiles) is separate.
 
 mod catalog;
+mod check;
 mod compile;
 mod document;
 mod lint;
@@ -17,6 +18,7 @@ mod signature;
 mod target;
 
 pub use catalog::Catalog;
+pub use check::{CheckedPolicy, check_policy};
 pub use compile::{Invalid, WindowsCommand, WindowsPolicy, compile_apple_yaml, compile_windows};
 pub use document::{DocumentKind, ParsedPolicy, parse_policy};
 pub use lint::{Edit, Fix, Lint, lint};

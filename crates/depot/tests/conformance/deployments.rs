@@ -322,6 +322,7 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
             config: sha("android-policy-config"),
             android_manifest: Some(manifest.token.clone()),
             apple_bundle: None,
+            windows_bundle: None,
         })
     );
     let DeploymentCreate::Created(apple) = ok(depot
@@ -343,6 +344,29 @@ pub(crate) async fn test_android_policies_and_domains(depot: &Depot) {
             config: sha("apple-policy-config"),
             android_manifest: None,
             apple_bundle: Some(sha("apple-bundle")),
+            windows_bundle: None,
+        })
+    );
+    let DeploymentCreate::Created(windows) = ok(depot
+        .deployment_create(
+            &tenant,
+            NewDeployment {
+                windows_bundle: Some(sha("windows-bundle")),
+                ..NewDeployment::of(sha("windows-policy-config"))
+            },
+            &account(&owner),
+        )
+        .await)
+    else {
+        panic!("windows deployment was not created");
+    };
+    assert_eq!(
+        ok(depot.deployment_artefacts(&tenant, windows.version).await),
+        Some(mttx_depot::DeploymentArtefacts {
+            config: sha("windows-policy-config"),
+            android_manifest: None,
+            apple_bundle: None,
+            windows_bundle: Some(sha("windows-bundle")),
         })
     );
 

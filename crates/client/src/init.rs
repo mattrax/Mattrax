@@ -43,7 +43,8 @@ pub enum GenesisProvider {
 }
 
 /// The definition sources a new configuration lists.
-pub const DEFAULT_DEFINITIONS: &str = "definitions:\n  - github: mattrax/configurations@1.0.0-beta.1\n";
+pub const DEFAULT_DEFINITIONS: &str =
+    "definitions:\n  - github: mattrax/configurations@1.0.0-beta.1\n";
 
 /// The ID the genesis configuration gives an OpenID Connect provider.
 pub const GENESIS_OIDC_PROVIDER: &str = "sso";

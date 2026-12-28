@@ -81,6 +81,9 @@ fn validate(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Er
                     .map(|issue| format!("{}: {}\n", issue.code, issue.message))
                     .collect::<String>()
             }),
+        apple_dm_policy::ApplePolicyKind::YamlProfile => Err(
+            "YAML profiles are not checked by this command yet; deploy them to a server to validate them\n".to_owned(),
+        ),
         apple_dm_policy::ApplePolicyKind::Declaration => {
             apple_dm_policy::validate_declaration(&bytes)
                 .map(|_| "Apple declaration".to_owned())

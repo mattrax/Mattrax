@@ -14,7 +14,7 @@ pub use mttx_config_schema::{
     AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, Asset, AssetFile, ClaimValue,
     ConfigSecretRef, DefinitionSource, DefinitionSourceSpec, GithubSource, OidcConfig, PolicyEntry,
     PolicyPlatform, Provider, ResolvedConfig, SamlConfig, ServerContext, Support, TenantConfig,
-    Text, parse_github,
+    Text, WindowsPolicy, WindowsPolicyContent, parse_github,
 };
 pub use mttx_source::{Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span};
 pub use resolve::{AssetPath, DefinitionSpecSite, Resolved, SecretRefSite, resolve};

@@ -1302,3 +1302,111 @@ fn only_one_file_in_an_extends_chain_may_list_definitions() {
     let diagnostics = resolve(&path, &DiskFiles).expect_err("two lists");
     assert!(codes(&diagnostics).contains(&"extends-conflict".to_owned()));
 }
+
+const APPLE_YAML_PROFILE: &str = "name: Wi-Fi\npayloads:\n  - type: com.apple.wifi.managed\n    name: Acme\n    settings:\n      SSID_STR: Acme\n";
+
+const WINDOWS_POLICY: &str = "scope: device\nsettings:\n  DeviceLock/MinDevicePasswordLength: 8\n";
+
+#[test]
+fn apple_yaml_profiles_and_windows_policies_resolve() {
+    let dir = TempDir::new();
+    dir.write("policies/wifi.apple.yaml", APPLE_YAML_PROFILE);
+    dir.write("policies/lock.windows.yaml", WINDOWS_POLICY);
+    let path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: Acme\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\npolicies:\n  - policies/wifi.apple.yaml\n  - policies/lock.windows.yaml\n",
+    );
+    let resolved = resolve(&path, &DiskFiles).expect("policies resolve");
+    let [
+        mttx_config::PolicyEntry::Apple(apple),
+        mttx_config::PolicyEntry::Windows(windows),
+    ] = resolved.config.policies.as_slice()
+    else {
+        panic!("expected an Apple and a Windows policy");
+    };
+    assert_eq!(apple.kind, apple_dm_policy::ApplePolicyKind::YamlProfile);
+    assert_eq!(apple.source.as_str(), "policies/wifi.apple.yaml");
+    assert_eq!(apple.content.bytes, APPLE_YAML_PROFILE.as_bytes());
+    assert_eq!(windows.source.as_str(), "policies/lock.windows.yaml");
+    assert_eq!(windows.windows.bytes, WINDOWS_POLICY.as_bytes());
+    assert!(
+        resolved
+            .config
+            .has_policies(mttx_config::PolicyPlatform::Windows)
+    );
+}
+
+#[test]
+fn structurally_invalid_apple_yaml_and_windows_policies_point_at_the_problem() {
+    let dir = TempDir::new();
+    dir.write(
+        "policies/bad.apple.yaml",
+        "name: Wi-Fi\ncolour: blue\npayloads:\n  - type: com.apple.wifi.managed\n",
+    );
+    dir.write(
+        "policies/bad.windows.yaml",
+        "scope: device\ncolour: blue\nsettings:\n  DeviceLock/MinDevicePasswordLength: 8\n",
+    );
+    for (entry, file) in [
+        ("policies/bad.apple.yaml", "policies/bad.apple.yaml"),
+        ("policies/bad.windows.yaml", "policies/bad.windows.yaml"),
+    ] {
+        let path = dir.write(
+            "mattrax.yaml",
+            format!("tenant:\n  name: Acme\npolicies:\n  - {entry}\n"),
+        );
+        let diagnostics = resolve(&path, &DiskFiles).expect_err("invalid policy must fail");
+        let schema = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.issue.code == "policy-schema")
+            .expect("policy-schema diagnostic");
+        assert_eq!(schema.primary.start.line, 2, "{entry}");
+        assert!(
+            schema.issue.message.contains("colour"),
+            "{}",
+            schema.issue.message
+        );
+        assert_eq!(schema.primary.file, dir.path(file));
+        assert!(diagnostics.render().contains("error[policy-schema]"));
+    }
+}
+
+#[test]
+fn windows_policies_reject_conditions_kind_and_raw() {
+    let dir = TempDir::new();
+    dir.write("policies/lock.windows.yaml", WINDOWS_POLICY);
+    let cases = [
+        (
+            "    conditions:\n      os: ios\n",
+            "policy-invalid-condition",
+        ),
+        ("    kind: profile\n", "policy-invalid-kind"),
+        ("    raw: true\n", "policy-invalid-kind"),
+    ];
+    for (index, (options, code)) in cases.into_iter().enumerate() {
+        let path = dir.write(
+            &format!("case-{index}.yaml"),
+            format!(
+                "tenant:\n  name: Acme\npolicies:\n  - path: policies/lock.windows.yaml\n{options}"
+            ),
+        );
+        let diagnostics = resolve(&path, &DiskFiles).expect_err(options);
+        assert!(
+            codes(&diagnostics).contains(&code.to_owned()),
+            "{options}: expected {code}, got {:?}",
+            codes(&diagnostics)
+        );
+    }
+}
+
+#[test]
+fn apple_yaml_profiles_reject_raw() {
+    let dir = TempDir::new();
+    dir.write("policies/wifi.apple.yaml", APPLE_YAML_PROFILE);
+    let path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: Acme\npolicies:\n  - path: policies/wifi.apple.yaml\n    raw: true\n",
+    );
+    let diagnostics = resolve(&path, &DiskFiles).expect_err("raw must be rejected");
+    assert!(codes(&diagnostics).contains(&"policy-invalid-kind".to_owned()));
+}

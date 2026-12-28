@@ -1,6 +1,6 @@
 //! The devices a policy is meant for, which decides compatibility lints.
 
-use apple_dm_policy::VersionConstraint;
+use apple_dm_policy::{Os, PolicyConditions, VersionConstraint};
 use mttx_definitions::{AndroidMode, Scope, WindowsEdition};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,6 +31,48 @@ pub struct Target {
     pub windows_edition: Option<WindowsEdition>,
     pub android_mode: Option<AndroidMode>,
     pub android_api: Option<u32>,
+}
+
+impl From<Os> for Platform {
+    fn from(os: Os) -> Self {
+        match os {
+            Os::Macos => Self::Macos,
+            Os::Ios => Self::Ios,
+            Os::Ipados => Self::Ipados,
+            Os::Tvos => Self::Tvos,
+            Os::Visionos => Self::Visionos,
+        }
+    }
+}
+
+impl Target {
+    /// The devices an Apple policy with these conditions reaches. Without
+    /// conditions the platform and OS versions are unknown.
+    pub fn for_apple(conditions: Option<&PolicyConditions>, scope: Scope) -> Self {
+        Self {
+            platform: conditions
+                .and_then(|conditions| conditions.os)
+                .map(Platform::from),
+            os_version: conditions.and_then(|conditions| conditions.os_version.clone()),
+            scope,
+            ..Self::default()
+        }
+    }
+
+    pub fn for_windows(scope: Scope) -> Self {
+        Self {
+            platform: Some(Platform::Windows),
+            scope,
+            ..Self::default()
+        }
+    }
+
+    pub fn for_android() -> Self {
+        Self {
+            platform: Some(Platform::Android),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Target {

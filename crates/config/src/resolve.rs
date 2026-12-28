@@ -11,12 +11,22 @@ use crate::files::ConfigFiles;
 use mttx_config_schema::{
     ASSET_POINTERS, AndroidPolicy, ApplePolicy, ApplePolicyContent, AssetFile,
     DefinitionSourceSpec, PolicyEntry, PolicySource, PolicySpec, ResolvedConfig, ServerContext,
-    SourceConfig, is_image,
+    SourceConfig, WindowsPolicy, WindowsPolicyContent, is_image,
 };
 use mttx_domain::Issue;
+use mttx_policy::{
+    Catalog, DocumentKind, Invalid, compile_apple_yaml, compile_windows, parse_policy,
+};
 use mttx_source::{Diagnostic, Diagnostics, SourceFile, Span};
 
 use mttx_source::{MapEntry, Node, NodeKind, parse_document, pointer_span, serde_error_span};
+
+/// What a policy entry's file is, once its entry and extension are read.
+enum PolicyKind {
+    Android,
+    Windows,
+    Apple(apple_dm_policy::ApplePolicyKind),
+}
 
 /// A secret reference found while resolving, with the location it appeared at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -465,19 +475,21 @@ impl Resolver<'_> {
             base.join(&raw_path)
         };
         let source = policy_source(&joined, root_dir, &raw_path);
-        let extension = joined
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase());
 
-        // `None` is an Android policy, which is classified by its contents.
-        let kind = match (explicit_kind, extension.as_deref()) {
-            (Some(kind), _) => Some(kind),
-            (None, Some("yaml" | "yml" | "json")) => None,
-            (None, Some("mobileconfig" | "plist")) => {
-                Some(apple_dm_policy::ApplePolicyKind::Profile)
+        let classified = match (DocumentKind::from_path(&joined), explicit_kind) {
+            (Some(DocumentKind::WindowsPolicy), _) => PolicyKind::Windows,
+            (_, Some(kind)) => PolicyKind::Apple(kind),
+            (Some(DocumentKind::AppleProfile), None) => {
+                PolicyKind::Apple(apple_dm_policy::ApplePolicyKind::Profile)
             }
-            (None, _) => {
+            (Some(DocumentKind::AppleYaml), None) => {
+                PolicyKind::Apple(apple_dm_policy::ApplePolicyKind::YamlProfile)
+            }
+            (Some(DocumentKind::AppleDeclaration), None) => {
+                PolicyKind::Apple(apple_dm_policy::ApplePolicyKind::Declaration)
+            }
+            (Some(DocumentKind::AndroidPolicy), None) => PolicyKind::Android,
+            (None, None) => {
                 self.diagnostics.push(
                     Diagnostic::new(
                         "policy-unclassified",
@@ -507,56 +519,110 @@ impl Resolver<'_> {
             }
         };
 
-        let Some(kind) = kind else {
-            let contents = match String::from_utf8(bytes) {
-                Ok(contents) => contents,
-                Err(_) => {
-                    self.diagnostics.push(Diagnostic::new(
-                        "non-utf8",
-                        format!("policy `{raw_path}` is not valid UTF-8"),
-                        entry_span.clone(),
-                    ));
-                    return None;
-                }
-            };
-            if !self.sources.iter().any(|existing| existing.path == joined) {
-                self.sources
-                    .push(SourceFile::new(joined.clone(), contents.clone()));
-            }
-            let json = extension.as_deref() == Some("json");
-            let document = match android_dm_policy::PolicyDocument::parse(&contents, json) {
-                Ok(document) => {
-                    if let Err(issues) = document.validate() {
-                        for issue in issues {
-                            self.diagnostics.push(prefixed_diagnostic(
-                                &raw_path,
-                                issue,
-                                entry_span.clone(),
-                            ));
-                        }
+        let kind = match classified {
+            PolicyKind::Android => {
+                let contents = match String::from_utf8(bytes) {
+                    Ok(contents) => contents,
+                    Err(_) => {
+                        self.diagnostics.push(Diagnostic::new(
+                            "non-utf8",
+                            format!("policy `{raw_path}` is not valid UTF-8"),
+                            entry_span.clone(),
+                        ));
                         return None;
                     }
-                    document
+                };
+                if !self.sources.iter().any(|existing| existing.path == joined) {
+                    self.sources
+                        .push(SourceFile::new(joined.clone(), contents.clone()));
                 }
-                Err(issue) => {
-                    self.diagnostics.push(prefixed_diagnostic(
-                        &raw_path,
-                        issue,
+                let json = joined
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+                let document = match android_dm_policy::PolicyDocument::parse(&contents, json) {
+                    Ok(document) => {
+                        if let Err(issues) = document.validate() {
+                            for issue in issues {
+                                self.diagnostics.push(prefixed_diagnostic(
+                                    &raw_path,
+                                    issue,
+                                    entry_span.clone(),
+                                ));
+                            }
+                            return None;
+                        }
+                        document
+                    }
+                    Err(issue) => {
+                        self.diagnostics.push(prefixed_diagnostic(
+                            &raw_path,
+                            issue,
+                            entry_span.clone(),
+                        ));
+                        return None;
+                    }
+                };
+                let source = self.policy_source_key(
+                    document.id.clone().unwrap_or(source),
+                    entry_span,
+                    &raw_path,
+                )?;
+                return Some(PolicyEntry::Android(AndroidPolicy {
+                    source,
+                    document,
+                    validate,
+                }));
+            }
+            PolicyKind::Windows => {
+                if explicit_kind.is_some() {
+                    self.diagnostics.push(Diagnostic::new(
+                        "policy-invalid-kind",
+                        format!("{raw_path}: `kind` only applies to Apple policies"),
                         entry_span.clone(),
                     ));
                     return None;
                 }
-            };
-            let source = self.policy_source_key(
-                document.id.clone().unwrap_or(source),
-                entry_span,
-                &raw_path,
-            )?;
-            return Some(PolicyEntry::Android(AndroidPolicy {
-                source,
-                document,
-                validate,
-            }));
+                if send_raw {
+                    self.diagnostics.push(Diagnostic::new(
+                        "policy-invalid-kind",
+                        format!("{raw_path}: `raw` only applies to Apple profiles"),
+                        entry_span.clone(),
+                    ));
+                    return None;
+                }
+                if conditions.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "policy-invalid-condition",
+                            format!("{raw_path}: conditions are only supported for Apple policies for now"),
+                            entry_span.clone(),
+                        )
+                        .with_help("remove `conditions`; the policy applies to every Windows device it is deployed to"),
+                    );
+                    return None;
+                }
+                if validate
+                    && !self.check_document(
+                        DocumentKind::WindowsPolicy,
+                        &joined,
+                        &raw_path,
+                        &bytes,
+                        entry_span,
+                        |document| {
+                            compile_windows(document, &Catalog::default(), "check").map(drop)
+                        },
+                    )
+                {
+                    return None;
+                }
+                let source = self.policy_source_key(source, entry_span, &raw_path)?;
+                return Some(PolicyEntry::Windows(WindowsPolicy {
+                    source,
+                    windows: WindowsPolicyContent { bytes },
+                    validate,
+                }));
+            }
+            PolicyKind::Apple(kind) => kind,
         };
 
         match kind {
@@ -585,6 +651,30 @@ impl Resolver<'_> {
                             return None;
                         }
                     }
+                }
+            }
+            apple_dm_policy::ApplePolicyKind::YamlProfile => {
+                if send_raw {
+                    self.diagnostics.push(Diagnostic::new(
+                        "policy-invalid-kind",
+                        format!("{raw_path}: `raw` doesn't apply to YAML profiles, which are compiled into a profile"),
+                        entry_span.clone(),
+                    ));
+                    return None;
+                }
+                if validate
+                    && !self.check_document(
+                        DocumentKind::AppleYaml,
+                        &joined,
+                        &raw_path,
+                        &bytes,
+                        entry_span,
+                        |document| {
+                            compile_apple_yaml(document, &Catalog::default(), "check").map(drop)
+                        },
+                    )
+                {
+                    return None;
                 }
             }
             apple_dm_policy::ApplePolicyKind::Declaration => {
@@ -618,6 +708,44 @@ impl Resolver<'_> {
             content: ApplePolicyContent::from_bytes(bytes),
             validate,
         }))
+    }
+
+    /// Parses a YAML or Windows policy and compiles it without definitions, reporting every
+    /// structural problem at its place in the file. Whether the policy matches the definitions
+    /// is checked by the server when it is deployed. Returns whether the policy is valid.
+    fn check_document(
+        &mut self,
+        kind: DocumentKind,
+        path: &Path,
+        raw_path: &str,
+        bytes: &[u8],
+        entry_span: &Span,
+        compile: impl FnOnce(&Node) -> Result<(), Vec<Invalid>>,
+    ) -> bool {
+        if !self.sources.iter().any(|existing| existing.path == path) {
+            self.sources.push(SourceFile::new(
+                path.to_path_buf(),
+                String::from_utf8_lossy(bytes).into_owned(),
+            ));
+        }
+        let document = match parse_policy(kind, path, bytes, 0) {
+            Ok(parsed) => parsed.document,
+            Err(diagnostics) => {
+                self.diagnostics.extend(diagnostics);
+                return false;
+            }
+        };
+        let Err(problems) = compile(&document) else {
+            return true;
+        };
+        for problem in problems {
+            let span =
+                pointer_span(&document, &problem.pointer).unwrap_or_else(|| entry_span.clone());
+            let issue = Issue::error("policy-schema", problem.pointer, problem.message);
+            self.diagnostics
+                .push(prefixed_diagnostic(raw_path, issue, span));
+        }
+        false
     }
 
     fn resolve_file(&mut self, path: &Path, include_span: Option<Span>) -> Option<Node> {

@@ -349,6 +349,10 @@
             "const": "profile"
           },
           {
+            "const": "yaml_profile",
+            "description": "An Apple profile written as YAML. Its bytes are the YAML text until the\nserver compiles them into a configuration profile."
+          },
+          {
             "const": "declaration"
           },
           {
@@ -10856,6 +10860,9 @@
           },
           {
             "$ref": "#/components/schemas/ApplePolicy"
+          },
+          {
+            "$ref": "#/components/schemas/WindowsPolicy"
           }
         ],
         "description": "One entry in `policies:`.",
@@ -13582,6 +13589,45 @@
         "description": "A version constraint such as `>= 14, < 18`. Parsed where it enters the system,\nso a value of this type always has at least one well-formed clause.",
         "title": "VersionConstraint",
         "type": "string"
+      },
+      "WindowsPolicy": {
+        "additionalProperties": false,
+        "description": "One Windows policy loaded from a file and embedded in the resolved\nconfiguration. The server compiles it into SyncML or a declared configuration\ndocument when a deployment is created.",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/PolicySource",
+            "description": "Path relative to the config root; stable identity."
+          },
+          "validate": {
+            "description": "Whether Mattrax checks the file before it is deployed.",
+            "type": "boolean"
+          },
+          "windows": {
+            "$ref": "#/components/schemas/WindowsPolicyContent",
+            "description": "The policy bytes, validated against the Windows definitions when they are compiled."
+          }
+        },
+        "required": [
+          "source",
+          "windows"
+        ],
+        "title": "WindowsPolicy",
+        "type": "object"
+      },
+      "WindowsPolicyContent": {
+        "additionalProperties": false,
+        "description": "Validated Windows policy bytes.",
+        "properties": {
+          "bytes": {
+            "description": "The policy bytes, encoded as base64 in JSON.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes"
+        ],
+        "title": "WindowsPolicyContent",
+        "type": "object"
       }
     },
     "securitySchemes": {

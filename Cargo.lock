@@ -1821,6 +1821,7 @@ dependencies = [
  "apple-dm-policy",
  "mttx-config-schema",
  "mttx-domain",
+ "mttx-policy",
  "mttx-source",
  "serde",
  "serde_json",

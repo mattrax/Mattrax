@@ -374,6 +374,9 @@ impl DeviceFacts {
 #[serde(rename_all = "snake_case")]
 pub enum ApplePolicyKind {
     Profile,
+    /// An Apple profile written as YAML. Its bytes are the YAML text until the
+    /// server compiles them into a configuration profile.
+    YamlProfile,
     Declaration,
     Certificate,
 }
@@ -818,6 +821,13 @@ pub fn compile_policy(
             );
             let asset = make_asset(asset_id, "application/pem", Some(asset_declaration));
             (declaration, Some(asset))
+        }
+        ApplePolicyKind::YamlProfile => {
+            return Err(vec![Issue::error(
+                "internal-error",
+                "",
+                "a YAML profile must be compiled into a configuration profile before it is compiled into a declaration",
+            )]);
         }
         ApplePolicyKind::Declaration => {
             let source_doc = validate_declaration(bytes).map_err(|issue| vec![issue])?;

@@ -1066,6 +1066,7 @@ impl ConfigSecretRef {
 pub enum PolicyEntry {
     Android(AndroidPolicy),
     Apple(ApplePolicy),
+    Windows(WindowsPolicy),
 }
 
 /// The platform a policy targets.
@@ -1073,6 +1074,7 @@ pub enum PolicyEntry {
 pub enum PolicyPlatform {
     Android,
     Apple,
+    Windows,
 }
 
 impl PolicyEntry {
@@ -1081,6 +1083,7 @@ impl PolicyEntry {
         match self {
             Self::Android(policy) => &policy.source,
             Self::Apple(policy) => &policy.source,
+            Self::Windows(policy) => &policy.source,
         }
     }
 
@@ -1088,6 +1091,7 @@ impl PolicyEntry {
         match self {
             Self::Android(_) => PolicyPlatform::Android,
             Self::Apple(_) => PolicyPlatform::Apple,
+            Self::Windows(_) => PolicyPlatform::Windows,
         }
     }
 }
@@ -1147,6 +1151,29 @@ pub struct ApplePolicy {
     /// checks are skipped and a profile is sent as written.
     #[serde(default = "default_true")]
     pub validate: bool,
+}
+
+/// One Windows policy loaded from a file and embedded in the resolved
+/// configuration. The server compiles it into SyncML or a declared configuration
+/// document when a deployment is created.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct WindowsPolicy {
+    /// Path relative to the config root; stable identity.
+    pub source: PolicySource,
+    /// The policy bytes, validated against the Windows definitions when they are compiled.
+    pub windows: WindowsPolicyContent,
+    /// Whether Mattrax checks the file before it is deployed.
+    #[serde(default = "default_true")]
+    pub validate: bool,
+}
+
+/// Validated Windows policy bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct WindowsPolicyContent {
+    /// The policy bytes, encoded as base64 in JSON.
+    #[serde(with = "base64_bytes")]
+    #[specta(type = String)]
+    pub bytes: Vec<u8>,
 }
 
 /// Validated Apple policy bytes.
@@ -1703,6 +1730,38 @@ mod tests {
         let object: PolicySpec = serde_json::from_value(json!({ "path": path })).expect("object");
         assert_eq!(bare, object);
         assert!(bare.validate);
+    }
+
+    #[tear_pbt::test]
+    fn policy_entries_deserialise_as_their_own_variant(bytes: Vec<u8>) {
+        let mut choices = Choices { bytes, next: 0 };
+        let source =
+            PolicySource::try_from(format!("policies/{}.yaml", choices.pick(3))).expect("source");
+        let content = vec![choices.pick(255), choices.pick(255)];
+        let kinds = [
+            apple_dm_policy::ApplePolicyKind::Profile,
+            apple_dm_policy::ApplePolicyKind::YamlProfile,
+            apple_dm_policy::ApplePolicyKind::Declaration,
+            apple_dm_policy::ApplePolicyKind::Certificate,
+        ];
+        let apple = PolicyEntry::Apple(ApplePolicy {
+            source: source.clone(),
+            kind: kinds[usize::from(choices.pick(4))],
+            raw: choices.present(),
+            conditions: None,
+            content: ApplePolicyContent::from_bytes(content.clone()),
+            validate: choices.present(),
+        });
+        let windows = PolicyEntry::Windows(WindowsPolicy {
+            source,
+            windows: WindowsPolicyContent { bytes: content },
+            validate: choices.present(),
+        });
+        for entry in [apple, windows] {
+            let json = serde_json::to_value(&entry).expect("serialize");
+            let back: PolicyEntry = serde_json::from_value(json).expect("deserialize");
+            assert_eq!(back, entry);
+        }
     }
 
     #[tear_pbt::test]

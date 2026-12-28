@@ -65,6 +65,7 @@ pub const CODES: &[&str] = &[
     "lint-removed",
     "lint-required",
     "lint-scope",
+    "lint-signature",
     "lint-supervised",
     "lint-type",
     "lint-unknown-definition",
