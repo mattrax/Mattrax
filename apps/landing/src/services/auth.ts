@@ -1,7 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { betterAuth } from "better-auth";
 import type { BetterAuthPlugin } from "better-auth";
-import { APIError, createAuthEndpoint, createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthEndpoint, createAuthMiddleware, sessionMiddleware } from "better-auth/api";
+import { parseSessionOutput } from "better-auth/db";
 import { bearer, deviceAuthorization, emailOTP, jwt, signJWT } from "better-auth/plugins";
 import type { JwtOptions } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
@@ -30,6 +31,27 @@ const mattraxTokens = (options: JwtOptions) =>
         const token = await signJWT(ctx, { options, payload: claims, ...(typ === undefined ? null : { header: { typ } }) });
         return ctx.json({ token });
       }),
+    },
+  }) satisfies BetterAuthPlugin;
+
+const accountSessions = () =>
+  ({
+    id: "mattrax-account-sessions",
+    endpoints: {
+      listSessions: createAuthEndpoint(
+        "/list-sessions",
+        {
+          method: "GET",
+          use: [sessionMiddleware],
+          requireHeaders: true,
+        },
+        async (ctx) => {
+          const activeSessions = (await ctx.context.internalAdapter.listSessions(ctx.context.session.user.id, { onlyActiveSessions: true })).filter(
+            (session) => session.expiresAt > new Date(),
+          );
+          return ctx.json(activeSessions.map((session) => parseSessionOutput(ctx.context.options, session)));
+        },
+      ),
     },
   }) satisfies BetterAuthPlugin;
 
@@ -97,6 +119,7 @@ export function createAuth(deps: AuthDeps) {
       passkey({ rpID: origin.hostname, rpName: "Mattrax", origin: deps.publicUrl }),
       jwt(jwtOptions),
       mattraxTokens(jwtOptions),
+      accountSessions(),
       bearer(),
       deviceAuthorization({
         verificationUri: DEVICE_PAGE_PATH,

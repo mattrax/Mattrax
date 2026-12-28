@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { Context, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { describe, expect, it } from "vite-plus/test";
@@ -9,6 +10,8 @@ import { migratedDatabase, testServices } from "./test-d1";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
+const SECRET = "0123456789abcdef0123456789abcdef0123";
+
 const build = () => {
   const db = migratedDatabase();
   const services = testServices(db);
@@ -17,17 +20,17 @@ const build = () => {
   const auth = createAuth({
     db,
     publicUrl: "https://mattrax.app",
-    secret: "0123456789abcdef0123456789abcdef0123",
+    secret: SECRET,
     run,
     rateLimit: async () => true,
     waitUntil: () => {},
   });
   const app = ServicesRoutes.pipe(Layer.provide(Layer.merge(services, Layer.succeed(AuthInstance, auth))));
   const { handler } = HttpRouter.toWebHandler(app, { disableLogger: true });
-  return (request: Request) => handler(request, Context.empty());
+  return { handle: (request: Request) => handler(request, Context.empty()), auth, db };
 };
 
-const handle = build();
+const { handle } = build();
 const json = async (response: Response) => ({ status: response.status, body: await response.json<{ [key: string]: Json }>() });
 
 describe("services routes", () => {
@@ -66,5 +69,31 @@ describe("services routes", () => {
     );
     expect(response.status).toBe(401);
     expect(response.body).toMatchObject({ code: "cross_origin" });
+  });
+
+  it("lists active sessions after the session is no longer fresh", async () => {
+    const { auth, db } = build();
+    const userId = "usr_ada";
+    const token = "session-token";
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)").run(
+      userId,
+      "Ada",
+      "ada@example.com",
+      1,
+      now,
+      now,
+    );
+    db.prepare(
+      "INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, ipAddress, userAgent, userId) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run("ses_ada", new Date(Date.now() + 86_400_000).toISOString(), token, "2020-01-01T00:00:00.000Z", now, null, "Browser", userId);
+    const { authCookies } = await auth.$context;
+    const signature = createHmac("sha256", SECRET).update(token).digest("base64");
+    const cookie = `${authCookies.sessionToken.name}=${encodeURIComponent(`${token}.${signature}`)}`;
+    const response = await auth.handler(
+      new Request("https://mattrax.app/services/auth/list-sessions", { headers: { cookie } }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([{ token, userAgent: "Browser" }]);
   });
 });
