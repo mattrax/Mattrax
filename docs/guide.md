@@ -51,7 +51,7 @@ On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATO
 
 `mttx init` writes two files:
 
-- `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID and an `administrator` entry for you: your Mattrax account, or with a setup secret, the provider and email you gave.
+- `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID, an `administrator` entry for you (your Mattrax account, or with a setup secret, the provider and email you gave), and the `definitions` source that describes the settings your policies can use. See [Definitions](./policies/index.md#definitions).
 - `AGENTS.md`, instructions for coding agents that work in this repository. See [Working with agents](#working-with-agents).
 
 If the server has [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) on, there's nothing else to set up: the tenant appears under your Mattrax account on mattrax.app, and Cloud Services can sign its Apple push certificate.
@@ -83,9 +83,9 @@ mttx deployment create -m "Initial deployment"
 mttx deployment approve
 ```
 
-- `mttx validate` checks every file and reports problems with the file and line. It also checks your roles and access rules against the permissions Mattrax knows about.
+- `mttx validate` checks every file and reports problems with the file and line. It also checks your roles and access rules against the permissions Mattrax knows about. Problems that would break a deployment are errors; suggestions about policy settings are warnings. See [Validity and lints](./policies/index.md#validation).
 - `mttx deployment create` uploads a snapshot and prints its version, such as `v1 (pending approval)`.
-- `mttx deployment approve` shows the pending deployment, asks you to confirm and activates it.
+- `mttx deployment approve` shows the pending deployment, asks you to confirm and activates it. If the deployment has warnings, such as lints on a policy, approval needs `--force`.
 
 Commit the files and push the repository to your Git host.
 
@@ -136,6 +136,7 @@ policies:
 | `tenant.roles` | Your own named sets of permissions. See [Roles and access](#roles-and-access). |
 | `tenant.access` | Who gets which roles. See [Roles and access](#roles-and-access). |
 | `policies` | The device settings to apply. See [Policies](./policies/index.md). |
+| `definitions` | The sources that describe the settings policies can use, which Mattrax uses to lint them. See [Definitions](./policies/index.md#definitions). |
 
 Mattrax rejects keys it doesn't know, so a typo is caught by `mttx validate` instead of being silently ignored.
 
@@ -367,7 +368,7 @@ jobs:
         run: mttx deployment create -m "${{ github.event.head_commit.message }}"
 ```
 
-`id-token: write` lets the job request the OIDC token. `mttx` detects GitHub Actions and requests the token itself, so no other setup is needed. In CI, `mttx validate` checks your files offline, including roles and access. `mttx deployment create` checks the rest against the server before it uploads anything.
+`id-token: write` lets the job request the OIDC token. `mttx` detects GitHub Actions and requests the token itself, so no other setup is needed. In CI, `mttx validate` checks your files, including roles and access. It fetches definition sources the first time, so CI needs network access, or a cache, unless you pass `--offline`. `mttx deployment create` checks the rest against the server before it uploads anything.
 
 ### AWS
 

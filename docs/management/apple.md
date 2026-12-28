@@ -146,12 +146,13 @@ A queued action that hasn't reached the device yet can be cancelled with `mttx d
 
 ## Policies
 
-Apple devices take three kinds of policy. List them in `mattrax.yaml` like any other [policy](../policies/index.md):
+Apple devices take four kinds of policy. List them in `mattrax.yaml` like any other [policy](../policies/index.md):
 
 ```yaml
 policies:
-  - policies/apple/restrictions.mobileconfig
-  - path: policies/apple/wifi.mobileconfig
+  - policies/apple/restrictions.apple.yaml
+  - policies/apple/wifi.mobileconfig
+  - path: policies/apple/wifi-ios.mobileconfig
     conditions:
       os: ios
       os_version: ">= 17"
@@ -160,6 +161,33 @@ policies:
   - path: policies/apple/acme-root.pem
     kind: certificate
 ```
+
+### Apple YAML profiles
+
+An Apple YAML profile (`.apple.yaml`) is a configuration profile written as YAML. Mattrax compiles it into the standard XML profile when you deploy, so you write only the settings and Mattrax adds the rest, such as identifiers and UUIDs. Use it when you'd rather not edit property lists by hand:
+
+```yaml
+# policies/apple/restrictions.apple.yaml
+name: Restrictions
+organization: Acme Inc.
+scope: device
+payloads:
+  - type: com.apple.applicationaccess
+    name: Camera
+    settings:
+      allowCamera: false
+```
+
+| Field | What it does |
+| --- | --- |
+| `name` | The profile's display name. Defaults to the file's path. |
+| `description`, `organization` | Shown to the person looking at the profile on the device. |
+| `scope` | `device` or `user`. Leave out for the default. |
+| `payloads` | One or more payloads. Each has a `type`, an optional `name` and `settings`. |
+
+Each payload's `type` is an Apple payload type, such as `com.apple.wifi.managed`, and its `settings` use the keys Apple documents for that type. Mattrax converts each value to the type Apple expects when the value fits it, and otherwise keeps the value as written. Each payload gets its own identifier and UUID, derived from the file's path, so renaming the file gives the profile a new identity.
+
+YAML profiles can't use `raw: true`, because the file isn't a profile until Mattrax compiles it. A YAML profile is signed with your tenant's certificate authority, so devices show it as unverified. See [Signing](#signing).
 
 ### Configuration profiles
 
@@ -187,7 +215,7 @@ To install a certificate, such as your organisation's root CA, save it as a PEM 
 
 ### Signing
 
-Devices only trust a profile from an MDM if it's signed. Mattrax signs unsigned profiles with your tenant's own certificate authority. Devices accept these profiles but show them as **Unverified**, and `mttx validate` warns you about it.
+Devices only trust a profile from an MDM if it's signed. Mattrax signs unsigned profiles with your tenant's own certificate authority. Devices accept these profiles but show them as **Unverified**, and `mttx validate` warns you about it. This applies to [YAML profiles](#apple-yaml-profiles) too.
 
 To show a profile as verified, sign it yourself with a certificate devices already trust, then add `raw: true` so Mattrax sends it exactly as it is:
 
@@ -196,17 +224,23 @@ To show a profile as verified, sign it yourself with a certificate devices alrea
   raw: true
 ```
 
+With `raw: true`, Mattrax checks the signature and reports a `lint-signature` lint when it's invalid, expired, or doesn't chain to a trusted root. Without `raw`, only an invalid or expired signature is reported. Mattrax doesn't sign a profile with `validate: false` either.
+
 ### What Mattrax checks
 
-`mttx validate` checks every policy in your configuration, and `mttx policies validate <file>` checks one file. Add `--kind declaration` or `--kind certificate` for files whose extension doesn't say what they are. Each profile must:
+`mttx validate` checks every policy in your configuration, and `mttx policies validate <file>` checks one file. Add `--kind declaration` or `--kind certificate` for files whose extension doesn't say what they are.
+
+Each configuration profile must:
 
 - be a valid property list, signed or unsigned;
 - be smaller than 1 MiB; and
 - not contain an MDM payload (`com.apple.mdm`), because Mattrax manages that itself.
 
-It doesn't yet check the settings inside each payload. A profile with a misspelled key passes validation, and the device either ignores the key or refuses the profile. Try new profiles on a test device first, and use [conditions](../policies/index.md#conditions) to limit a profile to the OS versions that support it.
+Each YAML profile must compile, and each declaration must have a `Type` and a `Payload`. See [Validity](../policies/index.md#validity).
 
-Set `validate: false` on a policy to skip these checks for that one file, and Mattrax sends the profile as written. See [Skipping validation](../policies/index.md#skipping-validation).
+When definitions are available, Mattrax also lints the settings in each profile, YAML profile and declaration against the definitions for its payload or declaration type. A misspelled key, such as `allowCamra`, is a `lint-unknown-key` lint with a suggested rename. Lints appear as warnings and don't stop a deployment, but approving it needs `--force`. See [Lints](../policies/index.md#lints). Settings that the definitions don't cover aren't checked, so still test new profiles on a device before rolling them out widely, and use [conditions](../policies/index.md#conditions) to limit a profile to the OS versions that support it.
+
+Set `validate: false` on a policy to skip these checks and lints for that one file. See [Skipping validation](../policies/index.md#skipping-validation).
 
 ### Secrets in profiles
 
