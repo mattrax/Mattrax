@@ -28,6 +28,7 @@ mod deployments;
 mod devices;
 mod drafts;
 mod ephemeral;
+mod fail_closed;
 mod secrets;
 mod tenants;
 
@@ -242,6 +243,7 @@ pub async fn run(depot: &Depot) {
     test_server_key_state(depot).await;
     test_ephemeral_values(depot).await;
     audit::run(depot).await;
+    fail_closed::audit_writes_fail_closed(depot).await;
     concurrency::run(depot).await;
 }
 
