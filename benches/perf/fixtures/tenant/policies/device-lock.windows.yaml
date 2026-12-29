@@ -1,3 +1,0 @@
-scope: device
-settings:
-  Policy/Config/DeviceLock/MinDevicePasswordLength: 8

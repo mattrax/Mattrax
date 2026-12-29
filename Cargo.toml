@@ -38,7 +38,6 @@ members = [
     "crates/version",
     "crates/testkit",
     "crates/sim",
-    "benches/perf",
 ]
 
 [workspace.package]
