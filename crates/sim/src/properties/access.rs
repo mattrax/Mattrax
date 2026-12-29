@@ -19,7 +19,9 @@ impl World {
                     continue;
                 };
                 let reply = self
+                    .env
                     .call(
+                        &self.services.fake,
                         replica,
                         Method::GET,
                         "/api/v1/tenants",
@@ -70,7 +72,9 @@ impl World {
                         continue;
                     };
                     let reply = self
+                        .env
                         .call(
+                            &self.services.fake,
                             replica,
                             Method::GET,
                             &format!("/api/v1/tenants/{}", model.id),
@@ -101,7 +105,9 @@ impl World {
                 let creator = model.creator;
                 if let Some(credential) = self.env.first_credential(creator) {
                     let reply = self
+                        .env
                         .call(
+                            &self.services.fake,
                             replica,
                             Method::GET,
                             &format!("/api/v1/tenants/{}/deployments", model.id),
@@ -139,7 +145,9 @@ impl World {
                 continue;
             };
             let reply = self
+                .env
                 .call(
+                    &self.services.fake,
                     denied_replica,
                     Method::GET,
                     &format!("/api/v1/tenants/{}/deployments/{id}/config", tenant.id),

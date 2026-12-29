@@ -21,7 +21,6 @@ use crate::base::people::Role;
 use crate::base::seams::Background;
 use crate::cli::Routers;
 use crate::fakes::dns::Dns;
-use crate::fakes::services::ServicesFake;
 use crate::faults::{CrashGate, Sched};
 use crate::idp::SimIdp;
 use crate::net::Net;
@@ -80,8 +79,8 @@ pub(crate) struct Env {
     observed: Rc<RefCell<Vec<mttx_machine::observe::Observed>>>,
     /// The DNS resolver the server verifies domains with.
     dns: Arc<Dns>,
-    /// Cloud Services, the one service every replica and every tenant reaches.
-    services_fake: Arc<ServicesFake>,
+    /// Every response a replica answered since the last check, as the path, status and error code.
+    responses: RefCell<Vec<(String, u16, Option<String>)>>,
 }
 
 impl Env {
@@ -187,10 +186,8 @@ impl Env {
         gate: Arc<CrashGate>,
         observed: Rc<RefCell<Vec<mttx_machine::observe::Observed>>>,
         dns: Arc<Dns>,
-        cloud: Arc<ServicesFake>,
     ) -> Self {
         Self {
-            services_fake: cloud,
             shared,
             replicas,
             actors: BTreeMap::new(),
@@ -213,11 +210,25 @@ impl Env {
             sched: Sched::default(),
             observed,
             dns,
+            responses: RefCell::new(Vec::new()),
         }
     }
 
-    pub(crate) fn cloud_services(&self) -> &Arc<ServicesFake> {
-        &self.services_fake
+    pub(crate) fn record_response(&self, path: &str, status: u16, code: Option<&str>) {
+        self.responses
+            .borrow_mut()
+            .push((path.to_owned(), status, code.map(str::to_owned)));
+    }
+
+    pub(crate) fn take_refusals(&self) -> Vec<(String, u16, Option<String>)> {
+        let mut taken = std::mem::take(&mut *self.responses.borrow_mut());
+        taken.extend(
+            self.routers
+                .take_refusals()
+                .into_iter()
+                .map(|(path, code)| (path, 403, code)),
+        );
+        taken
     }
 
     pub(crate) fn steps(&self) -> usize {
@@ -282,10 +293,6 @@ impl Env {
 
     pub(crate) fn routers(&self) -> Arc<Routers> {
         Arc::clone(&self.routers)
-    }
-
-    pub(crate) fn take_refusals(&self) -> Vec<(String, Option<String>)> {
-        self.routers.take_refusals()
     }
 
     pub(crate) fn take_errors(&self) -> Vec<String> {

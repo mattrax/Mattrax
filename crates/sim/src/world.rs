@@ -28,7 +28,7 @@ use mttx_api_backend::{app_router, identity::sessions, install_tls_provider, val
 use mttx_depot::{CommandState, Depot};
 use mttx_domain::{Clock, DeviceActionKind, DevicePlatform, DeviceState, Entropy, TenantId};
 use mttx_storage::Storage;
-use mttx_testkit::{Credential, DpopKey, TestRequest};
+use mttx_testkit::{Credential, DpopKey};
 use serde_json::{Value, json};
 
 use crate::base::people::{Actor, Grant, Role};
@@ -343,8 +343,7 @@ impl World {
             idp: &idp,
             config,
         };
-        let cloud = crate::services::connect(&ctx);
-        let services = crate::services::ServicesWorld::new();
+        let services = crate::services::ServicesWorld::new(&ctx);
         let apple = crate::apple::AppleWorld::new(&ctx);
         let ci = crate::ci::CiWorld::new(&ctx);
         let saml = crate::saml::SamlWorld::new(&ctx);
@@ -369,7 +368,7 @@ impl World {
             built.push(replica);
         }
         let mut world = Self {
-            env: crate::env::Env::new(shared, built, routers, seed, gate, observed, dns, cloud),
+            env: crate::env::Env::new(shared, built, routers, seed, gate, observed, dns),
             _observer: observer,
             audit: crate::audit::AuditLedger::default(),
             services,
@@ -397,8 +396,7 @@ impl World {
             "access": [{ "provider": crate::base::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
         } });
         config["tenant"]["providers"] = json!([sso_provider()]);
-        let reply = self
-            .browser(
+        let reply = self.env.browser(&self.services.fake,
                 0,
                 Method::POST,
                 "/api/v1/tenants",
@@ -542,153 +540,6 @@ impl World {
         Ok(())
     }
 
-    /// Sends one request to `replica`. Fails the trial on a 5xx or on any
-    /// response that contains a session secret.
-    /// Commits the draft a create request returned, as a client does once the draft's files are
-    /// uploaded. A create that didn't return a draft is returned unchanged.
-    pub(crate) async fn commit_created(
-        &self,
-        replica: usize,
-        deployments: &str,
-        auth: Auth<'_>,
-        created: Reply,
-    ) -> Result<Reply, Failure> {
-        let Some(id) = created.body.get("id").and_then(Value::as_str) else {
-            return Ok(created);
-        };
-        if !(200..300).contains(&created.status) {
-            return Ok(created);
-        }
-        self.call(
-            replica,
-            Method::POST,
-            &format!("{deployments}/{id}/commit"),
-            auth,
-            None,
-        )
-        .await
-    }
-
-    pub(crate) async fn call(
-        &self,
-        replica: usize,
-        method: Method,
-        path: &str,
-        auth: Auth<'_>,
-        body: Option<Value>,
-    ) -> Result<Reply, Failure> {
-        let replica = self.env.replica_slot(replica);
-        let url = format!("{PUBLIC_URL}{path}");
-        let mut request: TestRequest<'_> =
-            TestRequest::new(&*self.env.replica(replica).router, method.clone(), path);
-        let label = format!("{method} {path} on replica {replica}");
-        match auth {
-            Auth::Bearer(credential) => {
-                let proof = credential.key.proof_at(
-                    method.as_str(),
-                    &url,
-                    Some(&credential.secret),
-                    self.env.iat(),
-                    &self.env.jti(),
-                );
-                request = request
-                    .header("authorization", format!("DPoP {}", credential.secret))
-                    .header("dpop", proof);
-            }
-            Auth::Cookie(credential, origin) => {
-                request = request
-                    .header("cookie", format!("{SESSION_COOKIE}={}", credential.secret))
-                    .header("origin", origin);
-            }
-        }
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        self.finish(path, &label, request).await
-    }
-
-    /// Sends a browser's request to `replica`, with the headers it carries.
-    pub(crate) async fn browser(
-        &self,
-        replica: usize,
-        method: Method,
-        path: &str,
-        headers: &[(&'static str, String)],
-        body: Option<Value>,
-    ) -> Result<Reply, Failure> {
-        let replica = self.env.replica_slot(replica);
-        let label = format!("{method} {path} on replica {replica}");
-        let mut request: TestRequest<'_> =
-            TestRequest::new(&*self.env.replica(replica).router, method, path);
-        for (name, value) in headers {
-            request = request.header(name, value.clone());
-        }
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        self.finish(path, &label, request).await
-    }
-
-    /// Sends `request` and judges the response: no 5xx without an injected
-    /// outage, and no secret the world issued echoed back.
-    /// Sends a request for \`path\` and judges the reply. Every refusal of a tenant route is noted,
-    /// whichever transport sent it, so the audit check can match each denial the server logged.
-    pub(crate) async fn finish(
-        &self,
-        path: &str,
-        label: &str,
-        request: TestRequest<'_>,
-    ) -> Result<Reply, Failure> {
-        let response = request.send().await;
-        let text = response.text();
-        let reply = self.judge(label, response.status.as_u16(), response.headers, &text)?;
-        self.note_refusal(path, reply.status, reply.code());
-        Ok(reply)
-    }
-
-    /// Judges a response: no 5xx without an injected outage, and no secret the
-    /// world issued echoed back.
-    pub(crate) fn judge(
-        &self,
-        label: &str,
-        status: u16,
-        headers: http::HeaderMap,
-        text: &str,
-    ) -> Result<Reply, Failure> {
-        let reply = Reply {
-            status,
-            headers,
-            body: serde_json::from_str(text).unwrap_or(Value::Null),
-        };
-        let outage = (status == 502 || status == 503)
-            && (self.env.outage()
-                || (self.env.idp_down_anywhere() && reply.code() == Some("idp-unavailable")));
-        let ungreeted = self.env.replicas().any(|replica| {
-            replica.state.services_enabled()
-                && replica.state.cloud.services.client_secret().is_none()
-        });
-        let outage = outage
-            || ((self.env.cloud_services().unverifiable() || ungreeted)
-                && status == 503
-                && text.contains("\"services-unavailable\""))
-            || (status == 503 && reply.code() == Some("session-refreshing"));
-        if status >= 500 && !outage {
-            return Err(Failure::new(
-                "no-5xx",
-                format!("{label} returned {status}: {text}"),
-            ));
-        }
-        for secret in self.env.secrets() {
-            if text.contains(secret.as_str()) {
-                return Err(Failure::new(
-                    "no-secret-echo",
-                    format!("{label} echoed a secret"),
-                ));
-            }
-        }
-        Ok(reply)
-    }
-
     /// A browser signs in through the people's provider, from `tenant`'s
     /// sign-in page when given, to decide `handoff`, and confirms it with
     /// `user_code`, after a wrong code first when `wrong_code_first`. Returns
@@ -709,7 +560,9 @@ impl World {
     ) -> Result<Option<Reply>, Failure> {
         let origin = ("origin", PUBLIC_URL.to_owned());
         let start = self
+            .env
             .browser(
+                &self.services.fake,
                 replica,
                 Method::POST,
                 "/internal/auth/sso/start",
@@ -752,7 +605,9 @@ impl World {
             return Ok(None);
         };
         let callback = self
+            .env
             .browser(
+                &self.services.fake,
                 replica,
                 Method::GET,
                 &format!("/auth/sso/callback?code={code}&state={state}"),
@@ -786,7 +641,9 @@ impl World {
         };
         if wrong_code_first {
             let wrong = self
+                .env
                 .browser(
+                    &self.services.fake,
                     replica,
                     Method::POST,
                     &path,
@@ -802,7 +659,9 @@ impl World {
             }
         }
         let decided = self
+            .env
             .browser(
+                &self.services.fake,
                 replica,
                 Method::POST,
                 &path,
@@ -818,7 +677,9 @@ impl World {
         }
         if confirmed(&decided) {
             let again = self
+                .env
                 .browser(
+                    &self.services.fake,
                     replica,
                     Method::POST,
                     &path,
@@ -853,7 +714,7 @@ impl World {
                 services: services_on.then(|| {
                     (
                         SERVICES_HOST,
-                        Arc::clone(self.env.cloud_services()) as Arc<dyn mttx_egress::Egress>,
+                        Arc::clone(&self.services.fake) as Arc<dyn mttx_egress::Egress>,
                     )
                 }),
             }),
@@ -923,7 +784,7 @@ impl World {
             return true;
         }
         self.env.idp_down_anywhere()
-            || self.env.cloud_services().is_down()
+            || self.services.fake.is_down()
             || !self.env.idp().is_active(actor.email().as_str())
     }
 
@@ -1095,18 +956,15 @@ impl World {
     async fn cli_account_sign_in(&mut self, actor: Actor, wrong_code: bool) -> Result<(), Failure> {
         if self.config().services == ServicesMode::Off
             || self.cli_account(actor)
-            || self.env.cloud_services().is_down()
-            || !self
-                .env
-                .cloud_services()
-                .account_active(actor.email().as_str())
+            || self.services.fake.is_down()
+            || !self.services.fake.account_active(actor.email().as_str())
         {
             return Ok(());
         }
         self.cli(actor);
         let context = self.cli_context(actor, 0);
         let before = stored_sessions(&context)?;
-        let fake = Arc::clone(self.env.cloud_services());
+        let fake = Arc::clone(&self.services.fake);
         let (sender, receiver) = tokio::sync::oneshot::channel::<String>();
         let mut sender = Some(sender);
         let cli = mttx_client::account::sign_in_account(&context, move |user_code, _| {
@@ -1308,7 +1166,7 @@ impl World {
         let renewable = mattrax
             && account
             && mattrax_identity == Some(identity.as_str())
-            && !self.env.cloud_services().is_down();
+            && !self.services.fake.is_down();
         if answered_expired && renewable && !renewed {
             return Err(Failure::new(
                 "cli-renew",
@@ -1356,7 +1214,7 @@ impl World {
                 return Ok(());
             }
             let context = self.cli_context(actor, replica);
-            let down = self.env.cloud_services().is_down();
+            let down = self.services.fake.is_down();
             let signed_out = mttx_client::sign_out_account(&context)
                 .await
                 .map_err(|error| Failure::new("cli", error.to_string()))?;
@@ -1370,7 +1228,7 @@ impl World {
                     .map_err(|error| Failure::new("cli", error))?
                     .account
                     .is_some()
-                || (!down && self.env.cloud_services().account_user(&token).is_some())
+                || (!down && self.services.fake.account_user(&token).is_some())
             {
                 return Err(Failure::new(
                     "account-sign-out",
@@ -1671,7 +1529,8 @@ impl World {
             .run(vec![
                 (
                     format!("list tenants on replica-{a}"),
-                    Box::pin(self.call(
+                    Box::pin(self.env.call(
+                        &self.services.fake,
                         a,
                         Method::GET,
                         "/api/v1/tenants",
@@ -1681,7 +1540,8 @@ impl World {
                 ),
                 (
                     format!("list tenants on replica-{b}"),
-                    Box::pin(self.call(
+                    Box::pin(self.env.call(
+                        &self.services.fake,
                         b,
                         Method::GET,
                         "/api/v1/tenants",
@@ -1757,7 +1617,9 @@ impl World {
             .map(|sessions| sessions.remove(position).credential)
             .ok_or_else(|| Failure::new("setup", "actor has no sessions"))?;
         let reply = self
+            .env
             .call(
+                &self.services.fake,
                 replica,
                 Method::DELETE,
                 "/api/v1/auth/session",
@@ -1864,7 +1726,15 @@ impl World {
             return Ok(());
         };
         let reply = self
-            .browser(replica, Method::POST, "/api/v1/tenants", &[], Some(body))
+            .env
+            .browser(
+                &self.services.fake,
+                replica,
+                Method::POST,
+                "/api/v1/tenants",
+                &[],
+                Some(body),
+            )
             .await?;
         self.judge_creation(existing, &id, (actor, creator, replica), created_by, &reply)
             .await?;
@@ -1885,7 +1755,7 @@ impl World {
         if creator == Creator::Services
             && self.services_on(replica)
             && reply.status == 503
-            && self.env.cloud_services().unverifiable()
+            && self.services.fake.unverifiable()
         {
             if existing.is_none() && self.tenant_exists(id).await? {
                 return Err(Failure::new(
@@ -1928,11 +1798,8 @@ impl World {
             }
             Some(index) if self.env.tenant(index).purged => {
                 expect(reply, "tenant-create", |status| status == 201)?;
-                if let Some(key) = self.env.cloud_services().server_key() {
-                    self.env
-                        .cloud_services()
-                        .cloud()
-                        .forget_purge(&key, id.as_str());
+                if let Some(key) = self.services.fake.server_key() {
+                    self.services.fake.cloud().forget_purge(&key, id.as_str());
                 }
                 *self.env.tenant_mut(index) =
                     TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);
@@ -2220,7 +2087,9 @@ impl World {
         };
         let id = &self.env.tenant(tenant).id;
         let reply = self
+            .env
             .call(
+                &self.services.fake,
                 replica,
                 Method::GET,
                 &format!("/api/v1/tenants/{id}"),
@@ -2253,8 +2122,7 @@ impl World {
         let credential = usable[index % usable.len()].clone();
         let id = self.env.tenant(tenant).id.clone();
         let access = BTreeMap::from([(self.env.tenant(tenant).creator, Role::Administrator)]);
-        let reply = self
-            .call(
+        let reply = self.env.call(&self.services.fake,
                 replica,
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/deployments"),
@@ -2346,7 +2214,8 @@ impl World {
                 .map_err(|error| Failure::new("envelope", format!("{label}: {error:?}")))?;
             text = String::from_utf8_lossy(&opened).into_owned();
         }
-        self.judge(&label, status, headers, &text)
+        self.env
+            .judge(&self.services.fake, &label, status, headers, &text)
     }
 
     pub(crate) async fn complete(
@@ -2714,15 +2583,10 @@ impl World {
                 hosted.allowed_devices
             }
             Some(Allowance::Unlimited) | None if !status.hosted => None,
-            _ => match self.env.cloud_services().server_key().filter(|_| reachable) {
+            _ => match self.services.fake.server_key().filter(|_| reachable) {
                 Some(key) => {
                     self.env.cover("allowance-refreshed-live");
-                    match self
-                        .env
-                        .cloud_services()
-                        .cloud()
-                        .allowance(&key, id.as_str(), now)
-                    {
+                    match self.services.fake.cloud().allowance(&key, id.as_str(), now) {
                         Allowance::Unlimited => None,
                         Allowance::Hosted(fresh) => fresh.allowed_devices,
                     }

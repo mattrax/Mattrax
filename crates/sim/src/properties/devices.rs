@@ -44,7 +44,9 @@ impl World {
             let mut listed = BTreeMap::new();
             for platform in ["android", "apple"] {
                 let reply = self
+                    .env
                     .call(
+                        &self.services.fake,
                         replica,
                         Method::GET,
                         &format!(
@@ -106,7 +108,9 @@ impl World {
                     self.declarations_agree(replica, device).await?;
                 }
                 let detail = self
+                    .env
                     .call(
+                        &self.services.fake,
                         replica,
                         Method::GET,
                         &format!("/api/v1/tenants/{}/devices/{}", model.id, server.id),
@@ -147,7 +151,9 @@ impl World {
                     ));
                 }
                 let actions = self
+                    .env
                     .call(
+                        &self.services.fake,
                         replica,
                         Method::GET,
                         &format!(
@@ -255,7 +261,9 @@ impl World {
                 }
                 if removable == Some(false) {
                     let refused = self
+                        .env
                         .call(
+                            &self.services.fake,
                             replica,
                             Method::DELETE,
                             &format!("/api/v1/tenants/{}/devices/{}", model.id, server.id),

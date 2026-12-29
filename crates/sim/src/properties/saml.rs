@@ -32,7 +32,9 @@ impl World {
                 let expected = self.saml_expected(session, tenant, &deleted);
                 let id = self.env.tenant(tenant).id.clone();
                 let reply = self
+                    .env
                     .browser(
+                        &self.services.fake,
                         replica,
                         Method::GET,
                         &format!("/api/v1/tenants/{id}/deployments"),
@@ -74,7 +76,15 @@ impl World {
                 }
             }
             let list = self
-                .browser(replica, Method::GET, "/api/v1/tenants", &cookie, None)
+                .env
+                .browser(
+                    &self.services.fake,
+                    replica,
+                    Method::GET,
+                    "/api/v1/tenants",
+                    &cookie,
+                    None,
+                )
                 .await?;
             if alive {
                 let listed: BTreeSet<String> = list

@@ -66,7 +66,7 @@ impl World {
 
     /// The audit log's properties, after every step.
     pub(super) async fn check_audit(&mut self) -> Result<(), Failure> {
-        self.take_refusals();
+        self.audit.take_refusals(&self.env);
         if let Some(purged_at) = self.audit.purged_at.take() {
             self.check_retention(purged_at).await?;
         }
@@ -179,7 +179,7 @@ impl World {
     /// Judges the denials a step's refused requests produced, against the administrators the step
     /// began with: a request that ran before the step's own changes was refused by the old state.
     pub(crate) async fn judge_step(&mut self) -> Result<(), Failure> {
-        let refused = self.take_refusals();
+        let refused = self.audit.take_refusals(&self.env);
         let before = self.audit.before_step.borrow().clone();
         for id in refused {
             let Some(index) = self.env.tenants().position(|tenant| tenant.id == id) else {

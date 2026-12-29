@@ -587,7 +587,9 @@ impl World {
         if let Some(body) = body {
             request = request.json(body);
         }
-        self.finish(path, &label, request).await
+        self.env
+            .finish(&self.services.fake, path, &label, request)
+            .await
     }
 
     /// Whether the depot holds `tenant` as soft-deleted, or not at all.

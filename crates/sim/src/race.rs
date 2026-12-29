@@ -274,14 +274,16 @@ impl World {
 
     /// Sends one prepared request to its replica.
     pub(crate) async fn send(&self, request: &Prepared) -> Result<Reply, Failure> {
-        self.call(
-            request.replica,
-            request.method.clone(),
-            &request.path,
-            Auth::Bearer(&request.credential),
-            request.body.clone(),
-        )
-        .await
+        self.env
+            .call(
+                &self.services.fake,
+                request.replica,
+                request.method.clone(),
+                &request.path,
+                Auth::Bearer(&request.credential),
+                request.body.clone(),
+            )
+            .await
     }
 
     /// Builds and sends the request for an action whose reply the caller
@@ -308,13 +310,15 @@ impl World {
                     "/api/v1/tenants/{}/deployments",
                     self.env.tenant(request.tenant_index()).id
                 );
-                self.commit_created(
-                    request.replica,
-                    &deployments,
-                    Auth::Bearer(&request.credential),
-                    reply,
-                )
-                .await?
+                self.env
+                    .commit_created(
+                        &self.services.fake,
+                        request.replica,
+                        &deployments,
+                        Auth::Bearer(&request.credential),
+                        reply,
+                    )
+                    .await?
             }
             _ => reply,
         };
@@ -510,7 +514,9 @@ impl World {
                         self.env.tenant(*tenant).id
                     );
                     let committed = self
+                        .env
                         .commit_created(
+                            &self.services.fake,
                             part.replica,
                             &deployments,
                             Auth::Bearer(&part.credential),

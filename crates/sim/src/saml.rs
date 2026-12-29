@@ -584,12 +584,14 @@ impl World {
             ),
         )
         .form(&[("SAMLResponse", response), ("RelayState", relay_state)]);
-        self.finish(
-            "/auth/sso/acs",
-            &format!("POST /auth/sso/acs on replica {index}"),
-            request,
-        )
-        .await
+        self.env
+            .finish(
+                &self.services.fake,
+                "/auth/sso/acs",
+                &format!("POST /auth/sso/acs on replica {index}"),
+                request,
+            )
+            .await
     }
 
     /// What the IdP answers to the `AuthnRequest` at `location`, as the form
@@ -710,7 +712,9 @@ impl World {
         let deleted = self.tenant_deleted(tenant).await?;
         let grant = active_grant(self.env.tenant_slice(), tenant);
         let start = self
+            .env
             .browser(
+                &self.services.fake,
                 replica,
                 Method::POST,
                 "/internal/auth/sso/start",

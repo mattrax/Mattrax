@@ -396,7 +396,9 @@ impl World {
         if kind == DeviceActionKind::Unenroll && ok(reply) {
             let device_path = format!("{}/devices/{device_id}", self.tenant_path(tenant));
             let removed = self
+                .env
                 .call(
+                    &self.services.fake,
                     request.replica,
                     Method::DELETE,
                     &device_path,
@@ -728,7 +730,9 @@ impl World {
                     return Ok(());
                 };
                 let reply = self
+                    .env
                     .call(
+                        &self.services.fake,
                         replica,
                         Method::POST,
                         &format!("{}/deployments/{id}/approve", self.tenant_path(tenant)),
@@ -747,7 +751,9 @@ impl World {
                     return Ok(());
                 }
                 let reply = self
+                    .env
                     .call(
+                        &self.services.fake,
                         replica,
                         Method::DELETE,
                         &self.tenant_path(tenant),
@@ -760,7 +766,9 @@ impl World {
             }
             CsrfTarget::SignOut => {
                 let reply = self
+                    .env
                     .call(
+                        &self.services.fake,
                         replica,
                         Method::DELETE,
                         "/api/v1/auth/session",
@@ -770,7 +778,9 @@ impl World {
                     .await?;
                 refused(&reply, "sign-out")?;
                 let still = self
+                    .env
                     .call(
+                        &self.services.fake,
                         replica,
                         Method::GET,
                         "/api/v1/tenants",
@@ -794,14 +804,16 @@ impl World {
     }
 
     async fn sso_start(&self, replica: usize) -> Result<Reply, Failure> {
-        self.browser(
-            replica,
-            Method::POST,
-            "/internal/auth/sso/start",
-            &[("origin", PUBLIC_URL.to_owned())],
-            Some(self.sso_start_body(None, None)),
-        )
-        .await
+        self.env
+            .browser(
+                &self.services.fake,
+                replica,
+                Method::POST,
+                "/internal/auth/sso/start",
+                &[("origin", PUBLIC_URL.to_owned())],
+                Some(self.sso_start_body(None, None)),
+            )
+            .await
     }
 
     /// The attacker starts a sign-in, finishes it at the IdP as themself and
@@ -850,7 +862,9 @@ impl World {
             return Ok(());
         };
         let callback = self
+            .env
             .browser(
+                &self.services.fake,
                 replica,
                 Method::GET,
                 &format!("/auth/sso/callback?code={code}&state={state}"),

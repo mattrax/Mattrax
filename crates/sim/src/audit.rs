@@ -28,6 +28,7 @@ use mttx_domain::{AuditEventId, DeviceState, TenantId, Timestamp};
 use crate::base::failure::Failure;
 use crate::base::people::Actor;
 use crate::ci::CiAction;
+use crate::env::Env;
 use crate::state::tenant::TenantModel;
 use crate::world::World;
 
@@ -256,11 +257,41 @@ pub(crate) struct AuditLedger {
     poller: Option<JoinHandle<()>>,
     /// Set by a purge in the step being checked: the time it ran.
     pub(crate) purged_at: Option<Timestamp>,
-    /// The refusals the server answered since the last check: the tenant, and the route refused.
-    pub(crate) refusals: RefCell<Vec<(TenantId, String)>>,
 }
 
 impl AuditLedger {
+    /// Records one `auth.access_denied` event for each refusal the server answered since the
+    /// last check. A refusal is a 403 with a permission code on a tenant route.
+    pub(crate) fn take_refusals(&mut self, env: &Env) -> BTreeSet<TenantId> {
+        let refusals: Vec<(TenantId, String)> = env
+            .take_refusals()
+            .into_iter()
+            .filter_map(|(path, status, code)| {
+                let refused = status == 403
+                    && matches!(
+                        code.as_deref(),
+                        Some("insufficient-permission" | "no-access" | "not-allowed")
+                    );
+                let tenant = path
+                    .strip_prefix("/api/v1/tenants/")
+                    .and_then(|rest| rest.split(['/', '?']).next())
+                    .and_then(|id| TenantId::parse(id).ok())?;
+                (refused).then(|| (tenant, route(&path)))
+            })
+            .collect();
+        let tenants: BTreeSet<TenantId> =
+            refusals.iter().map(|(tenant, _)| tenant.clone()).collect();
+        for (tenant, path) in refusals {
+            let now = env.clock().now();
+            self.denials.push(Expected {
+                tenant,
+                key: key(AuditKind::AuthAccessDenied, &Names::default(), &path),
+                at: now,
+            });
+        }
+        tenants
+    }
+
     /// Drops every expectation of a tenant, after its events are purged or its ID is reused.
     pub(crate) fn forget(&mut self, tenant: &TenantId) {
         self.committed.retain(|expected| &expected.tenant != tenant);
@@ -473,42 +504,6 @@ impl World {
                 at: now,
             });
         }
-    }
-
-    /// Notes a response that refused a tenant route for lack of permission, from the route it
-    /// was for. The server records one `auth.access_denied` event for each such refusal.
-    pub(crate) fn note_refusal(&self, path: &str, status: u16, code: Option<&str>) {
-        let refused = status == 403
-            && matches!(
-                code,
-                Some("insufficient-permission" | "no-access" | "not-allowed")
-            );
-        let tenant = path
-            .strip_prefix("/api/v1/tenants/")
-            .and_then(|rest| rest.split(['/', '?']).next())
-            .and_then(|id| TenantId::parse(id).ok());
-        if let (true, Some(tenant)) = (refused, tenant) {
-            self.audit.refusals.borrow_mut().push((tenant, route(path)));
-        }
-    }
-
-    /// Records one `auth.access_denied` event for each refusal noted since the last check.
-    pub(crate) fn take_refusals(&mut self) -> BTreeSet<TenantId> {
-        for (path, code) in self.env.take_refusals() {
-            self.note_refusal(&path, 403, code.as_deref());
-        }
-        let refusals = std::mem::take(&mut *self.audit.refusals.borrow_mut());
-        let tenants: BTreeSet<TenantId> =
-            refusals.iter().map(|(tenant, _)| tenant.clone()).collect();
-        for (tenant, path) in refusals {
-            let now = self.env.clock().now();
-            self.audit.denials.push(Expected {
-                tenant,
-                key: key(AuditKind::AuthAccessDenied, &Names::default(), &path),
-                at: now,
-            });
-        }
-        tenants
     }
 
     /// Records a tenant's creation by `created_by`.

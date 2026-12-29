@@ -41,7 +41,7 @@ impl World {
         while still < 4 {
             self.env.background().settle().await;
             tokio::task::yield_now().await;
-            let now = self.env.cloud_services().cloud().settle_mark();
+            let now = self.services.fake.cloud().settle_mark();
             if last == Some(now) {
                 still += 1;
             } else {

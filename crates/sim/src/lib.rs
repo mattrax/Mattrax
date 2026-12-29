@@ -26,6 +26,7 @@ pub mod model;
 mod net;
 mod properties;
 mod race;
+mod request;
 mod saml;
 mod services;
 mod state;

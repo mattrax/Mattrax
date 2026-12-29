@@ -1107,7 +1107,9 @@ impl World {
             &extras,
         );
         let reply = self
+            .env
             .call(
+                &self.services.fake,
                 replica,
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/deployments"),
@@ -1116,7 +1118,9 @@ impl World {
             )
             .await?;
         let reply = self
+            .env
             .commit_created(
+                &self.services.fake,
                 replica,
                 &format!("/api/v1/tenants/{id}/deployments"),
                 Auth::Bearer(&credential),
@@ -1950,7 +1954,9 @@ impl World {
         let allowed = self.env.role_of(actor, tenant) == Some(Role::Administrator);
         let id = self.env.tenant(tenant).id.clone();
         let reply = self
+            .env
             .call(
+                &self.services.fake,
                 replica,
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/devices/{device_id}/actions"),
@@ -2059,7 +2065,15 @@ impl World {
         );
         let before = if allowed {
             let read = self
-                .call(replica, Method::GET, &path, Auth::Bearer(&credential), None)
+                .env
+                .call(
+                    &self.services.fake,
+                    replica,
+                    Method::GET,
+                    &path,
+                    Auth::Bearer(&credential),
+                    None,
+                )
                 .await?;
             expect(&read, "apple-actions", |status| status == 200)?;
             Some(read.body)
@@ -2067,7 +2081,9 @@ impl World {
             None
         };
         let reply = self
+            .env
             .call(
+                &self.services.fake,
                 replica,
                 Method::DELETE,
                 &path,

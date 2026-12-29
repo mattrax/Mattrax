@@ -20,7 +20,9 @@ impl World {
                 continue;
             };
             let reply = self
+                .env
                 .call(
+                    &self.services.fake,
                     replica,
                     Method::GET,
                     &format!("/api/v1/tenants/{}", model.id),

@@ -69,7 +69,9 @@ impl World {
                 .await
                 .map_err(|error| Failure::new("draft-hidden", error.to_string()))?;
             let listed = self
+                .env
                 .call(
+                    &self.services.fake,
                     replica,
                     Method::GET,
                     &format!("/api/v1/tenants/{}/deployments", model.id),
@@ -128,7 +130,9 @@ impl World {
             ),
         ] {
             let reply = self
+                .env
                 .call(
+                    &self.services.fake,
                     replica,
                     method.clone(),
                     &path,

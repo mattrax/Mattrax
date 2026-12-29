@@ -245,7 +245,9 @@ impl World {
         }
         let path = format!("/api/v1/tenants/{}/deployments", model.id);
         let created = self
+            .env
             .call(
+                &self.services.fake,
                 replica,
                 Method::POST,
                 &path,
@@ -313,7 +315,9 @@ impl World {
                 model.id
             );
             let reply = self
+                .env
                 .call(
+                    &self.services.fake,
                     replica,
                     Method::POST,
                     &path,
@@ -458,7 +462,9 @@ impl World {
         let mut round = 1;
         loop {
             let reply = self
+                .env
                 .call(
+                    &self.services.fake,
                     replica,
                     Method::POST,
                     &format!("{base}/commit"),
@@ -475,7 +481,9 @@ impl World {
             match reply.code() {
                 Some("missing-files") if round < COMMIT_ROUNDS => {
                     let refreshed = self
+                        .env
                         .call(
+                            &self.services.fake,
                             replica,
                             Method::POST,
                             &format!("{base}/uploads"),
@@ -538,7 +546,13 @@ impl World {
                     .body(bytes.to_vec());
             let response = request.send().await;
             let text = response.text();
-            let reply = self.judge(&label, response.status.as_u16(), response.headers, &text)?;
+            let reply = self.env.judge(
+                &self.services.fake,
+                &label,
+                response.status.as_u16(),
+                response.headers,
+                &text,
+            )?;
             expect(&reply, "draft-upload", |status| {
                 (200..300).contains(&status)
             })?;

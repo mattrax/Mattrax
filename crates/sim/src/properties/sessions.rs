@@ -29,7 +29,9 @@ impl World {
                 continue;
             };
             let reply = self
+                .env
                 .call(
+                    &self.services.fake,
                     replica,
                     Method::GET,
                     "/api/v1/tenants",
@@ -111,7 +113,9 @@ impl World {
         }
         for (actor, credential) in self.env.ended() {
             let reply = self
+                .env
                 .call(
+                    &self.services.fake,
                     replica,
                     Method::GET,
                     "/api/v1/tenants",
@@ -137,7 +141,9 @@ impl World {
         for (actor, credential) in self.env.signed_out() {
             for replica in 0..self.env.replica_count() {
                 let reply = self
+                    .env
                     .call(
+                        &self.services.fake,
                         replica,
                         Method::GET,
                         "/api/v1/tenants",
