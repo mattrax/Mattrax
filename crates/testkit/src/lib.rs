@@ -34,6 +34,7 @@ mod cloud;
 mod creator;
 mod dpop;
 mod fake_http;
+mod keys;
 mod oidc;
 mod polls;
 mod response;
@@ -50,13 +51,14 @@ pub use android::{
 pub use apple::{
     APPLE_TOPIC, ApnsIdentity, AppleCommand, AppleDevice, AppleDeviceIdentity, AppleTenant,
     CHECKIN_CONTENT_TYPE, EnrollmentProfile, MDM_PATH, ProfileService, RESULT_CONTENT_TYPE,
-    ScepClient, ScepReply, fake_apple_device_ca, mdm_signature, plist_xml, pstr,
+    ScepClient, ScepReply, mdm_signature, plist_xml, pstr,
 };
 pub use auth::{Browser, Credential};
 pub use cloud::{CloudSocket, FakeCloud};
 pub use creator::{GRANT_TYPE, TestSetupSecret, sign_es256};
 pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
+pub use keys::fake_apple_device_ca;
 pub use oidc::{
     CLIENT_SECRET, GithubActions, GithubJob, IssuerKeys, OidcIssuer, discovery, sign_test_token,
     test_jwks,
