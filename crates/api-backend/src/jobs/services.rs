@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
-use mttx_authz::AllowanceRefresh;
+use mttx_authz::{AllowanceRefresh, Background, Tenant};
 use mttx_depot::machines::DomainEntropy;
 use mttx_domain::TenantId;
 use mttx_egress::{Policy, WebSocket, WebSocketRequest};
@@ -160,7 +160,11 @@ pub async fn allowance(state: &ApiState, tenant: &TenantId) -> Result<Option<All
 
 /// Tells Cloud Services how many devices `tenant` has over this replica's connection,
 /// and stores the allowance it answers.
-pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<Allowance, CallError> {
+pub async fn report_usage(
+    state: &ApiState,
+    background: &Background,
+    tenant: &TenantId,
+) -> Result<Allowance, CallError> {
     let internal = |error: String| CallError::Internal(error);
     let active_devices = state
         .store
@@ -176,11 +180,7 @@ pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<Allowan
     let allowance: Allowance =
         serde_json::from_value(body).map_err(|error| internal(error.to_string()))?;
     let stored = serde_json::to_string(&allowance).map_err(|error| internal(error.to_string()))?;
-    let grant = state
-        .server
-        .authority
-        .background()
-        .system::<AllowanceRefresh>(tenant.clone());
+    let grant = background.system::<AllowanceRefresh, _>(Tenant { id: tenant.clone() });
     state
         .store
         .depot
@@ -238,6 +238,7 @@ fn effective_limit(max_devices: Option<u32>, limit: Option<u32>) -> Option<u32> 
 
 pub async fn device_limit(
     state: &ApiState,
+    background: &Background,
     tenant: &TenantId,
     max_devices: Option<u32>,
 ) -> Result<Option<u32>, String> {
@@ -256,7 +257,7 @@ pub async fn device_limit(
         state.cloud.services.status().hosted,
     ) {
         LimitPlan::Use(limit) => limit,
-        LimitPlan::Ask => match report_usage(state, tenant).await {
+        LimitPlan::Ask => match report_usage(state, background, tenant).await {
             Ok(allowance) => fresh_limit(allowance),
             Err(error) => {
                 tracing::info!(%tenant, ?error, "services: enforced the stored allowance");
@@ -269,18 +270,18 @@ pub async fn device_limit(
 
 /// A device joined `tenant`: a hosted server reports its devices so Cloud Services
 /// meters them and answers a fresh allowance.
-pub async fn enrolled(state: &ApiState, tenant: &TenantId) {
+pub async fn enrolled(state: &ApiState, background: &Background, tenant: &TenantId) {
     let status = state.cloud.services.status();
     if !(status.connected && status.hosted) {
         return;
     }
-    if let Err(error) = report_usage(state, tenant).await {
+    if let Err(error) = report_usage(state, background, tenant).await {
         tracing::warn!(%tenant, ?error, "services: could not report usage");
     }
 }
 
 /// A hosted server reports every active tenant's devices, once an hour across replicas.
-pub async fn report_all(state: &ApiState) {
+pub async fn report_all(state: &ApiState, background: &Background) {
     let status = state.cloud.services.status();
     if !(status.connected && status.hosted) {
         return;
@@ -310,7 +311,7 @@ pub async fn report_all(state: &ApiState) {
         }
     };
     for tenant in tenants {
-        if let Err(error) = report_usage(state, &tenant.id).await {
+        if let Err(error) = report_usage(state, background, &tenant.id).await {
             tracing::warn!(tenant = %tenant.id, ?error, "services: could not report usage");
         }
     }

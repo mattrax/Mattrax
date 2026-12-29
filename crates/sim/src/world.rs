@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::{Method, StatusCode};
+use mttx_api_backend::Authority;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
@@ -454,6 +455,7 @@ impl Reply {
 
 pub(crate) struct Replica {
     pub state: Arc<ApiState>,
+    pub authority: Authority,
     pub router: Arc<ruse::Router>,
     /// Whether this replica runs with Cloud Services on.
     pub services: bool,
@@ -463,9 +465,10 @@ pub(crate) struct Replica {
 }
 
 impl Replica {
-    pub(crate) fn new(state: Arc<ApiState>, services: bool) -> Self {
-        validate_app_access(Arc::clone(&state)).expect("the app declares its access control");
-        let router = Arc::new(app_router(Arc::clone(&state)));
+    pub(crate) fn new(state: Arc<ApiState>, authority: Authority, services: bool) -> Self {
+        validate_app_access(Arc::clone(&state), authority.clone())
+            .expect("the app declares its access control");
+        let router = Arc::new(app_router(Arc::clone(&state), authority.clone()));
         #[expect(
             clippy::disallowed_methods,
             reason = "the connection runs for the replica's life on the trial's runtime, as mattrax serve runs it; the world settles it after every step and aborts it with the replica"
@@ -473,6 +476,7 @@ impl Replica {
         let connection = tokio::spawn(mttx_api_backend::jobs::services::run(Arc::clone(&state)));
         Self {
             state,
+            authority,
             router,
             services,
             connection,
@@ -635,7 +639,7 @@ impl Shared {
         &self,
         replica: usize,
         services: bool,
-    ) -> Result<Arc<ApiState>, Failure> {
+    ) -> Result<(Arc<ApiState>, Authority), Failure> {
         let seams = Seams {
             clock: Arc::clone(&self.clock),
             entropy: Arc::clone(&self.entropy),
@@ -655,7 +659,7 @@ impl Shared {
             self.config.services,
             services,
         ));
-        let mut state = ApiState::new(
+        let (mut state, authority) = ApiState::compose(
             &settings,
             Arc::clone(&self.storage),
             Arc::clone(&self.depot),
@@ -665,7 +669,7 @@ impl Shared {
         .await
         .map_err(|error| Failure::new("setup", error))?;
         crate::apple::trust_device_ca(&mut state)?;
-        Ok(state)
+        Ok((state, authority))
     }
 }
 
@@ -811,7 +815,8 @@ impl World {
         let mut built = Vec::new();
         let routers = Arc::new(Routers::default());
         for index in 0..replicas.max(1) {
-            let replica = Replica::new(shared.state(index, services_on).await?, services_on);
+            let (state, authority) = shared.state(index, services_on).await?;
+            let replica = Replica::new(state, authority, services_on);
             routers.set(index, Arc::clone(&replica.router));
             built.push(replica);
         }
@@ -2176,8 +2181,8 @@ impl World {
     pub(crate) async fn restart_replica(&mut self, replica: usize) -> Result<(), Failure> {
         let index = self.replica(replica);
         let services = self.replicas[index].services;
-        let state = self.shared.state(index, services).await?;
-        self.replicas[index] = Replica::new(state, services);
+        let (state, authority) = self.shared.state(index, services).await?;
+        self.replicas[index] = Replica::new(state, authority, services);
         self.routers
             .set(index, Arc::clone(&self.replicas[index].router));
         Ok(())
@@ -2880,6 +2885,7 @@ impl World {
             &headers,
             None,
             body,
+            self.replicas[replica].authority.clone(),
         )
         .await;
         let status = response.status().as_u16();

@@ -22,7 +22,7 @@ fn main() {
     );
     let permissions: PermissionSet = [Permission::DevicesManage].into_iter().collect();
     let grant = Authority::new()
-        .tenant::<DevicesManage>(identity, TenantId::from_label("tnt"), &permissions)
+        .tenant::<DevicesManage, Tenant>(identity, TenantId::from_label("tnt"), &permissions)
         .expect("holds devices:manage");
     manage(&grant);
 }

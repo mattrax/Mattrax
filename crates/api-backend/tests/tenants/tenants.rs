@@ -652,7 +652,12 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
         .assert_status(StatusCode::OK);
 
     let now = mttx_testkit::now();
-    mttx_api_backend::jobs::purge::purge_due(&server.state, now.add_days(31)).await;
+    mttx_api_backend::jobs::purge::purge_due(
+        &server.state,
+        &server.authority().background(),
+        now.add_days(31),
+    )
+    .await;
     assert!(stored_keys(&server, &purged).await.is_empty());
     assert!(
         list_tenant_ids(&server, &purged, "deleted")

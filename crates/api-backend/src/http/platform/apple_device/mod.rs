@@ -1,5 +1,6 @@
 //! Device-facing Apple MDM routes: enrollment, SCEP, check-in, DDM and assets.
 
+use mttx_authz::Authority;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use base64::Engine as _;
 use http::{HeaderMap, Response, StatusCode};
 use mttx_api::DeviceActionType;
 use mttx_authz::{
-    Device as DevicePrincipal, DeviceProtocol, Grant, On, Tenant, TenantScoped, audit_event,
+    Device as DevicePrincipal, DeviceProtocol, Grant, Granted, On, Tenant, TenantScoped,
 };
 use mttx_depot::device::DeviceGrant;
 use mttx_depot::{
@@ -42,6 +43,7 @@ use crate::state::ApiState;
 
 mod enrollment;
 mod mdm;
+pub(crate) mod view;
 
 use enrollment::*;
 use mdm::*;
@@ -173,10 +175,10 @@ impl MdmCaller {
     /// The unbound grant for this caller's device, which may not exist yet.
     pub(super) fn unbound(
         &self,
-        state: &ApiState,
+        authority: &Authority,
     ) -> Grant<DeviceProtocol, Tenant, DevicePrincipal> {
         device_grant(
-            state,
+            authority,
             self.device_id(),
             DevicePlatform::Apple,
             self.tenant().clone(),
@@ -203,8 +205,7 @@ pub(super) async fn append_checkin<S: TenantScoped>(
     message: CheckinMessage,
     outcome: Outcome,
 ) -> Result<(), Response<Body>> {
-    let event = audit_event(
-        grant,
+    let event = grant.audit_event(
         new_event_id(state),
         state.now(),
         outcome,
@@ -314,6 +315,7 @@ pub(super) async fn verify_mdm(
     headers: &HeaderMap,
     body: &[u8],
     origin: Option<RequestOrigin>,
+    authority: Authority,
 ) -> Result<MdmCaller, Response<Body>> {
     let Some(header) = headers.get("mdm-signature") else {
         return Err(problem(
@@ -401,7 +403,7 @@ pub(super) async fn verify_mdm(
         return Err(internal_error("device is not an Apple device"));
     };
     let bound = device_grant(
-        state,
+        &authority,
         device.id.clone(),
         DevicePlatform::Apple,
         issuance.tenant_id.clone(),
@@ -421,11 +423,12 @@ pub(super) async fn verify_mdm(
 async fn mdm_with_body(
     state: Arc<ApiState>,
     req: ruse::Request<Input<(), (), (), Body>>,
+    authority: Authority,
 ) -> Response<Body> {
     let peer = req.peer_addr().map(|PeerAddr(addr)| addr.ip());
     let headers = req.raw().headers.clone();
     let body = req.payload.collect().await.unwrap_or_default();
-    mdm_response(state, &headers, &body, peer).await
+    mdm_response(state, &headers, &body, peer, authority.clone()).await
 }
 
 fn raw_route<I, F, Fut>(
@@ -447,7 +450,7 @@ where
         })
 }
 
-pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
+pub fn routes(state: Arc<ApiState>, authority: Authority) -> Vec<ErasedEndpoint> {
     let enroll_profile =
         Endpoint::<Input<EnrollTenantPath>, ruse::Response<status::Code<200>, Body>>::get(
             "appleEnrollProfile",
@@ -525,10 +528,16 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             "/mdm/apple/mdm",
         ),
         &state,
-        |state, req: ruse::Request<Input>| async move {
-            let peer = req.peer_addr().map(|PeerAddr(addr)| addr.ip());
-            let headers = req.raw().headers.clone();
-            mdm_response(state, &headers, &[], peer).await
+        {
+            let authority = authority.clone();
+            move |state: Arc<ApiState>, req: ruse::Request<Input>| {
+                let authority = authority.clone();
+                async move {
+                    let peer = req.peer_addr().map(|PeerAddr(addr)| addr.ip());
+                    let headers = req.raw().headers.clone();
+                    mdm_response(state, &headers, &[], peer, authority).await
+                }
+            }
         },
     );
     let mdm_post = raw_route(
@@ -537,7 +546,12 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             "/mdm/apple/mdm",
         ),
         &state,
-        mdm_with_body,
+        {
+            let authority = authority.clone();
+            move |state: Arc<ApiState>, req: ruse::Request<Input<(), (), (), Body>>| {
+                mdm_with_body(state, req, authority.clone())
+            }
+        },
     );
     let mdm_put = raw_route(
         Endpoint::<Input<(), (), (), Body>, ruse::Response<status::Code<200>, Body>>::put(
@@ -545,7 +559,12 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             "/mdm/apple/mdm",
         ),
         &state,
-        mdm_with_body,
+        {
+            let authority = authority.clone();
+            move |state: Arc<ApiState>, req: ruse::Request<Input<(), (), (), Body>>| {
+                mdm_with_body(state, req, authority.clone())
+            }
+        },
     );
     let asset = Endpoint::<Input<AssetPath>, ruse::Response<status::Code<200>, Body>>::get(
         "appleAsset",
@@ -554,11 +573,13 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
     .annotate(OpenAPI::Exclude(true))
     .handle({
         let state = Arc::clone(&state);
+        let authority = authority.clone();
         move |req| {
             let state = Arc::clone(&state);
+            let authority = authority.clone();
             async move {
                 let headers = req.raw().headers.clone();
-                let response = asset_response(&state, &headers, &req.path.policy).await;
+                let response = asset_response(&state, &headers, &req.path.policy, authority).await;
                 Ok::<_, ruse::Errors<()>>(Responses::raw(response))
             }
         }

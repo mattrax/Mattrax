@@ -3,6 +3,7 @@
 //! Pure: settings and names in, decisions out. Request gating, the TLS ask endpoint,
 //! device URLs and domain checks all go through here.
 
+use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Tenant, TenantId};
 
 use crate::settings::{Settings, TENANT_PLACEHOLDER};
@@ -22,6 +23,16 @@ pub enum HostKind {
     Tenant(TenantId),
     /// Any other host, normalised.
     Other(String),
+}
+
+/// The configuration's plain `tenant.management_host`, normalised.
+pub(crate) fn management_host_of(config: &ResolvedConfig) -> Option<String> {
+    config
+        .tenant
+        .management_host
+        .as_ref()
+        .and_then(|text| text.as_plain())
+        .and_then(mttx_config_schema::normalise_hostname)
 }
 
 /// The hosts this server answers for and the management origins it hands out.

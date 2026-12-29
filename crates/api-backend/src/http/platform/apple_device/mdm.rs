@@ -4,6 +4,7 @@
 //! records it in the depot's transaction with the change; one that changes nothing appends it.
 //! A check-in that can't be recorded fails.
 
+use mttx_authz::Authority;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
@@ -149,9 +150,10 @@ pub(super) async fn mdm_response(
     headers: &HeaderMap,
     body: &[u8],
     peer: Option<IpAddr>,
+    authority: Authority,
 ) -> Response<Body> {
     let origin = client_origin(peer, headers, &state.server.origin);
-    let caller = match verify_mdm(&state, headers, body, origin).await {
+    let caller = match verify_mdm(&state, headers, body, origin, authority.clone()).await {
         Ok(caller) => caller,
         Err(response) => return response,
     };
@@ -163,7 +165,7 @@ pub(super) async fn mdm_response(
         match CheckinRequest::from_plist(body) {
             Ok(request) => MdmMessage::Checkin(request),
             Err(error) => {
-                let grant = caller.unbound(&state);
+                let grant = caller.unbound(&authority);
                 return refuse(
                     &state,
                     &grant,
@@ -179,7 +181,7 @@ pub(super) async fn mdm_response(
         match plist::from_bytes::<CommandResults>(body) {
             Ok(report) => MdmMessage::Results(report),
             Err(error) => {
-                let grant = caller.unbound(&state);
+                let grant = caller.unbound(&authority);
                 return refuse(
                     &state,
                     &grant,
@@ -193,7 +195,7 @@ pub(super) async fn mdm_response(
         }
     };
     if !caller.claims(message.claimed_udid()) {
-        let grant = caller.unbound(&state);
+        let grant = caller.unbound(&authority);
         return refuse(
             &state,
             &grant,
@@ -222,8 +224,12 @@ pub(super) async fn mdm_response(
         }
     }
     match message {
-        MdmMessage::Checkin(request) => handle_checkin(state, caller, request).await,
-        MdmMessage::Results(report) => handle_command_results(state, caller, report).await,
+        MdmMessage::Checkin(request) => {
+            handle_checkin(state, caller, request, authority.clone()).await
+        }
+        MdmMessage::Results(report) => {
+            handle_command_results(state, caller, report, authority.clone()).await
+        }
     }
 }
 
@@ -231,13 +237,14 @@ async fn handle_authenticate(
     state: Arc<ApiState>,
     caller: &MdmCaller,
     message: CheckinRequestAuthenticate,
+    authority: Authority,
 ) -> Response<Body> {
     let tenant = caller.tenant().clone();
     let certificate = caller.certificate();
     let now = state.now();
     let checkin = CheckinMessage::AppleAuthenticate;
     let Some(udid) = message.udid.clone() else {
-        let grant = caller.unbound(&state);
+        let grant = caller.unbound(&authority);
         return refuse(
             &state,
             &grant,
@@ -257,21 +264,21 @@ async fn handle_authenticate(
                 .await
             {
                 Ok(Some(id)) => id,
-                Ok(None) => caller.unbound(&state).principal().device.clone(),
+                Ok(None) => caller.unbound(&authority).principal().device.clone(),
                 Err(error) => {
-                    let grant = caller.unbound(&state);
+                    let grant = caller.unbound(&authority);
                     return checkin_failed(&state, &grant, checkin, error).await;
                 }
             }
         }
-        MdmCaller::Enrolled { .. } => caller.unbound(&state).principal().device.clone(),
+        MdmCaller::Enrolled { .. } => caller.unbound(&authority).principal().device.clone(),
     };
     let grant = device_grant(
-        &state,
+        &authority,
         device_id,
         DevicePlatform::Apple,
         tenant.clone(),
-        caller.unbound(&state).principal().origin.clone(),
+        caller.unbound(&authority).principal().origin.clone(),
     );
     let binding = &certificate.binding;
     if udid != binding.udid
@@ -305,6 +312,7 @@ async fn handle_authenticate(
     };
     let device_limit = match crate::jobs::services::device_limit(
         &state,
+        &authority.background(),
         &tenant,
         tenant_max_devices(&config.config),
     )
@@ -335,7 +343,7 @@ async fn handle_authenticate(
         .await;
     match outcome {
         Ok(AppleAuthenticateOutcome::Authenticated(_)) => {
-            crate::jobs::services::enrolled(&state, &tenant).await;
+            crate::jobs::services::enrolled(&state, &authority.background(), &tenant).await;
             ok()
         }
         Ok(AppleAuthenticateOutcome::CertificateBoundToAnotherDevice) => {
@@ -407,6 +415,7 @@ async fn handle_checkin(
     state: Arc<ApiState>,
     caller: MdmCaller,
     request: CheckinRequest,
+    authority: Authority,
 ) -> Response<Body> {
     let checkin = checkin_message(&request);
     let MdmCaller::Enrolled {
@@ -418,10 +427,10 @@ async fn handle_checkin(
     else {
         return match request {
             CheckinRequest::Authenticate(message) => {
-                handle_authenticate(state, &caller, message).await
+                handle_authenticate(state, &caller, message, authority.clone()).await
             }
             _ => {
-                let grant = caller.unbound(&state);
+                let grant = caller.unbound(&authority);
                 refuse(
                     &state,
                     &grant,
@@ -436,7 +445,9 @@ async fn handle_checkin(
     };
     let now = state.now();
     match request {
-        CheckinRequest::Authenticate(message) => handle_authenticate(state, &caller, message).await,
+        CheckinRequest::Authenticate(message) => {
+            handle_authenticate(state, &caller, message, authority.clone()).await
+        }
         CheckinRequest::UserAuthenticate(message) => {
             let reply = if message.digest_response.is_empty() {
                 response(
@@ -847,6 +858,7 @@ async fn handle_command_results(
     state: Arc<ApiState>,
     caller: MdmCaller,
     report: CommandResults,
+    authority: Authority,
 ) -> Response<Body> {
     let checkin = results_message(&report);
     let MdmCaller::Enrolled {
@@ -856,7 +868,7 @@ async fn handle_command_results(
         ..
     } = &caller
     else {
-        let grant = caller.unbound(&state);
+        let grant = caller.unbound(&authority);
         return refuse(
             &state,
             &grant,
@@ -1067,8 +1079,9 @@ pub(super) async fn asset_response(
     state: &ApiState,
     headers: &HeaderMap,
     policy: &str,
+    authority: Authority,
 ) -> Response<Body> {
-    let caller = match verify_mdm(state, headers, &[], None).await {
+    let caller = match verify_mdm(state, headers, &[], None, authority.clone()).await {
         Ok(caller) => caller,
         Err(response) => return response,
     };

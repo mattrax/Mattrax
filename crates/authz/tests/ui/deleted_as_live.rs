@@ -1,5 +1,5 @@
 use mttx_domain::audit::Credential;
-use mttx_authz::{Authority, CallerIdentity, Grant, Identity, SecretsRead};
+use mttx_authz::{Authority, CallerIdentity, DeletedTenant, Grant, Identity, SecretsRead};
 use mttx_domain::{Actor, Permission, PermissionSet, TenantId};
 
 fn live(_grant: &Grant<SecretsRead>) {}
@@ -20,7 +20,7 @@ fn main() {
     );
     let permissions: PermissionSet = [Permission::SecretsRead].into_iter().collect();
     let deleted = Authority::new()
-        .deleted_tenant::<SecretsRead>(identity, TenantId::from_label("tnt"), &permissions)
+        .tenant::<SecretsRead, DeletedTenant>(identity, TenantId::from_label("tnt"), &permissions)
         .expect("holds secrets:read");
     live(&deleted);
 }

@@ -4,6 +4,7 @@
 //! the active certificate immediately. Replacing it with a different topic
 //! breaks every enrolled device, so that needs `force`.
 
+use mttx_authz::Authority;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -28,14 +29,14 @@ use crate::state::ApiState;
 use mttx_api::Grant;
 use mttx_authz::Granted;
 
-pub fn apple(state: Arc<ApiState>) -> Group<Apple> {
+pub fn apple(state: Arc<ApiState>, authority: Authority) -> Group<Apple> {
     Group::<Apple>::new()
         .annotate(OpenAPI::Description(
             "Apple MDM push certificate linking and certificate status.",
         ))
-        .with(start_apns_request(Arc::clone(&state)))
-        .with(import_apns(Arc::clone(&state)))
-        .with(get_apns(state))
+        .with(start_apns_request(Arc::clone(&state), authority.clone()))
+        .with(import_apns(Arc::clone(&state), authority.clone()))
+        .with(get_apns(state, authority.clone()))
 }
 
 fn new_request_id(state: &ApiState) -> ApnsId {
@@ -54,8 +55,8 @@ fn summary(certificate: &ApnsCertificate, apple_id: &str) -> AppleApnsCertificat
     }
 }
 
-fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantLayer::<ApnsWrite>::new(&state);
+fn start_apns_request(state: Arc<ApiState>, authority: Authority) -> Handled<Apple> {
+    let layer = TenantLayer::<ApnsWrite>::new(&state, &authority);
     START_APPLE_APNS_REQUEST.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -134,8 +135,8 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
     })
 }
 
-fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantLayer::<ApnsWrite>::new(&state);
+fn import_apns(state: Arc<ApiState>, authority: Authority) -> Handled<Apple> {
+    let layer = TenantLayer::<ApnsWrite>::new(&state, &authority);
     IMPORT_APPLE_APNS_CERTIFICATE.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -290,8 +291,8 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
     })
 }
 
-fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantLayer::<ApnsRead>::new(&state);
+fn get_apns(state: Arc<ApiState>, authority: Authority) -> Handled<Apple> {
+    let layer = TenantLayer::<ApnsRead>::new(&state, &authority);
     GET_APPLE_APNS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

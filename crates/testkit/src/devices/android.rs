@@ -253,6 +253,7 @@ impl AndroidDevice {
 #[must_use = "call .send().await to run the request"]
 pub struct MdmRequest {
     state: Arc<ApiState>,
+    authority: mttx_authz::Authority,
     method: Method,
     path: String,
     device: Option<AndroidDevice>,
@@ -333,6 +334,7 @@ impl MdmRequest {
             &headers,
             self.peer,
             body,
+            self.authority.clone(),
         )
         .await;
         let status = response.status();
@@ -423,6 +425,7 @@ impl TestServer {
     pub fn mdm(&self, method: Method, path: impl Into<String>) -> MdmRequest {
         MdmRequest {
             state: Arc::clone(&self.state),
+            authority: self.authority(),
             method,
             path: path.into(),
             device: None,

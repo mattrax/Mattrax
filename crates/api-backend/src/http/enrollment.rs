@@ -1,6 +1,7 @@
 //! Enrollment options for a tenant, and the tenant lookup every enrollment
 //! entry point shares.
 
+use mttx_authz::Authority;
 use std::sync::Arc;
 
 use mttx_api::access::Enroll;
@@ -56,8 +57,8 @@ async fn enabled_platforms<L: ruse::ResponseSet>(
 
 /// The platforms enrollment is enabled on, and the Android key pin, for a
 /// caller who may enroll devices in the tenant.
-pub fn tenant_enrollment(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantLayer::<Enroll>::new(&state);
+pub fn tenant_enrollment(state: Arc<ApiState>, authority: Authority) -> Handled<Tenants> {
+    let layer = TenantLayer::<Enroll>::new(&state, &authority);
     GET_TENANT_ENROLLMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

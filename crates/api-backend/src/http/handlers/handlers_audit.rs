@@ -3,6 +3,7 @@
 //! What a query matches and where a stream resumes are decided in `mttx_domain::audit`. This module reads
 //! the depot, re-checks access on every poll of a stream, and sends what those decisions say.
 
+use mttx_authz::Authority;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,14 +38,14 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const LAST_EVENT_ID: &str = "last-event-id";
 
-pub fn audit(state: Arc<ApiState>) -> Group<Audit> {
+pub fn audit(state: Arc<ApiState>, authority: Authority) -> Group<Audit> {
     Group::<Audit>::new()
         .annotate(OpenAPI::Description(
             "Read the tenant's audit log: changes, administrator actions, sign-ins, sensitive reads and device check-ins, each with who made it and where from. Reads of the log are not recorded in it.",
         ))
-        .with(list_audit_events(Arc::clone(&state)))
-        .with(stream_audit_events(Arc::clone(&state)))
-        .with(get_audit_event(state))
+        .with(list_audit_events(Arc::clone(&state), authority.clone()))
+        .with(stream_audit_events(Arc::clone(&state), authority.clone()))
+        .with(get_audit_event(state, authority.clone()))
 }
 
 /// The filter a query names, or the `invalid-audit-query` problem that says where it stopped parsing.
@@ -64,8 +65,8 @@ fn parse_filter(q: Option<&str>, now: Timestamp) -> Result<AuditFilter, Box<Prob
     })
 }
 
-fn list_audit_events(state: Arc<ApiState>) -> Handled<Audit> {
-    let layer = TenantLayer::<AuditRead>::new(&state);
+fn list_audit_events(state: Arc<ApiState>, authority: Authority) -> Handled<Audit> {
+    let layer = TenantLayer::<AuditRead>::new(&state, &authority);
     LIST_AUDIT_EVENTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -96,8 +97,8 @@ fn list_audit_events(state: Arc<ApiState>) -> Handled<Audit> {
     })
 }
 
-fn get_audit_event(state: Arc<ApiState>) -> Handled<Audit> {
-    let layer = TenantLayer::<AuditRead>::new(&state);
+fn get_audit_event(state: Arc<ApiState>, authority: Authority) -> Handled<Audit> {
+    let layer = TenantLayer::<AuditRead>::new(&state, &authority);
     GET_AUDIT_EVENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -121,10 +122,11 @@ fn get_audit_event(state: Arc<ApiState>) -> Handled<Audit> {
     })
 }
 
-fn stream_audit_events(state: Arc<ApiState>) -> Handled<Audit> {
-    let layer = TenantLayer::<AuditRead>::new(&state);
+fn stream_audit_events(state: Arc<ApiState>, authority: Authority) -> Handled<Audit> {
+    let layer = TenantLayer::<AuditRead>::new(&state, &authority);
     STREAM_AUDIT_EVENTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
+        let authority = authority.clone();
         async move {
             let grant: &Grant<AuditRead> = req.provided.get();
             let filter = parse_filter(req.query.q.as_deref(), state.now())
@@ -152,6 +154,7 @@ fn stream_audit_events(state: Arc<ApiState>) -> Handled<Audit> {
             };
             let tail = Tail {
                 state: Arc::clone(&state),
+                authority: authority.clone(),
                 tenant,
                 filter,
                 identity: grant.principal().clone(),
@@ -172,6 +175,7 @@ fn stream_audit_events(state: Arc<ApiState>) -> Handled<Audit> {
 /// One stream's state between polls.
 struct Tail {
     state: Arc<ApiState>,
+    authority: Authority,
     tenant: TenantId,
     filter: AuditFilter,
     identity: Identity,
@@ -197,6 +201,7 @@ impl Tail {
             &self.identity,
             self.secret.as_deref(),
             &self.path,
+            self.authority.clone(),
         )
         .await?;
         let mut fresh = Vec::new();

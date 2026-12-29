@@ -21,13 +21,14 @@ use crate::deploy::apple_deploy::{
 };
 use crate::deploy::apple_pki::ApplePki;
 use crate::deploy::caps::Deploy;
-use crate::deploy::deployment_lint::{management_host_of, split_validation};
+use crate::deploy::deployment_lint::split_validation;
 use crate::deploy::keys::object_key;
 use crate::deploy::windows_deploy::{
     PreparedWindows, prepare_windows_compilation, store_windows_compilation,
 };
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, invalid_config, problem_with};
+use crate::net::hosts::management_host_of;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {

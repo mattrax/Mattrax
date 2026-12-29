@@ -13,5 +13,5 @@ use mttx_testkit::TestServer;
 #[tokio::test]
 async fn mounted_routes_declare_access_control() {
     let server = TestServer::new().await;
-    validate_app_access(server.state).unwrap();
+    validate_app_access(server.state.clone(), server.authority()).unwrap();
 }

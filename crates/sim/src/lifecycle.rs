@@ -638,19 +638,20 @@ impl World {
     pub(crate) async fn run_job(&mut self, replica: usize, job: Job) -> Result<(), Failure> {
         let index = self.replica(replica);
         let state = Arc::clone(&self.replicas[index].state);
+        let background = self.replicas[index].authority.background();
         match job {
             Job::Purge => {
-                mttx_api_backend::jobs::purge::run_once(&state).await;
+                mttx_api_backend::jobs::purge::run_once(&state, &background).await;
                 self.audit.purged_at = Some(self.shared.clock.now());
                 self.coverage.insert("job-purge");
                 self.resync_purged(true).await?;
             }
             Job::Sweep => {
-                mttx_api_backend::jobs::sweep::run_once(&state).await;
+                mttx_api_backend::jobs::sweep::run_once(&state, &background).await;
                 self.coverage.insert("job-sweep");
             }
             Job::Worker => {
-                mttx_api_backend::jobs::worker::run_once(&state).await;
+                mttx_api_backend::jobs::worker::run_once(&state, &background).await;
                 self.coverage.insert("job-worker");
             }
         }
@@ -707,9 +708,9 @@ impl World {
             return Ok(());
         }
         let index = self.replica(replica);
-        let state = self.shared.state(index, services).await?;
+        let (state, authority) = self.shared.state(index, services).await?;
         let services = state.services_enabled();
-        self.replicas[index] = Replica::new(state, services);
+        self.replicas[index] = Replica::new(state, authority, services);
         self.routers
             .set(index, Arc::clone(&self.replicas[index].router));
         self.coverage.insert("restart-env");

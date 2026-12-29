@@ -3,6 +3,7 @@
 //! Device routes authenticate with an application-layer encrypted envelope
 //! signed by the device's P-256 key. No mTLS listener is used.
 
+use mttx_authz::Authority;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -84,6 +85,7 @@ pub async fn handle_request(
     headers: &http::HeaderMap,
     peer: Option<IpAddr>,
     body: Bytes,
+    authority: Authority,
 ) -> Response<RespBody> {
     let method = method.as_str();
     let path = uri.path();
@@ -101,7 +103,7 @@ pub async fn handle_request(
         .and_then(|rest| rest.strip_prefix('/'))
         .and_then(|rest| rest.strip_suffix("/complete"));
     if let (Some(id), "POST") = (session_complete, method) {
-        return match enroll_complete(state, id, &body, origin).await {
+        return match enroll_complete(state, id, &body, origin, authority.clone()).await {
             Ok(response) | Err(response) => response,
         };
     }
@@ -109,14 +111,36 @@ pub async fn handle_request(
         ("POST", ROUTE_ENROLL_SESSIONS) => match enroll_start(state, &body).await {
             Ok(response) | Err(response) => response,
         },
-        ("POST", ROUTE_SYNC) => sync_device(state, method, path, &body, origin).await,
+        ("POST", ROUTE_SYNC) => {
+            sync_device(state, method, path, &body, origin, authority.clone()).await
+        }
         ("POST", ROUTE_UNENROLL_REQUEST) => {
-            unenroll_notice(state, method, path, &body, "unenroll_request", origin).await
+            unenroll_notice(
+                state,
+                method,
+                path,
+                &body,
+                "unenroll_request",
+                origin,
+                authority.clone(),
+            )
+            .await
         }
         ("POST", ROUTE_UNENROLL_REPORT) => {
-            unenroll_notice(state, method, path, &body, "unenroll_report", origin).await
+            unenroll_notice(
+                state,
+                method,
+                path,
+                &body,
+                "unenroll_report",
+                origin,
+                authority.clone(),
+            )
+            .await
         }
-        ("GET", ROUTE_EVENTS) => events(state, method, path, headers, origin).await,
+        ("GET", ROUTE_EVENTS) => {
+            events(state, method, path, headers, origin, authority.clone()).await
+        }
         _ => not_found(),
     }
 }

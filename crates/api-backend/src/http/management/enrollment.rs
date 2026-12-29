@@ -7,6 +7,7 @@ use android_dm_protocol::{
     DeviceId, DiscoveryDocument, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
     EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, envelope,
 };
+use mttx_authz::Authority;
 use mttx_config_schema::AndroidEnrollmentMode;
 use mttx_depot::{Android, Device, DeviceEnrollOutcome, DeviceState, NewDeviceEnrollment};
 use mttx_domain::audit::RequestOrigin;
@@ -239,6 +240,7 @@ pub(super) async fn enroll_complete(
     raw_id: &str,
     body: &[u8],
     origin: Option<RequestOrigin>,
+    authority: Authority,
 ) -> ApiResult {
     let enrollment_id = EnrollmentSessionId::parse(raw_id)
         .map_err(|error| bad_request("invalid-enrollment", error.to_string()))?;
@@ -328,12 +330,17 @@ pub(super) async fn enroll_complete(
         .await
         .map_err(internal_error)?
         .and_then(|(config, _)| config.config.tenant.max_devices);
-    let max_devices = crate::jobs::services::device_limit(state, &tenant.id, max_devices)
-        .await
-        .map_err(internal_error)?;
+    let max_devices = crate::jobs::services::device_limit(
+        state,
+        &authority.background(),
+        &tenant.id,
+        max_devices,
+    )
+    .await
+    .map_err(internal_error)?;
 
     let enrolling = device_grant(
-        state,
+        &authority,
         DeviceId::generate(&*state.time.clock, &*state.time.entropy),
         DevicePlatform::Android,
         tenant.id.clone(),
@@ -357,7 +364,7 @@ pub(super) async fn enroll_complete(
         .map_err(internal_error)?;
     match outcome {
         DeviceEnrollOutcome::Enrolled(device) => {
-            crate::jobs::services::enrolled(state, &tenant.id).await;
+            crate::jobs::services::enrolled(state, &authority.background(), &tenant.id).await;
             let android = enrolled_android(&device).map_err(internal_error)?;
             Ok(ok(&response(&device, android)))
         }

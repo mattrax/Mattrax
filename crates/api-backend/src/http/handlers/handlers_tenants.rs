@@ -1,5 +1,6 @@
 //! Tenant routes: list, create, get, delete and restore.
 
+use mttx_authz::{Authority, TenantsCreate};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -28,19 +29,20 @@ use crate::identity::creation::{self, Creator, GrantError, Screened, VerifiedGra
 use crate::jobs::services;
 use crate::state::ApiState;
 
-pub fn tenants(state: Arc<ApiState>) -> Group<Tenants> {
+pub fn tenants(state: Arc<ApiState>, authority: Authority) -> Group<Tenants> {
     Group::<Tenants>::new()
         .annotate(OpenAPI::Description(
             "Create, list, read, delete and restore tenants.",
         ))
         .with(list_tenants(Arc::clone(&state)))
-        .with(create_tenant(Arc::clone(&state)))
-        .with(get_tenant(Arc::clone(&state)))
-        .with(crate::http::enrollment::tenant_enrollment(Arc::clone(
-            &state,
-        )))
-        .with(delete_tenant(Arc::clone(&state)))
-        .with(restore_tenant(state))
+        .with(create_tenant(Arc::clone(&state), authority.clone()))
+        .with(get_tenant(Arc::clone(&state), authority.clone()))
+        .with(crate::http::enrollment::tenant_enrollment(
+            Arc::clone(&state),
+            authority.clone(),
+        ))
+        .with(delete_tenant(Arc::clone(&state), authority.clone()))
+        .with(restore_tenant(state, authority.clone()))
 }
 
 fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
@@ -77,9 +79,10 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
     })
 }
 
-fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
+fn create_tenant(state: Arc<ApiState>, authority: Authority) -> Handled<Tenants> {
     CREATE_TENANT.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
+        let authority = authority.clone();
         async move {
             let origin = client_origin(
                 req.peer_addr().map(|PeerAddr(addr)| addr.ip()),
@@ -157,7 +160,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 }
             };
 
-            match create_genesis(&state, &grant, &name, config, origin).await? {
+            match create_genesis(&state, &grant, &name, config, origin, authority.clone()).await? {
                 TenantCreated::Created(tenant) => Ok(Responses::new(tenant)),
                 TenantCreated::Exists { created_by } => {
                     existing_tenant(&state, &tenant_id, &created_by, &creator).await
@@ -247,6 +250,7 @@ pub(crate) async fn create_genesis(
     name: &str,
     config: ResolvedConfig,
     origin: Option<RequestOrigin>,
+    authority: Authority,
 ) -> Result<TenantCreated, Errors<()>> {
     let id = grant.tenant();
     let (checked, compilation) = prepare(
@@ -262,10 +266,7 @@ pub(crate) async fn create_genesis(
         .map_err(invalid_config)?;
     let bundles = persist(&state.deploy(), id, &checked, &compilation).await?;
     let mattrax = state.mattrax_identity().unwrap_or_default();
-    let creator = state
-        .server
-        .authority
-        .create_tenant(grant.identity(&mattrax, origin), id.clone());
+    let creator = authority.attest::<TenantsCreate>(grant.identity(&mattrax, origin), id.clone());
     let created = state
         .store
         .depot
@@ -319,8 +320,8 @@ fn permission_names(permissions: impl Iterator<Item = Permission>) -> Vec<String
         .collect()
 }
 
-fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantLayer::<Admin>::new(&state);
+fn get_tenant(state: Arc<ApiState>, authority: Authority) -> Handled<Tenants> {
+    let layer = TenantLayer::<Admin>::new(&state, &authority);
     GET_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -389,8 +390,8 @@ fn lifecycle_outcome(
     }
 }
 
-fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantLayer::<TenantsWrite>::new(&state);
+fn delete_tenant(state: Arc<ApiState>, authority: Authority) -> Handled<Tenants> {
+    let layer = TenantLayer::<TenantsWrite>::new(&state, &authority);
     DELETE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -402,8 +403,8 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     })
 }
 
-fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = DeletedTenantLayer::<TenantsWrite>::new(&state);
+fn restore_tenant(state: Arc<ApiState>, authority: Authority) -> Handled<Tenants> {
+    let layer = DeletedTenantLayer::<TenantsWrite>::new(&state, &authority);
     RESTORE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

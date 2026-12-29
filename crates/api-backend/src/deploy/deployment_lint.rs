@@ -74,16 +74,6 @@ pub(crate) fn split_validation(
         .partition(Issue::is_error)
 }
 
-/// The configuration's plain `tenant.management_host`, normalised.
-pub(crate) fn management_host_of(config: &ResolvedConfig) -> Option<String> {
-    config
-        .tenant
-        .management_host
-        .as_ref()
-        .and_then(|text| text.as_plain())
-        .and_then(mttx_config_schema::normalise_hostname)
-}
-
 /// The deployment's configuration as the YAML a tenant repository holds: `tenant.id` and
 /// `tenant.server` are removed, since the client writes those, and definition sources are written
 /// as their specs, without their bundles. Optional and empty values are left out by the

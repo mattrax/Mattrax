@@ -209,7 +209,12 @@ async fn purging_a_tenant_tells_cloud_services() {
         .assert_status(StatusCode::OK);
 
     let later = mttx_testkit::now().add_days(31);
-    mttx_api_backend::jobs::purge::purge_due(&server.state, later).await;
+    mttx_api_backend::jobs::purge::purge_due(
+        &server.state,
+        &server.authority().background(),
+        later,
+    )
+    .await;
     let request = socket.request().await;
     let ServerRequest::Purged(purged) = request.request else {
         panic!("expected purged, got {:?}", request.request);
@@ -263,7 +268,12 @@ async fn store(server: &TestServer, tenant: &mttx_domain::TenantId, allowance: A
 async fn limit_without_asking(server: &TestServer, tenant: &mttx_domain::TenantId) -> Option<u32> {
     tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        mttx_api_backend::jobs::services::device_limit(&server.state, tenant, Some(9)),
+        mttx_api_backend::jobs::services::device_limit(
+            &server.state,
+            &server.authority().background(),
+            tenant,
+            Some(9),
+        ),
     )
     .await
     .expect("the server asked Cloud Services")
@@ -276,8 +286,9 @@ async fn limit_asking(
     tenant: &mttx_domain::TenantId,
     outcome: Outcome,
 ) -> Option<u32> {
+    let background = server.authority().background();
     let (limit, ()) = tokio::join!(
-        mttx_api_backend::jobs::services::device_limit(&server.state, tenant, Some(9)),
+        mttx_api_backend::jobs::services::device_limit(&server.state, &background, tenant, Some(9)),
         answer_usage(socket, tenant, outcome)
     );
     limit.unwrap()

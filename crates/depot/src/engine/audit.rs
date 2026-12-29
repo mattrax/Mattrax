@@ -1,7 +1,7 @@
 //! The audit log: events recorded in the transaction of the change they describe, read
 //! back through compiled filters, and removed once they pass their tenant's retention.
 
-use mttx_authz::{AuditSource, Grant, Granted, Purge, Server, System, TenantScoped, audit_event};
+use mttx_authz::{AuditSource, Grant, Granted, Purge, Server, System, TenantScoped};
 use mttx_domain::audit::{AuditData, AuditEvent, AuditFilter, Outcome, SessionHint};
 use mttx_domain::{AuditEventId, Identifier, ParseError};
 
@@ -120,7 +120,7 @@ impl Depot {
         G::Scope: TenantScoped,
     {
         let id = AuditEventId::generate(&*self.clock, &*self.entropy);
-        audit_event(grant, id, self.clock.now(), outcome, data)
+        grant.audit_event(id, self.clock.now(), outcome, data)
     }
 
     /// Records the event for a change inside the caller's transaction, so the event commits or

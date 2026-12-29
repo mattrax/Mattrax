@@ -220,7 +220,7 @@ impl TestServerBuilder {
             ..Seams::production(Arc::clone(&egress))
         };
         let entropy = Arc::clone(&seams.entropy);
-        let mut state = ApiState::new(
+        let (mut state, authority) = ApiState::compose(
             &settings,
             storage,
             depot,
@@ -247,10 +247,12 @@ impl TestServerBuilder {
                 Arc::clone(&state),
             )))
         });
-        validate_app_access(Arc::clone(&state)).expect("the app declares its access control");
-        let router = Arc::new(app_router(Arc::clone(&state)));
+        validate_app_access(Arc::clone(&state), authority.clone())
+            .expect("the app declares its access control");
+        let router = Arc::new(app_router(Arc::clone(&state), authority.clone()));
         let listening = listener.map(|listener| {
-            let serve = ruse_hyper::serve(listener, app_router(Arc::clone(&state)));
+            let serve =
+                ruse_hyper::serve(listener, app_router(Arc::clone(&state), authority.clone()));
             Listening {
                 url: public_url.clone(),
                 task: tokio::spawn(async move {
@@ -260,6 +262,7 @@ impl TestServerBuilder {
         });
         TestServer {
             state,
+            authority,
             router,
             refusing_puts,
             public_url,
@@ -285,6 +288,7 @@ impl Drop for Background {
 /// file storage.
 pub struct TestServer {
     pub state: Arc<ApiState>,
+    authority: mttx_authz::Authority,
     pub router: Arc<ruse::Router>,
     /// The storage gate, if the server was built with [`TestServerBuilder::refuse_puts_to`].
     pub refusing_puts: Option<Arc<MemoryStorage>>,
@@ -322,6 +326,12 @@ pub struct TestTenant {
 }
 
 impl TestServer {
+    /// The composition's authority, for test code that drives the jobs and handlers directly.
+    /// Grants still come only from the `testing` minter.
+    pub fn authority(&self) -> mttx_authz::Authority {
+        self.authority.clone()
+    }
+
     pub async fn new() -> Self {
         Self::builder().build().await
     }

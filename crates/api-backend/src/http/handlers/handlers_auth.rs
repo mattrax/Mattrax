@@ -1,4 +1,4 @@
-//! The Auth and OAuth routes (part 02): sign-in, sessions, handoffs and the
+//! The Auth and OAuth routes (part 02, authority.clone()): sign-in, sessions, handoffs and the
 //! device-code grant. The sign-in protocol endpoints sit at the origin root;
 //! the JSON routes are mounted under `/api/v1`, and the web UI's routes under
 //! `/internal`.

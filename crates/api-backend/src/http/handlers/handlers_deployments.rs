@@ -8,6 +8,7 @@ use mttx_api::{
     DeploymentsRead, DeploymentsWrite, DnsRecordType, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Grant,
     LIST_DEPLOYMENTS, ListDeploymentsQuery, REFRESH_DEPLOYMENT_UPLOADS,
 };
+use mttx_authz::Authority;
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{
     ActivationPlan, Compiled, DeploymentApprove, DraftCommit, DraftCreate, DraftFile, DraftRecord,
@@ -18,7 +19,7 @@ use ruse::one_of::Two;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::deploy::deployment_lint::{management_host_of, render_yaml};
+use crate::deploy::deployment_lint::render_yaml;
 use crate::deploy::keys::object_key;
 use crate::http::deployment_prepare::{
     Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
@@ -31,26 +32,27 @@ use crate::http::handlers::handlers_files::{
 use crate::http::sign_in::auth::{TenantLayer, caller_of};
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem, tenant_not_found};
+use crate::net::hosts::management_host_of;
 use crate::state::ApiState;
 use mttx_authz::Granted;
 
-pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
+pub fn deployments(state: Arc<ApiState>, authority: Authority) -> Group<Deployments> {
     Group::<Deployments>::new()
         .annotate(OpenAPI::Description(
             "Create, upload, commit, list and approve deployments: immutable snapshots of a tenant's configuration, files and secrets. A deployment is created as a draft, its files are uploaded, and it is committed. Approving one activates it.",
         ))
-        .with(create_deployment(Arc::clone(&state)))
-        .with(refresh_deployment_uploads(Arc::clone(&state)))
-        .with(commit_deployment(Arc::clone(&state)))
-        .with(create_deployment_downloads(Arc::clone(&state)))
-        .with(list_deployments(Arc::clone(&state)))
-        .with(get_deployment(Arc::clone(&state)))
-        .with(get_deployment_config(Arc::clone(&state)))
-        .with(approve_deployment(state))
+        .with(create_deployment(Arc::clone(&state), authority.clone()))
+        .with(refresh_deployment_uploads(Arc::clone(&state), authority.clone()))
+        .with(commit_deployment(Arc::clone(&state), authority.clone()))
+        .with(create_deployment_downloads(Arc::clone(&state), authority.clone()))
+        .with(list_deployments(Arc::clone(&state), authority.clone()))
+        .with(get_deployment(Arc::clone(&state), authority.clone()))
+        .with(get_deployment_config(Arc::clone(&state), authority.clone()))
+        .with(approve_deployment(state, authority.clone()))
 }
 
-fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantLayer::<DeploymentsWrite>::new(&state);
+fn create_deployment(state: Arc<ApiState>, authority: Authority) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsWrite>::new(&state, &authority);
     CREATE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -120,8 +122,8 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
-fn refresh_deployment_uploads(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantLayer::<DeploymentsWrite>::new(&state);
+fn refresh_deployment_uploads(state: Arc<ApiState>, authority: Authority) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsWrite>::new(&state, &authority);
     REFRESH_DEPLOYMENT_UPLOADS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -148,8 +150,8 @@ fn refresh_deployment_uploads(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
-fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantLayer::<DeploymentsWrite>::new(&state);
+fn commit_deployment(state: Arc<ApiState>, authority: Authority) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsWrite>::new(&state, &authority);
     COMMIT_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -254,8 +256,8 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
-fn create_deployment_downloads(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantLayer::<DeploymentsRead>::new(&state);
+fn create_deployment_downloads(state: Arc<ApiState>, authority: Authority) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsRead>::new(&state, &authority);
     CREATE_DEPLOYMENT_DOWNLOADS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -467,8 +469,8 @@ async fn stored_files(
     Ok(unique_files(&files))
 }
 
-fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantLayer::<DeploymentsRead>::new(&state);
+fn list_deployments(state: Arc<ApiState>, authority: Authority) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsRead>::new(&state, &authority);
     LIST_DEPLOYMENTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -489,8 +491,8 @@ fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
-fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantLayer::<DeploymentsRead>::new(&state);
+fn get_deployment(state: Arc<ApiState>, authority: Authority) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsRead>::new(&state, &authority);
     GET_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -535,8 +537,8 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
-fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantLayer::<DeploymentsRead>::new(&state);
+fn get_deployment_config(state: Arc<ApiState>, authority: Authority) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsRead>::new(&state, &authority);
     GET_DEPLOYMENT_CONFIG.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -600,8 +602,8 @@ async fn verify_domain(
     ))
 }
 
-fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantLayer::<DeploymentsApprove>::new(&state);
+fn approve_deployment(state: Arc<ApiState>, authority: Authority) -> Handled<Deployments> {
+    let layer = TenantLayer::<DeploymentsApprove>::new(&state, &authority);
     APPROVE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

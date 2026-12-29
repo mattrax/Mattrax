@@ -514,22 +514,3 @@ pub async fn active_manifest_for_device(
         &origin,
     )))
 }
-
-/// Device facts for an Apple device, as the API reports them.
-pub fn device_facts(apple: &Apple) -> mttx_api::DeviceFacts {
-    let facts = policy_facts(apple);
-    mttx_api::DeviceFacts {
-        os: facts.os,
-        os_version: facts.os_version,
-        model: facts.model,
-        serial_number: facts.serial_number,
-    }
-}
-
-/// Platform details for an Apple device.
-pub fn device_platform_details(apple: &Apple) -> mttx_api::DevicePlatformDetails {
-    mttx_api::DevicePlatformDetails::Apple {
-        udid: apple.udid.clone(),
-        supervised: apple.facts.supervised,
-    }
-}

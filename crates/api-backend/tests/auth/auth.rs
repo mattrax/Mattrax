@@ -421,7 +421,7 @@ async fn revoking_ends_a_session_at_once_and_a_purge_pass_keeps_live_ones() {
         .assert_status(StatusCode::NO_CONTENT);
     assert!(!session_is_stored(&server, &revoked).await);
 
-    mttx_api_backend::jobs::purge::run_once(&server.state).await;
+    mttx_api_backend::jobs::purge::run_once(&server.state, &server.authority().background()).await;
 
     assert!(session_is_stored(&server, &live).await);
     server

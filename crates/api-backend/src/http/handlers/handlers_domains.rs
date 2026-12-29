@@ -1,6 +1,7 @@
 //! Domain routes: the tenant's management URL and the DNS records its domains need, with their
 //! live status.
 
+use mttx_authz::Authority;
 use std::sync::Arc;
 
 use mttx_api::{
@@ -23,13 +24,13 @@ use crate::state::ApiState;
 use mttx_api::Grant;
 use mttx_authz::Granted;
 
-pub fn domains(state: Arc<ApiState>) -> Group<Domains> {
+pub fn domains(state: Arc<ApiState>, authority: Authority) -> Group<Domains> {
     Group::<Domains>::new()
         .annotate(OpenAPI::Description(
             "Read the DNS records a tenant's domains need, with their live status.",
         ))
-        .with(get_domains(Arc::clone(&state)))
-        .with(get_domain_status(state))
+        .with(get_domains(Arc::clone(&state), authority.clone()))
+        .with(get_domain_status(state, authority.clone()))
 }
 
 /// A DNS record a domain needs, before its live status is looked up.
@@ -228,8 +229,8 @@ fn declared(config: &ResolvedConfig) -> (Option<String>, Option<String>) {
     (domain, management_host)
 }
 
-fn get_domains(state: Arc<ApiState>) -> Handled<Domains> {
-    let layer = TenantLayer::<DeploymentsRead>::new(&state);
+fn get_domains(state: Arc<ApiState>, authority: Authority) -> Handled<Domains> {
+    let layer = TenantLayer::<DeploymentsRead>::new(&state, &authority);
     GET_DOMAINS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -263,8 +264,8 @@ fn get_domains(state: Arc<ApiState>) -> Handled<Domains> {
     })
 }
 
-fn get_domain_status(state: Arc<ApiState>) -> Handled<Domains> {
-    let layer = TenantLayer::<DeploymentsRead>::new(&state);
+fn get_domain_status(state: Arc<ApiState>, authority: Authority) -> Handled<Domains> {
+    let layer = TenantLayer::<DeploymentsRead>::new(&state, &authority);
     GET_DOMAIN_STATUS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

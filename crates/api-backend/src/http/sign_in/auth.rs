@@ -4,6 +4,7 @@
 //! Every credential is checked here. Handlers receive a `Caller` or a `Grant`
 //! that only these layers mint.
 
+use mttx_authz::Authority;
 use std::marker::PhantomData;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -11,8 +12,8 @@ use std::sync::Arc;
 use mttx_api::Problem;
 use mttx_api::access::{Admin, Caller, InDeletedTenant, InTenant, Public, Session};
 use mttx_authz::{
-    CallerIdentity, Denied, Grant, Identity, Requirement, TenantScoped, access_denied_event,
-    audit_event,
+    CallerIdentity, DeletedTenant, Denied, Grant, Granted, Identity, Requirement, Tenant,
+    TenantScoped,
 };
 use mttx_domain::audit::{
     AuditActor, AuditData, AuditEvent, Credential, Outcome, RequestOrigin, SessionHint,
@@ -27,6 +28,7 @@ use crate::http_util::{
     bad_request, forbidden, internal, internal_problem, problem_with, unauthorized,
 };
 use crate::identity::access::TenantContext;
+use crate::identity::audit_events;
 use crate::identity::sessions::{self};
 use crate::identity::sessions::{tenant_session_expired, tenant_session_expired_problem};
 use crate::identity::sign_in::SignIn;
@@ -372,7 +374,7 @@ where
             Ok(grant)
         }
         Err(refusal) => {
-            let event = access_denied_event(
+            let event = audit_events::access_denied(
                 &identity,
                 tenant.clone(),
                 new_event_id(state),
@@ -398,13 +400,15 @@ where
 /// Checks a tenant route's requirement against a live tenant, and provides the grant for it.
 pub struct TenantLayer<R: Requirement> {
     state: Arc<ApiState>,
+    authority: Authority,
     _requirement: PhantomData<fn() -> R>,
 }
 
 impl<R: Requirement> TenantLayer<R> {
-    pub fn new(state: &Arc<ApiState>) -> Self {
+    pub fn new(state: &Arc<ApiState>, authority: &Authority) -> Self {
         Self {
             state: Arc::clone(state),
+            authority: authority.clone(),
             _requirement: PhantomData,
         }
     }
@@ -414,13 +418,15 @@ impl<R: Requirement> TenantLayer<R> {
 /// provides the grant for it.
 pub struct DeletedTenantLayer<R: Requirement> {
     state: Arc<ApiState>,
+    authority: Authority,
     _requirement: PhantomData<fn() -> R>,
 }
 
 impl<R: Requirement> DeletedTenantLayer<R> {
-    pub fn new(state: &Arc<ApiState>) -> Self {
+    pub fn new(state: &Arc<ApiState>, authority: &Authority) -> Self {
         Self {
             state: Arc::clone(state),
+            authority: authority.clone(),
             _requirement: PhantomData,
         }
     }
@@ -443,10 +449,8 @@ impl<R: Requirement> ruse::Layer for TenantLayer<R> {
             &tenant,
             incoming.uri.path(),
             |identity, permissions| {
-                self.state
-                    .server
-                    .authority
-                    .tenant::<R>(identity, tenant.clone(), permissions)
+                self.authority
+                    .tenant::<R, Tenant>(identity, tenant.clone(), permissions)
             },
         )
         .await?;
@@ -471,11 +475,8 @@ impl<R: Requirement> ruse::Layer for DeletedTenantLayer<R> {
             &tenant,
             incoming.uri.path(),
             |identity, permissions| {
-                self.state.server.authority.deleted_tenant::<R>(
-                    identity,
-                    tenant.clone(),
-                    permissions,
-                )
+                self.authority
+                    .tenant::<R, DeletedTenant>(identity, tenant.clone(), permissions)
             },
         )
         .await?;
@@ -495,18 +496,18 @@ pub fn new_event_id(state: &ApiState) -> AuditEventId {
 
 /// The grant a device holds once it has authenticated over a device protocol: the device itself,
 /// in its tenant.
-pub type DeviceGrant = Grant<mttx_authz::DeviceProtocol, mttx_authz::Tenant, mttx_authz::Device>;
+pub type DeviceGrant = Grant<mttx_authz::DeviceProtocol, Tenant, mttx_authz::Device>;
 
 /// Mints the grant for a device that authenticated in `tenant`. The device's authentication is the
 /// requirement, so nothing is checked here.
 pub fn device_grant(
-    state: &ApiState,
+    authority: &Authority,
     device: DeviceId,
     platform: DevicePlatform,
     tenant: TenantId,
     origin: Option<RequestOrigin>,
 ) -> DeviceGrant {
-    state.server.authority.device(
+    authority.attest::<mttx_authz::DeviceProtocol>(
         mttx_authz::Device {
             device,
             platform,
@@ -523,8 +524,7 @@ async fn record_first_use<R, S>(state: &ApiState, grant: &Grant<R, S>) -> Result
 where
     S: TenantScoped,
 {
-    let event = audit_event(
-        grant,
+    let event = grant.audit_event(
         new_event_id(state),
         state.now(),
         Outcome::Success,
@@ -543,12 +543,17 @@ where
 /// identity with no session (a Mattrax ID token or a bearer token), a hash of its provider
 /// and subject.
 fn first_use_hint(identity: &Identity) -> SessionHint {
-    identity.session_hint().unwrap_or_else(|| {
-        let actor = &identity.actor;
-        SessionHint::from_session_hash(&hex::encode(crate::identity::tokens::hash_secret(
-            &format!("{}\n{}", actor.provider, actor.subject),
-        )))
-    })
+    identity
+        .session
+        .as_ref()
+        .and_then(|session| session.key.as_ref())
+        .map(|key| SessionHint::from_session_hash(&key.0))
+        .unwrap_or_else(|| {
+            let actor = &identity.actor;
+            SessionHint::from_session_hash(&hex::encode(crate::identity::tokens::hash_secret(
+                &format!("{}\n{}", actor.provider, actor.subject),
+            )))
+        })
 }
 
 /// Appends an event to `tenant`'s log, stamped with the server's clock. The caller records it
@@ -670,8 +675,9 @@ pub async fn stream_access<R: Requirement>(
     identity: &Identity,
     secret: Option<&str>,
     path: &str,
+    authority: Authority,
 ) -> Result<Grant<R>, Box<Problem>> {
-    if identity.is_expired_at(state.now()) {
+    if crate::identity::tokens::is_expired(identity, state.now()) {
         return Err(Problem::new(
             StatusCode::UNAUTHORIZED,
             "token-expired",
@@ -697,14 +703,10 @@ pub async fn stream_access<R: Requirement>(
         return Err(tenant_session_expired_problem(&context, &caller).into());
     }
     let permissions = context.access.permissions(&caller);
-    match state
-        .server
-        .authority
-        .tenant::<R>(identity.clone(), tenant.clone(), &permissions)
-    {
+    match authority.tenant::<R, Tenant>(identity.clone(), tenant.clone(), &permissions) {
         Ok(grant) => Ok(grant),
         Err(refusal) => {
-            let event = access_denied_event(
+            let event = audit_events::access_denied(
                 identity,
                 tenant.clone(),
                 new_event_id(state),

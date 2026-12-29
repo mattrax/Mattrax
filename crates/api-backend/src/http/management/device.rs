@@ -1,10 +1,11 @@
 //! Authenticated Android device routes and lifecycle transitions.
 
+use mttx_authz::Authority;
 use std::future::Future;
 
 use super::*;
 use crate::http::sign_in::auth::{DeviceGrant, device_grant, new_event_id};
-use mttx_authz::{Granted, audit_event};
+use mttx_authz::Granted;
 use mttx_depot::android::DeviceWake;
 use mttx_domain::audit::{AuditData, CheckinMessage, Outcome, RequestOrigin};
 use mttx_domain::{DevicePlatform, EntropyRng};
@@ -22,6 +23,7 @@ pub(super) async fn authenticate_envelope(
     path: &str,
     request: &EncryptedRequest,
     origin: Option<RequestOrigin>,
+    authority: Authority,
 ) -> Result<AuthenticatedRequest, Response<RespBody>> {
     if request.v != envelope::ENVELOPE_VERSION {
         return Err(bad_request(
@@ -80,7 +82,7 @@ pub(super) async fn authenticate_envelope(
         ));
     }
     let grant = device_grant(
-        state,
+        &authority,
         device.id.clone(),
         DevicePlatform::Android,
         device.tenant_id.clone(),
@@ -122,6 +124,7 @@ async fn enveloped<Fut: Future<Output = ApiResult>>(
     body: &[u8],
     origin: Option<RequestOrigin>,
     handle: impl FnOnce(DeviceGrant, Vec<u8>) -> Fut,
+    authority: Authority,
 ) -> Response<RespBody> {
     let request: EncryptedRequest = match decode_json(body) {
         Ok(request) => request,
@@ -131,7 +134,8 @@ async fn enveloped<Fut: Future<Output = ApiResult>>(
         grant,
         payload,
         opened,
-    } = match authenticate_envelope(state, method, path, &request, origin).await {
+    } = match authenticate_envelope(state, method, path, &request, origin, authority.clone()).await
+    {
         Ok(authenticated) => authenticated,
         Err(response) => return response,
     };
@@ -227,6 +231,7 @@ pub(super) async fn sync_device(
     path: &str,
     body: &[u8],
     origin: Option<RequestOrigin>,
+    authority: Authority,
 ) -> Response<RespBody> {
     enveloped(
         state,
@@ -235,6 +240,7 @@ pub(super) async fn sync_device(
         body,
         origin,
         |grant, payload| async move { sync_inner(state, &grant, &payload).await },
+        authority.clone(),
     )
     .await
 }
@@ -246,8 +252,7 @@ async fn check_in(
     grant: &DeviceGrant,
     message: CheckinMessage,
 ) -> Result<(), Response<RespBody>> {
-    let event = audit_event(
-        grant,
+    let event = grant.audit_event(
         new_event_id(state),
         state.now(),
         Outcome::Success,
@@ -355,6 +360,7 @@ pub(super) async fn unenroll_notice(
     body: &[u8],
     event: &'static str,
     origin: Option<RequestOrigin>,
+    authority: Authority,
 ) -> Response<RespBody> {
     enveloped(
         state,
@@ -392,6 +398,7 @@ pub(super) async fn unenroll_notice(
                 state: unenrolled.state,
             }))
         },
+        authority.clone(),
     )
     .await
 }
@@ -402,6 +409,7 @@ pub(super) async fn events(
     path: &str,
     headers: &http::HeaderMap,
     origin: Option<RequestOrigin>,
+    authority: Authority,
 ) -> Response<RespBody> {
     let Some(header) = headers.get("x-mattrax-envelope") else {
         return unauthorized(
@@ -418,10 +426,12 @@ pub(super) async fn events(
     let Ok(request) = serde_json::from_slice::<EncryptedRequest>(&bytes) else {
         return bad_request("invalid-envelope", "invalid envelope JSON");
     };
-    let authenticated = match authenticate_envelope(state, method, path, &request, origin).await {
-        Ok(authenticated) => authenticated,
-        Err(response) => return response,
-    };
+    let authenticated =
+        match authenticate_envelope(state, method, path, &request, origin, authority.clone()).await
+        {
+            Ok(authenticated) => authenticated,
+            Err(response) => return response,
+        };
     let grant = authenticated.grant;
     if let Err(response) = check_in(
         state,

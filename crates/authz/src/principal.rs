@@ -87,11 +87,6 @@ impl Identity {
         }
     }
 
-    /// Whether the credential has expired by `now`: it stops at its `exp` instant.
-    pub fn is_expired_at(&self, now: Timestamp) -> bool {
-        self.expires_at.is_some_and(|expires_at| now >= expires_at)
-    }
-
     /// The permissions the tenant's access rules gave this caller in the grant's tenant.
     /// Empty until [`Authority`](crate::Authority) checks the identity into a grant.
     pub fn permissions(&self) -> &PermissionSet {
@@ -102,15 +97,6 @@ impl Identity {
     pub(crate) fn with_permissions(mut self, permissions: PermissionSet) -> Self {
         self.permissions = permissions;
         self
-    }
-
-    /// The short prefix of the session's key that audit events record, so events
-    /// from one sign-in can be correlated without exposing the session.
-    pub fn session_hint(&self) -> Option<SessionHint> {
-        self.session
-            .as_ref()
-            .and_then(|session| session.key.as_ref())
-            .map(|key| SessionHint::from_session_hash(&key.0))
     }
 }
 
@@ -144,7 +130,12 @@ pub trait AuditSource {
 
 impl AuditSource for Identity {
     fn audit_actor(&self) -> AuditActor {
-        AuditActor::identity(&self.actor, self.credential, self.session_hint())
+        let session = self
+            .session
+            .as_ref()
+            .and_then(|session| session.key.as_ref())
+            .map(|key| SessionHint::from_session_hash(&key.0));
+        AuditActor::identity(&self.actor, self.credential, session)
     }
 
     fn origin(&self) -> Option<&RequestOrigin> {

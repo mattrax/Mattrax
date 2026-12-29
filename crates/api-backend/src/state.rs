@@ -146,8 +146,6 @@ pub struct Server {
     pub tenant_creators: TenantCreators,
     pub configs: ConfigCache,
     pub catalogs: CatalogCache,
-    /// Mints the grants that tenant routes provide. Only the auth module uses it.
-    pub authority: Authority,
 }
 
 /// Everything a handler needs, as capability groups.
@@ -180,16 +178,18 @@ impl Default for MdmConfig {
 }
 
 impl ApiState {
-    /// Builds the state from settings, storage, the depot and the seams. With Cloud
-    /// Services on, it loads the server key first (creating it the first time), whose
-    /// ID is Mattrax SSO's client ID.
-    pub async fn new(
+    /// Builds the state and the authority that mints its grants, from settings, storage, the
+    /// depot and the seams. The authority is not part of the state: routes take it for tenant
+    /// checks, and background jobs take its `background()` view. With Cloud Services on, it
+    /// loads the server key first (creating it the first time), whose ID is Mattrax SSO's
+    /// client ID.
+    pub async fn compose(
         settings: &Settings,
         storage: Arc<dyn Storage>,
         depot: Arc<Depot>,
         crypto: SecretCrypto,
         seams: Seams,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<(Arc<Self>, Authority), String> {
         let tenant_creators = TenantCreators::resolve(
             settings.tenant_creators.as_deref(),
             settings.services_url.is_some(),
@@ -217,7 +217,7 @@ impl ApiState {
             Arc::clone(&seams.clock),
             Arc::clone(&seams.entropy),
         );
-        Ok(Arc::new(Self {
+        let state = Arc::new(Self {
             store: Store { depot, storage },
             time: Time {
                 clock: Arc::clone(&seams.clock),
@@ -249,9 +249,9 @@ impl ApiState {
                 tenant_creators,
                 configs: ConfigCache::new(),
                 catalogs: CatalogCache::new(),
-                authority: Authority::new(),
             },
-        }))
+        });
+        Ok((state, Authority::new()))
     }
 
     /// Accept Apple device identities issued by `ca` as well as Apple's, so

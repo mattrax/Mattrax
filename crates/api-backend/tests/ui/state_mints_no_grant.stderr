@@ -1,0 +1,7 @@
+error[E0609]: no field `authority` on type `Server`
+ --> tests/ui/state_mints_no_grant.rs:4:26
+  |
+4 |     let _ = state.server.authority.background();
+  |                          ^^^^^^^^^ unknown field
+  |
+  = note: available fields are: `settings`, `public_url`, `hosts`, `origin`, `apns_url` ... and 4 others

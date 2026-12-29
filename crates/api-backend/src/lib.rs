@@ -33,6 +33,7 @@ pub fn install_tls_provider() {
 
 pub use app::{app_router, validate_app_access};
 pub use crypto::SecretCrypto;
+pub use mttx_authz::Authority;
 pub use state::ApiState;
 
 /// The sign-in protocol and OAuth routes at the origin root, where identity
@@ -51,16 +52,31 @@ pub fn internal_router(state: Arc<ApiState>) -> Router {
         .into_router()
 }
 
-pub fn router(state: Arc<ApiState>) -> Router {
+pub fn router(state: Arc<ApiState>, authority: Authority) -> Router {
     Api::<mttx_api::V1>::new()
-        .group(handlers_tenants::tenants(Arc::clone(&state)))
-        .group(handlers_secrets::secrets(Arc::clone(&state)))
-        .group(handlers_deployments::deployments(Arc::clone(&state)))
-        .group(handlers_domains::domains(Arc::clone(&state)))
-        .group(android_admin::devices(Arc::clone(&state)))
-        .group(handlers_audit::audit(Arc::clone(&state)))
+        .group(handlers_tenants::tenants(
+            Arc::clone(&state),
+            authority.clone(),
+        ))
+        .group(handlers_secrets::secrets(
+            Arc::clone(&state),
+            authority.clone(),
+        ))
+        .group(handlers_deployments::deployments(
+            Arc::clone(&state),
+            authority.clone(),
+        ))
+        .group(handlers_domains::domains(
+            Arc::clone(&state),
+            authority.clone(),
+        ))
+        .group(android_admin::devices(
+            Arc::clone(&state),
+            authority.clone(),
+        ))
+        .group(handlers_audit::audit(Arc::clone(&state), authority.clone()))
         .group(handlers_auth::auth(Arc::clone(&state)))
-        .group(apple_admin::apple(Arc::clone(&state)))
+        .group(apple_admin::apple(Arc::clone(&state), authority))
         .into_router()
         .with(system::health(state))
 }

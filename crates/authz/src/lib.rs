@@ -47,7 +47,7 @@
 //! );
 //! let permissions: PermissionSet = [Permission::SecretsRead].into_iter().collect();
 //! let read = Authority::new()
-//!     .tenant::<SecretsRead>(identity, tenant.clone(), &permissions)
+//!     .tenant::<SecretsRead, Tenant>(identity, tenant.clone(), &permissions)
 //!     .expect("holds secrets:read");
 //! read.bind(Secret { tenant }).expect("the secret is in the grant's tenant");
 //! ```
@@ -65,7 +65,7 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
-pub use authority::Authority;
+pub use authority::{Attested, Authority, Background, SystemScope, TenantScope};
 pub use brand::{Grant, MattraxAuthority};
 pub use capability::{
     AllowanceRefresh, ApnsRead, ApnsWrite, AuditRead, BillingManage, DeploymentsApprove,
@@ -74,7 +74,7 @@ pub use capability::{
     Sweep, SystemCapability, TenantsCreate, TenantsWrite,
 };
 pub use grant::{AnyOf, Capability, Denied, Implies, Mismatch, On, Requirement, Within};
-pub use granted::{Granted, access_denied_event, audit_event};
+pub use granted::Granted;
 pub use principal::{
     AuditSource, Caller, CallerIdentity, Device, Identity, SessionKey, SessionRef, System,
 };

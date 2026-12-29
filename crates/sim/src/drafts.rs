@@ -365,6 +365,7 @@ impl World {
         let tenant_id = self.tenants[tenant].id.clone();
         let expired = self.draft_expired(&model);
         let purge_state = Arc::clone(&self.replicas[self.replica(purge)].state);
+        let purge_background = self.replicas[self.replica(purge)].authority.background();
         let results: Vec<Option<Outcome>> = {
             let world: &World = self;
             let commit = Box::pin(async {
@@ -374,7 +375,7 @@ impl World {
                     .map(Some)
             }) as Task<'_, Result<Option<Outcome>, Failure>>;
             let sweep = Box::pin(async move {
-                mttx_api_backend::jobs::purge::run_once(&purge_state).await;
+                mttx_api_backend::jobs::purge::run_once(&purge_state, &purge_background).await;
                 Ok(None)
             }) as Task<'_, Result<Option<Outcome>, Failure>>;
             world

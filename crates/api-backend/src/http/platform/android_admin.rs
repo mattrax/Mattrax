@@ -1,5 +1,6 @@
 //! Admin API handlers for Android devices.
 
+use mttx_authz::Authority;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -33,18 +34,18 @@ use crate::state::ApiState;
 use mttx_api::Grant;
 use mttx_authz::Granted;
 
-pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
+pub fn devices(state: Arc<ApiState>, authority: Authority) -> Group<Devices> {
     Group::<Devices>::new()
         .annotate(OpenAPI::Description(
             "View managed devices and create, inspect or cancel their actions.",
         ))
-        .with(list_devices(Arc::clone(&state)))
-        .with(get_device(Arc::clone(&state)))
-        .with(delete_device(Arc::clone(&state)))
-        .with(create_action(Arc::clone(&state)))
-        .with(list_device_actions(Arc::clone(&state)))
-        .with(get_action(Arc::clone(&state)))
-        .with(cancel_action(state))
+        .with(list_devices(Arc::clone(&state), authority.clone()))
+        .with(get_device(Arc::clone(&state), authority.clone()))
+        .with(delete_device(Arc::clone(&state), authority.clone()))
+        .with(create_action(Arc::clone(&state), authority.clone()))
+        .with(list_device_actions(Arc::clone(&state), authority.clone()))
+        .with(get_action(Arc::clone(&state), authority.clone()))
+        .with(cancel_action(state, authority.clone()))
 }
 
 use mttx_api::Devices;
@@ -186,8 +187,8 @@ fn device_view(
         ),
         Platform::Apple(apple) => (
             DevicePlatform::Apple,
-            crate::deploy::apple_deploy::device_facts(apple),
-            crate::deploy::apple_deploy::device_platform_details(apple),
+            crate::http::platform::apple_device::view::device_facts(apple),
+            crate::http::platform::apple_device::view::device_platform_details(apple),
             Vec::new(),
             None,
             apple.facts.device_name.clone(),
@@ -283,8 +284,8 @@ async fn load_detail<L: ruse::ResponseSet>(
     Ok(device_view(device, desired.as_ref(), pending, certificate))
 }
 
-fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantLayer::<DevicesRead>::new(&state);
+fn list_devices(state: Arc<ApiState>, authority: Authority) -> Handled<Devices> {
+    let layer = TenantLayer::<DevicesRead>::new(&state, &authority);
     LIST_DEVICES.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -341,8 +342,8 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
     })
 }
 
-fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantLayer::<DevicesRead>::new(&state);
+fn list_device_actions(state: Arc<ApiState>, authority: Authority) -> Handled<Devices> {
+    let layer = TenantLayer::<DevicesRead>::new(&state, &authority);
     LIST_DEVICE_ACTIONS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -404,8 +405,8 @@ fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
     })
 }
 
-fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantLayer::<DevicesRead>::new(&state);
+fn get_device(state: Arc<ApiState>, authority: Authority) -> Handled<Devices> {
+    let layer = TenantLayer::<DevicesRead>::new(&state, &authority);
     GET_DEVICE.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -455,8 +456,8 @@ fn action_pending<L: ruse::ResponseSet>(record: &DeviceActionRecord) -> ruse::Er
     )
 }
 
-fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantLayer::<DevicesManage>::new(&state);
+fn create_action(state: Arc<ApiState>, authority: Authority) -> Handled<Devices> {
+    let layer = TenantLayer::<DevicesManage>::new(&state, &authority);
     CREATE_DEVICE_ACTION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -620,8 +621,8 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
     })
 }
 
-fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantLayer::<DevicesManage>::new(&state);
+fn get_action(state: Arc<ApiState>, authority: Authority) -> Handled<Devices> {
+    let layer = TenantLayer::<DevicesManage>::new(&state, &authority);
     GET_DEVICE_ACTION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -676,8 +677,8 @@ fn action_already_delivered<L: ruse::ResponseSet>() -> ruse::Errors<L> {
     )
 }
 
-fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantLayer::<DevicesManage>::new(&state);
+fn cancel_action(state: Arc<ApiState>, authority: Authority) -> Handled<Devices> {
+    let layer = TenantLayer::<DevicesManage>::new(&state, &authority);
     CANCEL_DEVICE_ACTION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -735,8 +736,8 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
     })
 }
 
-fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantLayer::<DevicesManage>::new(&state);
+fn delete_device(state: Arc<ApiState>, authority: Authority) -> Handled<Devices> {
+    let layer = TenantLayer::<DevicesManage>::new(&state, &authority);
     DELETE_DEVICE.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

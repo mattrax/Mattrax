@@ -46,7 +46,7 @@ fn identity() -> Identity {
 
 fn agrees<R: Requirement>(permissions: &PermissionSet) {
     let expected = R::check(&Held(permissions));
-    match Authority::new().tenant::<R>(identity(), tenant(), permissions) {
+    match Authority::new().tenant::<R, Tenant>(identity(), tenant(), permissions) {
         Ok(proof) => {
             assert!(expected.is_ok());
             assert_eq!(proof.tenant(), &tenant());
@@ -125,7 +125,9 @@ fn every_marker_names_the_permission_it_stands_for() {
 
 #[test]
 fn a_system_grant_records_its_task_as_the_actor() {
-    let proof = Authority::new().system::<Purge>(tenant());
+    let proof = Authority::new()
+        .background()
+        .system::<Purge, _>(Tenant { id: tenant() });
     assert_eq!(
         proof.actor(),
         AuditActor::System {
@@ -137,7 +139,7 @@ fn a_system_grant_records_its_task_as_the_actor() {
 #[test]
 fn a_device_grant_records_the_device_as_the_actor() {
     let device = DeviceId::from_label("dev-test");
-    let proof = Authority::new().device(
+    let proof = Authority::new().attest::<DeviceProtocol>(
         Device {
             device: device.clone(),
             platform: DevicePlatform::Apple,
@@ -172,7 +174,7 @@ fn an_identity_grant_records_the_hint_of_its_session() {
     );
     let permissions: PermissionSet = [Permission::SecretsRead].into_iter().collect();
     let proof = Authority::new()
-        .tenant::<SecretsRead>(caller, tenant(), &permissions)
+        .tenant::<SecretsRead, Tenant>(caller, tenant(), &permissions)
         .expect("holds secrets:read");
     assert_eq!(
         proof.actor(),
@@ -193,10 +195,10 @@ fn an_audit_event_takes_its_tenant_actor_and_origin_from_each_principal() {
     };
     let permissions: PermissionSet = [Permission::SecretsWrite].into_iter().collect();
     let identity_grant = Authority::new()
-        .tenant::<SecretsWrite>(identity(), tenant(), &permissions)
+        .tenant::<SecretsWrite, Tenant>(identity(), tenant(), &permissions)
         .expect("holds secrets:write");
     let device = DeviceId::from_label("dev-test");
-    let device_grant = Authority::new().device(
+    let device_grant = Authority::new().attest::<DeviceProtocol>(
         Device {
             device: device.clone(),
             platform: DevicePlatform::Apple,
@@ -204,15 +206,11 @@ fn an_audit_event_takes_its_tenant_actor_and_origin_from_each_principal() {
         },
         tenant(),
     );
-    let system_grant = Authority::new().system::<Purge>(tenant());
+    let system_grant = Authority::new()
+        .background()
+        .system::<Purge, _>(Tenant { id: tenant() });
 
-    let from_identity = audit_event(
-        &identity_grant,
-        id.clone(),
-        at,
-        Outcome::Success,
-        data.clone(),
-    );
+    let from_identity = identity_grant.audit_event(id.clone(), at, Outcome::Success, data.clone());
     assert_eq!(from_identity.tenant, tenant());
     assert_eq!(
         from_identity.actor,
@@ -223,13 +221,7 @@ fn an_audit_event_takes_its_tenant_actor_and_origin_from_each_principal() {
     assert_eq!(from_identity.outcome, Outcome::Success);
     assert_eq!(from_identity.data, data);
 
-    let from_device = audit_event(
-        &device_grant,
-        id.clone(),
-        at,
-        Outcome::Success,
-        data.clone(),
-    );
+    let from_device = device_grant.audit_event(id.clone(), at, Outcome::Success, data.clone());
     assert_eq!(from_device.tenant, tenant());
     assert_eq!(
         from_device.actor,
@@ -239,7 +231,7 @@ fn an_audit_event_takes_its_tenant_actor_and_origin_from_each_principal() {
         }
     );
 
-    let from_system = audit_event(&system_grant, id, at, Outcome::Success, data);
+    let from_system = system_grant.audit_event(id, at, Outcome::Success, data);
     assert_eq!(from_system.tenant, tenant());
     assert_eq!(
         from_system.actor,

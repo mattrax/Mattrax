@@ -189,7 +189,12 @@ async fn expiring_a_draft_frees_only_the_objects_nothing_else_uses() {
     );
 
     server.advance_clock(&clock, &tenant.token, 23 * HOUR).await;
-    purge::expire_drafts(&server.state, server.state.now()).await;
+    purge::expire_drafts(
+        &server.state,
+        &server.authority().background(),
+        server.state.now(),
+    )
+    .await;
 
     let storage = &server.state.store.storage;
     let gone = |key: String| async move { storage.head(&key).await.unwrap().is_none() };
@@ -273,7 +278,12 @@ async fn a_draft_created_while_its_file_is_being_freed_must_upload_it_again() {
         "the rejection names file X"
     );
 
-    purge::expire_drafts(&server.state, server.state.now()).await;
+    purge::expire_drafts(
+        &server.state,
+        &server.authority().background(),
+        server.state.now(),
+    )
+    .await;
     assert!(
         server
             .state
@@ -324,7 +334,12 @@ async fn committing_an_expired_draft_is_not_found() {
         .await;
 
     server.advance_clock(&clock, &tenant.token, 25 * HOUR).await;
-    purge::expire_drafts(&server.state, server.state.now()).await;
+    purge::expire_drafts(
+        &server.state,
+        &server.authority().background(),
+        server.state.now(),
+    )
+    .await;
 
     commit_draft(&server, &tenant, &draft.id)
         .await
@@ -373,7 +388,12 @@ async fn pending_deletions_left_by_a_crashed_pass_are_finished_by_the_next_pass(
     );
 
     // The next pass finishes the deletions and clears their rows.
-    purge::expire_drafts(&server.state, server.state.now()).await;
+    purge::expire_drafts(
+        &server.state,
+        &server.authority().background(),
+        server.state.now(),
+    )
+    .await;
     assert!(
         storage
             .head(&object_key(&tenant.id, ObjectKind::File, &file.sha256))

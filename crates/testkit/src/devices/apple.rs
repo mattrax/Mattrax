@@ -858,6 +858,7 @@ impl AppleDevice {
 
     pub async fn record(&self) -> Device {
         self.state
+            .store
             .depot
             .as_ref()
             .device_list_all(

@@ -1,7 +1,17 @@
-error[E0599]: no method named `device` found for struct `mttx_authz::authority::Background<'a>` in the current scope
- --> tests/ui/background_mints_no_device_grant.rs:5:61
+error[E0599]: no method named `attest` found for struct `Background` in the current scope
+ --> tests/ui/background_mints_no_device_grant.rs:6:61
   |
-5 |     let _grant: Grant<SecretsRead> = authority.background().device();
-  |                                      ---------              ^^^^^^ method not found in `mttx_authz::authority::Background<'_>`
+6 |     let _grant: Grant<SecretsRead> = authority.background().attest::<DeviceProtocol>(
+  |                                      ---------              ^^^^^^ method not found in `Background`
   |                                      |
-  |                                      method `device` is available on `&Authority`
+  |                                      method `attest` is available on `&Authority`
+
+warning: unreachable expression
+ --> tests/ui/background_mints_no_device_grant.rs:9:23
+  |
+8 |             device: unimplemented!(),
+  |                     ---------------- any code following this expression is unreachable
+9 |             platform: unimplemented!(),
+  |                       ^^^^^^^^^^^^^^^^ unreachable expression
+  |
+  = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default

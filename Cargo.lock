@@ -1806,6 +1806,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "trybuild",
  "ulid",
  "url",
 ]

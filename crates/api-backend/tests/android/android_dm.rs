@@ -188,7 +188,7 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
         .await
         .unwrap();
     let grant = mttx_api_backend::http::sign_in::auth::device_grant(
-        &server.state,
+        &server.authority(),
         DeviceId::from_label(id),
         mttx_domain::DevicePlatform::Apple,
         tenant.id.clone(),

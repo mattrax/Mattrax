@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mttx_authz::{Purge, Sweep};
+use mttx_authz::{Background, Purge, Server, Sweep, Tenant};
 use mttx_depot::{DraftExpiry, ObjectKind};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 
@@ -27,9 +27,9 @@ const AUDIT_PURGE_EVERY_SECONDS: i64 = 60 * 60;
 const AUDIT_PURGE_BATCH: u32 = 10_000;
 
 /// Runs one purge pass now, then hourly until the task is dropped.
-pub async fn run(state: Arc<ApiState>) {
+pub async fn run(state: Arc<ApiState>, background: Background) {
     loop {
-        run_once(&state).await;
+        run_once(&state, &background).await;
         tokio::time::sleep(INTERVAL).await;
     }
 }
@@ -37,9 +37,9 @@ pub async fn run(state: Arc<ApiState>) {
 /// Deletes expired ephemeral values (sessions included), then purges the
 /// tenants whose restore window has passed, and the audit events past their
 /// tenant's retention.
-pub async fn run_once(state: &ApiState) {
+pub async fn run_once(state: &ApiState, background: &Background) {
     let now = state.now();
-    purge_ephemeral(state, now).await;
+    purge_ephemeral(state, background, now).await;
     if let Err(error) = state
         .store
         .storage
@@ -48,14 +48,14 @@ pub async fn run_once(state: &ApiState) {
     {
         tracing::error!(%error, "purge: could not abort expired multipart uploads");
     }
-    expire_drafts(state, now).await;
-    purge_due(state, now).await;
-    purge_audit(state, now).await;
+    expire_drafts(state, background, now).await;
+    purge_due(state, background, now).await;
+    purge_audit(state, background, now).await;
 }
 
 /// Deletes the expired ephemeral values, one replica at a time. The purge grant is minted
 /// inside the lease.
-async fn purge_ephemeral(state: &ApiState, now: Timestamp) {
+async fn purge_ephemeral(state: &ApiState, background: &Background, now: Timestamp) {
     let purged = lease::while_held(
         &state.store.depot,
         &*state.time.clock,
@@ -64,7 +64,7 @@ async fn purge_ephemeral(state: &ApiState, now: Timestamp) {
         EPHEMERAL_PURGE_LEASE,
         EPHEMERAL_PURGE_EVERY_SECONDS,
         || async {
-            let grant = state.server.authority.background().system_server::<Purge>();
+            let grant = background.system::<Purge, _>(Server);
             state.store.depot.ephemeral_purge(&grant, now).await
         },
     )
@@ -76,7 +76,7 @@ async fn purge_ephemeral(state: &ApiState, now: Timestamp) {
 
 /// Deletes the audit events and session markers past their tenant's retention, one replica at
 /// a time. The purge grant is minted inside the lease, and purging records no event.
-async fn purge_audit(state: &ApiState, now: Timestamp) {
+async fn purge_audit(state: &ApiState, background: &Background, now: Timestamp) {
     let purged = lease::while_held(
         &state.store.depot,
         &*state.time.clock,
@@ -85,7 +85,7 @@ async fn purge_audit(state: &ApiState, now: Timestamp) {
         AUDIT_PURGE_LEASE,
         AUDIT_PURGE_EVERY_SECONDS,
         || async {
-            let grant = state.server.authority.background().system_server::<Purge>();
+            let grant = background.system::<Purge, _>(Server);
             state
                 .store
                 .depot
@@ -102,7 +102,7 @@ async fn purge_audit(state: &ApiState, now: Timestamp) {
 /// Expires the drafts whose lifetime has passed, one replica at a time. Each expiry records the
 /// objects it freed as pending deletions in its transaction. Pending deletions left by a crashed
 /// pass are finished first, then each object freed here is deleted and its row cleared.
-pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
+pub async fn expire_drafts(state: &ApiState, background: &Background, now: Timestamp) {
     match lease::try_acquire(
         &state.store.depot,
         &*state.time.clock,
@@ -129,7 +129,7 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
     {
         Ok(pending) => {
             for (tenant, kind, sha256) in pending {
-                delete_recorded(state, &tenant, kind, &sha256).await;
+                delete_recorded(state, background, &tenant, kind, &sha256).await;
             }
         }
         Err(error) => {
@@ -152,11 +152,7 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
     };
 
     for (tenant, deployment) in drafts {
-        let sweep = state
-            .server
-            .authority
-            .background()
-            .system::<Sweep>(tenant.clone());
+        let sweep = background.system::<Sweep, _>(Tenant { id: tenant.clone() });
         match state
             .store
             .depot
@@ -165,7 +161,7 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
         {
             Ok(DraftExpiry::Expired(expired)) => {
                 for (kind, sha256) in &expired.objects {
-                    delete_recorded(state, &tenant, *kind, sha256).await;
+                    delete_recorded(state, background, &tenant, *kind, sha256).await;
                 }
             }
             Ok(DraftExpiry::NotDue | DraftExpiry::NotFound) => {}
@@ -178,7 +174,13 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
 
 /// Deletes a pending object from storage, then clears its row. The row stays if the delete fails,
 /// so the next pass retries it, and a row is cleared only once its object is gone.
-async fn delete_recorded(state: &ApiState, tenant: &TenantId, kind: ObjectKind, sha256: &Sha256) {
+async fn delete_recorded(
+    state: &ApiState,
+    background: &Background,
+    tenant: &TenantId,
+    kind: ObjectKind,
+    sha256: &Sha256,
+) {
     let key = object_key(tenant, kind, sha256);
     if kind == ObjectKind::File
         && let Err(error) = state.store.storage.multipart_abort_pending(&key).await
@@ -189,11 +191,7 @@ async fn delete_recorded(state: &ApiState, tenant: &TenantId, kind: ObjectKind, 
         tracing::error!(%tenant, key, %error, "purge: could not delete a pending object");
         return;
     }
-    let sweep = state
-        .server
-        .authority
-        .background()
-        .system::<Sweep>(tenant.clone());
+    let sweep = background.system::<Sweep, _>(Tenant { id: tenant.clone() });
     if let Err(error) = state
         .store
         .depot
@@ -208,7 +206,7 @@ async fn delete_recorded(state: &ApiState, tenant: &TenantId, kind: ObjectKind, 
 ///
 /// A purge that stops partway is retried by the next pass: beginning a purge and
 /// deleting its storage are both idempotent.
-pub async fn purge_due(state: &ApiState, now: Timestamp) {
+pub async fn purge_due(state: &ApiState, background: &Background, now: Timestamp) {
     match lease::try_acquire(
         &state.store.depot,
         &*state.time.clock,
@@ -236,11 +234,7 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     };
 
     for tenant in tenants {
-        let purge = state
-            .server
-            .authority
-            .background()
-            .system::<Purge>(tenant.clone());
+        let purge = background.system::<Purge, _>(Tenant { id: tenant.clone() });
         match state.store.depot.tenant_purge_begin(&purge, now).await {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {

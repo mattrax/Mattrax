@@ -1,4 +1,5 @@
 pub mod access;
+pub(crate) mod audit_events;
 pub mod config_cache;
 pub mod creation;
 pub mod dpop;

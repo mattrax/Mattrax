@@ -53,6 +53,7 @@ async fn android_management_stream_requires_a_signed_envelope() {
         &HeaderMap::new(),
         None,
         Bytes::new(),
+        server.authority(),
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

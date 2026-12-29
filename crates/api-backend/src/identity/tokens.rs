@@ -48,6 +48,13 @@ fn base32_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Whether an identity's credential has expired by `now`: it stops at its `exp` instant.
+pub fn is_expired(identity: &mttx_authz::Identity, now: mttx_domain::Timestamp) -> bool {
+    identity
+        .expires_at
+        .is_some_and(|expires_at| now >= expires_at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::constant_time_eq;

@@ -27,6 +27,18 @@ pub trait TenantScoped {
     fn tenant(&self) -> &TenantId;
 }
 
+impl From<TenantId> for Tenant {
+    fn from(id: TenantId) -> Self {
+        Self { id }
+    }
+}
+
+impl From<TenantId> for DeletedTenant {
+    fn from(id: TenantId) -> Self {
+        Self { id }
+    }
+}
+
 impl TenantScoped for Tenant {
     fn tenant(&self) -> &TenantId {
         &self.id
