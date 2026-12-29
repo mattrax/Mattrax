@@ -9,7 +9,8 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "generate": "openapi-ts"
+    "generate": "openapi-ts",
+    "prepare": "openapi-ts"
   },
   "devDependencies": {
     "@hey-api/openapi-ts": "catalog:",

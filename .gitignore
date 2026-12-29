@@ -25,6 +25,7 @@ dist-ssr
 *.sw?
 
 # Typescript
+packages/api/src/generated/
 *.tsbuildinfo
 doc_build/
 
