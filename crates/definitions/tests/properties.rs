@@ -434,12 +434,12 @@ const MUTATIONS: &[char] = &[
 
 fn mutated(text: &str, bytes: &[u8]) -> String {
     let mut characters: Vec<char> = text.chars().collect();
-    for pair in bytes.chunks_exact(2) {
+    for &[first, second] in bytes.as_chunks::<2>().0 {
         if characters.is_empty() {
             break;
         }
-        let position = usize::from(pair[0]) % characters.len();
-        characters[position] = MUTATIONS[usize::from(pair[1]) % MUTATIONS.len()];
+        let position = usize::from(first) % characters.len();
+        characters[position] = MUTATIONS[usize::from(second) % MUTATIONS.len()];
     }
     characters.into_iter().collect()
 }
@@ -482,12 +482,12 @@ const BUNDLE_MUTATIONS: &[u8] = b"0123456789-.eE+:,\"{}[]ntf ";
 
 fn mutated_bundle(encoded: &[u8], bytes: &[u8]) -> Vec<u8> {
     let mut out = encoded.to_vec();
-    for pair in bytes.chunks_exact(2) {
+    for &[first, second] in bytes.as_chunks::<2>().0 {
         if out.is_empty() {
             break;
         }
-        let position = usize::from(pair[0]) % out.len();
-        out[position] = BUNDLE_MUTATIONS[usize::from(pair[1]) % BUNDLE_MUTATIONS.len()];
+        let position = usize::from(first) % out.len();
+        out[position] = BUNDLE_MUTATIONS[usize::from(second) % BUNDLE_MUTATIONS.len()];
     }
     out
 }
