@@ -21,6 +21,7 @@ use crate::base::people::Role;
 use crate::base::seams::Background;
 use crate::cli::Routers;
 use crate::fakes::dns::Dns;
+use crate::fakes::services::ServicesFake;
 use crate::faults::{CrashGate, Sched};
 use crate::idp::SimIdp;
 use crate::net::Net;
@@ -79,6 +80,8 @@ pub(crate) struct Env {
     observed: Rc<RefCell<Vec<mttx_machine::observe::Observed>>>,
     /// The DNS resolver the server verifies domains with.
     dns: Arc<Dns>,
+    /// Cloud Services, the one service every replica and every tenant reaches.
+    services_fake: Arc<ServicesFake>,
 }
 
 impl Env {
@@ -184,8 +187,10 @@ impl Env {
         gate: Arc<CrashGate>,
         observed: Rc<RefCell<Vec<mttx_machine::observe::Observed>>>,
         dns: Arc<Dns>,
+        cloud: Arc<ServicesFake>,
     ) -> Self {
         Self {
+            services_fake: cloud,
             shared,
             replicas,
             actors: BTreeMap::new(),
@@ -209,6 +214,10 @@ impl Env {
             observed,
             dns,
         }
+    }
+
+    pub(crate) fn cloud_services(&self) -> &Arc<ServicesFake> {
+        &self.services_fake
     }
 
     pub(crate) fn steps(&self) -> usize {

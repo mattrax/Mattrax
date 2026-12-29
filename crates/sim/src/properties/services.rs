@@ -38,7 +38,7 @@ impl World {
         }
         self.check_allowance().await?;
         self.check_purge_ends_billing()?;
-        let connected = self.services.fake.cloud().connected_replicas();
+        let connected = self.env.cloud_services().cloud().connected_replicas();
         let replicas: BTreeSet<usize> = (0..self.env.replica_count())
             .filter(|replica| self.env.replica(*replica).state.services_enabled())
             .collect();
@@ -61,14 +61,18 @@ impl World {
         let subject = actor.email();
         for entry in entries {
             if let Some(asked) = entry.asked.iter().find(|asked| {
-                **asked != entry.key || !self.services.fake.sso_issued(subject.as_str(), asked)
+                **asked != entry.key
+                    || !self
+                        .env
+                        .cloud_services()
+                        .sso_issued(subject.as_str(), asked)
             }) {
                 return Err(Failure::new(
                     "dashboard-routing",
                     format!(
                         "the dashboard asked {asked} about {actor:?} while listing {}, but Cloud Services issued {actor:?} ID tokens only for {:?}",
                         entry.key,
-                        self.services.fake.sso_routes(subject.as_str())
+                        self.env.cloud_services().sso_routes(subject.as_str())
                     ),
                 ));
             }
@@ -82,7 +86,7 @@ impl World {
     /// stops counting once its period ends, and a server that can't reach Cloud
     /// Services after its allowance expired falls back to the free devices.
     async fn check_allowance(&mut self) -> Result<(), Failure> {
-        let Some(key) = self.services.server_key() else {
+        let Some(key) = self.env.cloud_services().server_key() else {
             return Ok(());
         };
         let fail = |error: String| Failure::new("setup", error);
@@ -103,7 +107,7 @@ impl World {
                 .tenant_enrolled_device_count(&id)
                 .await
                 .map_err(|error| fail(error.to_string()))?;
-            let cloud = self.services.fake.cloud();
+            let cloud = self.env.cloud_services().cloud();
             let tenant = (key.clone(), model.id.to_string());
             let hosted = cloud.hosted(&key);
             let answered = hosted && cloud.answered(&key, &tenant.1);
@@ -146,7 +150,7 @@ impl World {
 
     /// A purge Cloud Services received cancels its tenant's subscription.
     fn check_purge_ends_billing(&self) -> Result<(), Failure> {
-        let cloud = self.services.fake.cloud();
+        let cloud = self.env.cloud_services().cloud();
         if let Some((key, tenant)) = cloud.first_live_purge() {
             return Err(Failure::new(
                 "purge-ends-billing",
@@ -164,12 +168,12 @@ impl World {
             return Ok(());
         }
         let fail = |detail: String| Failure::new("services-liveness", detail);
-        if self.services.server_key().is_none() {
+        if self.env.cloud_services().server_key().is_none() {
             return Err(fail(
                 "no replica ever authenticated to Cloud Services".to_owned(),
             ));
         }
-        let connected = self.services.fake.cloud().connected_replicas();
+        let connected = self.env.cloud_services().cloud().connected_replicas();
         for (index, replica) in self.env.replicas().enumerate() {
             if !replica.state.services_enabled() {
                 continue;

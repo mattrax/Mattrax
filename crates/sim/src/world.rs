@@ -343,7 +343,8 @@ impl World {
             idp: &idp,
             config,
         };
-        let services = crate::services::ServicesWorld::new(&ctx);
+        let cloud = crate::services::connect(&ctx);
+        let services = crate::services::ServicesWorld::new();
         let apple = crate::apple::AppleWorld::new(&ctx);
         let ci = crate::ci::CiWorld::new(&ctx);
         let saml = crate::saml::SamlWorld::new(&ctx);
@@ -368,7 +369,7 @@ impl World {
             built.push(replica);
         }
         let mut world = Self {
-            env: crate::env::Env::new(shared, built, routers, seed, gate, observed, dns),
+            env: crate::env::Env::new(shared, built, routers, seed, gate, observed, dns, cloud),
             _observer: observer,
             audit: crate::audit::AuditLedger::default(),
             services,
@@ -667,7 +668,7 @@ impl World {
                 && replica.state.cloud.services.client_secret().is_none()
         });
         let outage = outage
-            || ((self.services.unverifiable() || ungreeted)
+            || ((self.env.cloud_services().unverifiable() || ungreeted)
                 && status == 503
                 && text.contains("\"services-unavailable\""))
             || (status == 503 && reply.code() == Some("session-refreshing"));
@@ -852,7 +853,7 @@ impl World {
                 services: services_on.then(|| {
                     (
                         SERVICES_HOST,
-                        Arc::clone(&self.services.fake) as Arc<dyn mttx_egress::Egress>,
+                        Arc::clone(self.env.cloud_services()) as Arc<dyn mttx_egress::Egress>,
                     )
                 }),
             }),
@@ -922,7 +923,7 @@ impl World {
             return true;
         }
         self.env.idp_down_anywhere()
-            || self.services.is_down()
+            || self.env.cloud_services().is_down()
             || !self.env.idp().is_active(actor.email().as_str())
     }
 
@@ -1094,15 +1095,18 @@ impl World {
     async fn cli_account_sign_in(&mut self, actor: Actor, wrong_code: bool) -> Result<(), Failure> {
         if self.config().services == ServicesMode::Off
             || self.cli_account(actor)
-            || self.services.is_down()
-            || !self.services.fake.account_active(actor.email().as_str())
+            || self.env.cloud_services().is_down()
+            || !self
+                .env
+                .cloud_services()
+                .account_active(actor.email().as_str())
         {
             return Ok(());
         }
         self.cli(actor);
         let context = self.cli_context(actor, 0);
         let before = stored_sessions(&context)?;
-        let fake = Arc::clone(&self.services.fake);
+        let fake = Arc::clone(self.env.cloud_services());
         let (sender, receiver) = tokio::sync::oneshot::channel::<String>();
         let mut sender = Some(sender);
         let cli = mttx_client::account::sign_in_account(&context, move |user_code, _| {
@@ -1304,7 +1308,7 @@ impl World {
         let renewable = mattrax
             && account
             && mattrax_identity == Some(identity.as_str())
-            && !self.services.is_down();
+            && !self.env.cloud_services().is_down();
         if answered_expired && renewable && !renewed {
             return Err(Failure::new(
                 "cli-renew",
@@ -1352,7 +1356,7 @@ impl World {
                 return Ok(());
             }
             let context = self.cli_context(actor, replica);
-            let down = self.services.is_down();
+            let down = self.env.cloud_services().is_down();
             let signed_out = mttx_client::sign_out_account(&context)
                 .await
                 .map_err(|error| Failure::new("cli", error.to_string()))?;
@@ -1366,7 +1370,7 @@ impl World {
                     .map_err(|error| Failure::new("cli", error))?
                     .account
                     .is_some()
-                || (!down && self.services.fake.account_user(&token).is_some())
+                || (!down && self.env.cloud_services().account_user(&token).is_some())
             {
                 return Err(Failure::new(
                     "account-sign-out",
@@ -1881,7 +1885,7 @@ impl World {
         if creator == Creator::Services
             && self.services_on(replica)
             && reply.status == 503
-            && self.services.unverifiable()
+            && self.env.cloud_services().unverifiable()
         {
             if existing.is_none() && self.tenant_exists(id).await? {
                 return Err(Failure::new(
@@ -1924,8 +1928,11 @@ impl World {
             }
             Some(index) if self.env.tenant(index).purged => {
                 expect(reply, "tenant-create", |status| status == 201)?;
-                if let Some(key) = self.services.server_key() {
-                    self.services.fake.cloud().forget_purge(&key, id.as_str());
+                if let Some(key) = self.env.cloud_services().server_key() {
+                    self.env
+                        .cloud_services()
+                        .cloud()
+                        .forget_purge(&key, id.as_str());
                 }
                 *self.env.tenant_mut(index) =
                     TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);
@@ -2707,10 +2714,15 @@ impl World {
                 hosted.allowed_devices
             }
             Some(Allowance::Unlimited) | None if !status.hosted => None,
-            _ => match self.services.server_key().filter(|_| reachable) {
+            _ => match self.env.cloud_services().server_key().filter(|_| reachable) {
                 Some(key) => {
                     self.env.cover("allowance-refreshed-live");
-                    match self.services.fake.cloud().allowance(&key, id.as_str(), now) {
+                    match self
+                        .env
+                        .cloud_services()
+                        .cloud()
+                        .allowance(&key, id.as_str(), now)
+                    {
                         Allowance::Unlimited => None,
                         Allowance::Hosted(fresh) => fresh.allowed_devices,
                     }

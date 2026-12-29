@@ -39,40 +39,25 @@ use crate::world::World;
 
 /// This module's part of a world.
 pub(crate) struct ServicesWorld {
-    pub(crate) fake: Arc<ServicesFake>,
     /// Another server key's socket, announcing the world's origin while it is open.
-    pub(crate) squatter: Option<WebSocket>,
+    squatter: Option<WebSocket>,
 }
 
 impl ServicesWorld {
-    pub(crate) fn new(ctx: &Ctx<'_>) -> Self {
-        let fake = ServicesFake::new(ctx);
-        if ctx.config.services != ServicesMode::Off {
-            ctx.net
-                .register(SERVICES_HOST, Arc::clone(&fake) as Arc<dyn Egress>);
-        }
-        Self {
-            fake,
-            squatter: None,
-        }
+    pub(crate) fn new() -> Self {
+        Self { squatter: None }
     }
+}
 
-    /// Whether Cloud Services' API is down, so a `503 services-unavailable`
-    /// from the server has a cause.
-    pub(crate) fn is_down(&self) -> bool {
-        self.fake.is_down()
+/// Makes the Cloud Services fake the world's, and registers it with the network
+/// when the world has Cloud Services on.
+pub(crate) fn connect(ctx: &Ctx<'_>) -> Arc<ServicesFake> {
+    let fake = ServicesFake::new(ctx);
+    if ctx.config.services != ServicesMode::Off {
+        ctx.net
+            .register(SERVICES_HOST, Arc::clone(&fake) as Arc<dyn Egress>);
     }
-
-    /// Whether Cloud Services can't vouch for anything it signed: its API or
-    /// Mattrax SSO, which serves the keys, is down.
-    pub(crate) fn unverifiable(&self) -> bool {
-        self.fake.is_down() || self.fake.sso_down()
-    }
-
-    /// The key the world's replicas proved to Cloud Services.
-    pub(crate) fn server_key(&self) -> Option<String> {
-        self.fake.cloud().server_key()
-    }
+    fake
 }
 
 /// This module's actions.
@@ -158,7 +143,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             tenant,
         },
         _ => ServicesAction::Rehost {
-            hosted: world.services.fake.cloud().rehost_target(),
+            hosted: world.env.cloud_services().cloud().rehost_target(),
         },
     }))
 }
@@ -186,7 +171,7 @@ impl World {
         }
         match action {
             ServicesAction::Outage { down } => {
-                self.services.fake.set_down(*down);
+                self.env.cloud_services().set_down(*down);
                 if *down {
                     self.env.cover("services-outage");
                 }
@@ -194,7 +179,7 @@ impl World {
             }
             ServicesAction::Disconnect { replica, block } => {
                 let replica = self.env.replica_slot(*replica);
-                let mut cloud = self.services.fake.cloud();
+                let mut cloud = self.env.cloud_services().cloud();
                 let dropped = cloud.drop_replica(replica);
                 let blocked = *block && cloud.partition(replica);
                 drop(cloud);
@@ -206,7 +191,7 @@ impl World {
             }
             ServicesAction::Reconnect { replica } => {
                 let replica = self.env.replica_slot(*replica);
-                if !self.services.fake.cloud().reconnect(replica) {
+                if !self.env.cloud_services().cloud().reconnect(replica) {
                     return Ok(());
                 }
                 self.env.cover("replica-unblocked");
@@ -223,7 +208,7 @@ impl World {
                 tenant,
             } => self.sign_apns(*actor, *replica, *tenant).await,
             ServicesAction::Rehost { hosted } => {
-                if !self.services.fake.cloud().rehost(*hosted) {
+                if !self.env.cloud_services().cloud().rehost(*hosted) {
                     return Ok(());
                 }
                 self.env.cover("hosted-changed");
@@ -243,8 +228,8 @@ impl World {
         let before = self.access_fingerprint().await?;
         let (waiter, answer) = tokio::sync::oneshot::channel();
         let sent = self
-            .services
-            .fake
+            .env
+            .cloud_services()
             .cloud()
             .request(key, request.clone(), Some(waiter));
         let Some(replica) = sent else {
@@ -256,7 +241,7 @@ impl World {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(_)) => CloudOutcome::error("disconnected", "the socket closed"),
             Err(_) => {
-                self.services.fake.cloud().forget_abandoned();
+                self.env.cloud_services().cloud().forget_abandoned();
                 CloudOutcome::error("timeout", "The server did not answer in time.")
             }
         };
@@ -278,7 +263,7 @@ impl World {
         &mut self,
         request: CloudRequest,
     ) -> Result<Option<(Option<usize>, CloudOutcome)>, Failure> {
-        let Some(key) = self.services.server_key() else {
+        let Some(key) = self.env.cloud_services().server_key() else {
             return Ok(None);
         };
         self.cloud_request_for(&key, request).await
@@ -348,11 +333,12 @@ impl World {
         replica: usize,
         tenant: &str,
     ) -> Result<Option<(String, bool)>, Failure> {
-        let requested = match self.services.server_key() {
-            Some(key) => self
-                .services
-                .fake
-                .creation_grant(actor.email().as_str(), &key, tenant),
+        let requested = match self.env.cloud_services().server_key() {
+            Some(key) => {
+                self.env
+                    .cloud_services()
+                    .creation_grant(actor.email().as_str(), &key, tenant)
+            }
             None => Err(GrantRefused::Unknown),
         };
         match requested {
@@ -414,10 +400,10 @@ impl World {
     /// with no tenants forgets the route; a key that isn't connected is offline.
     pub(crate) async fn dashboard(&mut self, actor: Actor) -> Result<Vec<DashboardEntry>, Failure> {
         let subject = actor.email();
-        let keys = self.services.fake.sso_routes(subject.as_str());
+        let keys = self.env.cloud_services().sso_routes(subject.as_str());
         let mut entries = Vec::new();
         for key in keys {
-            let before = self.services.fake.cloud().requests_to(&key);
+            let before = self.env.cloud_services().cloud().requests_to(&key);
             let request = CloudRequest::Access(AccessRequest {
                 account: account(subject.as_str()),
             });
@@ -431,7 +417,9 @@ impl World {
                             )
                         })?;
                     if reply.tenants.is_empty() {
-                        self.services.fake.sso_unroute(subject.as_str(), &key);
+                        self.env
+                            .cloud_services()
+                            .sso_unroute(subject.as_str(), &key);
                     }
                     Some(reply.tenants)
                 }
@@ -447,7 +435,7 @@ impl World {
                     ));
                 }
             };
-            let after = self.services.fake.cloud().requests_to(&key);
+            let after = self.env.cloud_services().cloud().requests_to(&key);
             let asked = std::iter::once(key.clone())
                 .filter(|_| after != before)
                 .collect();
@@ -458,14 +446,18 @@ impl World {
 
     /// The actor opens the dashboard on mattrax.app.
     async fn dashboard_action(&mut self, actor: Actor) -> Result<(), Failure> {
-        let Some(key) = self.services.server_key() else {
+        let Some(key) = self.env.cloud_services().server_key() else {
             return Ok(());
         };
-        if self.services.is_down() {
+        if self.env.cloud_services().is_down() {
             self.env.cover("services-outage");
             return Ok(());
         }
-        if !self.services.fake.account_active(actor.email().as_str()) {
+        if !self
+            .env
+            .cloud_services()
+            .account_active(actor.email().as_str())
+        {
             return Ok(());
         }
         let entries = self.dashboard(actor).await?;
@@ -492,22 +484,30 @@ impl World {
         let Some(index) = self.env.tenant_slot(tenant) else {
             return Ok(());
         };
-        let Some(key) = self.services.server_key() else {
+        let Some(key) = self.env.cloud_services().server_key() else {
             return Ok(());
         };
-        if self.services.is_down() {
+        if self.env.cloud_services().is_down() {
             self.env.cover("services-outage");
             return Ok(());
         }
-        if !self.services.fake.account_active(actor.email().as_str()) {
+        if !self
+            .env
+            .cloud_services()
+            .account_active(actor.email().as_str())
+        {
             return Ok(());
         }
         let id = self.env.tenant(index).id.clone();
-        if !self.services.fake.cloud().hosted(&key) {
+        if !self.env.cloud_services().cloud().hosted(&key) {
             self.env.cover("billing-not-hosted");
             return Ok(());
         }
-        let subscribed = self.services.fake.cloud().subscribed(&key, id.as_str());
+        let subscribed = self
+            .env
+            .cloud_services()
+            .cloud()
+            .subscribed(&key, id.as_str());
         let request = CloudRequest::Access(AccessRequest {
             account: account(actor.email().as_str()),
         });
@@ -547,7 +547,7 @@ impl World {
             }
             Some((_, CloudOutcome::Error(error))) => {
                 let explained = self.env.idp().is_down()
-                    || self.services.fake.sso_down()
+                    || self.env.cloud_services().sso_down()
                     || unanswered(&error.code);
                 if !explained {
                     return Err(Failure::new(
@@ -570,8 +570,8 @@ impl World {
             self.env.cover("billing-portal");
         } else {
             let now = self.env.clock().now().unix_timestamp();
-            self.services
-                .fake
+            self.env
+                .cloud_services()
                 .cloud()
                 .subscribe(&key, id.as_str(), "active", now);
             self.env.cover("subscribed");
@@ -607,7 +607,7 @@ impl World {
                     .map_err(|error| Failure::new("setup", error.to_string()))?,
             );
         }
-        let cloud = self.services.fake.cloud_handle();
+        let cloud = self.env.cloud_services().cloud_handle();
         let mut socket = crate::fakes::cloud::Cloud::upgrade(&cloud, &request)
             .await
             .map_err(|error| Failure::new("squat", error.to_string()))?;
@@ -626,13 +626,13 @@ impl World {
         let Some(index) = self.env.tenant_slot(tenant) else {
             return Ok(());
         };
-        let Some(key) = self.services.server_key() else {
+        let Some(key) = self.env.cloud_services().server_key() else {
             return Ok(());
         };
         let id = self.env.tenant(index).id.clone();
         let now = self.env.clock().now().unix_timestamp();
         {
-            let mut cloud = self.services.fake.cloud();
+            let mut cloud = self.env.cloud_services().cloud();
             if !cloud.subscribed(&key, id.as_str()) {
                 return Ok(());
             }
@@ -646,7 +646,7 @@ impl World {
     /// live tenant reports its active devices as the world counts them, and stores the
     /// allowance Cloud Services answers.
     pub(crate) async fn usage(&mut self, replica: usize) -> Result<(), Failure> {
-        let Some(key) = self.services.server_key() else {
+        let Some(key) = self.env.cloud_services().server_key() else {
             return Ok(());
         };
         let replica = self.env.replica_slot(replica);
@@ -666,7 +666,7 @@ impl World {
             .await;
             let counted = self.counted(tenant);
             let now = self.env.clock().now().unix_timestamp();
-            let cloud = self.services.fake.cloud();
+            let cloud = self.env.cloud_services().cloud();
             let expected = cloud.allowance(&key, id.as_str(), now);
             let seen = cloud.usage(&key, id.as_str());
             drop(cloud);
@@ -677,7 +677,7 @@ impl World {
                 )
             })?;
             if allowance != expected
-                || (self.services.fake.cloud().hosted(&key) && seen != Some(counted))
+                || (self.env.cloud_services().cloud().hosted(&key) && seen != Some(counted))
             {
                 return Err(Failure::new(
                     "usage",
@@ -727,9 +727,10 @@ impl World {
         let services_on = state.services_enabled();
         let connected = state.cloud.services.status().connected;
         let left = self
-            .services
+            .env
+            .cloud_services()
             .server_key()
-            .map_or(0, |key| self.services.fake.cloud().apns_left(&key));
+            .map_or(0, |key| self.env.cloud_services().cloud().apns_left(&key));
         let outage = self.env.outage();
         self.env
             .set_outage(outage || !services_on || !connected || left == 0);
@@ -805,8 +806,8 @@ impl World {
 
     /// Healing: Cloud Services is reachable again from every replica.
     pub(crate) fn heal_services(&mut self) {
-        self.services.fake.set_down(false);
-        self.services.fake.cloud().heal_partitions();
+        self.env.cloud_services().set_down(false);
+        self.env.cloud_services().cloud().heal_partitions();
     }
 }
 

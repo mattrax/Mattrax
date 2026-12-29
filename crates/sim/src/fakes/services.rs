@@ -378,6 +378,14 @@ impl ServicesFake {
         self.state().down = down;
     }
 
+    pub(crate) fn unverifiable(&self) -> bool {
+        self.is_down() || self.sso_down()
+    }
+
+    pub(crate) fn server_key(&self) -> Option<String> {
+        self.cloud().server_key()
+    }
+
     pub(crate) fn is_down(&self) -> bool {
         self.state().down
     }
