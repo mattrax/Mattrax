@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use mttx_domain::{Entropy, SystemEntropy};
+#[cfg(unix)]
+use sha2::{Digest as _, Sha256};
 
 use crate::origin::OriginSettings;
 
@@ -128,9 +130,11 @@ impl Settings {
                 .unwrap_or_else(|| format!("sqlite://{}/mattrax.db", data_dir.display())),
             storage_url: var("MATTRAX_STORAGE_URL")
                 .unwrap_or_else(|| format!("fs://{}/storage", data_dir.display())),
-            restart_state_dir: var("MATTRAX_RESTART_STATE_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| data_dir.join("run")),
+            restart_state_dir: resolve_restart_state_dir(
+                var("MATTRAX_RESTART_STATE_DIR").map(PathBuf::from),
+                &data_dir,
+                &std::env::temp_dir(),
+            ),
             data_dir,
             secret_key,
             services_url: services_url(
@@ -196,6 +200,47 @@ impl Settings {
 
 /// Mattrax Cloud Services, which every release build uses when Cloud Services is on.
 pub const DEFAULT_SERVICES_URL: &str = "https://mattrax.app";
+
+fn resolve_restart_state_dir(
+    configured: Option<PathBuf>,
+    data_dir: &Path,
+    temp_dir: &Path,
+) -> PathBuf {
+    configured.unwrap_or_else(|| default_restart_state_dir(data_dir, temp_dir))
+}
+
+#[cfg(unix)]
+const CONTROL_SOCKET_MAX_PATH: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+#[cfg(unix)]
+const CONTROL_SOCKET_PLACEHOLDER: &str = "s-0000000000000000.sock";
+
+#[cfg(unix)]
+fn control_socket_fits(state_dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    state_dir
+        .join(CONTROL_SOCKET_PLACEHOLDER)
+        .as_os_str()
+        .as_bytes()
+        .len()
+        <= CONTROL_SOCKET_MAX_PATH
+}
+
+#[cfg(unix)]
+fn default_restart_state_dir(data_dir: &Path, temp_dir: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt as _;
+    let default = data_dir.join("run");
+    if control_socket_fits(&default) {
+        return default;
+    }
+    let digest = Sha256::digest(data_dir.as_os_str().as_bytes());
+    let suffix = hex::encode(&digest[..8]);
+    temp_dir.join(format!("mattrax-{suffix}"))
+}
+
+#[cfg(not(unix))]
+fn default_restart_state_dir(data_dir: &Path, _temp_dir: &Path) -> PathBuf {
+    data_dir.join("run")
+}
 
 fn on_off(name: &str, value: Option<String>, default: bool) -> Result<bool, SettingsError> {
     match value.as_deref() {
@@ -349,5 +394,63 @@ fn parse_client_location_headers(
         Some(value) => crate::origin::parse_location_headers(value)
             .map_err(|error| SettingsError(format!("MATTRAX_CLIENT_LOCATION_HEADERS {error}"))),
         None => Ok(crate::origin::LocationHeaders::default()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_state_dir_preserves_explicit_and_short_defaults() {
+        let data_dir = Path::new("/opt/mattrax");
+        let temp_dir = Path::new("/tmp");
+        assert_eq!(
+            resolve_restart_state_dir(None, data_dir, temp_dir),
+            data_dir.join("run")
+        );
+        let explicit = PathBuf::from(
+            "/var/lib/mattrax/restart-state-explicitly-configured-with-a-long-path/run",
+        );
+        assert_eq!(
+            resolve_restart_state_dir(Some(explicit.clone()), data_dir, temp_dir),
+            explicit
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_state_dir_falls_back_to_temp_for_long_data_dirs() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let data_dir = Path::new(
+            "/private/var/folders/aa/bbbbbbbbbbbbbbbbbbbbbbbb/T/mattrax-feedback-long-data-directory/data",
+        );
+        let temp_dir = Path::new("/private/var/folders/aa/bbbbbbbbbbbbbbbbbbbbbbbb/T");
+        assert!(!control_socket_fits(&data_dir.join("run")));
+        let resolved = resolve_restart_state_dir(None, data_dir, temp_dir);
+        assert!(resolved.starts_with(temp_dir));
+        assert!(
+            resolved
+                .join(CONTROL_SOCKET_PLACEHOLDER)
+                .as_os_str()
+                .as_bytes()
+                .len()
+                <= CONTROL_SOCKET_MAX_PATH
+        );
+        assert_eq!(
+            resolved,
+            resolve_restart_state_dir(None, data_dir, temp_dir)
+        );
+        assert_ne!(
+            resolved,
+            resolve_restart_state_dir(
+                None,
+                Path::new(
+                    "/private/var/folders/aa/bbbbbbbbbbbbbbbbbbbbbbbb/T/mattrax-feedback-other-long-data-directory/data"
+                ),
+                temp_dir
+            )
+        );
     }
 }
