@@ -1,0 +1,4 @@
+format: 1
+name: mattrax/configurations
+version: 1.0.0-beta.1
+description: Apple, Windows, Android and app definitions generated from upstream.
