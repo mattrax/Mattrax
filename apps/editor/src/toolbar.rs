@@ -15,32 +15,36 @@ use crate::{signature, target, ui};
 
 pub fn bar(s: &State, ctx: &mut Ctx) -> Toolbar {
     let k = ctx.k;
-    if s.route != Route::Document || s.doc.is_none() {
-        return Toolbar::new();
-    }
+    let document = s.route == Route::Document && s.doc.is_some();
     let mut trailing = row().gap(8.0).items_center();
-    if let Some(Kind::Policy(kind)) = s.document_kind() {
-        trailing = trailing.child(target::control(s, ctx, kind));
+    if document {
+        if let Some(Kind::Policy(kind)) = s.document_kind() {
+            trailing = trailing.child(target::control(s, ctx, kind));
+        }
+        if matches!(
+            s.document_kind(),
+            Some(Kind::Policy(DocumentKind::AppleProfile))
+        ) {
+            trailing = trailing.child(signature::control(s, ctx));
+        }
+        if s.doc.as_ref().is_some_and(|doc| doc.dirty) {
+            trailing = trailing.child(
+                Button::new("Save")
+                    .variant(ButtonVariant::Submit)
+                    .on_press(|s: &mut State, tx: &mut Tx| s.save(tx))
+                    .build(k)
+                    .key("save"),
+            );
+        }
+        trailing = trailing.child(segmented(s, k));
     }
-    if matches!(
-        s.document_kind(),
-        Some(Kind::Policy(DocumentKind::AppleProfile))
-    ) {
-        trailing = trailing.child(signature::control(s, ctx));
+    trailing = trailing.child(inspector_toggle(s, k));
+    let bar = Toolbar::new().trailing(trailing);
+    if document {
+        bar.leading(breadcrumb(s, k))
+    } else {
+        bar
     }
-    if s.doc.as_ref().is_some_and(|doc| doc.dirty) {
-        trailing = trailing.child(
-            Button::new("Save")
-                .variant(ButtonVariant::Submit)
-                .on_press(|s: &mut State, tx: &mut Tx| s.save(tx))
-                .build(k)
-                .key("save"),
-        );
-    }
-    trailing = trailing
-        .child(segmented(s, k))
-        .child(inspector_toggle(s, k));
-    Toolbar::new().leading(breadcrumb(s, k)).trailing(trailing)
 }
 
 fn breadcrumb(s: &State, k: &Kit) -> El {
@@ -112,6 +116,7 @@ fn inspector_toggle(s: &State, k: &Kit) -> El {
             )
     })
     .variant(IconButtonVariant::GhostMuted)
+    .expanded(open)
     .help("Toggle details")
     .shortcut(menus::shortcut_label(
         menus::key_of(Cmd::ToggleDetails),
