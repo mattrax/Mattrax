@@ -10,8 +10,8 @@
 
 use std::sync::OnceLock;
 
-use http::header::{ACCEPT, AUTHORIZATION};
-use http::{HeaderValue, Method, StatusCode};
+use http::header::AUTHORIZATION;
+use http::{Method, StatusCode};
 use mttx_api::*;
 use mttx_config::ResolvedConfig;
 use mttx_config_schema::ProviderIdentity;
@@ -22,7 +22,6 @@ use mttx_domain::{
 use mttx_egress::{Policy, Request, Response};
 use ruse::client::{Args, ClientError};
 use serde::de::DeserializeOwned;
-use url::Url;
 
 use crate::audit::AuditStream;
 use crate::context::{Context, GithubOidc};
@@ -30,7 +29,7 @@ use crate::credentials::StoredCredential;
 use crate::dpop::DpopKey;
 use crate::error::{ApiFailure, CallError, Error};
 use crate::machines::CreationCredential;
-use crate::transport::{Auth, RuseTransport};
+use crate::transport::{Auth, RuseTransport, header_value, json_request, normalise_server};
 
 pub use mttx_api::DeviceAuthorization as DeviceAuthorizationResponse;
 pub use mttx_api::SessionInfo as Session;
@@ -919,33 +918,8 @@ fn url_escape(input: &str) -> String {
     out
 }
 
-pub(crate) fn json_request(method: Method, url: &str) -> Result<Request, Error> {
-    let mut request = Request::new(method, parse_url(url)?);
-    request
-        .headers
-        .insert(ACCEPT, HeaderValue::from_static("application/json"));
-    Ok(request)
-}
-
-pub(crate) fn parse_url(url: &str) -> Result<Url, Error> {
-    Url::parse(url).map_err(|error| Error::Other(format!("invalid URL '{url}': {error}")))
-}
-
-pub(crate) fn header_value(value: &str) -> Result<HeaderValue, Error> {
-    HeaderValue::from_str(value).map_err(|error| Error::Other(format!("invalid header: {error}")))
-}
-
 fn parse_json<T: DeserializeOwned>(response: &Response) -> Result<T, Error> {
     serde_json::from_slice(&response.body).map_err(Error::Json)
-}
-
-/// Normalises a server address: trims blanks and trailing slashes, and drops a
-/// trailing `/api/v1`, so `https://mdm.acme.com/api/v1/` and
-/// `https://mdm.acme.com` name the same server.
-pub fn normalise_server(server: &str) -> String {
-    let trimmed = server.trim().trim_end_matches('/');
-    let base = trimmed.strip_suffix("/api/v1").unwrap_or(trimmed);
-    base.to_owned()
 }
 
 #[cfg(test)]

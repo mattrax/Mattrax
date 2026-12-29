@@ -9,11 +9,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::client::{header_value, json_request, normalise_server, parse_url};
 use crate::context::Context;
 use crate::dpop::DpopKey;
 use crate::error::Error;
 use crate::machines::{Authorization, Handoff, Poll};
+use crate::transport::{header_value, json_request, normalise_server, parse_url};
 
 /// Mattrax Cloud Services. Only debug builds may point elsewhere, with `MATTRAX_SERVICES_URL`.
 pub const DEFAULT_SERVICES_URL: &str = "https://mattrax.app";

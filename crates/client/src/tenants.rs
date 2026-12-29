@@ -4,11 +4,12 @@
 use mttx_api::{ListState, ListTenantsQuery, TenantEntry, TenantList};
 use mttx_config_schema::ProviderIdentity;
 
-use crate::client::{Client, normalise_server};
+use crate::client::Client;
 use crate::context::Context;
 use crate::credentials::{Credentials, StoredCredential};
 use crate::error::Error;
 use crate::select::{account_credential, mattrax_identity};
+use crate::transport::normalise_server;
 
 /// Merges tenant lists: one entry per tenant ID, with every list's
 /// permissions in it, in the order the tenants first appear.

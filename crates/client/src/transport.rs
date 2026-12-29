@@ -4,8 +4,8 @@
 //! response decoding. This transport adds the DPoP or bearer credential and
 //! sends the request through `mttx_egress`.
 
-use http::header::{AUTHORIZATION, COOKIE};
-use http::{HeaderName, HeaderValue};
+use http::header::{ACCEPT, AUTHORIZATION, COOKIE};
+use http::{HeaderName, HeaderValue, Method};
 use mttx_egress::{Policy, Request};
 use ruse::Body;
 use ruse::client::{Transport, TransportFuture};
@@ -105,7 +105,7 @@ pub(crate) fn apply_auth(
 fn proof(
     context: &Context,
     key: &DpopKey,
-    method: &http::Method,
+    method: &Method,
     url: &Url,
     access_token: Option<&str>,
 ) -> Result<String, Error> {
@@ -120,6 +120,27 @@ fn proof(
     .map_err(Error::Other)
 }
 
-fn header_value(value: &str) -> Result<HeaderValue, Error> {
+pub(crate) fn json_request(method: Method, url: &str) -> Result<Request, Error> {
+    let mut request = Request::new(method, parse_url(url)?);
+    request
+        .headers
+        .insert(ACCEPT, HeaderValue::from_static("application/json"));
+    Ok(request)
+}
+
+pub(crate) fn parse_url(url: &str) -> Result<Url, Error> {
+    Url::parse(url).map_err(|error| Error::Other(format!("invalid URL '{url}': {error}")))
+}
+
+pub(crate) fn header_value(value: &str) -> Result<HeaderValue, Error> {
     HeaderValue::from_str(value).map_err(|error| Error::Other(format!("invalid header: {error}")))
+}
+
+/// Normalises a server address: trims blanks and trailing slashes, and drops a
+/// trailing `/api/v1`, so `https://mdm.acme.com/api/v1/` and
+/// `https://mdm.acme.com` name the same server.
+pub fn normalise_server(server: &str) -> String {
+    let trimmed = server.trim().trim_end_matches('/');
+    let base = trimmed.strip_suffix("/api/v1").unwrap_or(trimmed);
+    base.to_owned()
 }

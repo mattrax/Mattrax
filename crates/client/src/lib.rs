@@ -31,10 +31,11 @@ mod transport;
 
 pub use audit::AuditStream;
 pub use auth::{Stored, sign_out, sign_out_account};
-pub use client::{CLOUD_URL, Client, normalise_server};
+pub use client::{CLOUD_URL, Client};
 pub use context::{Context, GithubOidc};
 pub use credentials::{Credentials, StoredAccount, StoredCredential, StoredKey};
 pub use dpop::{DpopKey, HardwareProtection, KeyProtection, KeyStore, create_key, create_key_with};
 pub use error::{CallError, Error};
 pub use files::{Files, Mode};
 pub use mttx_config_schema::ProviderIdentity;
+pub use transport::normalise_server;

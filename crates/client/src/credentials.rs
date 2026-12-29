@@ -12,8 +12,8 @@ use mttx_config_schema::ProviderIdentity;
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
-use crate::error::Error;
 use crate::dpop::{DpopKey, HardwareProtection, KeyProtection};
+use crate::error::Error;
 use crate::files::Mode;
 
 /// A session `mttx` holds on one server, through one provider. The provider is
