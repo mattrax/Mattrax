@@ -51,10 +51,12 @@ fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> 
     }
 
     let config_path = crate::host::init_config_path()?;
+    let server = server
+        .map(|server| normalise_server(&server))
+        .unwrap_or_else(|| CLOUD_URL.to_owned());
     super::block_on(init(InitContext {
-        server: server
-            .map(|server| normalise_server(&server))
-            .unwrap_or_else(|| CLOUD_URL.to_owned()),
+        hosted: server == CLOUD_URL,
+        server,
         config_path,
         name,
         secret: secret

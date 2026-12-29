@@ -7,7 +7,6 @@ use mttx_config::ResolvedConfig;
 use mttx_domain::{DeploymentId, Email, Tenant, TenantId};
 use mttx_machine::{Cx, Kind, Machine, Next};
 
-use crate::client::CLOUD_URL;
 use crate::error::CallError;
 use crate::init::{
     AdministratorBy, Genesis, GenesisAdministrator, GenesisProvider, genesis_config, render_config,
@@ -18,6 +17,8 @@ use crate::setup_secret::{SETUP_SECRET_ENV, SetupSecret};
 pub struct InitContext {
     pub config_path: PathBuf,
     pub server: String,
+    /// Whether `server` is Mattrax Cloud, whose tenants need no `server` in their configuration.
+    pub hosted: bool,
     pub name: Option<String>,
     /// From `--secret` or `MATTRAX_SETUP_SECRET`.
     pub secret: Option<SetupSecret>,
@@ -576,7 +577,7 @@ impl Machine for Init {
                 InitEvent::ConfigExported(result),
             ) => {
                 let exported = result.map_err(|error| InitError::Failed(error.to_string()))?;
-                let server = (context.server != CLOUD_URL).then_some(context.server.as_str());
+                let server = (!context.hosted).then_some(context.server.as_str());
                 let contents = render_config(&exported, tenant_id, server)
                     .map_err(|error| InitError::Failed(error.to_string()))?;
                 Ok(Next::new(

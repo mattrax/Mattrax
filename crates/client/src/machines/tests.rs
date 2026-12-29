@@ -370,6 +370,7 @@ fn init_context(name: Option<&str>, secret: Option<&str>, interactive: bool) -> 
     InitContext {
         config_path: PathBuf::from("/repo/mattrax.yaml"),
         server: "https://mdm.example".to_owned(),
+        hosted: false,
         name: name.map(str::to_owned),
         secret: secret.and_then(SetupSecret::new),
         interactive,
@@ -453,7 +454,7 @@ fn init_after_health(
     Ok((next.state, next.effects))
 }
 
-fn finish_init(state: Option<InitState>, coverage: &mut Coverage) {
+fn finish_init(state: Option<InitState>, server_in_config: bool, coverage: &mut Coverage) {
     let cx = cx_at(0);
     let Some(InitState::Creating { tenant_id, .. }) = state.as_ref() else {
         panic!("finish_init needs a tenant being created");
@@ -473,7 +474,7 @@ fn finish_init(state: Option<InitState>, coverage: &mut Coverage) {
     );
     assert!(matches!(
         effects.as_slice(),
-        [InitEffect::WriteConfig { contents, .. }] if contents.contains("server: \"https://mdm.example\"")
+        [InitEffect::WriteConfig { contents, .. }] if contents.contains("server: \"https://mdm.example\"") == server_in_config
     ));
     let (state, _) = step::<Init>(state.as_ref(), InitEvent::Written(Ok(())), &cx, coverage);
     assert!(matches!(state, Some(InitState::Done)));
@@ -573,15 +574,18 @@ fn init_with_a_setup_secret_creates_the_genesis_it_is_given() {
         config.tenant.access[0].email.as_deref(),
         Some("ada@example.com")
     );
-    finish_init(state, &mut coverage);
+    finish_init(state, true, &mut coverage);
 }
 
-#[test]
-fn init_through_services_signs_in_to_the_account_and_asks_for_a_name() {
+#[tear_pbt::test]
+fn init_through_services_signs_in_to_the_account_and_asks_for_a_name(hosted: bool) {
     let mut coverage = Coverage::new::<Init>();
     let cx = cx_at(0);
     let (state, effects) = init_after_health(
-        init_context(None, None, false),
+        InitContext {
+            hosted,
+            ..init_context(None, None, false)
+        },
         inspected(false),
         health(true, false),
         &mut coverage,
@@ -626,7 +630,7 @@ fn init_through_services_signs_in_to_the_account_and_asks_for_a_name() {
             ..
         }]
     ));
-    finish_init(state, &mut coverage);
+    finish_init(state, !hosted, &mut coverage);
 }
 
 #[tear_pbt::test]
