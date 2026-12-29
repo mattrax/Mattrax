@@ -384,9 +384,14 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
 
     let detail = get_deployment(&server, &tenant, &deployment.id).await;
     assert_eq!(detail.secrets, [used.reference()]);
-    let values = load_secret_map(&server.state, &tenant.id, &deployment.id)
-        .await
-        .unwrap();
+    let values = load_secret_map(
+        &server.state.depot,
+        &server.state.crypto,
+        &tenant.id,
+        &deployment.id,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         values
             .get(&SecretRef {
@@ -435,9 +440,14 @@ async fn deployment_secrets_decrypt_to_the_referenced_version() {
 
     for (deployment, version, value) in [(first, 1, "first.example"), (second, 2, "second.example")]
     {
-        let values = load_secret_map(&server.state, &tenant.id, &deployment.id)
-            .await
-            .unwrap();
+        let values = load_secret_map(
+            &server.state.depot,
+            &server.state.crypto,
+            &tenant.id,
+            &deployment.id,
+        )
+        .await
+        .unwrap();
         assert_eq!(values.len(), 1);
         assert_eq!(
             values
@@ -487,9 +497,14 @@ async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
             &config_with_secret(&tenant, secret_ref(&name("support-email"), 3)),
         )
         .await;
-    let values = load_secret_map(&server.state, &tenant.id, &deployment.id)
-        .await
-        .unwrap();
+    let values = load_secret_map(
+        &server.state.depot,
+        &server.state.crypto,
+        &tenant.id,
+        &deployment.id,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         values
             .get(&SecretRef {

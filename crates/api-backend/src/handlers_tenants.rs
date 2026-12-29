@@ -49,7 +49,7 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
             let list_state = req.query.state.unwrap_or_default();
             let caller: &Caller = req.provided.get();
             let mut items = Vec::new();
-            for (tenant, access) in crate::access::tenant_access(&state, true)
+            for (tenant, access) in crate::env::tenant_access(&state.env(), true)
                 .await
                 .or_internal()?
             {

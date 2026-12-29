@@ -15,8 +15,9 @@ use mttx_domain::{Issue, Sha256, TenantId};
 use mttx_policy::Catalog;
 use tokio::sync::Mutex;
 
+use crate::keys::file_key;
 use crate::lru::Lru;
-use crate::state::{ApiState, file_key};
+use crate::state::ApiState;
 
 const CAPACITY: usize = 4;
 

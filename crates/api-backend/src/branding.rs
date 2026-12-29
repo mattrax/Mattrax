@@ -17,6 +17,7 @@ pub async fn tenant_branding<L: ruse::ResponseSet>(
     tenant: &Tenant,
 ) -> Result<TenantBranding, Errors<L>> {
     let Some((config, _)) = state
+        .env()
         .active_config_and_version(&tenant.id)
         .await
         .or_internal()?

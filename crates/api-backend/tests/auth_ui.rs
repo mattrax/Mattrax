@@ -17,7 +17,7 @@ async fn cookie_session(server: &TestServer, email: &str) -> String {
     let claims = json!({ "sub": email, "email": email, "email_verified": true });
     let identity = identity::identity_from_claims(&server.mattrax_identity(), email, &claims);
     sessions::create(
-        &server.state,
+        &server.state.env(),
         &identity::SignIn {
             identity,
             origin: Origin::Mattrax,

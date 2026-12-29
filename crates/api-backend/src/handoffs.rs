@@ -179,7 +179,7 @@ pub async fn create_cli(
     tenant: Option<TenantId>,
 ) -> Result<DeviceAuthorization, Errors<()>> {
     if let Some(tenant) = &tenant {
-        state.tenant_context(tenant, false).await?;
+        state.env().tenant_context(tenant, false).await?;
     }
     let id = random_id(state);
     let device_secret = crypto::generate_secret(&*state.entropy);
@@ -213,8 +213,8 @@ pub async fn context(
     let base = handoff.base();
     let (tenant, providers) = match base.subject.tenant() {
         Some(tenant_id) => {
-            let context = state.tenant_context(tenant_id, false).await?;
-            let providers = sso::sign_in_providers(state, Some(&context));
+            let context = state.env().tenant_context(tenant_id, false).await?;
+            let providers = sso::sign_in_providers(&state.env(), Some(&context));
             (
                 Some(HandoffTenant {
                     id: tenant_id.clone(),
@@ -223,7 +223,7 @@ pub async fn context(
                 providers,
             )
         }
-        None => (None, sso::sign_in_providers(state, None)),
+        None => (None, sso::sign_in_providers(&state.env(), None)),
     };
     let signed_in = match (&handoff, binding) {
         (
@@ -271,7 +271,7 @@ pub async fn signed_in(
     )
     .map_err(map_machine_error)?;
     if let Some(tenant) = handoff.base().subject.tenant() {
-        let context = state.tenant_context(tenant, false).await?;
+        let context = state.env().tenant_context(tenant, false).await?;
         if !sso::accepts_identity(&context.access, &sign_in.identity) {
             record_sign_in_refused(state, tenant, &sign_in, origin, NOT_GRANTED).await?;
             return Err(forbidden("not-granted", NOT_GRANTED));
@@ -295,7 +295,7 @@ pub async fn decide(
     let ownership = match &handoff {
         HandoffState::SignedIn { base, sign_in, .. } => match &base.subject {
             Subject::Android { tenant, .. } => {
-                let context = state.tenant_context(tenant, false).await?;
+                let context = state.env().tenant_context(tenant, false).await?;
                 authorize_device_user(&context.access, &sign_in.identity, ownership)
             }
             Subject::Cli { .. } => Ok(None),
@@ -383,7 +383,7 @@ pub async fn token(
         .await
         .map_err(|_| PostOAuthTokenError::ExpiredToken)?;
     let actor = sign_in.identity.actor.clone();
-    let access_token = sessions::create(state, &sign_in, Some(jkt.to_owned()))
+    let access_token = sessions::create(&state.env(), &sign_in, Some(jkt.to_owned()))
         .await
         .map_err(|_| PostOAuthTokenError::ServerError)?;
     Ok(TokenResponse {

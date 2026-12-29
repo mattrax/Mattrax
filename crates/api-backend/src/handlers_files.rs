@@ -19,7 +19,8 @@ use crate::auth::PublicLayer;
 use crate::blob_token::{self, Token};
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem, problem_with, tenant_not_found};
-use crate::state::{ApiState, file_key};
+use crate::keys::file_key;
+use crate::state::ApiState;
 
 /// How long a single-request upload URL works.
 const UPLOAD_URL_MINUTES: i64 = 60;

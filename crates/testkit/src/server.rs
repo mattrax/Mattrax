@@ -528,7 +528,7 @@ impl TestServer {
         let sha = mttx_domain::Sha256::from_hex(hex).expect("sha256");
         self.state
             .storage
-            .put(&mttx_api_backend::state::config_key(tenant, &sha), &bytes)
+            .put(&mttx_api_backend::keys::config_key(tenant, &sha), &bytes)
             .await
             .expect("store config");
         sha
@@ -627,7 +627,7 @@ impl TestServer {
             origin: origin.clone(),
             idp_refresh_token,
         };
-        let secret = sessions::create(&self.state, &sign_in, Some(key.thumbprint()))
+        let secret = sessions::create(&self.state.env(), &sign_in, Some(key.thumbprint()))
             .await
             .expect("create session");
         Credential { secret, key }

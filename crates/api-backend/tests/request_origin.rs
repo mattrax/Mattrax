@@ -159,7 +159,7 @@ async fn a_tenant_request_through_a_trusted_proxy_records_the_client_and_its_loc
         &json!({ "sub": owner.as_str(), "email": owner.as_str(), "email_verified": true }),
     );
     let session = sessions::create(
-        &server.state,
+        &server.state.env(),
         &SignIn {
             identity,
             origin: Origin::Mattrax,

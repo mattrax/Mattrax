@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use mttx_api::SignInProtocol;
 use mttx_config_schema::{
     MATTRAX_PROVIDER, OidcConfig, Provider, Text, mattrax_identity, oidc_identity,
+    parse_max_session_age,
 };
 use mttx_domain::{SecretRef, Timestamp};
 use mttx_egress::Policy;
@@ -14,8 +15,19 @@ use quick_xml::events::Event;
 use saml::IdpDescriptor;
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
-use crate::access::{DEFAULT_MAX_SESSION_AGE, max_session_age};
 use crate::time::timestamp;
+
+/// How long a session lasts without a fresh check when its provider doesn't set `max_session_age`.
+pub const DEFAULT_MAX_SESSION_AGE: u64 = 12 * 3600;
+
+/// How long a session of `provider` lasts without a fresh check.
+pub fn max_session_age(provider: &Provider) -> u64 {
+    provider
+        .max_session_age
+        .as_deref()
+        .and_then(parse_max_session_age)
+        .unwrap_or(DEFAULT_MAX_SESSION_AGE)
+}
 
 /// The protocol a provider speaks, with what it needs to sign in.
 #[derive(Clone, Debug)]

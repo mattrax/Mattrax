@@ -27,6 +27,7 @@ async fn android_enrollment_mode(
     tenant: &TenantId,
 ) -> Result<ManagementMode, Response<RespBody>> {
     let Some((config, _)) = state
+        .env()
         .active_config_and_version(tenant)
         .await
         .map_err(internal_error)?
@@ -305,6 +306,7 @@ pub(super) async fn enroll_complete(
         Err(GrantError::Failed(detail)) => return Err(internal_error(detail)),
     };
     let max_devices = state
+        .env()
         .active_config_and_version(&tenant.id)
         .await
         .map_err(internal_error)?

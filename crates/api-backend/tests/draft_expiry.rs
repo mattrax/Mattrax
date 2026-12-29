@@ -10,8 +10,9 @@
 
 use std::sync::Arc;
 
+use mttx_api_backend::keys::{config_key, file_key};
 use mttx_api_backend::purge;
-use mttx_api_backend::state::{config_key, file_key, object_key};
+use mttx_api_backend::state::object_key;
 use mttx_depot::{DraftExpiry, ObjectKind};
 use mttx_domain::{DeploymentId, FileInfo, Sha256, UploadTarget};
 use mttx_testkit::{

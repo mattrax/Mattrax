@@ -1,35 +1,37 @@
-//! Shared server state.
+//! Shared server state: the capabilities the server runs with, and the one
+//! place that builds them.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use mttx_authz::Authority;
-use mttx_config_schema::ResolvedConfig;
+use mttx_config_schema::{ResolvedConfig, ServerContext};
 use mttx_depot::{Depot, ObjectKind};
 use mttx_domain::{
-    Clock, DeploymentId, Entropy, Identifier, Issue, SecretRef, Sha256, SystemClock, SystemEntropy,
-    Tenant, TenantId, Timestamp,
+    Clock, Entropy, Identifier, Issue, SecretRef, Sha256, SystemClock, SystemEntropy, Tenant,
+    TenantId, Timestamp,
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
 use saml::IdpDescriptor;
-use std::collections::BTreeMap;
 
 use crate::access::CompiledAccess;
 use crate::apple_pki::ApplePki;
 use crate::catalog_cache::CatalogCache;
-use crate::config_cache::{CachedConfig, ConfigCache};
+use crate::config_cache::ConfigCache;
 use crate::creation::TenantCreators;
 use crate::crypto::SecretCrypto;
+use crate::env::Env;
 use crate::fetch_cache::FetchCache;
 use crate::hosts::Hosts;
+use crate::keys::{config_key, file_key};
 use crate::management_key::ManagementKey;
 use crate::oidc::Issuers;
 use crate::providers::{ProviderRuntime, mattrax_runtime};
 use crate::settings::Settings;
-use crate::time::system_time;
 
 /// Runs background work that a response started.
 ///
@@ -223,6 +225,25 @@ impl ApiState {
         Ok(())
     }
 
+    /// The capabilities identity flows run with, for one request.
+    pub fn env(&self) -> Env<'_> {
+        Env {
+            depot: Arc::clone(&self.depot),
+            storage: Arc::clone(&self.storage),
+            crypto: self.crypto.clone(),
+            clock: Arc::clone(&self.clock),
+            entropy: Arc::clone(&self.entropy),
+            egress: Arc::clone(&self.egress),
+            configs: &self.configs,
+            issuers: &self.issuers,
+            saml_metadata: &self.saml_metadata,
+            mattrax: self.mattrax.as_ref(),
+            server: self.server_context(),
+            base_url: &self.public_url,
+            client_secret: self.services.client_secret(),
+        }
+    }
+
     /// The current time from the injected clock.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
@@ -268,37 +289,18 @@ impl ApiState {
         config: &ResolvedConfig,
         secrets: &BTreeMap<SecretRef, String>,
     ) -> Result<CompiledAccess, Vec<Issue>> {
-        let validated = config.validate(&self.server_context()).map_err(|issues| {
-            issues
-                .into_iter()
-                .filter(Issue::is_error)
-                .collect::<Vec<_>>()
-        })?;
-        CompiledAccess::compile(
-            &validated,
+        crate::access::compile_for(
+            config,
+            &self.server_context(),
             self.base_url(),
             secrets,
-            system_time(self.now()),
+            self.now(),
         )
     }
 
-    /// A cached configuration's access rules, compiled once per configuration
-    /// and `mattrax` identity (part 01 §4).
-    pub async fn cached_access(
-        &self,
-        cached: &CachedConfig,
-    ) -> Result<Arc<CompiledAccess>, Vec<Issue>> {
-        let now = self.now();
-        cached
-            .access(&self.mattrax_identity().unwrap_or_default(), now, || {
-                self.compile_access(&cached.config, &cached.secrets)
-            })
-            .await
-    }
-
     /// The server as configuration validation sees it.
-    pub fn server_context(&self) -> mttx_config_schema::ServerContext {
-        mttx_config_schema::ServerContext::Known {
+    pub fn server_context(&self) -> ServerContext {
+        ServerContext::Known {
             public_url: self.public_url.clone(),
             mattrax: self.mattrax_sso(),
         }
@@ -336,51 +338,8 @@ impl ApiState {
     pub fn services_url(&self) -> Option<&str> {
         self.settings.services_url.as_deref()
     }
-
-    /// The configuration a deployment version resolves to, with its secrets.
-    pub async fn active_config(
-        &self,
-        tenant: &TenantId,
-        deployment: DeploymentId,
-    ) -> Result<Option<Arc<CachedConfig>>, String> {
-        self.configs.resolved(self, tenant, deployment).await
-    }
-
-    /// The active configuration of a tenant, with its secrets, and its deployment.
-    pub async fn active_config_and_version(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Option<(Arc<CachedConfig>, DeploymentId)>, String> {
-        let Some(record) = self
-            .depot
-            .tenant_record(tenant)
-            .await
-            .map_err(|error| error.to_string())?
-            .map(|record| record.tenant)
-        else {
-            return Ok(None);
-        };
-        let Some(deployment) = record.active_deployment else {
-            return Ok(None);
-        };
-        let Some(config) = self
-            .configs
-            .resolved(self, tenant, deployment.clone())
-            .await?
-        else {
-            return Ok(None);
-        };
-        Ok(Some((config, deployment)))
-    }
 }
 
-/// Storage key for a resolved config blob.
-pub fn config_key(tenant: &TenantId, sha: &Sha256) -> String {
-    format!("tenants/{tenant}/configs/sha256/{}.json", sha.as_hex())
-}
-
-/// Storage key for an uploaded file.
-/// The storage key of a content-addressed object of `kind` that a deployment depends on.
 pub fn object_key(tenant: &TenantId, kind: ObjectKind, sha: &Sha256) -> String {
     match kind {
         ObjectKind::File => file_key(tenant, sha),
@@ -391,8 +350,4 @@ pub fn object_key(tenant: &TenantId, kind: ObjectKind, sha: &Sha256) -> String {
         ObjectKind::AppleAsset => crate::apple_deploy::asset_key(tenant, sha.as_hex()),
         ObjectKind::WindowsBundle => crate::windows_deploy::bundle_key(tenant, sha),
     }
-}
-
-pub fn file_key(tenant: &TenantId, sha: &Sha256) -> String {
-    format!("tenants/{tenant}/files/sha256/{}", sha.as_hex())
 }

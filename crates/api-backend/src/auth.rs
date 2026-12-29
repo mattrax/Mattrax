@@ -23,8 +23,7 @@ use ruse::{Body, Errors, LayerRequest, Next, PeerAddr, StatusCode};
 use crate::access::TenantContext;
 use crate::crypto;
 use crate::http_util::{
-    bad_request, forbidden, internal, internal_problem, problem_with, tenant_not_found_problem,
-    unauthorized,
+    bad_request, forbidden, internal, internal_problem, problem_with, unauthorized,
 };
 use crate::identity::SignIn;
 use crate::origin::client_origin;
@@ -182,68 +181,21 @@ impl ApiState {
         let presented = present(self, headers, method, uri)?;
         let credential = presented.credential();
         let caller = match presented {
-            Presented::Cookie(secret) => sessions::authenticate(self, &secret, None).await?,
+            Presented::Cookie(secret) => sessions::authenticate(&self.env(), &secret, None).await?,
             Presented::Dpop { secret, jkt } => {
-                sessions::authenticate(self, &secret, Some(&jkt)).await?
+                sessions::authenticate(&self.env(), &secret, Some(&jkt)).await?
             }
             Presented::MattraxToken { token, jkt } => {
-                sessions::mattrax_token(self, &token, &jkt).await?
+                sessions::mattrax_token(&self.env(), &token, &jkt).await?
             }
             Presented::Bearer(token) => {
                 let context = tenant.ok_or_else(|| {
                     unauthorized("bearer tokens are only accepted by tenant routes")
                 })?;
-                sessions::bearer(self, context, &token).await?
+                sessions::bearer(&self.env(), context, &token).await?
             }
         };
         Ok((caller, credential))
-    }
-
-    /// Loads a tenant and its active access rules. `include_deleted` finds
-    /// deleted tenants too, for restore.
-    pub async fn tenant_context(
-        &self,
-        tenant: &TenantId,
-        include_deleted: bool,
-    ) -> Result<TenantContext, Errors<()>> {
-        self.load_tenant(tenant, include_deleted)
-            .await
-            .map_err(|problem| problem_with(*problem, &[]))
-    }
-
-    /// The same load as `tenant_context`, as the problem a stream ends with when it fails.
-    pub async fn load_tenant(
-        &self,
-        tenant: &TenantId,
-        include_deleted: bool,
-    ) -> Result<TenantContext, Box<Problem>> {
-        let record = self
-            .depot
-            .tenant_record(tenant)
-            .await
-            .map_err(internal_problem)?
-            .map(|record| record.tenant)
-            .ok_or_else(tenant_not_found_problem)?;
-        if record.deleted_at.is_some() && !include_deleted {
-            return Err(tenant_not_found_problem().into());
-        }
-        let access = match self
-            .active_config_and_version(tenant)
-            .await
-            .map_err(internal_problem)?
-        {
-            Some((config, _)) => self.cached_access(&config).await.map_err(|issues| {
-                internal_problem(format!(
-                    "{} issue(s) in the active configuration",
-                    issues.len()
-                ))
-            })?,
-            None => Arc::new(self.no_access()),
-        };
-        Ok(TenantContext {
-            tenant: record,
-            access,
-        })
     }
 }
 
@@ -367,7 +319,7 @@ async fn admit_tenant(
     incoming: &Incoming,
     include_deleted: bool,
 ) -> Result<Admitted, Errors<()>> {
-    let context = state.tenant_context(tenant, include_deleted).await?;
+    let context = state.env().tenant_context(tenant, include_deleted).await?;
     let (caller, credential) = state
         .authenticate_as(
             &incoming.headers,
@@ -711,9 +663,9 @@ pub async fn stream_access<R: Requirement>(
         )
         .into());
     }
-    let context = state.load_tenant(tenant, false).await?;
+    let context = state.env().load_tenant(tenant, false).await?;
     if let Some(secret) = secret
-        && !sessions::is_signed_in(state, secret)
+        && !sessions::is_signed_in(&state.env(), secret)
             .await
             .map_err(internal_problem)?
     {

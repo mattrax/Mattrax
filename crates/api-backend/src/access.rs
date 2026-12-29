@@ -10,8 +10,8 @@ use std::time::SystemTime;
 
 use mttx_api::access::{Caller, Identity};
 use mttx_config_schema::{
-    ClaimValue, MATTRAX_PROVIDER, OidcConfig, Provider, Validated, ValidatedProvider,
-    oidc_token_identity, parse_max_session_age,
+    ClaimValue, MATTRAX_PROVIDER, OidcConfig, Provider, ResolvedConfig, ServerContext, Validated,
+    ValidatedProvider, oidc_token_identity,
 };
 use mttx_domain::{Issue, PermissionSet, Timestamp};
 use mttx_domain::{SecretRef, Tenant, TenantId};
@@ -19,19 +19,7 @@ use mttx_services_sdk::{Account, TenantAccess};
 use serde_json::Value;
 
 use crate::providers::ProviderRuntime;
-use crate::state::ApiState;
-
-/// How long a session lasts without a fresh check when its provider doesn't set `max_session_age`.
-pub const DEFAULT_MAX_SESSION_AGE: u64 = 12 * 3600;
-
-/// How long a session of `provider` lasts without a fresh check.
-pub fn max_session_age(provider: &Provider) -> u64 {
-    provider
-        .max_session_age
-        .as_deref()
-        .and_then(parse_max_session_age)
-        .unwrap_or(DEFAULT_MAX_SESSION_AGE)
-}
+use crate::time::system_time;
 
 /// A provider a tenant accepts, compiled. A token provider accepts bearer
 /// tokens and never sessions; a sign-in provider signs people in, `mattrax`
@@ -308,30 +296,21 @@ pub fn account_identity(mattrax_identity: &str, account: &Account) -> Identity {
     crate::identity::identity_from_claims(mattrax_identity, &account.sub, &claims)
 }
 
-/// Every tenant with its compiled access rules. A tenant without an active deployment
-/// has no access and is left out; one whose configuration doesn't compile is logged and left out.
-pub async fn tenant_access(
-    state: &ApiState,
-    include_deleted: bool,
-) -> Result<Vec<(Tenant, Arc<CompiledAccess>)>, String> {
-    let tenants = state
-        .depot
-        .tenant_list(include_deleted)
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut access = Vec::with_capacity(tenants.len());
-    for tenant in tenants {
-        let Some((config, _)) = state.active_config_and_version(&tenant.id).await? else {
-            continue;
-        };
-        match state.cached_access(&config).await {
-            Ok(rules) => access.push((tenant, rules)),
-            Err(_) => {
-                tracing::error!(tenant = %tenant.id, "tenants: could not compile a tenant's access")
-            }
-        }
-    }
-    Ok(access)
+/// Compiles a tenant's access rules for the server they are evaluated on.
+pub fn compile_for(
+    config: &ResolvedConfig,
+    server: &ServerContext,
+    base_url: &str,
+    secrets: &BTreeMap<SecretRef, String>,
+    now: Timestamp,
+) -> Result<CompiledAccess, Vec<Issue>> {
+    let validated = config.validate(server).map_err(|issues| {
+        issues
+            .into_iter()
+            .filter(Issue::is_error)
+            .collect::<Vec<_>>()
+    })?;
+    CompiledAccess::compile(&validated, base_url, secrets, system_time(now))
 }
 
 /// Every tenant whose access grants the account anything, with its permission names.

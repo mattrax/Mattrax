@@ -960,7 +960,7 @@ impl World {
             .encrypt_string(identity::SECRET_PURPOSE, &refresh)
             .map_err(|error| Failure::new("sign-in", format!("{error:?}")))?;
         let secret = sessions::create(
-            &state,
+            &state.env(),
             &identity::SignIn {
                 identity,
                 origin,
@@ -1046,7 +1046,7 @@ impl World {
     /// and which of those another request has claimed to refresh.
     pub(crate) async fn load_refresh_claims(&mut self) -> Result<(), Failure> {
         let now = self.shared.clock.now();
-        let stale = sessions::stale(&self.replicas[0].state, now)
+        let stale = sessions::stale(&self.replicas[0].state.env(), now)
             .await
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         self.refresh_claims = stale.refreshing;

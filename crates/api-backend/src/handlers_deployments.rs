@@ -30,7 +30,8 @@ use crate::handlers_files::{
 };
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem, tenant_not_found};
-use crate::state::{ApiState, config_key, object_key};
+use crate::keys::config_key;
+use crate::state::{ApiState, object_key};
 use mttx_authz::Granted;
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
@@ -505,6 +506,7 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     )
                 })?;
             let config = state
+                .env()
                 .active_config(tenant, deployment.clone())
                 .await
                 .or_internal()?
@@ -537,6 +539,7 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
             let grant: &Grant<DeploymentsRead> = req.provided.get();
             let DeploymentPath { tenant, deployment } = &req.path;
             let config = state
+                .env()
                 .active_config(tenant, deployment.clone())
                 .await
                 .or_internal()?
@@ -622,7 +625,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .await
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
-            let target = state
+            let target = state.env()
                 .active_config(tenant, deployment.clone())
                 .await
                 .or_internal()?
@@ -659,7 +662,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     warnings.push(crate::warnings::management_host_changed(enrolled));
                 }
             }
-            let access = state
+            let access = state.env()
                 .cached_access(&target)
                 .await
                 .map_err(|_| internal("the deployment's configuration does not compile"))?;

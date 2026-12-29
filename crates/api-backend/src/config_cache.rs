@@ -12,9 +12,12 @@ use mttx_domain::{DeploymentId, Issue, SecretRef, Sha256, TenantId, Timestamp};
 use tokio::sync::Mutex;
 
 use crate::access::CompiledAccess;
+use crate::crypto::SecretCrypto;
 use crate::deployment_secrets::load_secret_map;
+use crate::keys::config_key;
 use crate::lru::Lru;
-use crate::state::{ApiState, config_key};
+use mttx_depot::Depot;
+use mttx_storage::Storage;
 
 const CAPACITY: usize = 256;
 
@@ -87,12 +90,13 @@ impl ConfigCache {
     /// miss. `None` when the deployment or its stored configuration does not exist.
     pub async fn resolved(
         &self,
-        state: &ApiState,
+        depot: &Depot,
+        storage: &dyn Storage,
+        crypto: &SecretCrypto,
         tenant: &TenantId,
         deployment: DeploymentId,
     ) -> Result<Option<Arc<CachedConfig>>, String> {
-        let Some(sha) = state
-            .depot
+        let Some(sha) = depot
             .deployment_config(tenant, &deployment)
             .await
             .map_err(|error| error.to_string())?
@@ -104,8 +108,7 @@ impl ConfigCache {
         if let Some(entry) = cached {
             return Ok(Some(entry));
         }
-        let bytes = state
-            .storage
+        let bytes = storage
             .get(&config_key(tenant, &key.1))
             .await
             .map_err(|error| error.to_string())?
@@ -114,7 +117,7 @@ impl ConfigCache {
             })?;
         let config = serde_json::from_slice(&bytes)
             .map_err(|error| format!("stored config is invalid JSON: {error}"))?;
-        let secrets = load_secret_map(state, tenant, &deployment).await?;
+        let secrets = load_secret_map(depot, crypto, tenant, &deployment).await?;
         let entry = Arc::new(CachedConfig::new(config, secrets));
         self.entries.lock().await.insert(key, Arc::clone(&entry));
         Ok(Some(entry))

@@ -122,7 +122,7 @@ impl World {
                             tenant.id.as_str()
                         ))
                     })?;
-                let key = mttx_api_backend::state::config_key(&tenant.id, &artefacts.config);
+                let key = mttx_api_backend::keys::config_key(&tenant.id, &artefacts.config);
                 let bytes = self
                     .shared
                     .storage

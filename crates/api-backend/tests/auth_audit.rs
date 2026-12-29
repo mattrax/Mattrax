@@ -50,7 +50,7 @@ async fn session_through(
     let claims = json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
     let identity = identity::identity_from_claims(provider, email.as_str(), &claims);
     let secret = sessions::create(
-        &server.state,
+        &server.state.env(),
         &identity::SignIn {
             identity,
             origin: origin.clone(),

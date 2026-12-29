@@ -66,6 +66,7 @@ pub(super) async fn enrollment_config(
         ));
     };
     state
+        .env()
         .active_config(tenant, version)
         .await
         .map_err(|error| problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error))?
@@ -208,7 +209,7 @@ pub(super) async fn enroll_profile_response(
     if let Err(response) = apple_enrollment_config(state, &tenant_id).await {
         return response;
     }
-    let context = match state.tenant_context(&tenant_id, false).await {
+    let context = match state.env().tenant_context(&tenant_id, false).await {
         Ok(context) => context,
         Err(_) => {
             return problem(

@@ -37,6 +37,7 @@ use mttx_api::access::{Caller, Identity};
 
 use crate::access::{CompiledAccess, CompiledProvider, TenantContext};
 use crate::crypto;
+use crate::env::Env;
 use crate::fetch_cache::FetchCache;
 use crate::http_util::{bad_request, internal, problem, unauthorized_code};
 use crate::identity::{Origin, SECRET_PURPOSE, SignIn, identity_from_claims};
@@ -44,7 +45,6 @@ use crate::oidc::{self, BearerError};
 use crate::providers::{
     OidcRuntime, Protocol, ProviderRuntime, SamlRuntime, current, parse_saml_metadata,
 };
-use crate::state::ApiState;
 use crate::time::system_time;
 
 /// How long a sign-in may take from start to callback.
@@ -67,9 +67,9 @@ pub fn tenant_provider(context: &TenantContext, id: &str) -> Option<ProviderRunt
 
 /// The sign-in options without a tenant (`mattrax`, when Cloud Services is
 /// on) or for one tenant.
-pub fn sign_in_providers(state: &ApiState, tenant: Option<&TenantContext>) -> Vec<SignInProvider> {
+pub fn sign_in_providers(env: &Env<'_>, tenant: Option<&TenantContext>) -> Vec<SignInProvider> {
     match tenant {
-        None => state.mattrax.iter().map(sign_in_option).collect(),
+        None => env.mattrax.into_iter().map(sign_in_option).collect(),
         Some(context) => context
             .access
             .providers
@@ -131,19 +131,19 @@ pub fn safe_return(value: &str) -> Result<String, Errors<()>> {
 }
 
 /// A URL under `/auth/sso` on this server.
-fn sso_url(state: &ApiState, path: &str) -> String {
-    format!("{}/auth/sso/{path}", state.base_url().trim_end_matches('/'))
+fn sso_url(env: &Env<'_>, path: &str) -> String {
+    format!("{}/auth/sso/{path}", env.base_url.trim_end_matches('/'))
 }
 
 /// Takes the sign-in `id` for its callback. It must exist and belong to the
 /// browser that started it; the first callback to take it wins.
 async fn take_sign_in(
-    state: &ApiState,
+    env: &Env<'_>,
     id: &str,
     binding_cookie: Option<&str>,
 ) -> Result<SignInState, Errors<()>> {
-    let now = state.now();
-    let bytes = state
+    let now = env.now();
+    let bytes = env
         .depot
         .ephemeral_get(SIGN_IN_KIND, id, now)
         .await
@@ -156,8 +156,7 @@ async fn take_sign_in(
         })?;
     let sign_in: SignInState = serde_json::from_slice(&bytes).map_err(internal)?;
     verify_binding(&sign_in, binding_cookie)?;
-    state
-        .depot
+    env.depot
         .ephemeral_take(SIGN_IN_KIND, id, now)
         .await
         .map_err(internal)?
@@ -165,15 +164,15 @@ async fn take_sign_in(
     Ok(sign_in)
 }
 
-fn random_text(state: &ApiState, bytes: usize) -> String {
+fn random_text(env: &Env<'_>, bytes: usize) -> String {
     let mut out = vec![0_u8; bytes];
-    state.entropy.fill_bytes(&mut out);
+    env.entropy.fill_bytes(&mut out);
     URL_SAFE_NO_PAD.encode(out)
 }
 
 /// Builds the sign-in redirect for `provider` and stores the sign-in until its callback.
 pub async fn start(
-    state: &ApiState,
+    env: &Env<'_>,
     provider: &ProviderRuntime,
     origin: Origin,
     tenant: Option<&TenantId>,
@@ -181,10 +180,10 @@ pub async fn start(
     handoff: Option<String>,
 ) -> Result<Started, Errors<()>> {
     let return_to = safe_return(return_to)?;
-    let id = random_text(state, 24);
-    let nonce = random_text(state, 16);
-    let verifier = random_text(state, 32);
-    let binding_secret = crypto::generate_secret(&*state.entropy);
+    let id = random_text(env, 24);
+    let nonce = random_text(env, 16);
+    let verifier = random_text(env, 32);
+    let binding_secret = crypto::generate_secret(&*env.entropy);
     let mut sign_in = SignInState {
         provider: origin,
         tenant: tenant.cloned(),
@@ -198,14 +197,14 @@ pub async fn start(
     let url = match &provider.protocol {
         Protocol::Oidc(runtime) => {
             let runtime =
-                &client_credentials(state, provider, runtime).map_err(services_unavailable)?;
-            let metadata = oidc_metadata(state, provider, runtime)
+                &client_credentials(env, provider, runtime).map_err(services_unavailable)?;
+            let metadata = oidc_metadata(env, provider, runtime)
                 .await
                 .map_err(|error| {
                     problem(StatusCode::BAD_GATEWAY, "idp-unavailable", describe(error))
                 })?;
             let offline = oidc::offers_offline_access(&metadata);
-            let client = oidc_client(state, metadata, runtime).map_err(internal)?;
+            let client = oidc_client(env, metadata, runtime).map_err(internal)?;
             let mut request = client
                 .authorize_url(
                     openidconnect::core::CoreAuthenticationFlow::AuthorizationCode,
@@ -232,10 +231,10 @@ pub async fn start(
             request.url().0
         }
         Protocol::Saml(runtime) => {
-            let idp = saml_descriptor(state, provider.policy, runtime, false)
+            let idp = saml_descriptor(env, provider.policy, runtime, false)
                 .await?
                 .ok_or_else(|| internal("the SAML metadata cache returned nothing"))?;
-            let sp = service_provider(state)?;
+            let sp = service_provider(env)?;
             let result = sp
                 .start_login(
                     &idp,
@@ -253,10 +252,10 @@ pub async fn start(
                 )
                 .map_err(|error| internal(error.to_string()))?;
             let mut tracker = result.tracker.to_payload();
-            tracker.issued_at = system_time(state.now());
+            tracker.issued_at = system_time(env.now());
             sign_in.saml_tracker = Some(
                 tracker
-                    .seal(&saml_tracker_key(state))
+                    .seal(&saml_tracker_key(env))
                     .map_err(|error| internal(error.to_string()))?,
             );
             let Dispatch::Redirect(url) = result.dispatch else {
@@ -267,9 +266,9 @@ pub async fn start(
             url
         }
     };
-    let now = state.now();
+    let now = env.now();
     let bytes = serde_json::to_vec(&sign_in).map_err(internal)?;
-    let inserted = state
+    let inserted = env
         .depot
         .ephemeral_put(
             SIGN_IN_KIND,
@@ -289,10 +288,8 @@ pub async fn start(
     })
 }
 
-fn saml_tracker_key(state: &ApiState) -> [u8; 32] {
-    state
-        .crypto
-        .hmac(SAML_TRACKER_PURPOSE, b"login tracker key")
+fn saml_tracker_key(env: &Env<'_>) -> [u8; 32] {
+    env.crypto.hmac(SAML_TRACKER_PURPOSE, b"login tracker key")
 }
 
 /// Why SAML metadata couldn't be used.
@@ -365,7 +362,7 @@ pub async fn metadata_descriptor(
 /// With `refetch`, a `metadata_url` document is fetched again when its copy is
 /// old enough, which gives `None`. Inline metadata only changes with a deployment.
 async fn saml_descriptor(
-    state: &ApiState,
+    env: &Env<'_>,
     policy: Policy,
     runtime: &SamlRuntime,
     refetch: bool,
@@ -373,9 +370,9 @@ async fn saml_descriptor(
     match runtime {
         SamlRuntime::Inline(descriptor) => Ok((!refetch).then(|| (**descriptor).clone())),
         SamlRuntime::MetadataUrl(url) => metadata_descriptor(
-            &state.saml_metadata,
-            &*state.egress,
-            state.now(),
+            &env.saml_metadata,
+            &*env.egress,
+            env.now(),
             policy,
             url,
             refetch,
@@ -385,10 +382,10 @@ async fn saml_descriptor(
     }
 }
 
-fn service_provider(state: &ApiState) -> Result<ServiceProvider, Errors<()>> {
-    let acs = sso_url(state, "acs");
+fn service_provider(env: &Env<'_>) -> Result<ServiceProvider, Errors<()>> {
+    let acs = sso_url(env, "acs");
     ServiceProvider::new(ServiceProviderConfig {
-        entity_id: sso_url(state, "metadata"),
+        entity_id: sso_url(env, "metadata"),
         acs: vec![SsoResponseEndpoint::post(acs, 0, true)],
         slo: Vec::<Endpoint>::new(),
         name_id_formats: vec![NameIdFormat::EmailAddress],
@@ -417,21 +414,21 @@ fn service_provider(state: &ApiState) -> Result<ServiceProvider, Errors<()>> {
 }
 
 /// The SAML service provider metadata for this server.
-pub fn sp_metadata(state: &ApiState) -> Result<String, Errors<()>> {
-    service_provider(state)?
+pub fn sp_metadata(env: &Env<'_>) -> Result<String, Errors<()>> {
+    service_provider(env)?
         .metadata_xml(false)
         .map_err(|error| internal(error.to_string()))
 }
 
 /// The SAML assertion consumer. `relay_state` is the sign-in's ID; `saml_response` is base64.
 pub async fn acs(
-    state: &ApiState,
+    env: &Env<'_>,
     relay_state: &str,
     saml_response: &str,
     binding_cookie: Option<&str>,
 ) -> Result<SignedIn, Errors<()>> {
-    let sign_in = take_sign_in(state, relay_state, binding_cookie).await?;
-    let (provider, tenant) = resolve_sign_in(state, &sign_in).await?;
+    let sign_in = take_sign_in(env, relay_state, binding_cookie).await?;
+    let (provider, tenant) = resolve_sign_in(env, &sign_in).await?;
     let Protocol::Saml(runtime) = &provider.protocol else {
         return Err(bad_request(
             "invalid-provider",
@@ -444,8 +441,8 @@ pub async fn acs(
         .ok_or_else(|| bad_request("invalid-state", "the SAML login tracker is missing"))?;
     let tracker = LoginTracker::open(
         tracker_blob,
-        &saml_tracker_key(state),
-        system_time(state.now()),
+        &saml_tracker_key(env),
+        system_time(env.now()),
         Duration::from_secs(SIGN_IN_TTL_SECONDS as u64),
     )
     .map_err(|error| {
@@ -454,10 +451,10 @@ pub async fn acs(
             format!("invalid SAML login tracker: {error}"),
         )
     })?;
-    let idp = saml_descriptor(state, provider.policy, runtime, false)
+    let idp = saml_descriptor(env, provider.policy, runtime, false)
         .await?
         .ok_or_else(|| internal("the SAML metadata cache returned nothing"))?;
-    let sp = service_provider(state)?;
+    let sp = service_provider(env)?;
     let response_xml = base64::engine::general_purpose::STANDARD
         .decode(saml_response)
         .map_err(|_| bad_request("invalid-response", "the SAML response isn't base64"))?;
@@ -469,8 +466,8 @@ pub async fn acs(
             binding: SsoResponseBinding::HttpPost,
             relay_state: Some(relay_state),
             tracker: Some(&tracker),
-            expected_destination: &sso_url(state, "acs"),
-            now: system_time(state.now()),
+            expected_destination: &sso_url(env, "acs"),
+            now: system_time(env.now()),
             clock_skew: Duration::from_secs(60),
             replay_cache: None,
             replay_mode: ReplayMode::All,
@@ -479,7 +476,7 @@ pub async fn acs(
     };
     let assertion = match consume(&idp) {
         Ok(assertion) => assertion,
-        Err(error) => match saml_descriptor(state, provider.policy, runtime, true).await? {
+        Err(error) => match saml_descriptor(env, provider.policy, runtime, true).await? {
             Some(refetched) => consume(&refetched)
                 .map_err(|error| unauthorized_code("saml-rejected", error.to_string()))?,
             None => return Err(unauthorized_code("saml-rejected", error.to_string())),
@@ -498,15 +495,15 @@ pub async fn acs(
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
         .and_then(|seconds| Timestamp::from_unix_timestamp(seconds).ok())
-        .unwrap_or_else(|| state.now().add_seconds(3600));
-    let first = state
+        .unwrap_or_else(|| env.now().add_seconds(3600));
+    let first = env
         .depot
         .ephemeral_put(
             "saml-assertion",
             &format!("{}:{replay_key}", provider.identity),
             Expect::Absent,
             Some((&[], expires_at.add_seconds(60))),
-            state.now(),
+            env.now(),
         )
         .await
         .map_err(internal)?;
@@ -579,18 +576,18 @@ fn verify_binding(sign_in: &SignInState, cookie: Option<&str>) -> Result<(), Err
 
 /// The provider a sign-in names, and its tenant.
 async fn resolve_sign_in(
-    state: &ApiState,
+    env: &Env<'_>,
     sign_in: &SignInState,
 ) -> Result<(ProviderRuntime, Option<TenantId>), Errors<()>> {
     match &sign_in.provider {
         Origin::Mattrax => {
-            let provider = state.mattrax.clone().ok_or_else(|| {
+            let provider = env.mattrax.cloned().ok_or_else(|| {
                 unauthorized_code("provider-removed", "Mattrax SSO is off on this server")
             })?;
             Ok((provider, sign_in.tenant.clone()))
         }
         Origin::Tenant(tenant, provider_id) => {
-            let context = state.tenant_context(tenant, false).await?;
+            let context = env.tenant_context(tenant, false).await?;
             let provider = tenant_provider(&context, provider_id).ok_or_else(|| {
                 unauthorized_code("provider-removed", "this sign-in provider was removed")
             })?;
@@ -611,27 +608,27 @@ type OidcClient = CoreClient<
 /// The OIDC redirect URI: exchanges the code, verifies the ID token and reads
 /// its claims.
 pub async fn callback(
-    state: &ApiState,
+    env: &Env<'_>,
     code: &str,
     state_param: &str,
     binding_cookie: Option<&str>,
 ) -> Result<SignedIn, Errors<()>> {
-    let sign_in = take_sign_in(state, state_param, binding_cookie).await?;
-    let (provider, tenant) = resolve_sign_in(state, &sign_in).await?;
+    let sign_in = take_sign_in(env, state_param, binding_cookie).await?;
+    let (provider, tenant) = resolve_sign_in(env, &sign_in).await?;
     let Protocol::Oidc(runtime) = &provider.protocol else {
         return Err(bad_request(
             "invalid-provider",
             "this provider doesn't use OpenID Connect",
         ));
     };
-    let runtime = &client_credentials(state, &provider, runtime).map_err(services_unavailable)?;
-    let metadata = oidc_metadata(state, &provider, runtime)
+    let runtime = &client_credentials(env, &provider, runtime).map_err(services_unavailable)?;
+    let metadata = oidc_metadata(env, &provider, runtime)
         .await
         .map_err(|error| problem(StatusCode::BAD_GATEWAY, "idp-unavailable", describe(error)))?;
     let algs = metadata.id_token_signing_alg_values_supported().clone();
-    let client = oidc_client(state, metadata, runtime).map_err(internal)?;
+    let client = oidc_client(env, metadata, runtime).map_err(internal)?;
     let http = oidc::SafeHttp {
-        egress: Arc::clone(&state.egress),
+        egress: Arc::clone(&env.egress),
         policy: provider.policy,
     };
     let exchange = client
@@ -644,7 +641,7 @@ pub async fn callback(
         unauthorized_code("idp-rejected", "the identity provider sent no ID token")
     })?;
     let claims = verify_id_token(
-        state,
+        env,
         &provider,
         runtime,
         &algs,
@@ -673,7 +670,7 @@ pub async fn callback(
                 "the identity provider sent no refresh token; enable refresh tokens (offline access) for this client",
             )
         })?;
-    let sealed = state
+    let sealed = env
         .crypto
         .encrypt_string(SECRET_PURPOSE, &refresh)
         .map_err(internal)?;
@@ -691,14 +688,14 @@ pub async fn callback(
 
 /// The provider's discovery document and keys, from the per-issuer cache.
 async fn oidc_metadata(
-    state: &ApiState,
+    env: &Env<'_>,
     provider: &ProviderRuntime,
     runtime: &OidcRuntime,
 ) -> Result<CoreProviderMetadata, BearerError> {
     oidc::provider_metadata(
-        &state.issuers,
-        &*state.egress,
-        state.now(),
+        &env.issuers,
+        &*env.egress,
+        env.now(),
         provider.policy,
         &runtime.issuer,
     )
@@ -716,14 +713,14 @@ fn describe(error: BearerError) -> String {
 /// the one Cloud Services' last `hello` reply gave this replica; until one has,
 /// Mattrax SSO can't redeem codes or refresh.
 fn client_credentials(
-    state: &ApiState,
+    env: &Env<'_>,
     provider: &ProviderRuntime,
     runtime: &OidcRuntime,
 ) -> Result<OidcRuntime, String> {
     if provider.id != MATTRAX_PROVIDER {
         return Ok(runtime.clone());
     }
-    let secret = state.services.client_secret().ok_or_else(|| {
+    let secret = env.client_secret.clone().ok_or_else(|| {
         "Mattrax Cloud Services is having an issue, try again: this server hasn't connected to it yet".to_owned()
     })?;
     Ok(OidcRuntime {
@@ -742,7 +739,7 @@ fn services_unavailable(message: String) -> Errors<()> {
 
 /// The OIDC client for `metadata`'s provider and `runtime`'s client.
 fn oidc_client(
-    state: &ApiState,
+    env: &Env<'_>,
     metadata: CoreProviderMetadata,
     runtime: &OidcRuntime,
 ) -> Result<OidcClient, String> {
@@ -751,8 +748,7 @@ fn oidc_client(
         .cloned()
         .ok_or_else(|| "the identity provider has no token endpoint".to_owned())?;
     let auth_type = oidc::auth_type(&metadata, runtime.client_secret.is_some());
-    let redirect =
-        RedirectUrl::new(sso_url(state, "callback")).map_err(|error| error.to_string())?;
+    let redirect = RedirectUrl::new(sso_url(env, "callback")).map_err(|error| error.to_string())?;
     Ok(CoreClient::from_provider_metadata(
         metadata,
         ClientId::new(runtime.client_id.clone()),
@@ -766,7 +762,7 @@ fn oidc_client(
 /// Verifies an ID token from `runtime`'s provider, signed with an algorithm
 /// its discovery advertises. `nonce` is checked when given.
 async fn verify_id_token(
-    state: &ApiState,
+    env: &Env<'_>,
     provider: &ProviderRuntime,
     runtime: &OidcRuntime,
     algs: &[CoreJwsSigningAlgorithm],
@@ -774,9 +770,9 @@ async fn verify_id_token(
     nonce: Option<&str>,
 ) -> Result<Value, BearerError> {
     oidc::verify_token(
-        &state.issuers,
-        &*state.egress,
-        state.now(),
+        &env.issuers,
+        &*env.egress,
+        env.now(),
         provider.policy,
         &runtime.issuer,
         token,
@@ -795,7 +791,7 @@ async fn verify_id_token(
 /// `sub` must equal the session's subject. A refusal or a mismatch ends the
 /// session; a server error or an unreachable endpoint doesn't.
 async fn user_info(
-    state: &ApiState,
+    env: &Env<'_>,
     policy: Policy,
     url: url::Url,
     access_token: &str,
@@ -809,7 +805,7 @@ async fn user_info(
         http::header::ACCEPT,
         http::HeaderValue::from_static("application/json"),
     );
-    let response = state
+    let response = env
         .egress
         .send(policy, request)
         .await
@@ -847,7 +843,7 @@ pub enum RefreshError {
 
 /// Refreshes a session's claims with its IdP (part 02, "How long a session lasts").
 pub async fn refresh_claims(
-    state: &ApiState,
+    env: &Env<'_>,
     provider: &ProviderRuntime,
     subject: &str,
     token: &str,
@@ -855,16 +851,15 @@ pub async fn refresh_claims(
     let Some(runtime) = provider.protocol.oidc() else {
         return Err(RefreshError::Refused);
     };
-    let runtime =
-        &client_credentials(state, provider, runtime).map_err(RefreshError::Unreachable)?;
-    let metadata = oidc_metadata(state, provider, runtime)
+    let runtime = &client_credentials(env, provider, runtime).map_err(RefreshError::Unreachable)?;
+    let metadata = oidc_metadata(env, provider, runtime)
         .await
         .map_err(|error| RefreshError::Unreachable(describe(error)))?;
     let user_info_url = metadata.userinfo_endpoint().map(|url| url.url().clone());
     let algs = metadata.id_token_signing_alg_values_supported().clone();
-    let client = oidc_client(state, metadata, runtime).map_err(|_| RefreshError::Refused)?;
+    let client = oidc_client(env, metadata, runtime).map_err(|_| RefreshError::Refused)?;
     let http = oidc::SafeHttp {
-        egress: Arc::clone(&state.egress),
+        egress: Arc::clone(&env.egress),
         policy: provider.policy,
     };
     let refresh = RefreshToken::new(token.to_owned());
@@ -887,7 +882,7 @@ pub async fn refresh_claims(
     let Some(id_token) = response.id_token() else {
         let url = user_info_url.ok_or(RefreshError::Refused)?;
         let claims = user_info(
-            state,
+            env,
             provider.policy,
             url,
             response.access_token().secret(),
@@ -899,7 +894,7 @@ pub async fn refresh_claims(
             refresh_token,
         });
     };
-    let claims = verify_id_token(state, provider, runtime, &algs, &id_token.to_string(), None)
+    let claims = verify_id_token(env, provider, runtime, &algs, &id_token.to_string(), None)
         .await
         .map_err(|error| match error {
             BearerError::Unreachable(message) => RefreshError::Unreachable(message),

@@ -147,14 +147,14 @@ fn get_providers(state: Arc<ApiState>) -> Handled<Auth> {
             let query: SignInProvidersQuery = req.query;
             let response = match query.tenant {
                 Some(tenant) => {
-                    let context = state.tenant_context(&tenant, false).await?;
+                    let context = state.env().tenant_context(&tenant, false).await?;
                     SignInProvidersResponse {
-                        providers: sso::sign_in_providers(&state, Some(&context)),
+                        providers: sso::sign_in_providers(&state.env(), Some(&context)),
                         tenant: Some(tenant_branding(&state, &context.tenant).await?),
                     }
                 }
                 None => SignInProvidersResponse {
-                    providers: sso::sign_in_providers(&state, None),
+                    providers: sso::sign_in_providers(&state.env(), None),
                     tenant: None,
                 },
             };
@@ -179,7 +179,7 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Internal> {
                 })?;
                 let tenant = match body.tenant {
                     Some(tenant) => {
-                        let context = state.tenant_context(&tenant, false).await?;
+                        let context = state.env().tenant_context(&tenant, false).await?;
                         if !context.access.offers_mattrax() {
                             return Err(forbidden(
                                 "provider-not-offered",
@@ -195,7 +195,7 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Internal> {
                 let tenant = body.tenant.ok_or_else(|| {
                     bad_request("tenant-required", "a tenant provider needs the tenant")
                 })?;
-                let context = state.tenant_context(&tenant, false).await?;
+                let context = state.env().tenant_context(&tenant, false).await?;
                 let provider = sso::tenant_provider(&context, &body.provider).ok_or_else(|| {
                     problem(
                         StatusCode::NOT_FOUND,
@@ -210,7 +210,7 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Internal> {
                 )
             };
             let started = sso::start(
-                &state,
+                &state.env(),
                 &provider,
                 origin,
                 tenant.as_ref(),
@@ -244,7 +244,7 @@ fn callback(state: Arc<ApiState>) -> Handled<Protocol> {
                 .state
                 .ok_or_else(|| bad_request("invalid-response", "the response has no state"))?;
             let signed = sso::callback(
-                &state,
+                &state.env(),
                 &code,
                 &state_param,
                 binding_secret(&headers).as_deref(),
@@ -274,7 +274,13 @@ fn acs(state: Arc<ApiState>) -> Handled<Protocol> {
             let saml = form.get("SAMLResponse").ok_or_else(|| {
                 bad_request("invalid-response", "the response has no SAMLResponse")
             })?;
-            let signed = sso::acs(&state, relay, saml, binding_secret(&headers).as_deref()).await?;
+            let signed = sso::acs(
+                &state.env(),
+                relay,
+                saml,
+                binding_secret(&headers).as_deref(),
+            )
+            .await?;
             Ok(Responses::raw(finish(&state, signed, origin).await?))
         }
     })
@@ -293,14 +299,14 @@ async fn finish(
         return redirect(&location, &[clear, handoff_cookie(&secret)]);
     }
     if let Some(tenant) = &signed.tenant {
-        let context = state.tenant_context(tenant, false).await?;
+        let context = state.env().tenant_context(tenant, false).await?;
         if !sso::accepts_identity(&context.access, &signed.sign_in.identity) {
             record_sign_in_refused(state, tenant, &signed.sign_in, origin, NOT_GRANTED).await?;
             return Err(forbidden("not-granted", NOT_GRANTED));
         }
     }
     record_signed_in(state, signed.tenant.as_ref(), &signed.sign_in, origin).await?;
-    let secret = sessions::create(state, &signed.sign_in, None).await?;
+    let secret = sessions::create(&state.env(), &signed.sign_in, None).await?;
     let location = safe_location(state, &signed.return_to);
     redirect(&location, &[session_cookie(&secret), clear])
 }
@@ -313,7 +319,7 @@ fn metadata(state: Arc<ApiState>) -> Handled<Protocol> {
     GET_SSO_METADATA.handle_with((PublicLayer,), move |_req| {
         let state = Arc::clone(&state);
         async move {
-            let xml = sso::sp_metadata(&state)?;
+            let xml = sso::sp_metadata(&state.env())?;
             let response = build(
                 StatusCode::OK,
                 &[("content-type", "application/samlmetadata+xml")],
@@ -346,7 +352,7 @@ fn delete_session(state: Arc<ApiState>) -> Handled<Auth> {
             let origin = request_origin(&state, req.peer_addr(), &req.raw().headers);
             let caller: &Caller = req.provided.get();
             if let Some(key) = caller.session().and_then(|session| session.key.as_ref()) {
-                sessions::revoke(&state, &key.0, origin).await?;
+                sessions::revoke(&state.env(), &key.0, origin).await?;
             }
             Ok(Responses::new(()))
         }

@@ -271,7 +271,7 @@ pub async fn access(state: &ApiState, request: &AccessRequest) -> Result<AccessR
             tenants: Vec::new(),
         });
     };
-    let tenants = crate::access::tenant_access(state, false).await?;
+    let tenants = crate::env::tenant_access(&state.env(), false).await?;
     Ok(AccessReply {
         tenants: crate::access::account_access(
             &identity,

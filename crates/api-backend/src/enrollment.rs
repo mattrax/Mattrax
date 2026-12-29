@@ -30,6 +30,7 @@ async fn enabled_platforms<L: ruse::ResponseSet>(
     tenant: &TenantId,
 ) -> Result<(bool, bool), Errors<L>> {
     let Some((config, _)) = state
+        .env()
         .active_config_and_version(tenant)
         .await
         .or_internal()?

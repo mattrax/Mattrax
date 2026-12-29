@@ -314,7 +314,7 @@ impl World {
             .await
             .map_err(read_failure)?
             .ok_or_else(|| fail(format!("deployment {id} of tenant {} is missing", model.id)))?;
-        let key = mttx_api_backend::state::config_key(&model.id, &artefacts.config);
+        let key = mttx_api_backend::keys::config_key(&model.id, &artefacts.config);
         let bytes = self
             .shared
             .storage

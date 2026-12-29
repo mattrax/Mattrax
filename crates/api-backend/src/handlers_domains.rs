@@ -242,6 +242,7 @@ fn get_domains(state: Arc<ApiState>) -> Handled<Domains> {
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             let active = state
+                .env()
                 .active_config_and_version(id)
                 .await
                 .map_err(internal)?;
@@ -292,6 +293,7 @@ fn get_domain_status(state: Arc<ApiState>) -> Handled<Domains> {
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             let active = state
+                .env()
                 .active_config_and_version(id)
                 .await
                 .map_err(internal)?;
