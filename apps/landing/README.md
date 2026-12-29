@@ -55,7 +55,7 @@ are in `public/`; docs assets are in `docs/public/`.
 ## Analytics
 
 PostHog web analytics, web vitals, surveys and error tracking initialize in the
-browser from `src/lib/analytics.ts` using a hardcoded public write-only project
+browser from `src/analytics/analytics.ts` using a hardcoded public write-only project
 token. The SDK and those extensions are bundled from `posthog-js` (the
 `no-external` build) into the hashed `/assets` chunks, so nothing is downloaded
 from PostHog at runtime and Dependabot updates them with the rest of the
@@ -67,11 +67,11 @@ under `/docs/` call the same `initAnalytics` from their theme's `Layout`
 through the same proxy.
 
 Requests go through the Worker's `/ph_4DkU/*` reverse proxy
-(`src/lib/posthog-proxy.ts`, called from `src/middleware.ts`). Filter lists
+(`src/analytics/posthog-proxy.ts`, called from `src/middleware.ts`). Filter lists
 block PostHog's endpoint paths (such as EasyPrivacy's `/i/v0/e/*`) on any
 domain, so the SDK's `rewriteRequestPath` sends each canonical path as one
 base64url segment (`/ph_4DkU/L2kvdjAvZS8` for `/i/v0/e/`) and the proxy
-decodes it (`src/lib/posthog-path.ts`). The proxy forwards static/array
+decodes it (`src/analytics/posthog-path.ts`). The proxy forwards static/array
 traffic to `us-assets.i.posthog.com` and everything else to
 `us.i.posthog.com`. The same middleware handles the proxy in `vite dev`.
 
@@ -80,12 +80,12 @@ traffic to `us-assets.i.posthog.com` and everything else to
 The Worker also hosts Mattrax Services, the account, billing and certificate
 service that Mattrax servers depend on. It is built in `src/services` and runs
 on every `/services/*` request (`runWorkerFirst`), so it is never prerendered
-or cached. `src/services/worker.ts` composes the handler and the daily cron,
+or cached. `src/services/edge/worker.ts` composes the handler and the daily cron,
 and `src/entry.ts` wires the cron into the Solid Start handler.
 
 ### Accounts
 
-- **Auth** (`src/services/auth.ts`, `auth-instance.ts`) is Better Auth, mounted
+- **Auth** (`src/services/auth/auth.ts`, `auth-instance.ts`) is Better Auth, mounted
   at `/services/auth/*`. It signs people in with an 8-digit emailed code (valid
   5 minutes, 3 attempts, with a per-address limit) or a passkey. Sign-in is at
   `/services/login` and returns to a `/services/` page only.
@@ -234,8 +234,8 @@ Secrets are set as Worker secrets, or in `.dev.vars` for development:
   Prices read.
 
 The sender address, operator address and Apple Team ID are constants in
-`src/services/constants.ts`. All outgoing email goes through `sendEmail` in
-`src/services/platform.ts`, which calls SES v2 with the AWS binding.
+`src/services/base/constants.ts`. All outgoing email goes through `sendEmail` in
+`src/services/platform/platform.ts`, which calls SES v2 with the AWS binding.
 
 ### Stripe setup in CI
 
@@ -274,7 +274,7 @@ Apply migrations to production before deploying code that needs them:
 
 ## Links
 
-Every destination used on the landing page lives in `src/lib/links.ts`
+Every destination used on the landing page lives in `src/site/links.ts`
 (`GET_STARTED_URL`, `GITHUB_URL`, `DISCORD_URL`, `DOCS_URL`, `AUTHOR_URL`, `BRAND_URL`,
 plus the `LEGAL_URL` hub and its `SECURITY_URL`, `PRIVACY_URL` and
 `TERMS_URL` routes under `/legal/*`). Change `GET_STARTED_URL` there to
@@ -286,7 +286,7 @@ update every "Get Started" button.
 - `src/routes/brand.tsx` — brand page with downloads of the wordmark and app
   icon from `public/`, plus colours, typefaces and usage rules. Right-clicking
   or long-pressing the nav wordmark opens a menu to copy the wordmark or icon, download every
-  asset as a zip (`src/lib/brand.ts`, built in the browser by `src/lib/zip.ts`)
+  asset as a zip (`src/brand/brand.ts`, built in the browser by `src/brand/zip.ts`)
   or open the brand page.
 - `src/routes/legal/index.tsx` — legal hub listing the policies.
 - `src/routes/legal/privacy.tsx`, `terms.tsx`, `security.tsx` — legal and
@@ -299,9 +299,9 @@ update every "Get Started" button.
 - `src/styles/app.css` — Tailwind theme tokens, shared keyframes and the
   scroll-driven reveal/watermark animations. Component styles are Tailwind
   utilities in the components themselves.
-- `src/lib/motion.ts` — reduced-motion, visibility and scripted-sequence helpers.
-- `src/lib/analytics.ts` — PostHog initialization.
-- `src/lib/posthog-path.ts`, `src/lib/posthog-proxy.ts`, `src/middleware.ts` — PostHog reverse proxy.
+- `src/motion/motion.ts` — reduced-motion, visibility and scripted-sequence helpers.
+- `src/analytics/analytics.ts` — PostHog initialization.
+- `src/analytics/posthog-path.ts`, `src/analytics/posthog-proxy.ts`, `src/middleware.ts` — PostHog reverse proxy.
 - `public/.well-known/security.txt` — RFC 9116 security contact and policy.
 - `scripts/copy-docs.mjs` — copies `doc_build/` into the Worker's static assets.
 - `docs/` — Rspress content, theme config and public assets for `/docs/`.

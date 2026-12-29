@@ -69,12 +69,6 @@ export default defineConfig({
         rules: { "import/export": "off" },
       },
       {
-        // The test harness returns parsed JSON bodies and accepts effects with
-        // any remaining service requirements, which tests provide themselves.
-        files: ["apps/landing/src/services/test-support.ts"],
-        rules: { "typescript/no-explicit-any": "off" },
-      },
-      {
         files: ["apps/landing/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
         rules: { "landing/no-component-css-import": "error" },
       },
