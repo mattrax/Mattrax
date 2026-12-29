@@ -715,7 +715,7 @@ impl AuditLedger {
     pub(crate) async fn purge_ran(&mut self, env: &mut Env) -> Result<(), Failure> {
         self.purged_at = Some(env.clock().now());
         env.cover("job-purge");
-        crate::lifecycle::resync_purged(env, true).await
+        resync_purged(env, true).await
     }
 
     fn check_committed(&self, id: &TenantId, events: &[AuditEvent]) -> Result<(), Failure> {
@@ -1056,4 +1056,44 @@ fn isolation_pairs<'a>(ids: impl Iterator<Item = &'a TenantId>) -> Vec<(TenantId
                 .map(move |other| ((*id).clone(), (*other).clone()))
         })
         .collect()
+}
+
+/// Marks the tenants a purge removed. A tenant may only go once its restore
+/// window has passed; with `complete`, every such tenant must have gone.
+pub(crate) async fn resync_purged(env: &mut Env, complete: bool) -> Result<(), Failure> {
+    let now = env.now_unix();
+    for tenant in 0..env.tenant_count() {
+        let Some(deleted_at) = env.tenant(tenant).deleted_at else {
+            continue;
+        };
+        if env.tenant(tenant).purged {
+            continue;
+        }
+        let id = env.tenant(tenant).id.clone();
+        let present = env
+            .depot()
+            .tenant_record(&id)
+            .await
+            .map_err(|error| Failure::new("setup", error.to_string()))?
+            .map(|record| record.tenant)
+            .is_some();
+        let age = now - deleted_at;
+        if !present {
+            if age < crate::config::RESTORE_WINDOW - 1 {
+                return Err(Failure::new(
+                    "purge-window",
+                    format!("tenant {id} was purged {age}s after it was deleted"),
+                ));
+            }
+            env.tenant_mut(tenant).purged = true;
+            env.tenant_mut(tenant).domain = false;
+            env.cover("tenant-purged");
+        } else if complete && age > crate::config::RESTORE_WINDOW + 1 {
+            return Err(Failure::new(
+                "purge-window",
+                format!("tenant {id}, deleted {age}s ago, survived a purge"),
+            ));
+        }
+    }
+    Ok(())
 }

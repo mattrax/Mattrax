@@ -7,7 +7,15 @@
 
 use crate::audit::AuditLedger;
 use crate::env::Env;
+use crate::failure::confirmed;
+use crate::saml::sso_start_body;
 use crate::services::ServicesWorld;
+use crate::tenant::{AndroidDevice, DeviceModel, Platform, ServerDevice};
+use android_dm_protocol::{DeviceDescriptor, EncryptedResponse, EnrollmentCompleteResponse};
+use mttx_api_backend::http::sign_in::handoffs::HANDOFF_COOKIE;
+use mttx_domain::TenantId;
+use mttx_testkit::{DeviceKey, EnrollmentStart};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use android_dm_policy::{DeviceFacts, ManagementMode};
@@ -24,9 +32,9 @@ use serde_json::{Value, json};
 use crate::config::{PUBLIC_URL, ServicesMode};
 use crate::failure::{Auth, Failure, Reply, expect, expect_code, expect_denied};
 use crate::people::{Actor, Role};
-use crate::race::Prepared;
 use crate::seams::Prng;
 use crate::tenant::ActionModel;
+use crate::trace::Prepared;
 use crate::trace::{Action, CsrfTarget, EnrollTwist, Job};
 use crate::world::{EVIL_ORIGIN, Replica, SESSION_COOKIE};
 
@@ -35,7 +43,6 @@ pub(crate) const DNS_HOST: &str = "dns.test";
 /// The domain tenants claim.
 use crate::config::DOMAIN;
 /// How long a deleted tenant can be restored, in seconds.
-pub(crate) const RESTORE_WINDOW: i64 = 30 * 24 * 3600;
 
 /// Labels a bounded run must reach.
 pub(crate) const REQUIRED: &[&str] = &[
@@ -214,7 +221,7 @@ pub(crate) fn judge_restore(
     };
     let age = env.now_unix() - deleted_at;
     if ok(reply) {
-        if age > RESTORE_WINDOW + 1 {
+        if age > crate::config::RESTORE_WINDOW + 1 {
             return Err(Failure::new(
                 "restore-window",
                 format!("a tenant deleted {age}s ago was restored"),
@@ -223,7 +230,7 @@ pub(crate) fn judge_restore(
         env.tenant_mut(tenant).deleted_at = None;
         env.cover("tenant-restored");
     } else if reply.status == 410 && reply.code() == Some("tenant-expired") {
-        if age < RESTORE_WINDOW - 1 {
+        if age < crate::config::RESTORE_WINDOW - 1 {
             return Err(Failure::new(
                 "restore-window",
                 format!(
@@ -251,7 +258,7 @@ pub(crate) async fn discover(
     replica: usize,
     query: &str,
 ) -> Result<Reply, Failure> {
-    crate::world::mdm_send(
+    mdm_send(
         env,
         services,
         replica,
@@ -309,7 +316,7 @@ pub(crate) async fn enroll_by_domain(
         ));
     }
     let _ = tenant;
-    crate::world::enroll_android(
+    enroll_android(
         env,
         services,
         actor,
@@ -508,7 +515,7 @@ pub(crate) async fn device_request(
             .map_err(|error| Failure::new("setup", error.to_string()))?,
     );
     let opener = Some((&prepared.response_key, &prepared.context_hash));
-    let reply = crate::world::mdm_bytes(env, services, replica, path, body, opener).await?;
+    let reply = mdm_bytes(env, services, replica, path, body, opener).await?;
     env.tenant_mut(tenant).devices[index].android_mut().sequence = sequence;
     Ok(reply)
 }
@@ -642,46 +649,6 @@ pub(crate) async fn run_job(
         Job::Worker => {
             mttx_api_backend::jobs::worker::run_once(&state, &background).await;
             env.cover("job-worker");
-        }
-    }
-    Ok(())
-}
-
-/// Marks the tenants a purge removed. A tenant may only go once its restore
-/// window has passed; with `complete`, every such tenant must have gone.
-pub(crate) async fn resync_purged(env: &mut Env, complete: bool) -> Result<(), Failure> {
-    let now = env.now_unix();
-    for tenant in 0..env.tenant_count() {
-        let Some(deleted_at) = env.tenant(tenant).deleted_at else {
-            continue;
-        };
-        if env.tenant(tenant).purged {
-            continue;
-        }
-        let id = env.tenant(tenant).id.clone();
-        let present = env
-            .depot()
-            .tenant_record(&id)
-            .await
-            .map_err(|error| Failure::new("setup", error.to_string()))?
-            .map(|record| record.tenant)
-            .is_some();
-        let age = now - deleted_at;
-        if !present {
-            if age < RESTORE_WINDOW - 1 {
-                return Err(Failure::new(
-                    "purge-window",
-                    format!("tenant {id} was purged {age}s after it was deleted"),
-                ));
-            }
-            env.tenant_mut(tenant).purged = true;
-            env.tenant_mut(tenant).domain = false;
-            env.cover("tenant-purged");
-        } else if complete && age > RESTORE_WINDOW + 1 {
-            return Err(Failure::new(
-                "purge-window",
-                format!("tenant {id}, deleted {age}s ago, survived a purge"),
-            ));
         }
     }
     Ok(())
@@ -823,7 +790,7 @@ pub(crate) async fn sso_start(
         Method::POST,
         "/internal/auth/sso/start",
         &[("origin", PUBLIC_URL.to_owned())],
-        Some(crate::world::sso_start_body(env, None, None)),
+        Some(sso_start_body(env, None, None)),
     )
     .await
 }
@@ -899,4 +866,747 @@ pub(crate) async fn login_csrf(
     }
     env.cover("csrf-login-refused");
     Ok(())
+}
+
+/// Sends a request to the management routes the server mounts outside the
+/// admin API, as the `mattrax` binary does.
+pub(crate) async fn mdm_send(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+    method: Method,
+    path: &str,
+    body: Bytes,
+    opener: Option<(&[u8; 32], &[u8; 32])>,
+) -> Result<Reply, Failure> {
+    let replica = env.replica_slot(replica);
+    let label = format!("{method} {path} on replica {replica} (management)");
+    let uri: http::Uri = format!("https://mdm.test{path}")
+        .parse()
+        .map_err(|error| Failure::new("setup", format!("{error}")))?;
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    );
+    let response = mttx_api_backend::http::management::handle_request(
+        &env.replica(replica).state,
+        &method,
+        &uri,
+        &headers,
+        None,
+        body,
+        env.replica(replica).authority.clone(),
+    )
+    .await;
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .map_err(|error| Failure::new("setup", format!("{label}: {error}")))?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if let Some((key, context)) = opener
+        && let Ok(sealed) = serde_json::from_slice::<EncryptedResponse>(&bytes)
+    {
+        let opened = envelope::open_response(key, context, &sealed)
+            .map_err(|error| Failure::new("envelope", format!("{label}: {error:?}")))?;
+        text = String::from_utf8_lossy(&opened).into_owned();
+    }
+    env.judge(&services.fake_handle(), &label, status, headers, &text)
+}
+
+/// An Android device enrolls by the tenant's token: it starts, `actor`
+/// confirms in a browser, and it completes. Each answer is judged against
+/// the active configuration: whether enrollment is on, whether the person confirming
+/// may enroll (and enroll shared devices), and `max_devices`.
+pub(crate) async fn enroll_android(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    actor: Actor,
+    replica: usize,
+    tenant: usize,
+    shared: bool,
+    twist: EnrollTwist,
+    by_email: bool,
+) -> Result<(), Failure> {
+    let Some(tenant) = env.tenant_slot(tenant) else {
+        return Ok(());
+    };
+    let model = &env.tenant(tenant);
+    if model.purged {
+        return Ok(());
+    }
+    let id = model.id.clone();
+    if env
+        .depot()
+        .tenant_record(&id)
+        .await
+        .map_err(|error| Failure::new("setup", error.to_string()))?
+        .map(|record| record.tenant)
+        .is_none()
+    {
+        return Ok(());
+    }
+    let active = model
+        .active
+        .and_then(|version| model.deployment(version))
+        .cloned();
+    let enrolled = model
+        .devices
+        .iter()
+        .filter(|device| device.counted())
+        .count();
+    let live = model.live();
+    let email = actor.email();
+    let start = EnrollmentStart {
+        key: DeviceKey::generate_from(&**env.entropy()),
+        mode: ManagementMode::DeviceOwner,
+        tenant: (!by_email).then_some(id.clone()),
+        email: by_email.then_some(email),
+        device: DeviceDescriptor {
+            model: "Pixel".to_owned(),
+            os: "Android 15 (SDK 35)".to_owned(),
+        },
+    };
+    let request = serde_json::to_value(start.request())
+        .map_err(|error| Failure::new("setup", error.to_string()))?;
+    let started = mdm(
+        env,
+        services,
+        replica,
+        &format!("{MDM_PREFIX}/enroll/sessions"),
+        &request,
+    )
+    .await?;
+    if !live {
+        if started.status != 404 {
+            return Err(Failure::new(
+                "enrollment",
+                format!(
+                    "starting an enrollment in a deleted tenant returned {} {}",
+                    started.status, started.body
+                ),
+            ));
+        }
+        env.cover("enroll-deleted-refused");
+        return Ok(());
+    }
+    if by_email
+        && started.body.get("tenant_id").and_then(Value::as_str) != Some(id.as_str())
+        && started.status == 200
+    {
+        return Err(Failure::new(
+            "domains",
+            format!(
+                "enrollment by {} reached {:?}, but {id} holds the domain",
+                actor.email(),
+                started.body.get("tenant_id")
+            ),
+        ));
+    }
+    if !active.as_ref().is_some_and(|deployment| deployment.android) {
+        expect_code(&started, 409, "android-enrollment-disabled", "enrollment")?;
+        env.cover("enrollment-disabled");
+        return Ok(());
+    }
+    expect(&started, "enrollment", |status| status == 200)?;
+    let (Some(session), Some(user_code)) = (
+        started
+            .body
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        started
+            .body
+            .get("user_code")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    ) else {
+        return Err(Failure::new(
+            "enrollment",
+            format!("the enrollment start returned {}", started.body),
+        ));
+    };
+    if twist == EnrollTwist::CompleteEarly {
+        let early = complete(env, services, replica, &id, &session, &start.key).await?;
+        expect_code(&early, 409, "handoff-pending", "single-use")?;
+        env.cover("complete-before-handoff");
+    }
+    let role = active
+        .as_ref()
+        .and_then(|deployment| deployment.access.get(&actor))
+        .copied();
+    let allowed = match role {
+        Some(Role::Administrator) => true,
+        Some(Role::SelfEnrollment) => !shared,
+        None => false,
+    };
+    let device_user = if shared { "shared" } else { "self" };
+    let Some(decided) = browser_confirm(
+        env,
+        services,
+        replica,
+        actor,
+        Some(id.as_str()),
+        &session,
+        &user_code,
+        Some(device_user),
+        false,
+    )
+    .await?
+    else {
+        env.cover("enroll-sign-in-refused");
+        return Ok(());
+    };
+    if !allowed {
+        if confirmed(&decided) {
+            return Err(Failure::new(
+                "effective-access",
+                format!(
+                    "{actor:?} ({role:?}) confirmed a {device_user} enrollment: {}",
+                    decided.body
+                ),
+            ));
+        }
+        let completed = complete(env, services, replica, &id, &session, &start.key).await?;
+        if (200..300).contains(&completed.status) {
+            return Err(Failure::new(
+                "single-use",
+                format!(
+                    "a device completed an enrollment {actor:?} couldn't confirm: {}",
+                    completed.body
+                ),
+            ));
+        }
+        env.cover("enroll-not-granted");
+        return Ok(());
+    }
+    if !confirmed(&decided) {
+        return Err(Failure::new(
+            "enrollment",
+            format!(
+                "{actor:?} ({role:?}) couldn't confirm a {device_user} enrollment: {} {}",
+                decided.status, decided.body
+            ),
+        ));
+    }
+    let full = active
+        .as_ref()
+        .and_then(|deployment| deployment.max_devices)
+        .is_some_and(|max| enrolled >= max as usize);
+    let other = (replica + 1) % env.replica_count();
+    let blocked = services.refused_by_allowance(env, tenant, replica).await?;
+    let mixed = !full
+        && matches!(
+            twist,
+            EnrollTwist::ConcurrentComplete | EnrollTwist::CompleteTwice
+        )
+        && blocked != services.refused_by_allowance(env, tenant, other).await?;
+    let limited = !full && !mixed && blocked;
+    let replies = match twist {
+        EnrollTwist::ConcurrentComplete => {
+            let replies = env
+                .run_tasks(vec![
+                    (
+                        format!("complete on replica {replica}"),
+                        Box::pin(complete(env, services, replica, &id, &session, &start.key))
+                            as crate::faults::Task<'_, _>,
+                    ),
+                    (
+                        format!("complete on replica {other}"),
+                        Box::pin(complete(env, services, other, &id, &session, &start.key)),
+                    ),
+                ])
+                .await?;
+            env.cover("concurrent-completion");
+            replies.into_iter().collect::<Result<Vec<_>, _>>()?
+        }
+        EnrollTwist::CompleteTwice => {
+            let one = complete(env, services, replica, &id, &session, &start.key).await?;
+            let two = complete(env, services, other, &id, &session, &start.key).await?;
+            env.cover("completion-retried");
+            vec![one, two]
+        }
+        EnrollTwist::AgentCrashAfterPersist => {
+            let lost = complete(env, services, replica, &id, &session, &start.key).await?;
+            env.cover("agent-crash-after-persist");
+            let fresh = DeviceKey::generate_from(&**env.entropy());
+            let again = complete(env, services, other, &id, &session, &fresh).await?;
+            if (200..300).contains(&again.status) {
+                return Err(Failure::new(
+                    "single-use",
+                    format!(
+                        "an handoff completed again with a new key after the agent abandoned it: {}",
+                        again.body
+                    ),
+                ));
+            }
+            vec![lost]
+        }
+        EnrollTwist::None | EnrollTwist::CompleteEarly => {
+            vec![complete(env, services, replica, &id, &session, &start.key).await?]
+        }
+    };
+    let abandoned = twist == EnrollTwist::AgentCrashAfterPersist;
+    if full {
+        for reply in &replies {
+            expect_code(reply, 409, "device-limit-reached", "max-devices")?;
+        }
+        env.cover("max-devices-reached");
+        return Ok(());
+    }
+    if limited {
+        for reply in &replies {
+            expect_code(reply, 409, "device-limit-reached", "free-devices")?;
+        }
+        env.cover("enrollment-limit-reached");
+        return Ok(());
+    }
+    let replies: Vec<_> = if mixed {
+        for reply in &replies {
+            let refused = reply.status == 409 && reply.code() == Some("device-limit-reached");
+            if reply.status != 200 && !refused {
+                return Err(Failure::new(
+                    "free-devices",
+                    format!(
+                        "completing on replicas that disagree about the allowance returned {} {}",
+                        reply.status, reply.body
+                    ),
+                ));
+            }
+        }
+        env.cover("allowance-differs-by-replica");
+        replies
+            .into_iter()
+            .filter(|reply| reply.status == 200)
+            .collect()
+    } else {
+        replies
+    };
+    if replies.is_empty() {
+        return Ok(());
+    }
+    let mut ids = BTreeSet::new();
+    for reply in &replies {
+        expect(reply, "enrollment", |status| status == 200)?;
+        let device = reply
+            .body
+            .get("device_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                Failure::new("enrollment", format!("completion returned {}", reply.body))
+            })?;
+        ids.insert(device.to_owned());
+    }
+    if ids.len() != 1 {
+        return Err(Failure::new(
+            "single-use",
+            format!("one handoff yielded devices {ids:?}"),
+        ));
+    }
+    let device = ids.into_iter().next().unwrap_or_default();
+    let enrolled: EnrollmentCompleteResponse = serde_json::from_value(replies[0].body.clone())
+        .map_err(|error| {
+            Failure::new(
+                "enrollment",
+                format!("completion returned {}: {error}", replies[0].body),
+            )
+        })?;
+    env.tenant_mut(tenant).devices.push(DeviceModel {
+        server: Some(ServerDevice {
+            id: device,
+            state: DeviceState::Enrolled,
+            user: (!shared).then_some(actor),
+            checked_in: false,
+        }),
+        platform: Platform::Android(AndroidDevice {
+            key: start.key,
+            enrolled,
+            sequence: 0,
+            acks: Vec::new(),
+            executed: BTreeMap::new(),
+            abandoned,
+        }),
+        actions: Vec::new(),
+    });
+    env.cover(if shared {
+        "enrolled-shared"
+    } else {
+        "enrolled-self"
+    });
+    Ok(())
+}
+
+/// Sends `body` to a replica's management routes. With `opener`, a sealed
+/// response is opened with the request's response key first.
+pub(crate) async fn mdm_bytes(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+    path: &str,
+    body: Bytes,
+    opener: Option<(&[u8; 32], &[u8; 32])>,
+) -> Result<Reply, Failure> {
+    mdm_send(env, services, replica, Method::POST, path, body, opener).await
+}
+
+/// An enrolled Android device syncs with an authenticated envelope. With
+/// `replay`, the same envelope is sent again to another replica, which
+/// must refuse it.
+pub(crate) async fn check_in(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    replica: usize,
+    tenant: usize,
+    device: usize,
+    replay: bool,
+) -> Result<(), Failure> {
+    let Some(tenant) = env.tenant_slot(tenant) else {
+        return Ok(());
+    };
+    let Some(index) = env
+        .tenant(tenant)
+        .device_index(DevicePlatform::Android, device)
+    else {
+        return Ok(());
+    };
+    let model = env.tenant(tenant).devices[index].clone();
+    if model.unenrolled() || model.android().abandoned {
+        return Ok(());
+    }
+    let android = model.android();
+    let live = env.tenant(tenant).live();
+    let sequence = android.sequence + 1;
+    let path = format!("{MDM_PREFIX}/sync");
+    let request = SyncRequest {
+        manifest_token: None,
+        status_token: None,
+        statuses: None,
+        facts: DeviceFacts {
+            os_version: Some("15".to_owned()),
+            sdk_int: Some(35),
+            management_mode: Some(ManagementMode::DeviceOwner),
+            capabilities: Default::default(),
+        },
+        command_acks: android.acks.clone(),
+    };
+    let plaintext =
+        serde_json::to_vec(&request).map_err(|error| Failure::new("setup", error.to_string()))?;
+    let mut rng = EntropyRng::new(&**env.entropy());
+    let mut prepared = envelope::prepare_device_request(
+        &mut rng,
+        &android.enrolled.server_public_key_spki_b64,
+        &android.enrolled.tenant_id,
+        &android.enrolled.device_id,
+        &android.enrolled.server_key_id,
+        "POST",
+        &path,
+        env.clock().now(),
+        sequence,
+        &plaintext,
+    )
+    .map_err(|error| Failure::new("envelope", format!("{error:?}")))?;
+    let signature = android.key.sign(&prepared.signature_message);
+    envelope::finish_device_request(&mut prepared, &signature);
+    let body = Bytes::from(
+        serde_json::to_vec(&prepared.request)
+            .map_err(|error| Failure::new("setup", error.to_string()))?,
+    );
+    let opener = Some((&prepared.response_key, &prepared.context_hash));
+    let reply = mdm_bytes(env, services, replica, &path, body.clone(), opener).await?;
+    if !live {
+        if reply.status == 200 {
+            return Err(Failure::new(
+                "deleted-is-gone",
+                format!(
+                    "a device of deleted tenant {} synced",
+                    env.tenant(tenant).id
+                ),
+            ));
+        }
+        env.tenant_mut(tenant).devices[index].android_mut().sequence = sequence;
+        env.cover("deleted-device-refused");
+        return Ok(());
+    }
+    if reply.status != 200 {
+        return Err(Failure::new(
+            "check-in",
+            format!(
+                "an enrolled device's sync returned {} {}",
+                reply.status, reply.body
+            ),
+        ));
+    }
+    if replay {
+        let again = mdm_bytes(env, services, replica + 1, &path, body, opener).await?;
+        if (200..300).contains(&again.status) {
+            return Err(Failure::new(
+                "no-replay",
+                format!("a replayed sync envelope was accepted: {}", again.body),
+            ));
+        }
+        env.cover("replay-refused");
+    }
+    let response: android_dm_protocol::SyncResponse = serde_json::from_value(reply.body.clone())
+        .map_err(|error| {
+            Failure::new(
+                "check-in",
+                format!("the sync response doesn't decode: {error}: {}", reply.body),
+            )
+        })?;
+    for command in &response.commands {
+        judge_command(env, tenant, index, command.id().as_str())?;
+    }
+    let stored = &mut env.tenant_mut(tenant).devices[index];
+    stored.android_mut().sequence = sequence;
+    stored
+        .server_mut()
+        .expect("an enrolled device has a server row")
+        .checked_in = true;
+    let acks = std::mem::take(&mut stored.android_mut().acks);
+    for ack in acks {
+        if let Some(action) = stored
+            .actions
+            .iter_mut()
+            .find(|action| action.id == ack.id.as_str())
+        {
+            action.state = CommandState::Completed;
+        }
+    }
+    let mut unenroll = false;
+    let mut redelivered = false;
+    for command in &response.commands {
+        let id = command.id().as_str().to_owned();
+        let android = stored.android_mut();
+        let count = android.executed.entry(id.clone()).or_insert(0);
+        if *count == 0 {
+            *count = 1;
+            let ack = if matches!(command, android_dm_protocol::Command::Unenroll { .. }) {
+                CommandAck {
+                    id: command.id().clone(),
+                    outcome: CommandOutcome::Received,
+                    detail: None,
+                }
+            } else {
+                completed(command.id())
+            };
+            android.acks.push(ack);
+        } else {
+            redelivered = true;
+        }
+        if let Some(action) = stored.actions.iter_mut().find(|action| action.id == id)
+            && action.state == CommandState::Queued
+        {
+            action.state = CommandState::Delivered;
+            if action.kind == DeviceActionKind::Unenroll
+                && let Some(server) = stored.server_mut()
+                && server.state == DeviceState::Enrolled
+            {
+                server.state = DeviceState::Unenrolling;
+            }
+        }
+        if matches!(command, android_dm_protocol::Command::Unenroll { .. }) {
+            unenroll = true;
+        }
+    }
+    if redelivered {
+        env.cover("command-redelivered");
+    }
+    env.cover("check-in");
+    if !response.commands.is_empty() {
+        env.cover("command-delivered");
+    }
+    if unenroll {
+        device_leaves(env, services, replica, tenant, index).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn complete(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+    tenant: &TenantId,
+    session: &str,
+    key: &DeviceKey,
+) -> Result<Reply, Failure> {
+    let signing_input = envelope::enrollment_proof_signing_input(session, &key.public_key())
+        .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+    let proof = envelope::assemble_enrollment_proof(
+        &signing_input,
+        &key.sign_der(signing_input.as_bytes()),
+    )
+    .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+    mdm(
+        env,
+        services,
+        replica,
+        &format!("{MDM_PREFIX}/enroll/sessions/{session}/complete"),
+        &json!({ "tenant_id": tenant, "proof": proof }),
+    )
+    .await
+}
+
+pub(crate) async fn browser_confirm(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+    actor: Actor,
+    tenant: Option<&str>,
+    handoff: &str,
+    user_code: &str,
+    device_user: Option<&str>,
+    wrong_code_first: bool,
+) -> Result<Option<Reply>, Failure> {
+    let origin = ("origin", PUBLIC_URL.to_owned());
+    let start = env
+        .browser(
+            &services.fake_handle(),
+            replica,
+            Method::POST,
+            "/internal/auth/sso/start",
+            std::slice::from_ref(&origin),
+            Some(sso_start_body(env, tenant, Some(handoff))),
+        )
+        .await?;
+    if start.status != 303 {
+        if env.idp_down_for(replica) {
+            return Ok(None);
+        }
+        return Err(Failure::new(
+            "sign-in",
+            format!(
+                "starting a sign-in returned {} {}",
+                start.status, start.body
+            ),
+        ));
+    }
+    let location = start
+        .header("location")
+        .and_then(|location| url::Url::parse(location).ok())
+        .ok_or_else(|| Failure::new("sign-in", "the sign-in start has no redirect"))?;
+    let query = |key: &str| {
+        location
+            .query_pairs()
+            .find_map(|(name, value)| (name == key).then(|| value.into_owned()))
+    };
+    let (Some(nonce), Some(state), Some(binding)) =
+        (query("nonce"), query("state"), start.cookie(BINDING_COOKIE))
+    else {
+        return Err(Failure::new(
+            "sign-in",
+            format!("the sign-in start redirected to {location} without a nonce, state or binding"),
+        ));
+    };
+    let Some(code) = env.idp().authorize(actor.email().as_str(), &nonce) else {
+        return Ok(None);
+    };
+    let callback = env
+        .browser(
+            &services.fake_handle(),
+            replica,
+            Method::GET,
+            &format!("/auth/sso/callback?code={code}&state={state}"),
+            &[("cookie", format!("{BINDING_COOKIE}={binding}"))],
+            None,
+        )
+        .await?;
+    let Some(handoff_cookie) = callback.cookie(HANDOFF_COOKIE) else {
+        if (400..500).contains(&callback.status) {
+            return Ok(Some(callback));
+        }
+        return Err(Failure::new(
+            "sign-in",
+            format!(
+                "the callback returned {} {} without an handoff cookie",
+                callback.status, callback.body
+            ),
+        ));
+    };
+    let headers = [
+        origin,
+        ("cookie", format!("{HANDOFF_COOKIE}={handoff_cookie}")),
+    ];
+    let path = format!("/internal/handoffs/{handoff}/confirm");
+    let decide = |code: String| {
+        let mut body = json!({ "user_code": code });
+        if let Some(ownership) = device_user {
+            body["ownership"] = json!(ownership);
+        }
+        body
+    };
+    if wrong_code_first {
+        let wrong = env
+            .browser(
+                &services.fake_handle(),
+                replica,
+                Method::POST,
+                &path,
+                &headers,
+                Some(decide("WRONG-CODE".to_owned())),
+            )
+            .await?;
+        if confirmed(&wrong) {
+            return Err(Failure::new(
+                "single-use",
+                format!("a wrong code confirmed {handoff}: {}", wrong.body),
+            ));
+        }
+    }
+    let decided = env
+        .browser(
+            &services.fake_handle(),
+            replica,
+            Method::POST,
+            &path,
+            &headers,
+            Some(decide(user_code.to_owned())),
+        )
+        .await?;
+    if wrong_code_first && confirmed(&decided) {
+        return Err(Failure::new(
+            "single-use",
+            format!("handoff {handoff} was confirmed after a wrong code denied it"),
+        ));
+    }
+    if confirmed(&decided) {
+        let again = env
+            .browser(
+                &services.fake_handle(),
+                replica,
+                Method::POST,
+                &path,
+                &headers,
+                Some(decide(user_code.to_owned())),
+            )
+            .await?;
+        if confirmed(&again) {
+            return Err(Failure::new(
+                "single-use",
+                format!("handoff {handoff} was confirmed twice"),
+            ));
+        }
+    }
+    Ok(Some(decided))
+}
+
+/// Sends an unauthenticated request to a replica's Android management routes.
+pub(crate) async fn mdm(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+    path: &str,
+    body: &Value,
+) -> Result<Reply, Failure> {
+    mdm_bytes(
+        env,
+        services,
+        replica,
+        path,
+        Bytes::from(body.to_string()),
+        None,
+    )
+    .await
 }

@@ -7,11 +7,10 @@
 //! is judged against the access it could have had in any order.
 
 use crate::audit::AuditLedger;
+use crate::trace::Prepared;
 use std::collections::BTreeMap;
 
 use http::Method;
-use mttx_testkit::Credential;
-use serde_json::Value;
 
 use crate::env::Env;
 use crate::failure::{Auth, Failure, Reply};
@@ -31,25 +30,6 @@ use serde_json::json;
 /// One action's request, built from the model as it stood before anything was
 /// sent. A solo step and a racing round both send it through `send`, and
 /// the model records what it intended once the server answers.
-pub(crate) struct Prepared {
-    pub(crate) action: Action,
-    pub(crate) replica: usize,
-    pub(crate) method: Method,
-    pub(crate) path: String,
-    pub(crate) credential: Credential,
-    pub(crate) body: Option<Value>,
-    pub(crate) actor: Actor,
-    pub(crate) tenant: Option<usize>,
-    pub(crate) intent: Option<Intent>,
-}
-
-impl Prepared {
-    /// The index of the existing tenant a request names.
-    pub(crate) fn tenant_index(&self) -> usize {
-        self.tenant
-            .expect("a tenant-scoped request names an existing tenant")
-    }
-}
 
 fn kind(action: &Action) -> &'static str {
     match action {
@@ -327,9 +307,9 @@ impl Env {
             _ => reply,
         };
         match action {
-            Action::Deploy { .. } => crate::world::judge_deploy(self, &request, &reply)?,
+            Action::Deploy { .. } => crate::drafts::judge_deploy(self, &request, &reply)?,
             Action::Approve { version, force, .. } => {
-                crate::world::judge_approve(self, &request, &reply, *version, *force)?
+                crate::drafts::judge_approve(self, &request, &reply, *version, *force)?
             }
             Action::DeleteTenant { .. } => crate::lifecycle::judge_delete(self, &request, &reply)?,
             Action::RestoreTenant { .. } => {

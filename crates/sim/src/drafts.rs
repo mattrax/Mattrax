@@ -9,6 +9,8 @@ use crate::env::Env;
 use crate::saml::SamlWorld;
 use crate::services::ServicesWorld;
 use crate::trace::DraftAction;
+use crate::trace::Intent;
+use crate::trace::Prepared;
 use std::sync::Arc;
 
 use http::Method;
@@ -357,7 +359,7 @@ pub(crate) async fn resume_racing_purge(
         .next()
         .ok_or_else(|| Failure::new("setup", "the racing commit never answered"))?;
     env.cover("purge-racing-commit");
-    crate::lifecycle::resync_purged(env, false).await?;
+    crate::audit::resync_purged(env, false).await?;
     if settle(env, tenant, &model, expired, outcome)? {
         env.tenant_mut(tenant).drafts.remove(draft);
     }
@@ -518,6 +520,120 @@ pub(crate) async fn upload_targets(
         expect(&reply, "draft-upload", |status| {
             (200..300).contains(&status)
         })?;
+    }
+    Ok(())
+}
+
+/// Judges a deployment's reply: an administrator's is stored under the
+/// version the server names, anyone else's is denied.
+pub(crate) fn judge_deploy(
+    env: &mut Env,
+    request: &Prepared,
+    reply: &Reply,
+) -> Result<(), Failure> {
+    let tenant = request.tenant_index();
+    if env.role_of(request.actor, tenant) != Some(Role::Administrator) {
+        expect_denied(reply, "effective-access")?;
+        env.cover("denied-write");
+        return Ok(());
+    }
+    expect(reply, "deploy", |status| (200..300).contains(&status))?;
+    let Some(Intent::Deployment { deployment, .. }) = &request.intent else {
+        return Err(Failure::new(
+            "setup",
+            "a deployment request carries its deployment",
+        ));
+    };
+    env.tenant_mut(tenant)
+        .record_deployment(id_of(reply)?, deployment);
+    Ok(())
+}
+
+pub(crate) fn judge_approve(
+    env: &mut Env,
+    request: &Prepared,
+    reply: &Reply,
+    version: u32,
+    force: bool,
+) -> Result<(), Failure> {
+    let tenant = request.tenant_index();
+    let actor = request.actor;
+    let allowed = env.role_of(actor, tenant) == Some(Role::Administrator);
+    if !allowed {
+        expect_denied(reply, "effective-access")?;
+        env.cover("denied-approve");
+        return Ok(());
+    }
+    if env.tenant(tenant).deployment(version).is_none() {
+        expect(reply, "approve", |status| status == 404)?;
+        return Ok(());
+    }
+    let code = reply.code();
+    let keeps_access = env
+        .tenant(tenant)
+        .deployment(version)
+        .and_then(|deployment| deployment.access.get(&actor))
+        == Some(&Role::Administrator);
+    if !keeps_access {
+        // The approver would lose `deployments:approve`, and `force` can't override that.
+        if reply.status == 409 && code == Some("approver-locked-out") {
+            env.cover("lockout-refused");
+            return Ok(());
+        }
+        return Err(Failure::new(
+            "approver-locked-out",
+            format!(
+                "{actor:?} approved v{version} out of its own access and got {} {}",
+                reply.status, reply.body
+            ),
+        ));
+    }
+    let claims_domain = env
+        .tenant(tenant)
+        .deployment(version)
+        .is_some_and(|deployment| deployment.extras.domain);
+    let domain_held_elsewhere = env
+        .tenant_indices_where(|other| other.domain && !other.purged)
+        .into_iter()
+        .any(|index| index != tenant);
+    if (200..300).contains(&reply.status) {
+        if claims_domain && domain_held_elsewhere {
+            return Err(Failure::new(
+                "domains",
+                format!(
+                    "v{version} of {} claimed a domain another tenant holds",
+                    env.tenant(tenant).id
+                ),
+            ));
+        }
+        env.tenant_mut(tenant).active = Some(version);
+        env.tenant_mut(tenant).domain = claims_domain;
+        env.cover("deployment-activated");
+    } else if reply.status == 409 && code == Some("domain-taken") {
+        if !(claims_domain && domain_held_elsewhere) {
+            return Err(Failure::new(
+                "domains",
+                format!(
+                    "approving v{version} was refused as domain-taken, but nobody else holds it"
+                ),
+            ));
+        }
+        env.cover("domain-taken");
+    } else if reply.status == 409
+        && env.tenant(tenant).active == Some(version)
+        && code == Some("already-active")
+    {
+        env.cover("already-active");
+    } else if reply.status == 409 && !force && code == Some("unacknowledged-warnings") {
+        env.cover("warnings-need-force");
+    } else {
+        return Err(Failure::new(
+            "approve",
+            format!(
+                "approve v{version} returned {} {}",
+                reply.status, reply.body
+            ),
+        ));
     }
     Ok(())
 }

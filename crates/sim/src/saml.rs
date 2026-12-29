@@ -14,6 +14,7 @@
     reason = "the key cache lock guards plain data and is never held across an await"
 )]
 
+use crate::config::Provider;
 use crate::trace::SamlAction;
 use crate::trace::SamlTwist;
 use std::collections::{BTreeMap, BTreeSet};
@@ -923,4 +924,26 @@ impl SamlWorld {
             Expected::Insufficient
         }
     }
+}
+
+/// The body of `POST /internal/auth/sso/start` through the people's provider:
+/// `mattrax`, or the `sso` provider of `tenant` (the home tenant when none
+/// is given).
+pub(crate) fn sso_start_body(env: &Env, tenant: Option<&str>, handoff: Option<&str>) -> Value {
+    let home = env.home_tenant();
+    let mut body = match (
+        env.config().provider,
+        tenant.or(home.as_ref().map(TenantId::as_str)),
+    ) {
+        (Provider::Tenant, Some(tenant)) => json!({
+            "provider": crate::config::PROVIDER_ID,
+            "tenant": tenant,
+            "return_to": "/",
+        }),
+        _ => json!({ "provider": mttx_config_schema::MATTRAX_PROVIDER, "return_to": "/" }),
+    };
+    if let Some(handoff) = handoff {
+        body["handoff"] = json!(handoff);
+    }
+    body
 }

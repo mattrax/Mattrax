@@ -82,7 +82,7 @@ pub(crate) async fn converged(
             !tenant.purged
                 && tenant
                     .deleted_at
-                    .is_some_and(|at| now - at > crate::lifecycle::RESTORE_WINDOW + 3600)
+                    .is_some_and(|at| now - at > crate::config::RESTORE_WINDOW + 3600)
         })
         .next()
     {

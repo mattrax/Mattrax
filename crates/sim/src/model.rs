@@ -1101,7 +1101,7 @@ pub(crate) async fn tick(
                     if model.unenrolled() || model.android().abandoned {
                         continue;
                     }
-                    crate::world::check_in(env, services, 0, tenant, device, false).await?;
+                    crate::lifecycle::check_in(env, services, 0, tenant, device, false).await?;
                 }
             }
         }

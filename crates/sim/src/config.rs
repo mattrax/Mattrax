@@ -138,3 +138,5 @@ pub const PROVIDER_ID: &str = "sso";
 
 /// The domain the tenants claim.
 pub(crate) const DOMAIN: &str = "example.test";
+
+pub(crate) const RESTORE_WINDOW: i64 = 30 * 24 * 3600;

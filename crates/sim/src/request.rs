@@ -9,7 +9,7 @@ use crate::config::PUBLIC_URL;
 use crate::env::Env;
 use crate::failure::{Auth, Failure, Reply};
 use crate::fake_services::ServicesFake;
-use crate::race::Prepared;
+use crate::trace::Prepared;
 use crate::world::SESSION_COOKIE;
 
 impl Env {

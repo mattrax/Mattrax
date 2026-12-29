@@ -41,9 +41,9 @@ use crate::failure::Failure;
 use crate::failure::Reply;
 use crate::fake_services::{GrantRefused, ServicesFake, TENANTS_WRITE, account};
 use crate::people::{Actor, Role};
-use crate::race::Prepared;
 use crate::seams::Prng;
 use crate::trace::Action;
+use crate::trace::Prepared;
 
 /// This module's part of a world.
 pub(crate) struct ServicesWorld {

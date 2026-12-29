@@ -1,7 +1,10 @@
 //! The people in the world and the actions they take. Actions are the trace format: a recorded trace is a seed and a list of these, and it replays exactly under `cargo test`.
 
+use http::Method;
 use mttx_domain::DeviceActionKind;
+use mttx_testkit::Credential;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use mttx_domain::TenantId;
 
@@ -538,5 +541,25 @@ impl Answer {
             Self::NotNow => "NotNow",
             Self::Lost => "Lost",
         }
+    }
+}
+
+pub(crate) struct Prepared {
+    pub(crate) action: Action,
+    pub(crate) replica: usize,
+    pub(crate) method: Method,
+    pub(crate) path: String,
+    pub(crate) credential: Credential,
+    pub(crate) body: Option<Value>,
+    pub(crate) actor: Actor,
+    pub(crate) tenant: Option<usize>,
+    pub(crate) intent: Option<Intent>,
+}
+
+impl Prepared {
+    /// The index of the existing tenant a request names.
+    pub(crate) fn tenant_index(&self) -> usize {
+        self.tenant
+            .expect("a tenant-scoped request names an existing tenant")
     }
 }
