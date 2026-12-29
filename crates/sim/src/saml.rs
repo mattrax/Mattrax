@@ -793,7 +793,7 @@ impl World {
         let Some(secret) = reply.cookie(SESSION_COOKIE).filter(|_| reply.status == 303) else {
             return fail("saml-sign-in", &reply, "the sign-in must create a session");
         };
-        self.env.secrets.push(secret.clone());
+        self.env.remember_secret(secret.clone());
         self.env.cover("saml-signed-in");
         if twist == SamlTwist::Replay {
             let again = self

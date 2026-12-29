@@ -86,7 +86,7 @@ impl World {
         };
         let fail = |error: String| Failure::new("setup", error);
         let now = self.env.clock().now().unix_timestamp();
-        let previous = self.env.allowance_checked.take();
+        let previous = self.env.take_allowance_checked();
         let mut checked = BTreeMap::new();
         let live: Vec<crate::state::tenant::TenantModel> = self
             .env
@@ -136,10 +136,10 @@ impl World {
                 ));
             }
         }
-        self.env.allowance_checked = Some(AllowanceCheck {
+        self.env.set_allowance_checked(Some(AllowanceCheck {
             at: now,
             tenants: checked,
-        });
+        }));
         Ok(())
     }
 

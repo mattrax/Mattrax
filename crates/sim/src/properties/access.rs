@@ -52,7 +52,7 @@ impl World {
                 }
             }
         }
-        let denied_replica = self.env.steps % self.env.replica_count();
+        let denied_replica = self.env.steps() % self.env.replica_count();
         for tenant in 0..self.env.tenant_count() {
             let model = &self.env.tenant(tenant);
             if !model.live() {

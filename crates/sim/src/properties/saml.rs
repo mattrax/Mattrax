@@ -17,7 +17,7 @@ impl World {
         if !self.saml.has_sessions() {
             return Ok(());
         }
-        let replica = self.env.steps % self.env.replica_count();
+        let replica = self.env.steps() % self.env.replica_count();
         let mut deleted = Vec::new();
         for tenant in 0..self.env.tenant_count() {
             deleted.push(self.tenant_deleted(tenant).await?);

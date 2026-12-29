@@ -1147,8 +1147,9 @@ impl World {
             .services
             .server_key()
             .map_or(0, |key| self.services.fake.cloud().apns_left(&key));
-        let outage = self.env.outage;
-        self.env.outage = outage || !services_on || !connected || left == 0;
+        let outage = self.env.outage();
+        self.env
+            .set_outage(outage || !services_on || !connected || left == 0);
         let reply = self
             .call(
                 replica,
@@ -1158,7 +1159,7 @@ impl World {
                 Some(json!({ "apple_id": "it@example.test" })),
             )
             .await;
-        self.env.outage = outage;
+        self.env.set_outage(outage);
         let reply = reply?;
         let code = reply.code();
         let refused = |expected: &str| -> Result<(), Failure> {

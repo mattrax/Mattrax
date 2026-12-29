@@ -56,7 +56,7 @@ impl World {
     /// read or approve of an abandoned draft answers not found, after every step,
     /// whether or not it has expired or been purged.
     pub(crate) async fn check_drafts(&mut self) -> Result<(), Failure> {
-        let replica = self.env.steps % self.env.replica_count();
+        let replica = self.env.steps() % self.env.replica_count();
         for tenant in 0..self.env.tenant_count() {
             let model = self.env.tenant(tenant).clone();
             if !model.live() || model.drafts.is_empty() {

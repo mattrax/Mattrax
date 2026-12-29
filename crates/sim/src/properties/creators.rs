@@ -28,7 +28,7 @@ impl World {
             .unwrap_or_default();
         for stored in tenants {
             let id = stored.id.as_str();
-            let expected = if self.env.home.as_ref().map(TenantId::as_str) == Some(id) {
+            let expected = if self.env.home().map(TenantId::as_str) == Some(id) {
                 CreatedBy::Secret
             } else {
                 match self

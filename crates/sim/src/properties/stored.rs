@@ -42,7 +42,7 @@ impl World {
     }
 
     pub(crate) async fn check_core(&mut self) -> Result<(), Failure> {
-        let observed = std::mem::take(&mut *self.env.observed.borrow_mut());
+        let observed = self.env.take_observed();
         if let Some(illegal) = observed.iter().find(|transition| !transition.legal) {
             return Err(Failure::new(
                 "legal-transitions",

@@ -727,7 +727,7 @@ impl World {
                 format!("{label} returned {status}: {lossy}"),
             ));
         }
-        for secret in &self.env.secrets {
+        for secret in self.env.secrets() {
             if lossy.contains(secret.as_str()) {
                 return Err(Failure::new(
                     "no-secret-echo",
@@ -2227,7 +2227,7 @@ impl World {
             }
         }
         for (turn, (tenant, index)) in due.into_iter().enumerate() {
-            let replica = (self.env.steps + turn) % self.env.replica_count();
+            let replica = (self.env.steps() + turn) % self.env.replica_count();
             self.apple_session(replica, tenant, index, Answer::Acknowledged)
                 .await?;
         }

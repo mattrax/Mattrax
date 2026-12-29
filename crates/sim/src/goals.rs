@@ -45,7 +45,7 @@ const GOALS: [(Goal, u64); 6] = [
 
 fn goal(world: &World) -> Goal {
     let total: u64 = GOALS.iter().map(|(_, weight)| weight).sum();
-    let mut draw = crate::base::seams::splitmix(world.env.seed ^ 0x6041_0000) % total;
+    let mut draw = crate::base::seams::splitmix(world.seed() ^ 0x6041_0000) % total;
     for (goal, weight) in GOALS {
         if draw < weight {
             return goal;

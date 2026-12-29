@@ -42,7 +42,7 @@ impl World {
         self.check_drafts().await?;
         self.check_creators().await?;
         self.check_services().await?;
-        self.check_devices(self.env.steps % self.env.replica_count())
+        self.check_devices(self.env.steps() % self.env.replica_count())
             .await?;
         self.check_audit().await?;
         self.check_access().await?;

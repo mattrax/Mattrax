@@ -289,14 +289,14 @@ impl World {
     /// After a delivery crashed or timed out, reads back what the depot holds
     /// for what the action touched.
     pub(crate) async fn resync(&mut self) -> Result<(), Failure> {
-        let intent = self.env.intent.take();
+        let intent = self.env.take_intent();
         let depot = Arc::clone(&self.env.depot());
         let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
         let tenants = depot.tenant_list(true).await.map_err(fail)?;
         let now = self.now_unix();
         for row in tenants {
             let id = row.id.clone();
-            if self.env.home.as_ref().map(TenantId::as_str) == Some(id.as_str()) {
+            if self.env.home().map(TenantId::as_str) == Some(id.as_str()) {
                 continue;
             }
             let index = match self
@@ -539,9 +539,9 @@ impl sim::Model for SimModel {
             if racing.iter().any(|(_, _, copy)| *copy > 0) {
                 world.env.cover("duplicate-delivery");
             }
-            world.env.gate.arm(None);
+            world.arm_crash(None);
             let raced = world.race(&actions).await;
-            let report = world.env.gate.disarm();
+            let report = world.disarm_crash();
             let applied = raced?;
             let mut retry = Vec::with_capacity(applied.len());
             for ((_, delivery, _), applied) in racing.iter().zip(applied) {
@@ -575,21 +575,19 @@ impl sim::Model for SimModel {
         if picks.is_empty()
             && let Some(make) = &inner.picker
         {
-            inner.world.env.sched.set(make());
+            inner.world.set_picker(make());
         } else if picks.is_empty() {
             let seed = inner.picks.next_u64();
             inner
                 .world
-                .env
-                .sched
-                .set(Box::new(RandomPicker(Prng::new(seed))));
+                .set_picker(Box::new(RandomPicker(Prng::new(seed))));
         } else {
-            inner.world.env.sched.set(Box::new(Scripted::new(picks)));
+            inner.world.set_picker(Box::new(Scripted::new(picks)));
         }
     }
 
     fn take_picks(&mut self) -> Vec<(String, usize)> {
-        self.inner.get_mut().world.env.sched.take_log()
+        self.inner.get_mut().world.take_schedule_log()
     }
 
     fn restart(&mut self, env: &mut Env<'_, Self>, node: &Node) {
@@ -605,7 +603,7 @@ impl sim::Model for SimModel {
         self.step(env, async |world: &mut World| {
             world.env.idp().set_down(false);
             world.heal_services();
-            world.env.outage = false;
+            world.set_outage(false);
             Ok(())
         });
     }
@@ -655,13 +653,13 @@ impl SimModel {
             }
             let timeouts = delivery.calls.contains(&CallFate::TimeOut);
             world.env.net().set_fates(delivery.calls.clone());
-            world.env.outage = timeouts;
-            world.env.gate.arm(delivery.crash_after_commit);
+            world.set_outage(timeouts);
+            world.arm_crash(delivery.crash_after_commit);
             let acted = world.act(&msg).await;
-            let report = world.env.gate.disarm();
+            let report = world.disarm_crash();
             world.env.net().set_fates(Vec::new());
             let timed_out = !world.env.net().take_timed_out().is_empty();
-            world.env.outage = false;
+            world.set_outage(false);
             if report.crashed {
                 world.env.cover("crash-after-commit");
                 world

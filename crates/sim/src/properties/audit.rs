@@ -96,7 +96,7 @@ impl World {
         let one: Vec<(TenantId, TenantId)> = if pairs.is_empty() {
             Vec::new()
         } else {
-            vec![pairs[self.env.steps % pairs.len()].clone()]
+            vec![pairs[self.env.steps() % pairs.len()].clone()]
         };
         self.check_isolation(&logs, &one).await?;
         self.refresh_tails()

@@ -197,7 +197,7 @@ impl World {
             } => {
                 let access = deploy_access(self.env.tenant(tenant).creator, grants);
                 if extras.domain {
-                    self.env.dns.publish(id.as_str());
+                    self.env.dns().publish(id.as_str());
                 }
                 prepared.path = format!("{base}/deployments");
                 prepared.body = Some(json!({
@@ -300,7 +300,7 @@ impl World {
         let Some(request) = self.request_for(action)? else {
             return Ok(());
         };
-        self.env.intent = request.intent.clone();
+        self.env.set_intent(request.intent.clone());
         let reply = self.send(&request).await?;
         let reply = match action {
             Action::Deploy { .. } => {
@@ -333,7 +333,7 @@ impl World {
             }
             _ => return Err(Failure::new("setup", "only solo actions are judged alone")),
         }
-        self.env.intent = None;
+        self.env.set_intent(None);
         Ok(())
     }
 
@@ -389,7 +389,7 @@ impl World {
             .collect();
         let replies = self
             .env
-            .sched
+            .sched()
             .run(
                 racing
                     .iter()
@@ -440,7 +440,7 @@ impl World {
             self.env.cover("concurrent-approve");
         }
         self.env.background().settle().await;
-        self.env.steps += 1;
+        self.env.advance_step();
         Ok(prepared.iter().map(Option::is_some).collect())
     }
 

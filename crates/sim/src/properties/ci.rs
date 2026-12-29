@@ -19,7 +19,7 @@ impl World {
                 format!("the server fetched an issuer no tenant names {fetched} times"),
             ));
         }
-        let replica = self.env.steps % self.env.replica_count();
+        let replica = self.env.steps() % self.env.replica_count();
         for tenant in 0..self.env.tenant_count() {
             for grant in active_grants(self.env.tenant_slice(), tenant) {
                 let CiSubject::Person(actor) = grant.subject else {

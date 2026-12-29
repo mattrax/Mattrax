@@ -35,7 +35,7 @@ use crate::base::people::{Actor, Grant, Role};
 use crate::base::seams::{Background, SimEntropy, VirtualClock};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
 use crate::creators::{Creator, OPERATOR_SECRET, WRONG_SECRET};
-use crate::faults::{CrashGate, Sched};
+use crate::faults::CrashGate;
 use crate::idp;
 use crate::idp::SimIdp;
 use crate::net::Net;
@@ -276,152 +276,9 @@ impl Shared {
     }
 }
 
-/// The state every domain shares: the replicas, the people's sessions, the
-/// model of tenants, and what the trial records.
-pub(crate) struct Env {
-    shared: Shared,
-    replicas: Vec<Replica>,
-    /// Each actor's sessions that haven't ended. Some may be unusable for now:
-    /// stale while the IdP is down.
-    pub(crate) actors: BTreeMap<Actor, Vec<Session>>,
-    /// Sessions that were signed out. None of them may ever work again.
-    pub(crate) signed_out: Vec<(Actor, Credential)>,
-    /// Sessions the server ended on its own: too old, or refused by the IdP.
-    pub(crate) ended: Vec<(Actor, Credential)>,
-    /// Every secret ever issued. No response may contain one.
-    pub(crate) secrets: Vec<String>,
-    tenants: Vec<TenantModel>,
-    /// In worlds whose people sign in through a tenant provider, the tenant
-    /// their sessions come from. No action touches it, and no actor has
-    /// access to it, as a tenant another team runs on the same server.
-    pub(crate) home: Option<TenantId>,
-    /// The replicas' routers, as the CLI's network sees them.
-    pub(crate) routers: Arc<Routers>,
-    pub(crate) clis: BTreeMap<Actor, CliModel>,
-    coverage: BTreeSet<&'static str>,
-    /// The seed the world was built from.
-    pub(crate) seed: u64,
-    /// The secret hashes of sessions the server will refresh on their next
-    /// request whose refresh another request has claimed.
-    pub(crate) refresh_claims: BTreeSet<String>,
-    /// The secret hashes of sessions whose stored claims are due a refresh.
-    pub(crate) due: BTreeSet<String>,
-    /// Steps applied so far. Rotates the replica that answers denied probes.
-    pub(crate) steps: usize,
-    /// Whether the step being run injected an outage, so a 503 is expected.
-    pub(crate) outage: bool,
-    /// The last check of the Cloud Services allowance.
-    pub(crate) allowance_checked: Option<crate::properties::AllowanceCheck>,
-    /// Counts commits and crashes a delivery after its k-th.
-    pub(crate) gate: Arc<CrashGate>,
-    /// The solo request in flight whose reply the model hasn't read back. A call
-    /// that times out, or a crash after a commit, leaves it for resync.
-    pub(crate) intent: Option<Intent>,
-    /// Interleaves concurrent steps and records the picks.
-    pub(crate) sched: Sched,
-    /// Every transition a machine built, and whether its table allows it.
-    pub(crate) observed: std::rc::Rc<std::cell::RefCell<Vec<mttx_machine::observe::Observed>>>,
-    /// The DNS resolver the server verifies domains with.
-    pub(crate) dns: Arc<crate::lifecycle::Dns>,
-}
-
-impl Env {
-    pub(crate) fn cover(&mut self, label: &'static str) {
-        self.coverage.insert(label);
-    }
-
-    pub(crate) fn covered(&self) -> &BTreeSet<&'static str> {
-        &self.coverage
-    }
-
-    pub(crate) fn tenant(&self, index: usize) -> &TenantModel {
-        &self.tenants[index]
-    }
-
-    pub(crate) fn tenant_mut(&mut self, index: usize) -> &mut TenantModel {
-        &mut self.tenants[index]
-    }
-
-    pub(crate) fn tenant_get(&self, index: usize) -> Option<&TenantModel> {
-        self.tenants.get(index)
-    }
-
-    pub(crate) fn tenant_slice(&self) -> &[TenantModel] {
-        &self.tenants
-    }
-
-    pub(crate) fn tenant_count(&self) -> usize {
-        self.tenants.len()
-    }
-
-    pub(crate) fn tenants(&self) -> std::slice::Iter<'_, TenantModel> {
-        self.tenants.iter()
-    }
-
-    pub(crate) fn push_tenant(&mut self, tenant: TenantModel) {
-        self.tenants.push(tenant);
-    }
-
-    pub(crate) fn replica(&self, index: usize) -> &Replica {
-        &self.replicas[index]
-    }
-
-    pub(crate) fn replace_replica(&mut self, index: usize, replica: Replica) {
-        self.replicas[index] = replica;
-    }
-
-    pub(crate) fn replica_count(&self) -> usize {
-        self.replicas.len()
-    }
-
-    pub(crate) fn replicas(&self) -> std::slice::Iter<'_, Replica> {
-        self.replicas.iter()
-    }
-
-    pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
-        &self.shared.clock
-    }
-
-    pub(crate) fn entropy(&self) -> &Arc<dyn Entropy> {
-        &self.shared.entropy
-    }
-
-    pub(crate) fn idp(&self) -> &Arc<SimIdp> {
-        &self.shared.idp
-    }
-
-    pub(crate) fn depot(&self) -> &Arc<Depot> {
-        &self.shared.depot
-    }
-
-    pub(crate) fn storage(&self) -> &Arc<dyn Storage> {
-        &self.shared.storage
-    }
-
-    pub(crate) fn background(&self) -> &Arc<Background> {
-        &self.shared.background
-    }
-
-    pub(crate) fn net(&self) -> &Arc<Net> {
-        &self.shared.net
-    }
-
-    pub(crate) fn config(&self) -> &WorldConfig {
-        &self.shared.config
-    }
-
-    pub(crate) async fn state_for(
-        &self,
-        replica: usize,
-        services: bool,
-    ) -> Result<(Arc<ApiState>, Authority), Failure> {
-        self.shared.state(replica, services).await
-    }
-}
-
 /// One trial's world.
 pub struct World {
-    pub(crate) env: Env,
+    pub(crate) env: crate::env::Env,
     _observer: mttx_machine::observe::Installed,
     pub(crate) services: crate::services::ServicesWorld,
     pub(crate) apple: crate::apple::AppleWorld,
@@ -519,30 +376,7 @@ impl World {
             built.push(replica);
         }
         let mut world = Self {
-            env: Env {
-                shared,
-                replicas: built,
-                actors: BTreeMap::new(),
-                intent: None,
-                signed_out: Vec::new(),
-                ended: Vec::new(),
-                secrets: Vec::new(),
-                tenants: Vec::new(),
-                home: None,
-                routers,
-                clis: BTreeMap::new(),
-                coverage: BTreeSet::new(),
-                seed,
-                refresh_claims: BTreeSet::new(),
-                due: BTreeSet::new(),
-                steps: 0,
-                outage: false,
-                allowance_checked: None,
-                gate,
-                sched: Sched::default(),
-                observed,
-                dns,
-            },
+            env: crate::env::Env::new(shared, built, routers, seed, gate, observed, dns),
             _observer: observer,
             audit: crate::audit::AuditLedger::default(),
             services,
@@ -582,7 +416,7 @@ impl World {
             )
             .await?;
         expect(&reply, "setup", |status| status == 201)?;
-        self.env.home = Some(id);
+        self.env.set_home(id);
         Ok(())
     }
 
@@ -615,7 +449,7 @@ impl World {
     pub(crate) fn sso_start_body(&self, tenant: Option<&str>, handoff: Option<&str>) -> Value {
         let mut body = match (
             self.config().provider,
-            tenant.or(self.env.home.as_ref().map(TenantId::as_str)),
+            tenant.or(self.env.home().map(TenantId::as_str)),
         ) {
             (Provider::Tenant, Some(tenant)) => json!({
                 "provider": crate::base::config::PROVIDER_ID,
@@ -636,6 +470,30 @@ impl World {
     }
 
     /// The requirements this world has reached so far, such as `cross-site-refused`.
+    pub(crate) fn seed(&self) -> u64 {
+        self.env.seed()
+    }
+
+    pub(crate) fn set_outage(&mut self, outage: bool) {
+        self.env.set_outage(outage);
+    }
+
+    pub(crate) fn arm_crash(&self, after: Option<u32>) {
+        self.env.gate().arm(after);
+    }
+
+    pub(crate) fn disarm_crash(&self) -> crate::faults::GateReport {
+        self.env.gate().disarm()
+    }
+
+    pub(crate) fn set_picker(&self, picker: Box<dyn mttx_machine::sim::Picker>) {
+        self.env.sched().set(picker);
+    }
+
+    pub(crate) fn take_schedule_log(&self) -> Vec<(String, usize)> {
+        self.env.sched().take_log()
+    }
+
     pub fn coverage(&self) -> &BTreeSet<&'static str> {
         self.env.covered()
     }
@@ -659,7 +517,7 @@ impl World {
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity =
             sign_in::identity_from_claims(&self.people_identity(), email.as_str(), &claims);
-        let origin = match &self.env.home {
+        let origin = match self.env.home() {
             Some(home) => Origin::Tenant(home.clone(), crate::base::config::PROVIDER_ID.to_owned()),
             None => Origin::Mattrax,
         };
@@ -679,12 +537,15 @@ impl World {
         )
         .await
         .map_err(|error| Failure::new("sign-in", format!("{error:?}")))?;
-        self.env.secrets.push(secret.clone());
-        self.env.secrets.push(refresh.clone());
-        self.env.actors.entry(actor).or_default().push(Session {
-            credential: Credential { secret, key },
-            refresh,
-        });
+        self.env.remember_secret(secret.clone());
+        self.env.remember_secret(refresh.clone());
+        self.env.push_session(
+            actor,
+            Session {
+                credential: Credential { secret, key },
+                refresh,
+            },
+        );
         Ok(())
     }
 
@@ -742,11 +603,7 @@ impl World {
     /// request: the IdP confirmed them too long ago, or the server never
     /// stored a confirmation the IdP gave, because the request crashed.
     pub(crate) fn needs_refresh(&self, session: SessionRef<'_>) -> bool {
-        self.age(session) > REFRESH_AFTER
-            || self
-                .env
-                .due
-                .contains(&sessions::session_key(session.secret))
+        self.age(session) > REFRESH_AFTER || self.env.is_due(&sessions::session_key(session.secret))
     }
 
     /// Whether another request holds the claim to refresh this session's
@@ -754,8 +611,7 @@ impl World {
     /// due, the server answers `503 session-refreshing`.
     pub(crate) fn refreshing(&self, session: SessionRef<'_>) -> bool {
         self.env
-            .refresh_claims
-            .contains(&sessions::session_key(session.secret))
+            .is_refreshing(&sessions::session_key(session.secret))
     }
 
     /// Reads which sessions' claims the server holds as due for a refresh,
@@ -765,8 +621,7 @@ impl World {
         let stale = sessions::stale(&self.env.replica(0).state.env(), now)
             .await
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
-        self.env.refresh_claims = stale.refreshing;
-        self.env.due = stale.due;
+        self.env.set_refresh_claims(stale.refreshing, stale.due);
         Ok(())
     }
 
@@ -777,8 +632,7 @@ impl World {
     /// The actor's sessions the server accepts right now.
     pub(crate) fn credentials(&self, actor: Actor) -> Vec<&Credential> {
         self.env
-            .actors
-            .get(&actor)
+            .sessions_of(actor)
             .into_iter()
             .flatten()
             .filter(|session| self.usable(actor, session.view()))
@@ -950,7 +804,7 @@ impl World {
             body: serde_json::from_str(text).unwrap_or(Value::Null),
         };
         let outage = (status == 502 || status == 503)
-            && (self.env.outage
+            && (self.env.outage()
                 || (self.idp_down_anywhere() && reply.code() == Some("idp-unavailable")));
         let ungreeted = self.env.replicas().any(|replica| {
             replica.state.services_enabled()
@@ -967,7 +821,7 @@ impl World {
                 format!("{label} returned {status}: {text}"),
             ));
         }
-        for secret in &self.env.secrets {
+        for secret in self.env.secrets() {
             if text.contains(secret.as_str()) {
                 return Err(Failure::new(
                     "no-secret-echo",
@@ -1128,8 +982,7 @@ impl World {
     pub(crate) fn cli_context(&self, actor: Actor, replica: usize) -> Context {
         let files = self
             .env
-            .clis
-            .get(&actor)
+            .cli(actor)
             .map(|cli| Arc::clone(&cli.files))
             .unwrap_or_else(|| Arc::new(MemFiles::new(Arc::clone(&self.env.clock()))));
         let services_on = self.config().services != ServicesMode::Off;
@@ -1137,7 +990,7 @@ impl World {
             clock: Arc::clone(&self.env.clock()),
             entropy: Arc::clone(&self.env.entropy()),
             egress: Arc::new(ReplicaEgress {
-                routers: Arc::clone(&self.env.routers),
+                routers: self.env.routers(),
                 replica: self.replica(replica),
                 host: PUBLIC_HOST,
                 services: services_on.then(|| {
@@ -1158,7 +1011,7 @@ impl World {
     /// The actor's CLI, made with an empty credentials file if it has none.
     fn cli(&mut self, actor: Actor) -> &mut CliModel {
         let clock = Arc::clone(&self.env.clock());
-        self.env.clis.entry(actor).or_insert_with(|| CliModel {
+        self.env.cli_or_insert(actor, || CliModel {
             files: Arc::new(MemFiles::new(clock)),
             session: None,
             account: false,
@@ -1185,12 +1038,12 @@ impl World {
     }
 
     fn cli_session(&self, actor: Actor) -> Option<&CliSession> {
-        self.env.clis.get(&actor)?.session.as_ref()
+        self.env.cli(actor)?.session.as_ref()
     }
 
     /// Whether the actor's CLI is signed in to the Mattrax account.
     pub(crate) fn cli_account(&self, actor: Actor) -> bool {
-        self.env.clis.get(&actor).is_some_and(|cli| cli.account)
+        self.env.cli(actor).is_some_and(|cli| cli.account)
     }
 
     /// Whether the actor's CLI holds a device-flow session another request is
@@ -1219,7 +1072,7 @@ impl World {
 
     /// Fails the step if the CLI saw a server error that no outage explains.
     pub(crate) fn cli_errors(&self) -> Result<(), Failure> {
-        let errors = self.env.routers.take_errors();
+        let errors = self.env.take_errors();
         let unexplained: Vec<&String> = errors
             .iter()
             .filter(|error| !(self.idp_down_anywhere() && error.contains("idp-unavailable")))
@@ -1368,8 +1221,8 @@ impl World {
             .idp()
             .latest_grant(actor.email().as_str())
             .ok_or_else(|| Failure::new("cli-sign-in", "the IdP granted nothing"))?;
-        self.env.secrets.push(credential.token.clone());
-        self.env.secrets.push(refresh.clone());
+        self.env.remember_secret(credential.token.clone());
+        self.env.remember_secret(refresh.clone());
         self.cli(actor).session = Some(CliSession {
             refresh,
             secret: credential.token,
@@ -1429,7 +1282,7 @@ impl World {
                 ),
             ));
         }
-        self.env.secrets.push(stored.token.clone());
+        self.env.remember_secret(stored.token.clone());
         self.cli(actor).account = true;
         self.env.cover("cli-account-sign-in");
         Ok(())
@@ -1439,7 +1292,7 @@ impl World {
     /// configurations grant the actor through what it holds. With the account,
     /// `mattrax` is listed through a fresh ID token rather than a stored session.
     async fn cli_list_tenants(&mut self, actor: Actor, replica: usize) -> Result<(), Failure> {
-        let Some(cli) = self.env.clis.get(&actor) else {
+        let Some(cli) = self.env.cli(actor) else {
             return Ok(());
         };
         let (session, account) = (cli.session.clone(), cli.account);
@@ -1885,7 +1738,7 @@ impl World {
             }
         };
         self.env.background().settle().await;
-        self.env.steps += 1;
+        self.env.advance_step();
         Ok(())
     }
 
@@ -1897,7 +1750,7 @@ impl World {
         self.env
             .replace_replica(index, Replica::new(state, authority, services));
         self.env
-            .routers
+            .routers()
             .set(index, Arc::clone(&self.env.replica(index).router));
         Ok(())
     }
@@ -1913,8 +1766,7 @@ impl World {
     ) -> Result<(), Failure> {
         let candidates: Vec<usize> = self
             .env
-            .actors
-            .get(&actor)
+            .sessions_of(actor)
             .into_iter()
             .flatten()
             .enumerate()
@@ -1927,8 +1779,7 @@ impl World {
         let position = candidates[index % candidates.len()];
         let Some(session) = self
             .env
-            .actors
-            .get(&actor)
+            .sessions_of(actor)
             .and_then(|sessions| sessions.get(position))
             .cloned()
         else {
@@ -1952,7 +1803,7 @@ impl World {
         let down = self.idp_down_for(a) || self.idp_down_for(b);
         let replies = self
             .env
-            .sched
+            .sched()
             .run(vec![
                 (
                     format!("list tenants on replica-{a}"),
@@ -2009,10 +1860,10 @@ impl World {
         }
         if expected.contains(&401)
             && !held
-            && let Some(sessions) = self.env.actors.get_mut(&actor)
+            && let Some(sessions) = self.env.sessions_mut(actor)
         {
             let ended = sessions.remove(position);
-            self.env.ended.push((actor, ended.credential));
+            self.env.end_session(actor, ended.credential);
         }
         Ok(())
     }
@@ -2025,8 +1876,7 @@ impl World {
     ) -> Result<(), Failure> {
         let usable: Vec<usize> = self
             .env
-            .actors
-            .get(&actor)
+            .sessions_of(actor)
             .into_iter()
             .flatten()
             .enumerate()
@@ -2039,8 +1889,7 @@ impl World {
         let position = usable[index % usable.len()];
         let credential = self
             .env
-            .actors
-            .get_mut(&actor)
+            .sessions_mut(actor)
             .map(|sessions| sessions.remove(position).credential)
             .ok_or_else(|| Failure::new("setup", "actor has no sessions"))?;
         let reply = self
@@ -2053,7 +1902,7 @@ impl World {
             )
             .await?;
         expect(&reply, "sign-out", |status| (200..300).contains(&status))?;
-        self.env.signed_out.push((actor, credential));
+        self.env.sign_out(actor, credential);
         self.env.cover("sign-out");
         Ok(())
     }
@@ -2396,7 +2245,7 @@ impl World {
         };
         let replies = self
             .env
-            .sched
+            .sched()
             .run(vec![
                 (
                     format!("approve v{first} on replica {a}"),
@@ -2838,7 +2687,7 @@ impl World {
             EnrollTwist::ConcurrentComplete => {
                 let replies = self
                     .env
-                    .sched
+                    .sched()
                     .run(vec![
                         (
                             format!("complete on replica {replica}"),

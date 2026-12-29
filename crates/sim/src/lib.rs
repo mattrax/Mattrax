@@ -15,6 +15,7 @@ mod ci;
 mod cli;
 pub mod creators;
 mod drafts;
+mod env;
 mod fakes;
 mod faults;
 mod goals;

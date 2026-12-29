@@ -494,7 +494,7 @@ impl World {
 
     /// Records one `auth.access_denied` event for each refusal noted since the last check.
     pub(crate) fn take_refusals(&mut self) -> BTreeSet<TenantId> {
-        for (path, code) in self.env.routers.take_refusals() {
+        for (path, code) in self.env.take_refusals() {
             self.note_refusal(&path, 403, code.as_deref());
         }
         let refusals = std::mem::take(&mut *self.audit.refusals.borrow_mut());

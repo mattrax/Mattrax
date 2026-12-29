@@ -733,7 +733,7 @@ impl World {
         self.env
             .replace_replica(index, Replica::new(state, authority, services));
         self.env
-            .routers
+            .routers()
             .set(index, Arc::clone(&self.env.replica(index).router));
         self.env.cover("restart-env");
         Ok(())

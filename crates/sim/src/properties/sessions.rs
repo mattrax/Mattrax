@@ -10,9 +10,9 @@ impl World {
     /// old, or one the IdP refused, has ended for good; one that needs a refresh
     /// while the IdP is down is a `503` and survives the outage.
     pub(super) async fn check_sessions(&mut self) -> Result<(), Failure> {
-        let replica = self.env.steps % self.env.replica_count();
+        let replica = self.env.steps() % self.env.replica_count();
         let mut probes = Vec::new();
-        for (actor, sessions) in &self.env.actors {
+        for (actor, sessions) in self.env.sessions() {
             for (position, session) in sessions.iter().enumerate() {
                 if !self.usable(*actor, session.view()) {
                     probes.push((*actor, position, self.age(session.view())));
@@ -23,8 +23,7 @@ impl World {
         for (actor, position, age) in probes {
             let Some(session) = self
                 .env
-                .actors
-                .get(&actor)
+                .sessions_of(actor)
                 .and_then(|sessions| sessions.get(position))
             else {
                 continue;
@@ -105,12 +104,12 @@ impl World {
             self.env.cover("refresh-refused");
         }
         for (actor, position) in ending.into_iter().rev() {
-            if let Some(sessions) = self.env.actors.get_mut(&actor) {
+            if let Some(sessions) = self.env.sessions_mut(actor) {
                 let session = sessions.remove(position);
-                self.env.ended.push((actor, session.credential));
+                self.env.end_session(actor, session.credential);
             }
         }
-        for (actor, credential) in &self.env.ended {
+        for (actor, credential) in self.env.ended() {
             let reply = self
                 .call(
                     replica,
@@ -135,7 +134,7 @@ impl World {
 
     /// A signed-out session fails on every replica.
     pub(super) async fn check_signed_out(&self) -> Result<(), Failure> {
-        for (actor, credential) in &self.env.signed_out {
+        for (actor, credential) in self.env.signed_out() {
             for replica in 0..self.env.replica_count() {
                 let reply = self
                     .call(

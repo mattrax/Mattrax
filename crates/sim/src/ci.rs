@@ -623,7 +623,7 @@ impl World {
             .map(|deployment| deployment.extras.ci.clone())
             .unwrap_or_default();
         let minted = self.mint(token);
-        self.env.secrets.push(minted.clone());
+        self.env.remember_secret(minted.clone());
         let id = &model.id;
         let approve_id = match route {
             CiRoute::Approve { version, .. } => Some(model.approval_target(*version)),
