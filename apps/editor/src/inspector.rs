@@ -123,9 +123,17 @@ fn grip() -> El {
         .on_double_press(|s: &mut State| s.inspector.reset_width())
 }
 
+fn details_key(focus: Option<&str>) -> String {
+    focus.map_or_else(|| "details-none".to_owned(), |pointer| format!("details:{pointer}"))
+}
+
 fn content(s: &State, ctx: &mut Ctx) -> El {
     let k = ctx.k;
-    let mut panel = col().w_full().gap(16.0).padding(16.0);
+    let mut panel = col()
+        .key(details_key(s.focus.as_deref()))
+        .w_full()
+        .gap(16.0)
+        .padding(16.0);
     match s.focus.as_deref() {
         None => {
             panel = panel.child(ui::empty(
