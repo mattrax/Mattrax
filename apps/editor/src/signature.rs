@@ -22,7 +22,7 @@ pub fn padlock(s: &State, ctx: &mut Ctx) -> El {
     };
     Button::new(label)
         .variant(ButtonVariant::Ghost)
-        .on_press(|s: &mut State| s.show_signature = !s.show_signature)
+        .on_press(|s: &mut State| s.toggle_popup(crate::state::Popup::Signature))
         .build(ctx.k)
 }
 

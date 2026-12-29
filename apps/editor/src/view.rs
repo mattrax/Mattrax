@@ -22,11 +22,11 @@ pub fn muted(ctx: &Ctx, value: impl Into<String>) -> El {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
-    let k = Kit::neutral(dark);
+    let k = rune_theme_opencode::kit(dark);
     let mut layer = Vec::new();
     let body = {
         let mut ctx = Ctx {
-            k: &k,
+            k,
             t: theme(dark),
             layer: &mut layer,
         };
@@ -42,7 +42,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 inspector_panel,
             )
             .toolbar(toolbar_bar)
-            .build(&k)
+            .titlebar_inset(cx.titlebar_inset())
+            .build(k)
     };
     rune_kit::root(body, layer)
 }
@@ -50,7 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn main_panel(s: &State, ctx: &mut Ctx) -> El {
     let mut panel = col().w_full().h_full().min_h(0.0);
     panel = panel.child(target::bar(s, ctx));
-    if s.show_signature {
+    if s.open_popup == Some(crate::state::Popup::Signature) {
         panel = panel.child(crate::signature::panel(s, ctx));
     }
     let body = match s.doc.as_ref().map(|doc| doc.kind) {

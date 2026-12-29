@@ -2114,6 +2114,7 @@ dependencies = [
  "plist",
  "rune",
  "rune-kit",
+ "rune-theme-opencode",
  "rustls",
  "serde",
  "serde_json",
@@ -3978,6 +3979,16 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeno",
  "zeroize",
+]
+
+[[package]]
+name = "rune-theme-opencode"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=cfb58d28f7ac4e3633835bc3104ff0ae0c290b81#cfb58d28f7ac4e3633835bc3104ff0ae0c290b81"
+dependencies = [
+ "rune",
+ "rune-kit-core",
+ "serde_json",
 ]
 
 [[package]]

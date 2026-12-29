@@ -26,6 +26,13 @@ pub enum View {
     Source,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popup {
+    Target,
+    Signature,
+    New,
+}
+
 #[derive(Clone, Copy)]
 pub enum Template {
     AppleYaml,
@@ -111,7 +118,11 @@ pub struct State {
     pub focus: Option<String>,
     pub open_select: Option<String>,
     pub extra: Vec<String>,
-    pub show_signature: bool,
+    pub open_popup: Option<Popup>,
+    pub collapsed: BTreeSet<String>,
+    pub show_all: BTreeSet<String>,
+    pub problems_open: bool,
+    pub problems_height: f32,
     pub line: Option<usize>,
     pub status: String,
     pub form: Vec<Section>,
@@ -124,8 +135,8 @@ impl State {
     pub fn blank() -> Self {
         Self {
             handle: None,
-            sidebar: PaneState::new(230.0),
-            inspector: PaneState::new(300.0),
+            sidebar: PaneState::new(248.0).range(200.0, 380.0),
+            inspector: PaneState::new(320.0).range(260.0, 520.0).collapsed(),
             view: View::Form,
             workspace: None,
             doc: None,
@@ -141,7 +152,11 @@ impl State {
             focus: None,
             open_select: None,
             extra: Vec::new(),
-            show_signature: false,
+            open_popup: None,
+            collapsed: BTreeSet::new(),
+            show_all: BTreeSet::new(),
+            problems_open: false,
+            problems_height: 200.0,
             line: None,
             status: String::new(),
             form: Vec::new(),
@@ -346,7 +361,8 @@ impl State {
         self.open_select = None;
         self.extra.clear();
         self.line = None;
-        self.show_signature = false;
+        self.open_popup = None;
+        self.show_all.clear();
     }
 
     pub fn save(&mut self, tx: &mut Tx) {
@@ -418,6 +434,43 @@ impl State {
 
     pub fn focus_pointer(&mut self, pointer: &str) {
         self.focus = Some(pointer.to_owned());
+    }
+
+    pub fn inspect(&mut self, pointer: &str) {
+        self.focus = Some(pointer.to_owned());
+        self.inspector.set_open(true);
+    }
+
+    pub fn toggle_popup(&mut self, popup: Popup) {
+        self.open_popup = if self.open_popup == Some(popup) {
+            None
+        } else {
+            Some(popup)
+        };
+    }
+
+    pub fn close_popup(&mut self) {
+        self.open_popup = None;
+    }
+
+    pub fn toggle_collapsed(&mut self, key: &str) {
+        if !self.collapsed.remove(key) {
+            self.collapsed.insert(key.to_owned());
+        }
+    }
+
+    pub fn toggle_show_all(&mut self, key: &str) {
+        if !self.show_all.remove(key) {
+            self.show_all.insert(key.to_owned());
+        }
+    }
+
+    pub fn toggle_problems(&mut self) {
+        self.problems_open = !self.problems_open;
+    }
+
+    pub fn resize_problems(&mut self, height: f32) {
+        self.problems_height = height.clamp(96.0, 560.0);
     }
 
     /// Shows the problem's line and focuses its setting, opening its file first when

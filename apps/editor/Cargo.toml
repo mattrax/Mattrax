@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81", default-features = false, features = ["embedded-fonts", "metal-backend", "accessibility", "native-file-dialog", "tooling"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
 mttx-client = { path = "../../crates/api/client" }
 mttx-config = { path = "../../crates/configuration/config" }
 mttx-config-schema = { path = "../../crates/configuration/config-schema", features = ["schema"] }
