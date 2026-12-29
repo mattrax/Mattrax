@@ -1,6 +1,6 @@
 //! The menus: one table of commands, shown as the macOS menu bar or as the app menu's popup on Windows and Linux.
 
-use rune::{App, El, Keybind, KeyPlatform, MenuItem, Tx, el};
+use rune::{App, El, Keybind, KeyPlatform, MenuItem, Tx};
 use rune_kit::{IconButton, IconButtonVariant, Kit, Menu, MenuItem as PopupItem, Placement};
 use rune_theme_opencode::icons;
 
@@ -153,8 +153,7 @@ pub fn app_menu(s: &State, ctx: &mut Ctx) -> El {
             };
         }
     }
-    let (x, y) = chrome::menu_origin();
-    el().absolute(x, y).child(menu.build(k, &mut *ctx.layer))
+    menu.build(k, &mut *ctx.layer)
 }
 
 fn popup_item(label: &str, cmd: Cmd, key: &str) -> PopupItem {

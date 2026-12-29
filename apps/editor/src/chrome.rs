@@ -6,7 +6,9 @@ use rune_kit::Kit;
 use crate::state::State;
 
 pub const BAND: f32 = 48.0;
-const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 17.0);
+pub const FRAME: f32 = 8.0;
+pub const CAPTION_ROW: f32 = 44.0;
+const TRAFFIC_LIGHTS: (f32, f32) = (20.0, 25.0);
 const CAPTION_LUMINANCE: f32 = 0.179;
 const MENU_INSET: f32 = 8.0;
 pub const MENU_BUTTON: f32 = 28.0;
@@ -50,14 +52,25 @@ pub fn plan(platform: Platform, own_frame: bool) -> Chrome {
 }
 
 pub fn toggle_edge(chrome: Chrome) -> f32 {
-    match chrome.app_menu {
-        true => MENU_INSET + MENU_BUTTON + MENU_GAP,
-        false => TOGGLE_EDGE,
+    match chrome.frame {
+        Frame::Native => MENU_INSET + MENU_BUTTON + MENU_GAP,
+        Frame::Traffic | Frame::Caption => TOGGLE_EDGE,
     }
 }
 
 pub fn menu_origin() -> (f32, f32) {
-    (MENU_INSET, (BAND - MENU_BUTTON) / 2.0)
+    (MENU_INSET, FRAME + (BAND - MENU_BUTTON) / 2.0)
+}
+
+pub fn caption_row(chrome: Chrome) -> bool {
+    chrome.frame == Frame::Caption
+}
+
+pub fn lights_inset(chrome: Chrome, titlebar_inset: f32) -> f32 {
+    match chrome.frame {
+        Frame::Traffic => titlebar_inset,
+        Frame::Caption | Frame::Native => 0.0,
+    }
 }
 
 pub fn titlebar(chrome: Chrome) -> Titlebar {
@@ -71,7 +84,7 @@ pub fn apply(cx: &mut Cx<State>, chrome: Chrome, k: &Kit) {
     match chrome.frame {
         Frame::Traffic => cx.set_titlebar(titlebar(chrome)),
         Frame::Caption => {
-            cx.titlebar_height(BAND);
+            cx.titlebar_height(CAPTION_ROW);
             cx.caption_color(caption_color(k.c.bg_deep));
         }
         Frame::Native => {}
