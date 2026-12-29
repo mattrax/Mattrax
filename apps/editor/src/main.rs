@@ -70,6 +70,21 @@ fn menus(app: App<State>) -> App<State> {
         MenuItem::with_action("Save", |s: &mut State, tx: &mut Tx| s.save(tx))
             .menu("File")
             .key_equivalent("cmd+s".parse().expect("valid shortcut")),
+        MenuItem::with_action("Toggle Sidebar", |s: &mut State, _tx: &mut Tx| {
+            s.sidebar.toggle();
+        })
+        .menu("View")
+        .key_equivalent("cmd+b".parse().expect("valid shortcut")),
+        MenuItem::with_action("Toggle Inspector", |s: &mut State, _tx: &mut Tx| {
+            s.inspector.toggle();
+        })
+        .menu("View")
+        .key_equivalent("cmd+i".parse().expect("valid shortcut")),
+        MenuItem::with_action("Toggle Problems", |s: &mut State, _tx: &mut Tx| {
+            s.toggle_problems();
+        })
+        .menu("View")
+        .key_equivalent("cmd+j".parse().expect("valid shortcut")),
         MenuItem::with_action("Form", |s: &mut State, _tx: &mut Tx| s.view = View::Form)
             .menu("View")
             .key_equivalent("cmd+1".parse().expect("valid shortcut")),

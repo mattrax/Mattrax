@@ -1,72 +1,123 @@
-//! The signature padlock of an Apple profile, and its details.
+//! The signature of an Apple profile: the padlock that shows it, and its details.
 
 use mttx_policy::{SignatureStatus, Signer};
-use rune::tok::type_;
-use rune::{El, col, text};
-use rune_kit::{Button, ButtonVariant};
+use rune::{Color, El, col, icon, row};
+use rune_kit::{IconButton, Kit, Popover};
+use rune_theme_opencode::icons;
 
-use crate::state::State;
+use crate::state::{Popup, State};
+use crate::ui;
 use crate::view::Ctx;
 
 fn status(s: &State) -> Option<&SignatureStatus> {
     s.doc.as_ref().and_then(|doc| doc.signature.as_ref())
 }
 
-pub fn padlock(s: &State, ctx: &mut Ctx) -> El {
-    let label = match status(s) {
+fn tint(k: &Kit, status: Option<&SignatureStatus>) -> Color {
+    match status {
+        None | Some(SignatureStatus::Unsigned) => k.c.icon_muted,
+        Some(SignatureStatus::Valid(_)) => k.c.success.fg,
+        Some(SignatureStatus::Untrusted { .. } | SignatureStatus::Expired(_)) => k.c.warning.fg,
+        Some(SignatureStatus::Invalid { .. }) => k.c.danger.fg,
+    }
+}
+
+fn summary(status: Option<&SignatureStatus>) -> String {
+    match status {
         None | Some(SignatureStatus::Unsigned) => "Unsigned".to_owned(),
         Some(SignatureStatus::Valid(signer)) => format!("Signed by {}", signer.subject),
         Some(SignatureStatus::Untrusted { signer, .. }) => format!("Untrusted: {}", signer.subject),
         Some(SignatureStatus::Expired(signer)) => format!("Expired: {}", signer.subject),
         Some(SignatureStatus::Invalid { .. }) => "Invalid signature".to_owned(),
-    };
-    Button::new(label)
-        .variant(ButtonVariant::Ghost)
-        .on_press(|s: &mut State| s.toggle_popup(crate::state::Popup::Signature))
-        .build(ctx.k)
+    }
 }
 
-pub fn panel(s: &State, ctx: &mut Ctx) -> El {
-    let t = ctx.t;
-    let mut lines: Vec<String> = Vec::new();
-    match status(s) {
+pub fn control(s: &State, ctx: &mut Ctx) -> El {
+    let k = ctx.k;
+    let status = status(s);
+    let tint = tint(k, status);
+    let button = IconButton::from_el_with(move |_| icon(&icons::LOCK, 16.0).color(tint))
+        .help(summary(status))
+        .on_press(|s: &mut State| s.toggle_popup(Popup::Signature))
+        .build(k);
+    let body = body(s, ctx);
+    Popover::new("signature")
+        .trigger(button)
+        .title("Signature")
+        .open(s.open_popup == Some(Popup::Signature))
+        .on_close(|s: &mut State| s.close_popup())
+        .min_width(320.0)
+        .max_width(380.0)
+        .child(body)
+        .build(k, &mut *ctx.layer)
+}
+
+fn body(s: &State, ctx: &mut Ctx) -> El {
+    let k = ctx.k;
+    let mut list = col().w_full().gap(8.0);
+    for (label, value) in rows(status(s)) {
+        let value = if label == "Fingerprint" {
+            ui::mono(k, value).wrap()
+        } else {
+            ui::label(k, value).wrap()
+        };
+        list = list.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .items_start()
+                .child(ui::muted(k, label).w(72.0).shrink())
+                .child(value.grow(1.0).min_w(0.0)),
+        );
+    }
+    if let Some(doc) = s.doc.as_ref()
+        && doc.dirty
+        && doc.signed
+    {
+        list = list
+            .child(ui::hairline(k))
+            .child(ui::faint(
+                k,
+                "Saving an edited signed profile removes its signature.",
+            ));
+    }
+    list
+}
+
+fn rows(status: Option<&SignatureStatus>) -> Vec<(&'static str, String)> {
+    match status {
         None | Some(SignatureStatus::Unsigned) => {
-            lines.push("This profile is not signed.".to_owned())
+            vec![("Status", "This profile is not signed.".to_owned())]
         }
-        Some(SignatureStatus::Valid(signer)) => lines.extend(details(signer)),
+        Some(SignatureStatus::Valid(signer)) => signer_rows(signer, "Valid and trusted".to_owned()),
         Some(SignatureStatus::Untrusted { signer, reason }) => {
-            lines.extend(details(signer));
-            lines.push(format!("Not trusted: {reason}"));
+            signer_rows(signer, format!("Not trusted: {reason}"))
         }
-        Some(SignatureStatus::Expired(signer)) => {
-            lines.extend(details(signer));
-            lines.push("A certificate has expired or is not yet valid.".to_owned());
+        Some(SignatureStatus::Expired(signer)) => signer_rows(
+            signer,
+            "A certificate has expired or is not yet valid.".to_owned(),
+        ),
+        Some(SignatureStatus::Invalid { reason }) => {
+            vec![("Status", format!("Invalid: {reason}"))]
         }
-        Some(SignatureStatus::Invalid { reason }) => lines.push(format!("Invalid: {reason}")),
     }
-    let mut panel = col()
-        .w_full()
-        .gap(4.0)
-        .padding(12.0)
-        .fill(t.card)
-        .border(1.0, t.card_border);
-    for line in lines {
-        panel = panel.child(text(line).font(type_::BODY).color(t.text));
-    }
-    panel
 }
 
-fn details(signer: &Signer) -> Vec<String> {
+fn signer_rows(signer: &Signer, status: String) -> Vec<(&'static str, String)> {
     vec![
-        format!("Signer: {}", signer.subject),
-        format!("Issuer: {}", signer.issuer),
-        format!(
-            "Valid: {} to {}",
-            date(signer.not_before),
-            date(signer.not_after)
+        ("Status", status),
+        ("Signer", signer.subject.clone()),
+        ("Issuer", signer.issuer.clone()),
+        (
+            "Valid",
+            format!(
+                "{} to {}",
+                date(signer.not_before),
+                date(signer.not_after)
+            ),
         ),
-        format!("Fingerprint (SHA-256): {}", signer.fingerprint_sha256),
-        format!("Chain: {}", signer.chain.join(" → ")),
+        ("Fingerprint", signer.fingerprint_sha256.clone()),
+        ("Chain", signer.chain.join(" → ")),
     ]
 }
 
