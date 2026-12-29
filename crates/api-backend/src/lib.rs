@@ -24,6 +24,7 @@ pub mod auth;
 pub mod blob_token;
 pub mod branding;
 pub mod catalog_cache;
+pub mod cloud_link;
 pub mod config_cache;
 pub mod creation;
 pub mod crypto;

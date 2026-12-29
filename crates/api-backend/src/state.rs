@@ -119,7 +119,7 @@ pub struct ApiState {
     pub apns_url: String,
     pub mdm: MdmConfig,
     /// This replica's connection to Mattrax Cloud Services.
-    pub services: crate::services::Services,
+    pub services: crate::cloud_link::Services,
     /// The peers whose forwarding headers are believed, and the location headers they set.
     pub origin: crate::origin::OriginSettings,
     /// Mints the grants that tenant routes provide. Only the auth module uses it.
@@ -160,10 +160,10 @@ impl ApiState {
             settings.tenant_creators.as_deref(),
             settings.services_url.is_some(),
         )?;
-        let services = crate::services::Services::default();
+        let services = crate::cloud_link::Services::default();
         let mattrax = match &settings.services_url {
             Some(services_url) => {
-                let key = crate::services::load_key(&depot, &crypto, &*seams.entropy).await?;
+                let key = crate::cloud_link::load_key(&depot, &crypto, &*seams.entropy).await?;
                 let runtime = mattrax_runtime(services_url, &key.fingerprint());
                 services.set_key(key);
                 Some(runtime)

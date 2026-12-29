@@ -499,7 +499,11 @@ async fn screen_services<'a>(
     token: &'a str,
     tenant: &TenantId,
 ) -> Screened<'a> {
-    let audience = match crate::services::server_key(state).await {
+    let audience = match state
+        .services
+        .server_key(&state.depot, &state.crypto, &*state.entropy)
+        .await
+    {
         Ok(key) => key.fingerprint(),
         Err(error) => return Screened::Refused(GrantError::Internal(error)),
     };
