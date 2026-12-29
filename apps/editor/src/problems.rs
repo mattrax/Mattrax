@@ -5,11 +5,11 @@ use std::f32::consts::FRAC_PI_2;
 use std::path::PathBuf;
 
 use rune::{Color, Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Spinner};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
 use rune_theme_opencode::icons::{CIRCLE_CHECK, CIRCLE_X, OUTLINE_CHEVRON_RIGHT, WARNING};
 
 use crate::document::Problem;
-use crate::state::{Defs, State};
+use crate::state::{Defs, State, Status, StatusTone};
 use crate::ui::{self, Tone};
 use crate::view::Ctx;
 
@@ -67,8 +67,17 @@ fn header(s: &State, ctx: &Ctx) -> El {
             .child(ui::faint(k, "No problems"));
     }
     bar.child(ui::spacer())
-        .child(ui::faint(k, s.status.clone()).wrap().max_lines(1).shrink().min_w(0.0))
+        .child(status_line(k, &s.status).wrap().max_lines(1).shrink().min_w(0.0))
         .child(definitions(s, ctx))
+}
+
+fn status_line(k: &Kit, status: &Status) -> El {
+    match status.tone {
+        StatusTone::Info => ui::faint(k, status.text.clone()),
+        StatusTone::Error => text(status.text.clone())
+            .font(k.ty.text_xsmall)
+            .color(k.c.danger.fg),
+    }
 }
 
 fn definitions(s: &State, ctx: &Ctx) -> El {

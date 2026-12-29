@@ -7,14 +7,15 @@ use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Segmen
 use rune_theme_opencode::icons;
 
 use crate::document::Kind;
-use crate::state::{State, View};
+use crate::menus::{self, Cmd, MAC};
+use crate::state::{Route, State, View, Workspace};
 use crate::view::Ctx;
 use crate::{signature, target, ui};
 use crate::ui::SIDE_SPRING;
 
 pub fn bar(s: &State, ctx: &mut Ctx) -> Toolbar {
     let k = ctx.k;
-    if s.doc.is_none() {
+    if s.route != Route::Document || s.doc.is_none() {
         return Toolbar::new();
     }
     let mut trailing = row().gap(8.0).items_center();
@@ -29,7 +30,8 @@ pub fn bar(s: &State, ctx: &mut Ctx) -> Toolbar {
             Button::new("Save")
                 .variant(ButtonVariant::Submit)
                 .on_press(|s: &mut State, tx: &mut Tx| s.save(tx))
-                .build(k),
+                .build(k)
+                .key("save"),
         );
     }
     trailing = trailing
@@ -49,17 +51,14 @@ fn breadcrumb(s: &State, k: &Kit) -> El {
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Untitled".to_owned());
-    let folder = s
-        .workspace
-        .as_ref()
-        .and_then(|workspace| workspace.config.parent()?.file_name())
-        .map(|name| name.to_string_lossy().into_owned());
+    let folder = s.workspace.as_ref().and_then(Workspace::folder_name);
     let platform = ui::platform(doc.kind);
+    let close = if s.workspace.is_some() { "Close folder" } else { "Close file" };
     let mut crumb = row()
         .gap(6.0)
         .items_center()
         .help(path.unwrap_or_else(|| "Untitled".to_owned()))
-        .child(ui::badge(k, platform.letter, false).help(platform.name));
+        .child(ui::mark(k, platform.mark, false).help(platform.name));
     if let Some(folder) = folder {
         crumb = crumb
             .child(ui::muted(k, folder))
@@ -69,7 +68,7 @@ fn breadcrumb(s: &State, k: &Kit) -> El {
     if doc.dirty {
         crumb = crumb.child(ui::dot(k.c.text_muted, 6.0));
     }
-    crumb
+    crumb.child(ui::close_button(k, close, "close-document"))
 }
 
 fn segmented(s: &State, k: &Kit) -> El {
@@ -79,8 +78,8 @@ fn segmented(s: &State, k: &Kit) -> El {
     };
     SegmentedControl::new(&["Form", "Source"], Some(selected))
         .icons(&[Some(&icons::SLIDERS), Some(&icons::CODE)])
-        .shortcut(0, "⌘1")
-        .shortcut(1, "⌘2")
+        .shortcut(0, menus::shortcut_label(menus::key_of(Cmd::Form), MAC))
+        .shortcut(1, menus::shortcut_label(menus::key_of(Cmd::Source), MAC))
         .fit()
         .on_pick(|s: &mut State, index: usize, _tx: &mut Tx| {
             s.view = if index == 0 { View::Form } else { View::Source };
@@ -109,7 +108,7 @@ fn inspector_toggle(s: &State, k: &Kit) -> El {
     })
     .variant(IconButtonVariant::GhostMuted)
     .help("Toggle details")
-    .shortcut("⌘I")
+    .shortcut(menus::shortcut_label(menus::key_of(Cmd::ToggleDetails), MAC))
     .on_press(|s: &mut State| s.inspector.toggle())
     .build(k)
     .key("inspector-toggle")

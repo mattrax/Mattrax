@@ -1024,7 +1024,7 @@ dependencies = [
 [[package]]
 name = "der_derive"
 version = "0.8.0"
-source = "git+https://github.com/oscartbeaumont/formats?rev=a8f3da4de8725e31db50f04255f1b2bf7609c3e8#a8f3da4de8725e31db50f04255f1b2bf7609c3e8"
+source = "git+https://github.com/RustCrypto/formats?rev=2dc0391f6b6bce84b3ff5c44d5460fd3ed14c425#2dc0391f6b6bce84b3ff5c44d5460fd3ed14c425"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2230,6 +2230,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "tear-pbt",
  "tokio",
 ]
 
@@ -3223,7 +3224,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 [[package]]
 name = "plist"
 version = "1.11.0"
-source = "git+https://github.com/oscartbeaumont/rust-plist?rev=11e859c5daa58c8134d718361e524496a32adbaa#11e859c5daa58c8134d718361e524496a32adbaa"
+source = "git+https://github.com/ebarnard/rust-plist?rev=aa8bd72cfa502516fd3450440925fd0a9df9b904#aa8bd72cfa502516fd3450440925fd0a9df9b904"
 dependencies = [
  "base64",
  "indexmap",
@@ -4881,6 +4882,35 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
+]
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
