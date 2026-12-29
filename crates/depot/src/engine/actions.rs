@@ -405,7 +405,7 @@ impl Depot {
                         parameters,
                         encrypted_secret,
                         requested_at,
-                        requested_by: Some(grant.principal().actor().clone()),
+                        requested_by: Some(grant.principal().actor.clone()),
                     },
                 )
                 .await?;

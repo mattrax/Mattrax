@@ -50,7 +50,7 @@ fn agrees<R: Requirement>(permissions: &PermissionSet) {
         Ok(proof) => {
             assert!(expected.is_ok());
             assert_eq!(proof.tenant(), &tenant());
-            assert_eq!(proof.principal().actor(), &actor());
+            assert_eq!(proof.principal().actor, actor());
             assert_eq!(proof.principal().permissions(), permissions);
         }
         Err(denied) => assert_eq!(expected, Err(denied)),

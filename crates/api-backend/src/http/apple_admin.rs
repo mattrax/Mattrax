@@ -235,7 +235,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 fingerprint: info.fingerprint_sha256,
                 not_before,
                 not_after,
-                imported_by: grant.principal().actor().clone(),
+                imported_by: grant.principal().actor.clone(),
                 imported_at: now,
             };
             let source = match pending_id {

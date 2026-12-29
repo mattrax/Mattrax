@@ -98,7 +98,7 @@ pub fn access_denied_event(
         tenant,
         at,
         identity.audit_actor(),
-        identity.origin().cloned(),
+        identity.origin.clone(),
         Outcome::Denied {
             reason: format!("lacks {needed}"),
         },

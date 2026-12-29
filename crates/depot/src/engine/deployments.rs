@@ -480,7 +480,7 @@ impl Depot {
     ) -> Result<DeploymentCreate, Error> {
         op("create deployment", async {
             let tenant = grant.tenant();
-            let created_by = grant.principal().actor().clone();
+            let created_by = grant.principal().actor.clone();
             let NewDeployment {
                 id,
                 config,
@@ -573,7 +573,7 @@ impl Depot {
     ) -> Result<DraftCreate, Error> {
         op("create draft deployment", async {
             let tenant = grant.tenant();
-            let created_by = grant.principal().actor().clone();
+            let created_by = grant.principal().actor.clone();
             let NewDraft {
                 id,
                 config,
@@ -1185,7 +1185,7 @@ impl Depot {
         op("approve deployment", async {
             let now = self.clock.now();
             let tenant = grant.tenant();
-            let approved_by = grant.principal().actor().clone();
+            let approved_by = grant.principal().actor.clone();
             let ActivationPlan {
                 force,
                 domain,

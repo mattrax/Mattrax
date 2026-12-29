@@ -35,7 +35,6 @@ use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use mttx_api::access::Identity;
 
-use crate::crypto;
 use crate::http_util::{bad_request, internal, problem, unauthorized_code};
 use crate::identity::access::{CompiledAccess, CompiledProvider, TenantContext};
 use crate::identity::env::Env;
@@ -183,7 +182,7 @@ pub async fn start(
     let id = random_text(env, 24);
     let nonce = random_text(env, 16);
     let verifier = random_text(env, 32);
-    let binding_secret = crypto::generate_secret(&*env.entropy);
+    let binding_secret = crate::identity::tokens::generate_secret(&*env.entropy);
     let mut sign_in = SignInState {
         provider: origin,
         tenant: tenant.cloned(),
@@ -191,7 +190,7 @@ pub async fn start(
         handoff,
         nonce: nonce.clone(),
         pkce_verifier: verifier.clone(),
-        binding: hex::encode(crypto::hash_secret(&binding_secret)),
+        binding: hex::encode(crate::identity::tokens::hash_secret(&binding_secret)),
         saml_tracker: None,
     };
     let url = match &provider.protocol {
@@ -564,7 +563,7 @@ fn verify_binding(sign_in: &SignInState, cookie: Option<&str>) -> Result<(), Err
             "this sign-in must finish in the browser that started it",
         )
     })?;
-    if hex::encode(crypto::hash_secret(secret)) == sign_in.binding {
+    if hex::encode(crate::identity::tokens::hash_secret(secret)) == sign_in.binding {
         Ok(())
     } else {
         Err(unauthorized_code(

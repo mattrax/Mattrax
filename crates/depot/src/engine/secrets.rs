@@ -27,7 +27,7 @@ impl Depot {
         op("create secret", async {
             let now = self.clock.now();
             let tenant = grant.tenant();
-            let created_by = grant.principal().actor().clone();
+            let created_by = grant.principal().actor.clone();
             let envelope_bytes = serde_json::to_vec(envelope)?;
             let mut tx = begin_tx(&self.pool).await?;
             mttx_sql::query(format!(

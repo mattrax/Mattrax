@@ -174,8 +174,8 @@ impl CompiledAccess {
     /// part 02, "A tenant accepts a session when both of these hold". A bearer
     /// token is accepted by its token provider, and needs no session age.
     pub fn accepts(&self, caller: &Caller, now: Timestamp) -> bool {
-        let identity = caller.identity();
-        match caller.session() {
+        let identity = &caller.identity;
+        match caller.session.as_ref() {
             None => self.providers.iter().any(|provider| match provider {
                 CompiledProvider::Token { identity: key, .. } => key == &identity.actor.provider,
                 CompiledProvider::SignIn(_) => false,
@@ -216,7 +216,7 @@ impl CompiledAccess {
     pub fn permissions(&self, caller: &Caller) -> PermissionSet {
         let mut granted = PermissionSet::new();
         for entry in &self.entries {
-            if self.entry_matches(entry, caller.identity()) {
+            if self.entry_matches(entry, &caller.identity) {
                 granted.extend(entry.permissions.iter().copied());
             }
         }
@@ -227,7 +227,7 @@ impl CompiledAccess {
     pub fn administrator(&self, caller: &Caller) -> bool {
         self.entries
             .iter()
-            .any(|entry| entry.administrator && self.entry_matches(entry, caller.identity()))
+            .any(|entry| entry.administrator && self.entry_matches(entry, &caller.identity))
     }
 
     fn entry_matches(&self, entry: &CompiledEntry, identity: &Identity) -> bool {

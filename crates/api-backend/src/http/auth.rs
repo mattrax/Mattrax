@@ -22,7 +22,6 @@ use mttx_domain::{
 };
 use ruse::{Body, Errors, LayerRequest, Next, PeerAddr, StatusCode};
 
-use crate::crypto;
 use crate::http::origin::client_origin;
 use crate::http_util::{
     bad_request, forbidden, internal, internal_problem, problem_with, unauthorized,
@@ -337,11 +336,11 @@ async fn admit_tenant(
     let permissions = context.access.permissions(&caller);
     let origin = client_origin(incoming.peer, &incoming.headers, &state.origin);
     let identity = Identity::new(
-        caller.identity().clone(),
+        caller.identity.clone(),
         credential,
-        caller.session().cloned(),
+        caller.session.clone(),
         origin,
-        caller.expires_at(),
+        caller.expires_at,
     );
     Ok(Admitted {
         identity,
@@ -383,7 +382,7 @@ where
             );
             state.depot.audit_append(&event).await.map_err(internal)?;
             if permissions.is_empty() {
-                Err(no_access(identity.session().is_some()))
+                Err(no_access(identity.session.is_some()))
             } else {
                 Err(denied(&refusal))
             }
@@ -536,11 +535,10 @@ where
 /// and subject.
 fn first_use_hint(identity: &Identity) -> SessionHint {
     identity.session_hint().unwrap_or_else(|| {
-        let actor = identity.actor();
-        SessionHint::from_session_hash(&hex::encode(crypto::hash_secret(&format!(
-            "{}\n{}",
-            actor.provider, actor.subject
-        ))))
+        let actor = &identity.actor;
+        SessionHint::from_session_hash(&hex::encode(crate::identity::tokens::hash_secret(
+            &format!("{}\n{}", actor.provider, actor.subject),
+        )))
     })
 }
 
@@ -636,10 +634,10 @@ pub fn caller_of<R, S>(grant: &Grant<R, S>) -> Caller {
 
 fn caller_of_identity(identity: &Identity) -> Caller {
     CallerIdentity {
-        actor: identity.actor().clone(),
-        claims: identity.claims().clone(),
+        actor: identity.actor.clone(),
+        claims: identity.claims.clone(),
     }
-    .into_caller(identity.session().cloned(), None)
+    .into_caller(identity.session.clone(), None)
 }
 
 /// Checks, on each poll of a stream, that the caller still holds `R` in `tenant`: the tenant is live, the
@@ -702,7 +700,7 @@ pub async fn stream_access<R: Requirement>(
                 .await
                 .map_err(internal_problem)?;
             if permissions.is_empty() {
-                Err(no_access_problem(identity.session().is_some()).into())
+                Err(no_access_problem(identity.session.is_some()).into())
             } else {
                 Err(Problem::new(
                     StatusCode::FORBIDDEN,

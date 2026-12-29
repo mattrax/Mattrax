@@ -31,7 +31,7 @@ pub struct SecretHash([u8; 32]);
 impl SecretHash {
     /// The hash of `secret`.
     pub fn of(secret: &str) -> Self {
-        Self(crate::crypto::hash_secret(secret))
+        Self(crate::identity::tokens::hash_secret(secret))
     }
 
     /// Lowercase hex, as `secret:<hash>` names it.
@@ -198,7 +198,7 @@ impl TenantCreators {
         let presented = SecretHash::of(secret);
         let mut matched = false;
         for hash in &self.secrets {
-            matched |= crate::crypto::constant_time_eq(&hash.0, &presented.0);
+            matched |= crate::identity::tokens::constant_time_eq(&hash.0, &presented.0);
         }
         (matched && !self.off).then_some(presented)
     }

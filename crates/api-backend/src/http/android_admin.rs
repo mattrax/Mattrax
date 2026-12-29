@@ -527,8 +527,8 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     }
                     let needs_pin = matches!(kind, DeviceActionKind::Lock | DeviceActionKind::Wipe)
                         && caps.os == Some(apple_dm_policy::Os::Macos);
-                    let pin =
-                        needs_pin.then(|| crate::crypto::generate_login_code(&*state.entropy));
+                    let pin = needs_pin
+                        .then(|| crate::identity::tokens::generate_login_code(&*state.entropy));
                     let action_id = state.new_id::<CommandId>();
                     let encrypted_secret = match &pin {
                         Some(pin) => Some(

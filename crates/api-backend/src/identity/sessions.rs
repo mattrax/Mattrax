@@ -17,7 +17,6 @@ use serde_json::Value;
 
 use mttx_config_schema::MATTRAX_PROVIDER;
 
-use crate::crypto;
 use crate::http_util::{internal, problem, problem_with, unauthorized, unauthorized_code};
 use crate::identity::access::CompiledProvider;
 use crate::identity::access::TenantContext;
@@ -64,7 +63,7 @@ impl StoredSession {
 /// The ephemeral key of the session whose secret is `secret`: the hex SHA-256
 /// of the secret, so the secret itself is never stored.
 pub fn session_key(secret: &str) -> String {
-    hex::encode(crypto::hash_secret(secret))
+    hex::encode(crate::identity::tokens::hash_secret(secret))
 }
 
 /// A session as read, with the bytes it was read as, so a write can require
@@ -139,7 +138,7 @@ pub async fn create(
     sign_in: &SignIn,
     jkt: Option<String>,
 ) -> Result<String, Errors<()>> {
-    let secret = crypto::generate_secret(&*env.entropy);
+    let secret = crate::identity::tokens::generate_secret(&*env.entropy);
     let now = env.now();
     let session = StoredSession {
         sign_in: sign_in.clone(),
@@ -596,7 +595,7 @@ pub(crate) fn tenant_session_expired<L: ruse::ResponseSet>(
 
 pub(crate) fn tenant_session_expired_problem(context: &TenantContext, caller: &Caller) -> Problem {
     let tenant = &context.tenant.id;
-    let provider = caller.session().and_then(|_| {
+    let provider = caller.session.as_ref().and_then(|_| {
         context
             .access
             .providers
@@ -604,7 +603,7 @@ pub(crate) fn tenant_session_expired_problem(context: &TenantContext, caller: &C
             .find(|provider| {
                 provider
                     .sign_in()
-                    .is_some_and(|runtime| runtime.identity == caller.identity().actor.provider)
+                    .is_some_and(|runtime| runtime.identity == caller.identity.actor.provider)
             })
             .map(|provider| provider.id().to_owned())
     });

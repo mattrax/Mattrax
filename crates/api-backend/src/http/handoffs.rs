@@ -61,7 +61,7 @@ fn random_id(state: &ApiState) -> String {
 }
 
 fn hash_hex(secret: &str) -> String {
-    hex::encode(crypto::hash_secret(secret))
+    hex::encode(crate::identity::tokens::hash_secret(secret))
 }
 
 fn not_found() -> Errors<()> {
@@ -182,7 +182,7 @@ pub async fn create_cli(
         state.env().tenant_context(tenant, false).await?;
     }
     let id = random_id(state);
-    let device_secret = crypto::generate_secret(&*state.entropy);
+    let device_secret = crate::identity::tokens::generate_secret(&*state.entropy);
     let subject = Subject::Cli {
         device_secret_sha256: hash_hex(&device_secret),
         tenant,
@@ -259,7 +259,7 @@ pub async fn signed_in(
     origin: Option<RequestOrigin>,
 ) -> Result<String, Errors<()>> {
     let (handoff, raw) = load_open(state, id).await?;
-    let binding_secret = crypto::generate_secret(&*state.entropy);
+    let binding_secret = crate::identity::tokens::generate_secret(&*state.entropy);
     let entropy = HandoffEntropy(&*state.entropy);
     let transition = run::<Handoff>(
         Some(&handoff),

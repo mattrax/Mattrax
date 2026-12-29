@@ -850,7 +850,7 @@ impl Depot {
     ) -> Result<AppleApnsRecord, Error> {
         op("create Apple APNs request", async {
             let tenant = grant.tenant();
-            let created_by = grant.principal().actor().clone();
+            let created_by = grant.principal().actor.clone();
             let mut tx = begin_tx(&self.pool).await?;
             mttx_sql::query(
                 "INSERT INTO apple_apns_requests
@@ -916,7 +916,7 @@ impl Depot {
     ) -> Result<Option<AppleApnsRecord>, Error> {
         op("import Apple APNs certificate", async {
             let tenant = grant.tenant();
-            let imported_by = grant.principal().actor().clone();
+            let imported_by = grant.principal().actor.clone();
             let mut tx = begin_tx(&self.pool).await?;
             let id = match source {
                 ApnsImportSource::Pending { id } => {

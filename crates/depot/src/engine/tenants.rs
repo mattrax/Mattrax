@@ -103,7 +103,7 @@ impl Depot {
             if &id != grant.tenant() {
                 return Err(Error::data("the creation grant names another tenant"));
             }
-            let created_by = grant.principal().actor().clone();
+            let created_by = grant.principal().actor.clone();
             let NewDeployment {
                 id: deployment,
                 config,

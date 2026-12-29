@@ -31,13 +31,17 @@ pub struct SessionRef {
     pub claims_checked_at: Timestamp,
 }
 
-/// One caller as the request's credential showed it: who it is, and the session
-/// it came through, if any. Built only by the auth guards.
+/// One caller as the request's credential showed it: who the provider says it is,
+/// the session it came through, if any, and when the credential stops being valid.
+/// Plain data: it grants nothing. Permissions come only from [`Authority`](crate::Authority).
 #[derive(Clone, Debug)]
 pub struct Caller {
-    identity: CallerIdentity,
-    session: Option<SessionRef>,
-    expires_at: Option<Timestamp>,
+    /// Who the provider says the caller is.
+    pub identity: CallerIdentity,
+    /// The session the request used. Absent for bearer tokens.
+    pub session: Option<SessionRef>,
+    /// When the credential stops being valid, if it expires.
+    pub expires_at: Option<Timestamp>,
 }
 
 impl CallerIdentity {
@@ -52,34 +56,27 @@ impl CallerIdentity {
     }
 }
 
-impl Caller {
-    /// When the credential stops being valid, if it expires.
-    pub fn expires_at(&self) -> Option<Timestamp> {
-        self.expires_at
-    }
-
-    /// Who is calling: the identity the provider asserted.
-    pub fn identity(&self) -> &CallerIdentity {
-        &self.identity
-    }
-
-    /// The session the request used. Absent for bearer tokens.
-    pub fn session(&self) -> Option<&SessionRef> {
-        self.session.as_ref()
-    }
-}
-
 /// A signed-in caller making one request: who it is, how it presented its
 /// credential, the sign-in it came through, and where the request came from.
+///
+/// The facts are public: they are data, and reading them grants nothing. The
+/// permissions are private, and only [`Authority`](crate::Authority) records the set
+/// its check evaluated, so a grant's permissions are the ones it was minted with.
 #[derive(Clone, Debug)]
 pub struct Identity {
-    actor: Actor,
-    credential: Credential,
-    session: Option<SessionRef>,
-    claims: BTreeMap<String, serde_json::Value>,
-    origin: Option<RequestOrigin>,
+    /// The identity the provider asserted.
+    pub actor: Actor,
+    /// How the request presented its credential.
+    pub credential: Credential,
+    /// The sign-in the request used. Absent for a Mattrax SSO ID token.
+    pub session: Option<SessionRef>,
+    /// The verified claims, as JSON.
+    pub claims: BTreeMap<String, serde_json::Value>,
+    /// Where the request came from, when there was a request.
+    pub origin: Option<RequestOrigin>,
+    /// When the credential stops being valid, if it expires.
+    pub expires_at: Option<Timestamp>,
     permissions: PermissionSet,
-    expires_at: Option<Timestamp>,
 }
 
 impl Identity {
@@ -97,34 +94,14 @@ impl Identity {
             session,
             claims: identity.claims,
             origin,
-            permissions: PermissionSet::new(),
             expires_at,
+            permissions: PermissionSet::new(),
         }
     }
 
     /// Whether the credential has expired by `now`: it stops at its `exp` instant.
     pub fn is_expired_at(&self, now: Timestamp) -> bool {
         self.expires_at.is_some_and(|expires_at| now >= expires_at)
-    }
-
-    /// The identity the provider asserted.
-    pub fn actor(&self) -> &Actor {
-        &self.actor
-    }
-
-    /// The sign-in the request used. Absent for a Mattrax SSO ID token.
-    pub fn session(&self) -> Option<&SessionRef> {
-        self.session.as_ref()
-    }
-
-    /// The verified claims, as JSON.
-    pub fn claims(&self) -> &BTreeMap<String, serde_json::Value> {
-        &self.claims
-    }
-
-    /// Where the request came from, when there was a request.
-    pub(crate) fn origin(&self) -> Option<&RequestOrigin> {
-        self.origin.as_ref()
     }
 
     /// The permissions the tenant's access rules gave this caller in the grant's tenant.

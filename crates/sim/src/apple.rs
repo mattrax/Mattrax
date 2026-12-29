@@ -1213,7 +1213,7 @@ impl World {
             .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;
         let id = ApnsId::from_label(&format!("aar_{}", self.jti()));
         let grant = mttx_testkit::tenant_grant::<mttx_authz::ApnsWrite>(&tenant_id);
-        let actor = grant.principal().actor().clone();
+        let actor = grant.principal().actor.clone();
         let encrypted_key = self.replicas[0]
             .state
             .crypto

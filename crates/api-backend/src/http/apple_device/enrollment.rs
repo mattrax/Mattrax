@@ -189,7 +189,7 @@ fn open_profile_challenge(
 }
 
 fn scep_store_key(challenge: &str) -> String {
-    hex::encode(crypto::hash_secret(challenge))
+    hex::encode(crate::identity::tokens::hash_secret(challenge))
 }
 
 /// The enrollment profile download. It needs a signed-in person who may enroll
@@ -251,7 +251,7 @@ pub(super) async fn enroll_profile_response(
             "only people who manage devices can enroll a shared device",
         );
     }
-    let actor = &authenticated.identity().actor;
+    let actor = &authenticated.identity.actor;
     let user = (!shared).then(|| EnrolledUser {
         provider: actor.provider.clone(),
         subject: actor.subject.clone(),

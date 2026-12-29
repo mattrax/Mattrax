@@ -334,11 +334,11 @@ fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
     let layer = SessionLayer::new(&state);
     GET_SESSION.handle_with((layer,), move |req| async move {
         let caller: &Caller = req.provided.get();
-        let session = caller.session().ok_or_else(|| {
+        let session = caller.session.as_ref().ok_or_else(|| {
             unauthorized_code("session-required", "this endpoint needs a session")
         })?;
         Ok(Responses::new(SessionInfo {
-            actor: caller.identity().actor.clone(),
+            actor: caller.identity.actor.clone(),
             claims_checked_at: session.claims_checked_at,
         }))
     })
@@ -351,7 +351,11 @@ fn delete_session(state: Arc<ApiState>) -> Handled<Auth> {
         async move {
             let origin = request_origin(&state, req.peer_addr(), &req.raw().headers);
             let caller: &Caller = req.provided.get();
-            if let Some(key) = caller.session().and_then(|session| session.key.as_ref()) {
+            if let Some(key) = caller
+                .session
+                .as_ref()
+                .and_then(|session| session.key.as_ref())
+            {
                 sessions::revoke(&state.env(), &key.0, origin).await?;
             }
             Ok(Responses::new(()))

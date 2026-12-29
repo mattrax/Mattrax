@@ -132,7 +132,7 @@ impl TestServer {
         let id = crate::new_id::<mttx_domain::ApnsId>();
         let now = crate::now();
         let grant = tenant_grant::<ApnsWrite>(&tenant.id);
-        let actor = grant.principal().actor().clone();
+        let actor = grant.principal().actor.clone();
         let encrypted_key = self
             .state
             .crypto
