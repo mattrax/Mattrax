@@ -74,12 +74,10 @@ fn body(s: &State, ctx: &mut Ctx) -> El {
         && doc.dirty
         && doc.signed
     {
-        list = list
-            .child(ui::hairline(k))
-            .child(ui::faint(
-                k,
-                "Saving an edited signed profile removes its signature.",
-            ));
+        list = list.child(ui::hairline(k)).child(ui::faint(
+            k,
+            "Saving an edited signed profile removes its signature.",
+        ));
     }
     list
 }
@@ -110,11 +108,7 @@ fn signer_rows(signer: &Signer, status: String) -> Vec<(&'static str, String)> {
         ("Issuer", signer.issuer.clone()),
         (
             "Valid",
-            format!(
-                "{} to {}",
-                date(signer.not_before),
-                date(signer.not_after)
-            ),
+            format!("{} to {}", date(signer.not_before), date(signer.not_after)),
         ),
         ("Fingerprint", signer.fingerprint_sha256.clone()),
         ("Chain", signer.chain.join(" → ")),

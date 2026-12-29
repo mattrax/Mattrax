@@ -20,8 +20,8 @@ use serde_json::{Map, Value};
 use crate::definitions::{self, Origin, Overlay, Preload};
 use crate::document::{self, Doc, Kind, Problem};
 use crate::edits;
-use crate::menus::{self, Availability, Cmd, MAC};
 use crate::form::{self, Section};
+use crate::menus::{self, Availability, Cmd, MAC};
 use crate::recents::{self, RecentKind, Recents};
 use crate::target::TargetForm;
 
@@ -335,7 +335,11 @@ impl State {
             },
         };
         self.defs = Defs::Loading;
-        match self.preload.take().filter(|preload| preload.standalone == standalone) {
+        match self
+            .preload
+            .take()
+            .filter(|preload| preload.standalone == standalone)
+        {
             Some(preload) => {
                 self.pending = Some(PendingDefinitions {
                     generation: self.generation,
@@ -366,11 +370,10 @@ impl State {
         if self.menu.get() == Some(availability) {
             return;
         }
-        let synced = self.handle.as_ref().is_some_and(|handle| {
-            handle
-                .set_menu(menus::native_items(availability))
-                .is_ok()
-        });
+        let synced = self
+            .handle
+            .as_ref()
+            .is_some_and(|handle| handle.set_menu(menus::native_items(availability)).is_ok());
         if synced {
             self.menu.set(Some(availability));
         }
@@ -482,7 +485,10 @@ impl State {
 
     fn may_replace(&mut self) -> bool {
         if self.doc.as_ref().is_some_and(|doc| doc.dirty) {
-            self.fail(format!("Save ({}) the open file before opening another", save_key()));
+            self.fail(format!(
+                "Save ({}) the open file before opening another",
+                save_key()
+            ));
             return false;
         }
         true
@@ -541,7 +547,10 @@ impl State {
             return;
         }
         let Some(config) = discover(&DiskFiles, &dir) else {
-            self.fail(format!("No mattrax.yaml in {}", recents::tilde(&dir, recents::home_dir().as_deref())));
+            self.fail(format!(
+                "No mattrax.yaml in {}",
+                recents::tilde(&dir, recents::home_dir().as_deref())
+            ));
             return;
         };
         self.workspace = Some(Workspace::load(config.clone(), None));
@@ -1210,7 +1219,12 @@ mod tests {
     fn a_path_inside_the_folder_is_shown_relative_to_it(segments: Vec<String>) {
         let rest: PathBuf = segments
             .iter()
-            .map(|segment| segment.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+            .map(|segment| {
+                segment
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect::<String>()
+            })
             .filter(|segment| !segment.is_empty())
             .collect();
         if rest.as_os_str().is_empty() {
@@ -1230,13 +1244,20 @@ mod tests {
             return;
         }
         assert_eq!(
-            opened_in(&Path::new("/elsewhere").join(&name), Some(Path::new("/work/project"))),
+            opened_in(
+                &Path::new("/elsewhere").join(&name),
+                Some(Path::new("/work/project"))
+            ),
             name
         );
     }
 
     #[tear_pbt::test]
-    fn a_neighbour_is_always_a_file_in_the_folder(len: usize, current: Option<usize>, forward: bool) {
+    fn a_neighbour_is_always_a_file_in_the_folder(
+        len: usize,
+        current: Option<usize>,
+        forward: bool,
+    ) {
         match neighbour(len, current, forward) {
             None => assert_eq!(len, 0),
             Some(index) => assert!(index < len),

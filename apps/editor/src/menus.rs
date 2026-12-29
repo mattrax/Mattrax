@@ -120,10 +120,22 @@ const HELP: &[Row] = &[
 ];
 
 pub const MENUS: &[Group] = &[
-    Group { title: "File", rows: FILE },
-    Group { title: "View", rows: VIEW },
-    Group { title: "Go", rows: GO },
-    Group { title: "Help", rows: HELP },
+    Group {
+        title: "File",
+        rows: FILE,
+    },
+    Group {
+        title: "View",
+        rows: VIEW,
+    },
+    Group {
+        title: "Go",
+        rows: GO,
+    },
+    Group {
+        title: "Help",
+        rows: HELP,
+    },
 ];
 
 fn rows() -> impl Iterator<Item = Row> {
@@ -220,7 +232,10 @@ impl Availability {
             document,
             dirty: document && s.doc.as_ref().is_some_and(|doc| doc.dirty),
             folder: s.workspace.is_some(),
-            files: s.workspace.as_ref().map_or(0, |workspace| 1 + workspace.policies.len()),
+            files: s
+                .workspace
+                .as_ref()
+                .map_or(0, |workspace| 1 + workspace.policies.len()),
         }
     }
 }
@@ -299,7 +314,12 @@ pub fn install(app: App<State>) -> App<State> {
 pub fn native_items(a: Availability) -> Vec<MenuItem<State>> {
     MENUS
         .iter()
-        .flat_map(|group| group.rows.iter().map(move |row| native_item(group.title, *row, a)))
+        .flat_map(|group| {
+            group
+                .rows
+                .iter()
+                .map(move |row| native_item(group.title, *row, a))
+        })
         .collect()
 }
 
@@ -307,10 +327,11 @@ fn native_item(title: &'static str, row: Row, a: Availability) -> MenuItem<State
     match row {
         Row::Separator => MenuItem::separator().menu(title),
         Row::Item(label, cmd, key) => {
-            let item = MenuItem::with_action(label, move |s: &mut State, tx: &mut Tx| run(s, cmd, tx))
-                .menu(title)
-                .id(cmd.id())
-                .enabled(enabled(cmd, a));
+            let item =
+                MenuItem::with_action(label, move |s: &mut State, tx: &mut Tx| run(s, cmd, tx))
+                    .menu(title)
+                    .id(cmd.id())
+                    .enabled(enabled(cmd, a));
             if key.is_empty() {
                 item
             } else {
@@ -345,7 +366,9 @@ pub fn app_menu(s: &State, ctx: &mut Ctx) -> El {
         for row in group.rows {
             menu = match *row {
                 Row::Separator => menu.separator(),
-                Row::Item(label, cmd, key) => menu.item(popup_item(label, cmd, key, enabled(cmd, a))),
+                Row::Item(label, cmd, key) => {
+                    menu.item(popup_item(label, cmd, key, enabled(cmd, a)))
+                }
             };
         }
     }
@@ -368,7 +391,12 @@ mod tests {
     use super::*;
 
     #[tear_pbt::test]
-    fn a_label_ends_with_its_key_and_names_its_modifiers(cmd: bool, alt: bool, shift: bool, key: u8) {
+    fn a_label_ends_with_its_key_and_names_its_modifiers(
+        cmd: bool,
+        alt: bool,
+        shift: bool,
+        key: u8,
+    ) {
         let letter = char::from(b'a' + key % 26).to_string();
         let mut spec = String::new();
         if cmd {
@@ -388,13 +416,26 @@ mod tests {
         assert_eq!(mac.contains('⇧'), shift);
         let other = shortcut_label(&spec, false);
         assert!(other.ends_with(&letter.to_uppercase()));
-        assert_eq!(other.split('+').count(), 1 + usize::from(cmd) + usize::from(alt) + usize::from(shift));
+        assert_eq!(
+            other.split('+').count(),
+            1 + usize::from(cmd) + usize::from(alt) + usize::from(shift)
+        );
         assert_eq!(other.contains("Ctrl"), cmd);
     }
 
     #[tear_pbt::test]
-    fn save_is_only_offered_for_a_dirty_open_document(document: bool, dirty: bool, folder: bool, files: usize) {
-        let availability = Availability { document, dirty, folder, files };
+    fn save_is_only_offered_for_a_dirty_open_document(
+        document: bool,
+        dirty: bool,
+        folder: bool,
+        files: usize,
+    ) {
+        let availability = Availability {
+            document,
+            dirty,
+            folder,
+            files,
+        };
         if enabled(Cmd::Save, availability) {
             assert!(document && dirty);
         }

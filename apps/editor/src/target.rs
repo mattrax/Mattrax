@@ -305,7 +305,10 @@ fn select(s: &State, ctx: &mut Ctx, field: &str) -> El {
         .on_toggle(move |s: &mut State| s.toggle_select(&toggle))
         .on_close(|s: &mut State| s.open_select = None)
         .on_choose(move |s: &mut State, picked: &str, _tx: &mut Tx| {
-            if let Some(value) = options(&choose).iter().find(|value| option_label(value) == picked) {
+            if let Some(value) = options(&choose)
+                .iter()
+                .find(|value| option_label(value) == picked)
+            {
                 s.set_target(&choose, value);
             }
         })
@@ -316,7 +319,9 @@ impl TargetForm {
     pub fn summary(&self, kind: DocumentKind) -> String {
         let mut parts: Vec<String> = Vec::new();
         match kind {
-            DocumentKind::AppleProfile | DocumentKind::AppleYaml | DocumentKind::AppleDeclaration => {
+            DocumentKind::AppleProfile
+            | DocumentKind::AppleYaml
+            | DocumentKind::AppleDeclaration => {
                 if let Some(platform) = apple_platform_label(&self.platform) {
                     let version = self.os_version.text.trim();
                     parts.push(if version.is_empty() {

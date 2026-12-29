@@ -41,5 +41,6 @@ fn main() {
     spec.families = rune_theme_opencode::FAMILIES;
     let app = menus::install(App::new(spec));
     let handle = app.handle();
-    app.init(move || State::start(handle, initial, preload)).run();
+    app.init(move || State::start(handle, initial, preload))
+        .run();
 }

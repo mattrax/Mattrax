@@ -20,7 +20,11 @@ const DEFAULT_HEIGHT: f32 = 200.0;
 
 pub fn view(s: &State, ctx: &mut Ctx) -> El {
     let k = ctx.k;
-    let body_h = if s.problems_open { s.problems_height } else { 0.0 };
+    let body_h = if s.problems_open {
+        s.problems_height
+    } else {
+        0.0
+    };
     let mut drawer = col()
         .key("problems")
         .w_full()
@@ -47,14 +51,23 @@ fn header(s: &State, ctx: &Ctx) -> El {
         .focusable(true)
         .hover(k.c.hover)
         .on_press(|s: &mut State| s.toggle_problems())
-        .child(el().absolute(0.0, 0.0).w_full().h(1.0).fill(k.c.border_weak))
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h(1.0)
+                .fill(k.c.border_weak),
+        )
         .child(
             icon(&OUTLINE_CHEVRON_RIGHT, 14.0)
                 .color(k.c.icon_muted)
                 .icon_rotation(if s.problems_open { FRAC_PI_2 } else { 0.0 })
                 .token_motion(k.motion.disclosure),
         )
-        .child(text("Problems").font(k.ty.text_small_medium).color(k.c.text_muted));
+        .child(
+            text("Problems")
+                .font(k.ty.text_small_medium)
+                .color(k.c.text_muted),
+        );
     if errors > 0 {
         bar = bar.child(ui::count(k, errors, Tone::Danger));
     }
@@ -67,7 +80,13 @@ fn header(s: &State, ctx: &Ctx) -> El {
             .child(ui::faint(k, "No problems"));
     }
     bar.child(ui::spacer())
-        .child(status_line(k, &s.status).wrap().max_lines(1).shrink().min_w(0.0))
+        .child(
+            status_line(k, &s.status)
+                .wrap()
+                .max_lines(1)
+                .shrink()
+                .min_w(0.0),
+        )
         .child(definitions(s, ctx))
 }
 
@@ -108,7 +127,11 @@ fn body(s: &State, ctx: &mut Ctx, height: f32) -> El {
     let k = ctx.k;
     let mut list = col().w_full().px(4.0).py(4.0);
     if s.problems.is_empty() {
-        list = list.child(ui::empty(k, "No problems", "Validity errors and lints show up here."));
+        list = list.child(ui::empty(
+            k,
+            "No problems",
+            "Validity errors and lints show up here.",
+        ));
     }
     let folder = s.workspace.is_some();
     for (index, problem) in s.problems.iter().enumerate() {
@@ -154,7 +177,11 @@ fn line(ctx: &mut Ctx, index: usize, problem: &Problem, folder: bool) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         );
-    let file = if folder { file_name(problem.file.as_ref()) } else { None };
+    let file = if folder {
+        file_name(problem.file.as_ref())
+    } else {
+        None
+    };
     if let Some(name) = file {
         line = line.child(ui::faint(k, name));
     }
@@ -173,8 +200,7 @@ fn line(ctx: &mut Ctx, index: usize, problem: &Problem, folder: bool) -> El {
 }
 
 fn grip() -> El {
-    el()
-        .absolute(0.0, -GRIP_H / 2.0)
+    el().absolute(0.0, -GRIP_H / 2.0)
         .w_full()
         .h(GRIP_H)
         .hit()

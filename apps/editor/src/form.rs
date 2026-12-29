@@ -8,7 +8,10 @@ use std::sync::OnceLock;
 use mttx_definitions::{Definition, DefinitionKind, Setting, ValueType};
 use mttx_policy::{Catalog, DocumentKind};
 use rune::{Curve, Easing, El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Select, Switch, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Select, Switch,
+    TextInput,
+};
 use rune_theme_opencode::icons;
 use serde_json::{Map, Value};
 
@@ -395,7 +398,13 @@ fn placeholder(setting: &Setting) -> String {
 
 pub fn view(s: &State, ctx: &mut Ctx) -> El {
     let k = ctx.k;
-    let mut body = col().w_full().max_w(760.0).self_center().px(20.0).py(24.0).gap(16.0);
+    let mut body = col()
+        .w_full()
+        .max_w(760.0)
+        .self_center()
+        .px(20.0)
+        .py(24.0)
+        .gap(16.0);
     if s.form.is_empty() {
         body = body.child(ui::empty(
             k,
@@ -426,7 +435,11 @@ fn group_key(pointer: &str) -> String {
     format!("group:{pointer}")
 }
 
-pub fn visible<'a>(section: &'a Section, json: &Value, show_all: bool) -> (Vec<&'a Setting>, usize) {
+pub fn visible<'a>(
+    section: &'a Section,
+    json: &Value,
+    show_all: bool,
+) -> (Vec<&'a Setting>, usize) {
     let default_shown = |setting: &Setting| {
         setting.required || json.pointer(&child(&section.base, &setting.key)).is_some()
     };
@@ -486,15 +499,23 @@ fn section_view(s: &State, ctx: &mut Ctx, json: &Value, section: &Section) -> El
         let mut body = col().key(format!("body:{key}")).w_full();
         for setting in shown {
             let pointer = child(&section.base, &setting.key);
-            body = body
-                .child(ui::hairline(k))
-                .child(field(s, ctx, &pointer, &label_of(setting), setting));
+            body = body.child(ui::hairline(k)).child(field(
+                s,
+                ctx,
+                &pointer,
+                &label_of(setting),
+                setting,
+            ));
         }
         for raw_key in &section.raw {
             let pointer = child(&section.base, raw_key);
-            body = body
-                .child(ui::hairline(k))
-                .child(field(s, ctx, &pointer, raw_key, &raw_setting(raw_key)));
+            body = body.child(ui::hairline(k)).child(field(
+                s,
+                ctx,
+                &pointer,
+                raw_key,
+                &raw_setting(raw_key),
+            ));
         }
         if let Some(label) = footer_label(unset, show_all) {
             body = body
@@ -506,13 +527,7 @@ fn section_view(s: &State, ctx: &mut Ctx, json: &Value, section: &Section) -> El
     card
 }
 
-fn section_header(
-    k: &Kit,
-    section: &Section,
-    key: &str,
-    configured: usize,
-    collapsed: bool,
-) -> El {
+fn section_header(k: &Kit, section: &Section, key: &str, configured: usize, collapsed: bool) -> El {
     let toggle = key.to_owned();
     let mut header = row()
         .key(format!("header:{key}"))
@@ -597,10 +612,12 @@ fn scalar_row(
 ) -> El {
     let k = ctx.k;
     let (control, error) = scalar_control(s, ctx, pointer, label, setting, value);
-    let left = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(label_block(k, label, setting.description.as_deref(), value.is_some()));
+    let left = row().grow(1.0).min_w(0.0).child(label_block(
+        k,
+        label,
+        setting.description.as_deref(),
+        value.is_some(),
+    ));
     row_frame(
         s,
         k,

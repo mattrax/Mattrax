@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use rune::{Color, Cursor, El, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{
+    Color, Cursor, El, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, row, text,
+};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Keybind, Kit};
 use rune_theme_opencode::icons;
 
@@ -29,7 +31,10 @@ pub fn view(s: &State, ctx: &mut Ctx) -> El {
                 .font(TextStyle::new(20.0, 600.0).lh(28.0))
                 .color(k.c.text_strong),
         )
-        .child(ui::muted(k, "Edit Apple, Windows and Android policies with live validation."))
+        .child(ui::muted(
+            k,
+            "Edit Apple, Windows and Android policies with live validation.",
+        ))
         .child(col().h(24.0));
     page = if s.recents.items().is_empty() {
         page.child(start_actions(k))
@@ -53,7 +58,9 @@ pub fn view(s: &State, ctx: &mut Ctx) -> El {
         .w_full()
         .items_center()
         .py(48.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .child(page)
 }
 
@@ -124,7 +131,11 @@ fn recent_row(k: &Kit, recent: &Recent, home: Option<&Path>, now: u64, active: b
         .child(
             text(recents::name_of(&recent.path))
                 .font(k.ty.ui)
-                .color(if active { k.c.text_strong } else { k.c.text_base })
+                .color(if active {
+                    k.c.text_strong
+                } else {
+                    k.c.text_base
+                })
                 .truncate()
                 .shrink()
                 .min_w(0.0),
@@ -159,9 +170,24 @@ fn start_actions(k: &Kit) -> El {
         .w_full()
         .gap(2.0)
         .child(start_action(k, &icons::OPEN_FILE, "Open…", Cmd::Open))
-        .child(start_action(k, &icons::PLUS, "New Apple profile", Cmd::NewApple))
-        .child(start_action(k, &icons::PLUS, "New Windows policy", Cmd::NewWindows))
-        .child(start_action(k, &icons::PLUS, "New Android policy", Cmd::NewAndroid))
+        .child(start_action(
+            k,
+            &icons::PLUS,
+            "New Apple profile",
+            Cmd::NewApple,
+        ))
+        .child(start_action(
+            k,
+            &icons::PLUS,
+            "New Windows policy",
+            Cmd::NewWindows,
+        ))
+        .child(start_action(
+            k,
+            &icons::PLUS,
+            "New Android policy",
+            Cmd::NewAndroid,
+        ))
 }
 
 fn start_action(k: &Kit, glyph: &'static Icon, label: &str, cmd: Cmd) -> El {

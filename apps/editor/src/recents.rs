@@ -39,18 +39,39 @@ impl Recents {
     }
 
     pub fn touch(self, path: PathBuf, kind: RecentKind, now: u64) -> Self {
-        let mut items: Vec<Recent> = self.0.into_iter().filter(|recent| recent.path != path).collect();
-        items.insert(0, Recent { path, kind, opened: now });
+        let mut items: Vec<Recent> = self
+            .0
+            .into_iter()
+            .filter(|recent| recent.path != path)
+            .collect();
+        items.insert(
+            0,
+            Recent {
+                path,
+                kind,
+                opened: now,
+            },
+        );
         items.truncate(CAP);
         Self(items)
     }
 
     pub fn remove(self, path: &Path) -> Self {
-        Self(self.0.into_iter().filter(|recent| recent.path != path).collect())
+        Self(
+            self.0
+                .into_iter()
+                .filter(|recent| recent.path != path)
+                .collect(),
+        )
     }
 
     pub fn prune(self, exists: impl Fn(&Path) -> bool) -> Self {
-        Self(self.0.into_iter().filter(|recent| exists(&recent.path)).collect())
+        Self(
+            self.0
+                .into_iter()
+                .filter(|recent| exists(&recent.path))
+                .collect(),
+        )
     }
 }
 
@@ -73,8 +94,10 @@ fn count(n: u64, unit: &str) -> String {
 }
 
 pub fn name_of(path: &Path) -> String {
-    path.file_name()
-        .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 pub fn display_parent(path: &Path, home: Option<&Path>) -> String {
@@ -157,11 +180,9 @@ mod tests {
     use super::*;
 
     fn fill(paths: &[String]) -> Recents {
-        paths
-            .iter()
-            .fold(Recents::default(), |recents, path| {
-                recents.touch(PathBuf::from(path), RecentKind::File, 0)
-            })
+        paths.iter().fold(Recents::default(), |recents, path| {
+            recents.touch(PathBuf::from(path), RecentKind::File, 0)
+        })
     }
 
     #[tear_pbt::test]
@@ -205,14 +226,22 @@ mod tests {
     fn a_path_under_home_is_shown_with_a_tilde(segments: Vec<String>) {
         let rest: PathBuf = segments
             .iter()
-            .map(|segment| segment.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+            .map(|segment| {
+                segment
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect::<String>()
+            })
             .filter(|segment| !segment.is_empty())
             .collect();
         if rest.as_os_str().is_empty() {
             return;
         }
         let home = Path::new("/home/someone");
-        assert_eq!(tilde(&home.join(&rest), Some(home)), Path::new("~").join(&rest).display().to_string());
+        assert_eq!(
+            tilde(&home.join(&rest), Some(home)),
+            Path::new("~").join(&rest).display().to_string()
+        );
     }
 
     #[tear_pbt::test]

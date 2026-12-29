@@ -5,8 +5,8 @@ use std::path::Path;
 use rune::{Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, Placement, Popover, TextInput};
 use rune_theme_opencode::icons::{
-    MAGNIFYING_GLASS, OPEN_FILE, OUTLINE_CHEVRON_DOWN, OUTLINE_CHEVRON_RIGHT, PLUS,
-    PLUS_SMALL, XMARK_SMALL,
+    MAGNIFYING_GLASS, OPEN_FILE, OUTLINE_CHEVRON_DOWN, OUTLINE_CHEVRON_RIGHT, PLUS, PLUS_SMALL,
+    XMARK_SMALL,
 };
 
 use crate::document::Kind;
@@ -78,8 +78,15 @@ fn actions(k: &Kit, layer: &mut Vec<El>, s: &State) -> El {
                 )),
         )
         .build(k, layer);
-    let home = action(k, "sidebar:home", &glyphs::HOME, "Home", "mod+shift+h", s.route == Route::Home)
-        .on_press(|s: &mut State| s.show_home());
+    let home = action(
+        k,
+        "sidebar:home",
+        &glyphs::HOME,
+        "Home",
+        "mod+shift+h",
+        s.route == Route::Home,
+    )
+    .on_press(|s: &mut State| s.show_home());
     let open = open_row(k, layer, s);
     col()
         .key("sidebar:actions")
@@ -109,12 +116,22 @@ fn open_row(k: &Kit, layer: &mut Vec<El>, s: &State) -> El {
             col()
                 .w_full()
                 .gap(2.0)
-                .child(choice(k, "open:file", None, "File…", "", |s: &mut State, tx: &mut Tx| {
-                    s.ask_open(tx, false)
-                }))
-                .child(choice(k, "open:folder", None, "Folder…", "mod+shift+o", |s: &mut State, tx: &mut Tx| {
-                    s.ask_open_folder(tx)
-                })),
+                .child(choice(
+                    k,
+                    "open:file",
+                    None,
+                    "File…",
+                    "",
+                    |s: &mut State, tx: &mut Tx| s.ask_open(tx, false),
+                ))
+                .child(choice(
+                    k,
+                    "open:folder",
+                    None,
+                    "Folder…",
+                    "mod+shift+o",
+                    |s: &mut State, tx: &mut Tx| s.ask_open_folder(tx),
+                )),
         )
         .build(k, layer)
 }
@@ -135,13 +152,21 @@ fn action(k: &Kit, key: &str, glyph: &'static Icon, label: &str, spec: &str, sel
         .cursor(Cursor::Pointer)
         .child(
             icon(glyph, 16.0)
-                .color(if selected { k.c.icon_base } else { k.c.icon_muted })
+                .color(if selected {
+                    k.c.icon_base
+                } else {
+                    k.c.icon_muted
+                })
                 .group_color(k.c.icon_base),
         )
         .child(
             text(label.to_owned())
                 .font(k.ty.text_small_medium)
-                .color(if selected { k.c.text_strong } else { k.c.text_weak })
+                .color(if selected {
+                    k.c.text_strong
+                } else {
+                    k.c.text_weak
+                })
                 .group_color(k.c.text_base),
         )
         .child(ui::spacer())
@@ -179,7 +204,9 @@ fn choice(
     if let Some(mark) = mark {
         item = item.child(ui::mark(k, mark, false));
     }
-    item = item.child(ui::label(k, label.to_owned())).child(ui::spacer());
+    item = item
+        .child(ui::label(k, label.to_owned()))
+        .child(ui::spacer());
     if !spec.is_empty() {
         item = item.child(ui::faint(k, menus::shortcut_label(spec, MAC)));
     }
@@ -188,13 +215,17 @@ fn choice(
 
 fn files(s: &State, k: &Kit, workspace: &Workspace) -> El {
     let collapsed = s.collapsed.contains("sidebar:files");
-    let mut section = col().key("sidebar:files-section").w_full().gap(2.0).child(disclosure(
-        k,
-        "sidebar:files".to_owned(),
-        files_title(k, workspace),
-        Some(ui::close_button(k, "Close folder", "close-folder")),
-        collapsed,
-    ));
+    let mut section = col()
+        .key("sidebar:files-section")
+        .w_full()
+        .gap(2.0)
+        .child(disclosure(
+            k,
+            "sidebar:files".to_owned(),
+            files_title(k, workspace),
+            Some(ui::close_button(k, "Close folder", "close-folder")),
+            collapsed,
+        ));
     if !collapsed {
         let mut list = col()
             .key("sidebar:files-list")
@@ -210,7 +241,9 @@ fn files(s: &State, k: &Kit, workspace: &Workspace) -> El {
 }
 
 fn files_title(k: &Kit, workspace: &Workspace) -> El {
-    let name = workspace.folder_name().unwrap_or_else(|| "Files".to_owned());
+    let name = workspace
+        .folder_name()
+        .unwrap_or_else(|| "Files".to_owned());
     ui::heading(k, &name)
 }
 
@@ -333,9 +366,17 @@ fn library_section(s: &State, k: &Kit) -> El {
     let body = if matches!(s.document_kind(), None | Some(Kind::Config)) {
         ui::empty(k, "Open a policy", "to browse its definitions")
     } else if matches!(s.defs, Defs::Idle | Defs::Loading) {
-        ui::empty(k, "Loading definitions", "This takes a moment the first time")
+        ui::empty(
+            k,
+            "Loading definitions",
+            "This takes a moment the first time",
+        )
     } else if matches!(s.defs, Defs::Failed(_)) {
-        ui::empty(k, "Definitions unavailable", "See the status bar for details")
+        ui::empty(
+            k,
+            "Definitions unavailable",
+            "See the status bar for details",
+        )
     } else if groups.is_empty() {
         ui::empty(k, "No matches", "Try another search")
     } else {

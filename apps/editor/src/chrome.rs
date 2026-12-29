@@ -45,9 +45,18 @@ pub fn platform() -> Platform {
 
 pub fn plan(platform: Platform, own_frame: bool) -> Chrome {
     match (platform, own_frame) {
-        (Platform::MacOs, _) => Chrome { frame: Frame::Traffic, app_menu: false },
-        (Platform::Windows, _) | (Platform::Linux, true) => Chrome { frame: Frame::Caption, app_menu: true },
-        (Platform::Linux, false) => Chrome { frame: Frame::Native, app_menu: true },
+        (Platform::MacOs, _) => Chrome {
+            frame: Frame::Traffic,
+            app_menu: false,
+        },
+        (Platform::Windows, _) | (Platform::Linux, true) => Chrome {
+            frame: Frame::Caption,
+            app_menu: true,
+        },
+        (Platform::Linux, false) => Chrome {
+            frame: Frame::Native,
+            app_menu: true,
+        },
     }
 }
 

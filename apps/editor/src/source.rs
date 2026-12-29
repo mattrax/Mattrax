@@ -24,11 +24,7 @@ pub fn view(s: &State, ctx: &mut Ctx) -> El {
         .line_numbers(true)
         .line_fills(fills)
         .build(k);
-    col()
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .child(editor)
+    col().grow(1.0).min_h(0.0).w_full().child(editor)
 }
 
 fn language(kind: Kind, text: &str) -> &'static str {

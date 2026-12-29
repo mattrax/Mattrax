@@ -3,7 +3,10 @@
 use std::fmt::Display;
 
 use mttx_definitions::{Availability, Setting};
-use rune::{Anim, Color, Curve, Cursor, Drag, Easing, El, Phase, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{
+    Anim, Color, Cursor, Curve, Drag, Easing, El, Phase, ScrollSpec, TextStyle, Tx, col, el, row,
+    text,
+};
 use rune_kit::{Badge, Collapsible, ControlSize, CopyButton, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons::XMARK_SMALL;
 
@@ -87,7 +90,9 @@ fn card(s: &State, ctx: &mut Ctx) -> El {
     let header = ui::panel_header(
         k,
         "inspector-header",
-        text("Details").font(k.ty.text_small_medium).color(k.c.text_muted),
+        text("Details")
+            .font(k.ty.text_small_medium)
+            .color(k.c.text_muted),
         close,
     );
     col()
@@ -104,8 +109,7 @@ fn card(s: &State, ctx: &mut Ctx) -> El {
 }
 
 fn grip() -> El {
-    el()
-        .key("inspector-grip")
+    el().key("inspector-grip")
         .absolute(0.0, 0.0)
         .w(GRIP_W)
         .h_full()
@@ -124,7 +128,10 @@ fn grip() -> El {
 }
 
 fn details_key(focus: Option<&str>) -> String {
-    focus.map_or_else(|| "details-none".to_owned(), |pointer| format!("details:{pointer}"))
+    focus.map_or_else(
+        || "details-none".to_owned(),
+        |pointer| format!("details:{pointer}"),
+    )
 }
 
 fn content(s: &State, ctx: &mut Ctx) -> El {
@@ -203,10 +210,20 @@ fn pointer_row(ctx: &Ctx, pointer: &str) -> El {
 fn setting_docs(ctx: &Ctx, panel: El, pointer: &str, setting: &Setting) -> El {
     let k = ctx.k;
     let mut panel = panel
-        .child(text(label_of(setting)).wrap().font(TextStyle::new(15.0, 600.0).lh(20.0)).color(k.c.text_strong))
+        .child(
+            text(label_of(setting))
+                .wrap()
+                .font(TextStyle::new(15.0, 600.0).lh(20.0))
+                .color(k.c.text_strong),
+        )
         .child(pointer_row(ctx, pointer));
     if let Some(description) = &setting.description {
-        panel = panel.child(text(description.clone()).wrap().font(k.ty.text_small).color(k.c.text_base));
+        panel = panel.child(
+            text(description.clone())
+                .wrap()
+                .font(k.ty.text_small)
+                .color(k.c.text_base),
+        );
     }
     let mut facts = col().w_full().gap(8.0).child(fact(
         k,
@@ -241,13 +258,18 @@ fn section_docs(s: &State, ctx: &Ctx, panel: El, section: &Section) -> El {
     let Some(definition) = &section.definition else {
         return panel;
     };
-    let mut body = col().w_full().gap(12.0).child(fact(
-        k,
-        "Target",
-        mono_value(k, definition.target.clone()),
-    ));
+    let mut body =
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(fact(k, "Target", mono_value(k, definition.target.clone())));
     if let Some(description) = &definition.description {
-        body = body.child(text(description.clone()).wrap().font(k.ty.text_small).color(k.c.text_base));
+        body = body.child(
+            text(description.clone())
+                .wrap()
+                .font(k.ty.text_small)
+                .color(k.c.text_base),
+        );
     }
     if let Some(documentation) = &definition.documentation {
         let link = text("Open documentation")
@@ -259,19 +281,25 @@ fn section_docs(s: &State, ctx: &Ctx, panel: El, section: &Section) -> El {
     }
     body = body.child(availability(k, &definition.availability));
     panel.child(
-        Collapsible::new(format!("About {}", section.title), !s.collapsed.contains(SECTION_KEY))
-            .on_toggle(|s: &mut State| s.toggle_collapsed(SECTION_KEY))
-            .child(body)
-            .build(k),
+        Collapsible::new(
+            format!("About {}", section.title),
+            !s.collapsed.contains(SECTION_KEY),
+        )
+        .on_toggle(|s: &mut State| s.toggle_collapsed(SECTION_KEY))
+        .child(body)
+        .build(k),
     )
 }
 
 fn availability(k: &Kit, availability: &Availability) -> El {
-    let mut block = col().w_full().gap(8.0).child(ui::heading(k, "Availability"));
+    let mut block = col()
+        .w_full()
+        .gap(8.0)
+        .child(ui::heading(k, "Availability"));
     for (platform, facts) in availability_rows(availability) {
-        let badges = facts
-            .into_iter()
-            .fold(wrap(), |wrapped, fact| wrapped.child(Badge::new(fact).build(k)));
+        let badges = facts.into_iter().fold(wrap(), |wrapped, fact| {
+            wrapped.child(Badge::new(fact).build(k))
+        });
         block = block.child(
             row()
                 .w_full()
@@ -304,7 +332,10 @@ fn fact(k: &Kit, label: &str, value: El) -> El {
 }
 
 fn mono_value(k: &Kit, value: String) -> El {
-    text(value).wrap_anywhere().font(k.ty.mono).color(k.c.text_base)
+    text(value)
+        .wrap_anywhere()
+        .font(k.ty.mono)
+        .color(k.c.text_base)
 }
 
 fn wrap() -> El {
@@ -377,7 +408,12 @@ pub fn availability_rows(availability: &Availability) -> Vec<(&'static str, Vec<
         if let Some(version) = &windows.removed {
             facts.push(format!("removed in {version}"));
         }
-        facts.extend(windows.editions.iter().map(|edition| format!("{edition:?}")));
+        facts.extend(
+            windows
+                .editions
+                .iter()
+                .map(|edition| format!("{edition:?}")),
+        );
         facts.extend(windows.scopes.iter().map(|scope| format!("{scope:?}")));
         rows.push(("Windows", facts));
     }

@@ -16,7 +16,9 @@ pub fn label(k: &Kit, value: impl Into<String>) -> El {
 }
 
 pub fn strong(k: &Kit, value: impl Into<String>) -> El {
-    text(value.into()).font(k.ty.ui_medium).color(k.c.text_strong)
+    text(value.into())
+        .font(k.ty.ui_medium)
+        .color(k.c.text_strong)
 }
 
 pub fn muted(k: &Kit, value: impl Into<String>) -> El {
@@ -24,7 +26,9 @@ pub fn muted(k: &Kit, value: impl Into<String>) -> El {
 }
 
 pub fn faint(k: &Kit, value: impl Into<String>) -> El {
-    text(value.into()).font(k.ty.text_xsmall).color(k.c.text_faint)
+    text(value.into())
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_faint)
 }
 
 pub fn mono(k: &Kit, value: impl Into<String>) -> El {
@@ -99,15 +103,23 @@ pub fn platform(kind: Kind) -> Platform {
         Kind::Policy(DocumentKind::AppleDeclaration) => {
             (Mark::Logo(&logos::APPLE), "Apple declaration")
         }
-        Kind::Policy(DocumentKind::WindowsPolicy) => (Mark::Logo(&logos::WINDOWS), "Windows policy"),
-        Kind::Policy(DocumentKind::AndroidPolicy) => (Mark::Logo(&logos::ANDROID), "Android policy"),
+        Kind::Policy(DocumentKind::WindowsPolicy) => {
+            (Mark::Logo(&logos::WINDOWS), "Windows policy")
+        }
+        Kind::Policy(DocumentKind::AndroidPolicy) => {
+            (Mark::Logo(&logos::ANDROID), "Android policy")
+        }
     };
     Platform { mark, name }
 }
 
 pub fn mark(k: &Kit, mark: Mark, selected: bool) -> El {
     match mark {
-        Mark::Logo(glyph) => icon(glyph, 16.0).color(if selected { k.c.icon_base } else { k.c.icon_muted }),
+        Mark::Logo(glyph) => icon(glyph, 16.0).color(if selected {
+            k.c.icon_base
+        } else {
+            k.c.icon_muted
+        }),
         Mark::Tile(letter) => badge(k, letter, selected),
     }
 }
@@ -116,7 +128,11 @@ pub fn badge(k: &Kit, letter: &str, selected: bool) -> El {
     el().size(16.0, 16.0)
         .radius(4.0)
         .center()
-        .fill(if selected { k.c.icon_base } else { k.c.icon_muted })
+        .fill(if selected {
+            k.c.icon_base
+        } else {
+            k.c.icon_muted
+        })
         .child(
             text(letter.to_owned())
                 .font(TextStyle::new(10.0, 650.0).lh(12.0))
@@ -130,7 +146,10 @@ pub fn close_button(k: &Kit, label: &'static str, key: &'static str) -> El {
         .control_size(ControlSize::Small)
         .label(label)
         .help(label)
-        .shortcut(crate::menus::shortcut_label(crate::menus::key_of(crate::menus::Cmd::Close), crate::menus::MAC))
+        .shortcut(crate::menus::shortcut_label(
+            crate::menus::key_of(crate::menus::Cmd::Close),
+            crate::menus::MAC,
+        ))
         .on_press(|s: &mut State| s.close_document())
         .build(k)
         .key(key)
@@ -147,7 +166,12 @@ pub fn panel_header(k: &Kit, key: &str, leading: El, trailing: El) -> El {
         .child(leading.shrink().min_w(0.0))
         .child(spacer())
         .child(trailing)
-        .child(el().absolute(0.0, BAR_H - 1.0).w_full().h(1.0).fill(k.c.border_weak))
+        .child(
+            el().absolute(0.0, BAR_H - 1.0)
+                .w_full()
+                .h(1.0)
+                .fill(k.c.border_weak),
+        )
 }
 
 pub fn empty(k: &Kit, title: &str, detail: &str) -> El {
@@ -156,6 +180,14 @@ pub fn empty(k: &Kit, title: &str, detail: &str) -> El {
         .py(24.0)
         .gap(4.0)
         .center()
-        .child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_muted))
-        .child(text(detail.to_owned()).font(k.ty.text_xsmall).color(k.c.text_faint))
+        .child(
+            text(title.to_owned())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_muted),
+        )
+        .child(
+            text(detail.to_owned())
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_faint),
+        )
 }

@@ -5,8 +5,8 @@
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use mttx_client::definitions::attach;
@@ -17,7 +17,7 @@ use mttx_config::{
 };
 use mttx_definitions::Source;
 use mttx_domain::{SystemClock, SystemEntropy};
-use mttx_egress::{Egress, Error as EgressError, Policy, ReqwestEgress, Request, SendFuture};
+use mttx_egress::{Egress, Error as EgressError, Policy, Request, ReqwestEgress, SendFuture};
 use rune::{AppHandle, Tx};
 
 use crate::state::State;
@@ -128,11 +128,10 @@ fn run(origin: Origin) -> Result<Vec<Source>, String> {
 
 /// The resolved configuration in `dir`, found the way the window finds it when it opens a folder.
 fn resolve_folder(dir: &Path) -> Result<Resolved, String> {
-    let config = discover(&DiskFiles, dir)
-        .ok_or_else(|| format!("No mattrax.yaml in {}", dir.display()))?;
-    resolve(&config, &Overlay::new(&config, None)).map_err(|_| {
-        "mattrax.yaml has errors, so its definitions were not loaded".to_owned()
-    })
+    let config =
+        discover(&DiskFiles, dir).ok_or_else(|| format!("No mattrax.yaml in {}", dir.display()))?;
+    resolve(&config, &Overlay::new(&config, None))
+        .map_err(|_| "mattrax.yaml has errors, so its definitions were not loaded".to_owned())
 }
 
 /// A definition load started before the window exists: for the standalone session, or the folder
@@ -158,7 +157,10 @@ pub fn preload(initial: Option<&Path>) -> Option<Preload> {
         };
         let _ = sender.send(result);
     });
-    Some(Preload { standalone, receiver })
+    Some(Preload {
+        standalone,
+        receiver,
+    })
 }
 
 /// Loads `origin`'s definitions on a background thread and hands the result to `finish_definitions`.
