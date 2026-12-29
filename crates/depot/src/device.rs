@@ -4,6 +4,7 @@
 //! platform's own fields live in `platform`. Writes go through the depot,
 //! which compares `version` and stores the whole record in one transaction.
 
+use crate::Error;
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use mttx_authz::{DeviceProtocol, On};
@@ -115,6 +116,11 @@ pub enum DeviceChange {
 }
 
 impl Device {
+    pub fn apple_fields(&mut self) -> Result<&mut Apple, Error> {
+        self.apple_mut()
+            .ok_or_else(|| Error::data("device change applies to Apple devices only"))
+    }
+
     pub fn android(&self) -> Option<&Android> {
         match &self.platform {
             Platform::Android(android) => Some(android),
@@ -147,3 +153,31 @@ impl mttx_authz::Within<mttx_authz::Tenant> for Device {
 /// is the grant's principal, so its events record it as the actor.
 pub type DeviceGrant =
     mttx_authz::Grant<DeviceProtocol, On<Device, mttx_authz::Tenant>, mttx_authz::Device>;
+
+impl DeviceChange {
+    /// Applies a data-only change. Changes never move the lifecycle state.
+    pub fn apply(self, device: &mut Device, now: Timestamp) -> Result<(), Error> {
+        match self {
+            DeviceChange::AppleFacts(facts) => {
+                device.apple_fields()?.facts = facts;
+                device.last_check_in_at = Some(now);
+            }
+            DeviceChange::Manifest(token) => {
+                device.manifest_token = Some(token);
+                device.last_check_in_at = Some(now);
+            }
+            DeviceChange::BootstrapToken(token) => {
+                device.apple_fields()?.bootstrap_token = token;
+                device.last_check_in_at = Some(now);
+            }
+            DeviceChange::ClearPush => {
+                let apple = device.apple_fields()?;
+                apple.topic = None;
+                apple.push_token = None;
+                apple.push_magic = None;
+            }
+            DeviceChange::Woken => device.apple_fields()?.last_woken_at = Some(now),
+        }
+        Ok(())
+    }
+}

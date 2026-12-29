@@ -711,7 +711,7 @@ impl Depot {
                     .apple()
                     .map(|apple| fact_changes(&apple.facts, &facts))
                     .unwrap_or_default();
-                apply_change(&mut device, DeviceChange::AppleFacts(facts), now)?;
+                DeviceChange::AppleFacts(facts).apply(&mut device, now)?;
                 write_device(&mut tx, &mut device).await?;
                 if !changed.is_empty() {
                     self.record(

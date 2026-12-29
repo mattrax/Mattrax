@@ -1,4 +1,3 @@
-use super::devices::apply_change;
 use super::*;
 use crate::apple::fact_changes;
 use crate::device::{
@@ -11,12 +10,6 @@ use mttx_authz::{
 };
 use mttx_domain::DevicePlatform;
 use mttx_domain::audit::{AuditData, CheckinMessage, DeclarationChange, Outcome};
-
-pub(super) fn apple_fields(device: &mut Device) -> Result<&mut Apple, Error> {
-    device
-        .apple_mut()
-        .ok_or_else(|| Error::data("device change applies to Apple devices only"))
-}
 
 sql_row! {
     struct AppleCertificateRow {
@@ -446,7 +439,7 @@ impl Depot {
             if machine::step(&mut device, machine::Event::TokenUpdate, input.now).is_err() {
                 return Ok(None);
             }
-            let apple = apple_fields(&mut device)?;
+            let apple = device.apple_fields()?;
             apple.topic = Some(input.topic);
             apple.push_token = Some(input.token);
             apple.push_magic = Some(input.push_magic);
@@ -497,7 +490,7 @@ impl Depot {
             if machine::step(&mut device, machine::Event::Checkout, now).is_err() {
                 return Ok(None);
             }
-            let apple = apple_fields(&mut device)?;
+            let apple = device.apple_fields()?;
             apple.topic = None;
             apple.push_token = None;
             apple.push_magic = None;
@@ -570,7 +563,7 @@ impl Depot {
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
-            apply_change(&mut device, change, now)?;
+            change.apply(&mut device, now)?;
             write_device(&mut tx, &mut device).await?;
             self.record(
                 &mut tx,

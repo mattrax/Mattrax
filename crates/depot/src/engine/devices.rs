@@ -1,8 +1,5 @@
-use super::apple::apple_fields;
 use super::*;
-use crate::device::{
-    Android, Apple, AppleFacts, Device, DeviceChange, DeviceState, EnrolledUser, Platform, Resume,
-};
+use crate::device::{Android, Device, DeviceChange, DeviceState, EnrolledUser, Platform};
 use crate::machines::device as machine;
 use crate::machines::device_action::DeviceAction;
 use crate::machines::step;
@@ -22,95 +19,6 @@ use mttx_domain::{CommandKind, DeviceActionKind};
 /// The grant an Android device holds once it has authenticated: the device itself, in its tenant.
 /// Protocol methods take it, so the device and tenant they act on come from the proof.
 pub(crate) type DeviceGrant = Grant<DeviceProtocol, Tenant, DevicePrincipal>;
-
-sql_row! {
-    pub(super) struct DeviceRow {
-        tenant_id: TenantId,
-        id: DeviceId,
-        platform: DevicePlatform,
-        state: DeviceState,
-        unenroll_resume: Option<Text<Resume>>,
-        version: u64,
-        manifest_token: Option<Sha256>,
-        enrolled_user: Option<Json<EnrolledUser>>,
-        enrolled_at: Timestamp,
-        last_check_in_at: Option<Timestamp>,
-        request_sequence: Option<u64>,
-        handoff_id: Option<EnrollmentSessionId>,
-        mode: Option<Text<ManagementMode>>,
-        hardware_id: Option<String>,
-        public_key_spki: Option<Vec<u8>>,
-        certificate_id: Option<CertificateId>,
-        facts: String,
-        platform_state: String,
-    }
-}
-
-impl TryFrom<DeviceRow> for Device {
-    type Error = Error;
-
-    fn try_from(row: DeviceRow) -> Result<Self, Error> {
-        let unenroll_resume = row.unenroll_resume.map(|resume| resume.0);
-        if (row.state == DeviceState::Unenrolling) != unenroll_resume.is_some() {
-            return Err(Error::data("device resume does not match its state"));
-        }
-        let platform = match row.platform {
-            DevicePlatform::Android => {
-                let mode = row
-                    .mode
-                    .ok_or_else(|| Error::data("Android device has no management mode"))?
-                    .0;
-                let public_key_spki = row
-                    .public_key_spki
-                    .ok_or_else(|| Error::data("Android device has no public key"))?;
-                let public_key_spki = String::from_utf8(public_key_spki)
-                    .map_err(|_| Error::data("Android device public key is not UTF-8"))?;
-                let stored = AndroidPlatformState::decode(&row.platform_state)?;
-                Platform::Android(Android {
-                    mode,
-                    public_key_spki,
-                    handoff_id: row
-                        .handoff_id
-                        .ok_or_else(|| Error::data("android device has no handoff"))?,
-                    request_sequence: row.request_sequence.unwrap_or(0),
-                    facts: serde_json::from_str(&row.facts)?,
-                    last_status_token: stored.last_status_token,
-                    statuses: stored.statuses,
-                    last_error: stored.last_error,
-                })
-            }
-            DevicePlatform::Apple => {
-                let udid = row
-                    .hardware_id
-                    .ok_or_else(|| Error::data("Apple device has no UDID"))?;
-                let stored = ApplePlatformState::decode(&row.platform_state)?;
-                Platform::Apple(Apple {
-                    udid,
-                    certificate_id: row.certificate_id,
-                    facts: serde_json::from_str::<AppleFacts>(&row.facts)?,
-                    topic: stored.topic,
-                    push_token: stored.push_token,
-                    push_magic: stored.push_magic,
-                    unlock_token: stored.unlock_token,
-                    bootstrap_token: stored.bootstrap_token,
-                    last_woken_at: stored.last_woken_at,
-                })
-            }
-        };
-        Ok(Device {
-            tenant_id: row.tenant_id,
-            id: row.id,
-            state: row.state,
-            unenroll_resume,
-            version: row.version,
-            manifest_token: row.manifest_token,
-            enrolled_user: row.enrolled_user.map(|Json(user)| user),
-            enrolled_at: row.enrolled_at,
-            last_check_in_at: row.last_check_in_at,
-            platform,
-        })
-    }
-}
 
 /// The platform columns of a device row, derived from the device.
 struct PlatformColumns {
@@ -327,36 +235,6 @@ where
     .await?
     .map(Device::try_from)
     .transpose()
-}
-
-/// Applies a data-only change. Changes never move the lifecycle state.
-pub(super) fn apply_change(
-    device: &mut Device,
-    change: DeviceChange,
-    now: Timestamp,
-) -> Result<(), Error> {
-    match change {
-        DeviceChange::AppleFacts(facts) => {
-            apple_fields(device)?.facts = facts;
-            device.last_check_in_at = Some(now);
-        }
-        DeviceChange::Manifest(token) => {
-            device.manifest_token = Some(token);
-            device.last_check_in_at = Some(now);
-        }
-        DeviceChange::BootstrapToken(token) => {
-            apple_fields(device)?.bootstrap_token = token;
-            device.last_check_in_at = Some(now);
-        }
-        DeviceChange::ClearPush => {
-            let apple = apple_fields(device)?;
-            apple.topic = None;
-            apple.push_token = None;
-            apple.push_magic = None;
-        }
-        DeviceChange::Woken => apple_fields(device)?.last_woken_at = Some(now),
-    }
-    Ok(())
 }
 
 /// The Android command that carries an action, or `None` for an action Android devices are not sent.
@@ -1087,7 +965,7 @@ impl Depot {
             let Some(mut device) = load_device(&mut tx, tenant, id).await? else {
                 return Ok(None);
             };
-            apply_change(&mut device, change, now)?;
+            change.apply(&mut device, now)?;
             write_device(&mut tx, &mut device).await?;
             tx.commit().await?;
             Ok(Some(device))
