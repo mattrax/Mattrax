@@ -306,7 +306,7 @@ pub(crate) async fn reconcile(
                             id: id.clone(),
                             deployment: genesis_of(reply)?,
                             creator: *actor,
-                            created_by: created_by,
+                            created_by,
                         });
                         audit.expect_created(env, id, created_by);
                         env.observe.cover("purged-id-reused");
@@ -328,7 +328,7 @@ pub(crate) async fn reconcile(
                             id: id.clone(),
                             deployment: genesis_of(reply)?,
                             creator: *actor,
-                            created_by: created_by,
+                            created_by,
                         }));
                         audit.expect_created(env, id, created_by);
                     }
@@ -492,7 +492,7 @@ pub(crate) async fn resync(
                     id: id.clone(),
                     deployment: genesis,
                     creator: *actor,
-                    created_by: created_by,
+                    created_by,
                 });
                 match env.tenants.iter().position(|tenant| tenant.id == id) {
                     Some(index) => *env.tenants.at_mut(index) = model,

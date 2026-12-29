@@ -313,7 +313,7 @@ impl AppleWorld {
             model.state = CommandState::Cancelled;
         }
         if terminating(action.kind) && stored.state() == Some(DeviceState::Unenrolling) {
-            let resume = before_unenroll(&stored);
+            let resume = before_unenroll(stored);
             stored.set_state(resume);
         }
         env.observe.cover("apple-action-cancelled");

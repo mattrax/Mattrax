@@ -1441,7 +1441,7 @@ pub(crate) async fn judge_creation(
                 id: id.to_owned(),
                 deployment: genesis_of(reply)?,
                 creator: actor,
-                created_by: created_by,
+                created_by,
             }));
             env.observe.cover(match created_by {
                 CreatedBy::Secret => "created-with-secret",
@@ -1461,7 +1461,7 @@ pub(crate) async fn judge_creation(
                 id: id.to_owned(),
                 deployment: genesis_of(reply)?,
                 creator: actor,
-                created_by: created_by,
+                created_by,
             });
             audit.forget(id);
             audit.expect_created(env, id, created_by);

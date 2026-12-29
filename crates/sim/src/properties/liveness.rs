@@ -83,17 +83,12 @@ pub(crate) async fn converged(
             }
         }
     }
-    if let Some(tenant) = env
-        .tenants
-        .iter()
-        .filter(|tenant| {
-            !tenant.purged
-                && tenant
-                    .deleted_at
-                    .is_some_and(|at| now - at > crate::run::config::RESTORE_WINDOW + 3600)
-        })
-        .next()
-    {
+    if let Some(tenant) = env.tenants.iter().find(|tenant| {
+        !tenant.purged
+            && tenant
+                .deleted_at
+                .is_some_and(|at| now - at > crate::run::config::RESTORE_WINDOW + 3600)
+    }) {
         return Err(Failure::new(
             "no-convergence",
             format!(

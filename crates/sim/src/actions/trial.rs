@@ -82,7 +82,7 @@ pub(crate) fn generate(
         let services = env.shared.config.services != crate::access::ServicesMode::Off;
         let account = services && prng.chance(40);
         return if (account && !env.clis.account(actor))
-            || (!account && !env.clis.session_usable(&*env, actor) && prng.chance(70))
+            || (!account && !env.clis.session_usable(env, actor) && prng.chance(70))
         {
             Action::CliSignIn {
                 actor,

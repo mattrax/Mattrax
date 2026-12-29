@@ -221,7 +221,7 @@ impl AppleWorld {
                     if status == Answer::Acknowledged {
                         stored.set_state(DeviceState::Unenrolled);
                     } else if stored.state() == Some(DeviceState::Unenrolling) {
-                        let resume = before_unenroll(&stored);
+                        let resume = before_unenroll(stored);
                         stored.set_state(resume);
                     }
                 }
