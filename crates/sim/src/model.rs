@@ -11,7 +11,6 @@
 //! ([`run_actions`]).
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -713,14 +712,18 @@ impl SimModel {
 
 /// Explores at random: mostly generated actions and deliveries, with lost,
 /// copied, delayed and crashed messages, timers, restarts and partitions.
+pub type Generate = fn(&mut Prng, &World) -> Action;
+
 pub struct Explorer {
     prng: Prng,
+    generate: Generate,
 }
 
 impl Explorer {
-    pub fn new(seed: u64) -> Self {
+    pub fn new(seed: u64, generate: Generate) -> Self {
         Self {
             prng: Prng::new(seed ^ 0xD1CE_0000),
+            generate,
         }
     }
 
@@ -880,7 +883,7 @@ impl Driver<SimModel> for Explorer {
         };
         let action = world
             .model
-            .with_world(|inner| crate::trial::generate(&mut self.prng, inner));
+            .with_world(|inner| (self.generate)(&mut self.prng, inner));
         let payload = serde_json::to_string(&action).map_err(|error| error.to_string())?;
         Ok(Some(Choice {
             index,
@@ -949,9 +952,9 @@ fn finish(
 }
 
 /// A random run of `steps` steps, then healing and the liveness check.
-pub fn explore_choices(seed: u64, steps: u64) -> ChoiceRun {
+pub fn explore_choices(seed: u64, steps: u64, generate: Generate) -> ChoiceRun {
     finish(start(seed, steps), |world| {
-        sim::run(world, &mut Explorer::new(seed))
+        sim::run(world, &mut Explorer::new(seed, generate))
     })
 }
 
@@ -1067,47 +1070,6 @@ pub fn replay_choices(trace: &Trace) -> ChoiceRun {
     finish(start(trace.seed, steps), |world| {
         sim::run(world, &mut ReplayThenHeal(Replay::new(trace)))
     })
-}
-
-/// A trace saved under `regressions/`: a labelled choice trace through the
-/// machine simulator, or a seed and the actions it took.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
-pub enum Recorded {
-    Choices(Trace),
-    Actions(crate::trace::Trace),
-}
-
-/// What replaying a recorded trace did.
-pub struct RecordedRun {
-    pub result: Result<(), String>,
-    pub coverage: BTreeSet<&'static str>,
-}
-
-impl Recorded {
-    /// Replays the trace, healing at the end of a choice trace.
-    pub fn replay(&self) -> RecordedRun {
-        match self {
-            Recorded::Choices(trace) => {
-                let run = replay_choices(trace);
-                RecordedRun {
-                    result: match run.result {
-                        Ok(outcome) if outcome.healed => Ok(()),
-                        Ok(_) => Err("the trace stopped before healing".to_owned()),
-                        Err(failure) => Err(failure.reason),
-                    },
-                    coverage: run.coverage.into_iter().collect(),
-                }
-            }
-            Recorded::Actions(trace) => {
-                let run = crate::trial::replay_run(trace.seed, &trace.actions);
-                RecordedRun {
-                    result: run.result.map_err(|failure| failure.to_string()),
-                    coverage: run.coverage.into_iter().collect(),
-                }
-            }
-        }
-    }
 }
 
 /// The property a failure names: the text before ` failed`.

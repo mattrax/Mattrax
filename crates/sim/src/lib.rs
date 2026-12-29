@@ -36,12 +36,9 @@ pub use base::config::{Provider, REPLICAS, ServicesMode, WorldConfig};
 pub use base::failure::Failure;
 pub use base::people::{Actor, Grant, Role};
 pub use creators::Creator;
-pub use model::{
-    ActionRun, ChoiceRun, Recorded, RecordedRun, explore_choices, property_of, replay_choices,
-    shrink_choices,
-};
+pub use model::{ActionRun, ChoiceRun, property_of, replay_choices, shrink_choices};
 pub use trace::{Action, EnrollTwist, Trace};
-pub use trial::{explore, replay, replay_run, shrink};
+pub use trial::{Recorded, RecordedRun, explore, explore_choices, replay, replay_run, shrink};
 pub use world::World;
 
 /// The notable events every bounded run must reach, under tear and under

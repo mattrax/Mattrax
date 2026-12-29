@@ -4,14 +4,19 @@
 //! ([`run_actions`](crate::model::run_actions)), so a trace is a seed and its
 //! actions, and it replays exactly.
 
+use std::collections::BTreeSet;
+
+use serde::Deserialize;
+
 use crate::base::failure::Failure;
 use crate::base::people::{Actor, Grant, Role};
 use crate::base::seams::Prng;
 use crate::creators::Creator;
-use crate::model::{ActionRun, run_actions};
+use crate::model::{ActionRun, ChoiceRun, replay_choices, run_actions};
 use crate::trace::{Action, EnrollTwist};
 use crate::world::World;
 use mttx_domain::DevicePlatform;
+use mttx_machine::sim::Trace as ChoiceTrace;
 
 /// What a generated creation carries: mostly a creator the world's server
 /// trusts, sometimes one it must refuse.
@@ -348,4 +353,50 @@ pub fn shrink(seed: u64, actions: &[Action], property: &str) -> Vec<Action> {
         }
     }
     best
+}
+
+/// A trace saved under `regressions/`: a labelled choice trace through the
+/// machine simulator, or a seed and the actions it took.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Recorded {
+    Choices(ChoiceTrace),
+    Actions(crate::trace::Trace),
+}
+
+/// What replaying a recorded trace did.
+pub struct RecordedRun {
+    pub result: Result<(), String>,
+    pub coverage: BTreeSet<&'static str>,
+}
+
+impl Recorded {
+    /// Replays the trace, healing at the end of a choice trace.
+    pub fn replay(&self) -> RecordedRun {
+        match self {
+            Recorded::Choices(trace) => {
+                let run = replay_choices(trace);
+                RecordedRun {
+                    result: match run.result {
+                        Ok(outcome) if outcome.healed => Ok(()),
+                        Ok(_) => Err("the trace stopped before healing".to_owned()),
+                        Err(failure) => Err(failure.reason),
+                    },
+                    coverage: run.coverage.into_iter().collect(),
+                }
+            }
+            Recorded::Actions(trace) => {
+                let run = replay_run(trace.seed, &trace.actions);
+                RecordedRun {
+                    result: run.result.map_err(|failure| failure.to_string()),
+                    coverage: run.coverage.into_iter().collect(),
+                }
+            }
+        }
+    }
+}
+
+/// Random choices through the machine simulator, from `seed`, for `steps` steps.
+pub fn explore_choices(seed: u64, steps: u64) -> ChoiceRun {
+    crate::model::explore_choices(seed, steps, generate)
 }
