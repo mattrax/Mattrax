@@ -2098,11 +2098,7 @@ impl World {
             Some(index) if self.tenants[index].purged => {
                 expect(reply, "tenant-create", |status| status == 201)?;
                 if let Some(key) = self.services.server_key() {
-                    self.services
-                        .fake
-                        .cloud()
-                        .purges
-                        .remove(&(key, id.to_string()));
+                    self.services.fake.cloud().forget_purge(&key, id.as_str());
                 }
                 self.tenants[index] =
                     TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);

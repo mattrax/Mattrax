@@ -18,7 +18,7 @@ use mttx_services_sdk::{AccessReply, AccessRequest, CloudRequest, Outcome as Clo
 use crate::base::config::ServicesMode;
 use crate::base::failure::Failure;
 use crate::base::people::Actor;
-use crate::cloud::FREE_DEVICES;
+use crate::fakes::cloud::FREE_DEVICES;
 use crate::services::{DashboardEntry, account};
 use crate::world::World;
 
@@ -99,8 +99,8 @@ impl World {
             let cloud = self.services.fake.cloud();
             let tenant = (key.clone(), model.id.to_string());
             let hosted = cloud.hosted(&key);
-            let answered = hosted && cloud.answered.contains(&tenant);
-            let unlimited_until = cloud.unlimited_until.get(&tenant).copied();
+            let answered = hosted && cloud.answered(&key, &tenant.1);
+            let unlimited_until = cloud.unlimited_until(&key, &tenant.1);
             let offline = cloud.connected_replicas().is_empty();
             let subscribed = cloud.subscribed(&key, model.id.as_str());
             drop(cloud);
@@ -140,11 +140,7 @@ impl World {
     /// A purge Cloud Services received cancels its tenant's subscription.
     fn check_purge_ends_billing(&self) -> Result<(), Failure> {
         let cloud = self.services.fake.cloud();
-        if let Some((key, tenant)) = cloud
-            .purges
-            .iter()
-            .find(|(key, tenant)| cloud.subscribed(key, tenant))
-        {
+        if let Some((key, tenant)) = cloud.first_live_purge() {
             return Err(Failure::new(
                 "purge-ends-billing",
                 format!("purged tenant {tenant} on {key} still has a live subscription"),

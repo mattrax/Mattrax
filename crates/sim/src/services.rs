@@ -11,7 +11,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -35,7 +35,7 @@ use crate::base::failure::Auth;
 use crate::base::failure::Failure;
 use crate::base::people::{Actor, Role};
 use crate::base::seams::Prng;
-use crate::cloud::BILLING_PERMISSION;
+use crate::fakes::cloud::BILLING_PERMISSION;
 use crate::idp::SimIdp;
 use crate::trace::Action;
 use crate::world::{Ctx, World};
@@ -126,8 +126,7 @@ pub(crate) struct ServicesFake {
     pub(crate) mattrax: Arc<SimIdp>,
     state: Mutex<State>,
     /// The server connection's Durable Object and Cloud Services' rows.
-    pub(crate) cloud: Mutex<crate::cloud::Cloud>,
-    pub(crate) me: Weak<ServicesFake>,
+    pub(crate) cloud: Arc<Mutex<crate::fakes::cloud::Cloud>>,
 }
 
 impl ServicesFake {
@@ -140,16 +139,22 @@ impl ServicesFake {
                 Arc::clone(ctx.entropy),
             )),
         };
-        let mut cloud = crate::cloud::Cloud::default();
-        cloud.hosted_world = ctx.config.services == ServicesMode::Cloud;
-        Arc::new_cyclic(|me| Self {
+        let cloud = crate::fakes::cloud::Cloud::new(
+            Arc::clone(ctx.clock),
+            Arc::clone(&mattrax),
+            ctx.config.services == ServicesMode::Cloud,
+        );
+        Arc::new(Self {
             clock: Arc::clone(ctx.clock),
             entropy: Arc::clone(ctx.entropy),
             mattrax,
             state: Mutex::new(State::default()),
-            cloud: Mutex::new(cloud),
-            me: me.clone(),
+            cloud: Arc::new(Mutex::new(cloud)),
         })
+    }
+
+    pub(crate) fn cloud(&self) -> MutexGuard<'_, crate::fakes::cloud::Cloud> {
+        self.cloud.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
@@ -403,7 +408,7 @@ impl ServicesFake {
 
 impl Egress for ServicesFake {
     fn connect(&self, _policy: Policy, request: WebSocketRequest) -> ConnectFuture<'_> {
-        self.upgrade(&request)
+        crate::fakes::cloud::Cloud::upgrade(&self.cloud, &request)
     }
 
     fn send(&self, _policy: Policy, request: Request) -> SendFuture<'_> {
@@ -463,7 +468,7 @@ impl ServicesWorld {
 
     /// The key the world's replicas proved to Cloud Services.
     pub(crate) fn server_key(&self) -> Option<String> {
-        self.fake.cloud().server_key.clone()
+        self.fake.cloud().server_key()
     }
 }
 
@@ -550,7 +555,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             tenant,
         },
         _ => ServicesAction::Rehost {
-            hosted: !world.services.fake.cloud().hosted_world,
+            hosted: world.services.fake.cloud().rehost_target(),
         },
     }))
 }
@@ -588,7 +593,7 @@ impl World {
                 let replica = self.replica(*replica);
                 let mut cloud = self.services.fake.cloud();
                 let dropped = cloud.drop_replica(replica);
-                let blocked = *block && cloud.blocked.insert(replica);
+                let blocked = *block && cloud.partition(replica);
                 drop(cloud);
                 if !dropped && !blocked {
                     return Ok(());
@@ -598,7 +603,7 @@ impl World {
             }
             ServicesAction::Reconnect { replica } => {
                 let replica = self.replica(*replica);
-                if !self.services.fake.cloud().blocked.remove(&replica) {
+                if !self.services.fake.cloud().reconnect(replica) {
                     return Ok(());
                 }
                 self.coverage.insert("replica-unblocked");
@@ -643,7 +648,8 @@ impl World {
             return Ok(None);
         };
         self.settle_connections().await;
-        let outcome = match tokio::time::timeout(crate::cloud::REQUEST_TIMEOUT, answer).await {
+        let outcome = match tokio::time::timeout(crate::fakes::cloud::REQUEST_TIMEOUT, answer).await
+        {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(_)) => CloudOutcome::error("disconnected", "the socket closed"),
             Err(_) => {
@@ -808,7 +814,7 @@ impl World {
         let keys = self.services.fake.mattrax.routes_of(subject.as_str());
         let mut entries = Vec::new();
         for key in keys {
-            let before = self.services.fake.cloud().requests.clone();
+            let before = self.services.fake.cloud().requests_to(&key);
             let request = CloudRequest::Access(AccessRequest {
                 account: account(subject.as_str()),
             });
@@ -838,11 +844,9 @@ impl World {
                     ));
                 }
             };
-            let after = self.services.fake.cloud().requests.clone();
-            let asked = after
-                .iter()
-                .filter(|(key, count)| before.get(*key) != Some(count))
-                .map(|(key, _)| key.clone())
+            let after = self.services.fake.cloud().requests_to(&key);
+            let asked = std::iter::once(key.clone())
+                .filter(|_| after != before)
                 .collect();
             entries.push(DashboardEntry { key, asked, answer });
         }
@@ -1000,10 +1004,7 @@ impl World {
                     .map_err(|error| Failure::new("setup", error.to_string()))?,
             );
         }
-        let mut socket = self
-            .services
-            .fake
-            .upgrade(&request)
+        let mut socket = crate::fakes::cloud::Cloud::upgrade(&self.services.fake.cloud, &request)
             .await
             .map_err(|error| Failure::new("squat", error.to_string()))?;
         let hello = ServerRequest::Hello(Hello {
@@ -1062,10 +1063,7 @@ impl World {
             let now = self.shared.clock.now().unix_timestamp();
             let cloud = self.services.fake.cloud();
             let expected = cloud.allowance(&key, id.as_str(), now);
-            let seen = cloud
-                .usage
-                .get(&(key.clone(), id.as_str().to_owned()))
-                .copied();
+            let seen = cloud.usage(&key, id.as_str());
             drop(cloud);
             let allowance = reported.map_err(|error| {
                 Failure::new(
@@ -1124,7 +1122,7 @@ impl World {
         let left = self
             .services
             .server_key()
-            .map_or(0, |key| self.services.fake.apns_left(&key));
+            .map_or(0, |key| self.services.fake.cloud().apns_left(&key));
         let outage = self.outage;
         self.outage = outage || !services_on || !connected || left == 0;
         let reply = self
@@ -1199,7 +1197,7 @@ impl World {
     /// Healing: Cloud Services is reachable again from every replica.
     pub(crate) fn heal_services(&mut self) {
         self.services.fake.set_down(false);
-        self.services.fake.cloud().blocked.clear();
+        self.services.fake.cloud().heal_partitions();
     }
 }
 

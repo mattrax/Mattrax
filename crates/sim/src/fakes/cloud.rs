@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
-use std::sync::{Arc, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
 use base64::Engine as _;
@@ -24,9 +24,12 @@ use mttx_services_sdk::{
 use serde_json::json;
 use tokio::sync::oneshot;
 
+use mttx_domain::Clock;
+
 use crate::base::config::SERVICES_URL;
+use crate::base::util::lock;
+use crate::idp::SimIdp;
 use crate::net::REPLICA_HEADER;
-use crate::services::ServicesFake;
 
 /// The devices a hosted tenant without a live subscription may have, Cloud Services'
 /// `FREE_DEVICES`. Landing defaults to 5; the simulation allows 1 so a short trial
@@ -96,42 +99,66 @@ struct Waiting {
 }
 
 /// The Durable Object and the rows Cloud Services keeps.
-#[derive(Default)]
 pub(crate) struct Cloud {
+    clock: Arc<dyn Clock>,
+    mattrax: Arc<SimIdp>,
     sockets: Vec<Socket>,
     next_socket: u64,
     next_request: u64,
     /// Counts every frame, upgrade and close. The world settles the
     /// connection by waiting until it stops moving.
-    pub activity: u64,
+    activity: u64,
     /// Replicas whose upgrades Cloud Services refuses: a partition.
-    pub blocked: BTreeSet<usize>,
+    blocked: BTreeSet<usize>,
     /// Stripe's customers, by server key and tenant ID.
-    pub tenants: BTreeMap<(String, String), TenantRow>,
+    tenants: BTreeMap<(String, String), TenantRow>,
     /// How many requests Cloud Services sent each key.
-    pub requests: BTreeMap<String, u64>,
+    requests: BTreeMap<String, u64>,
     /// The tenants whose `purged` a server delivered, by server key.
-    pub purges: BTreeSet<(String, String)>,
+    purges: BTreeSet<(String, String)>,
     waiting: BTreeMap<String, Waiting>,
     /// APNs signings by server key and day.
     apns: BTreeMap<(String, i64), u32>,
     /// The last `usage` each tenant reported, by server key and tenant ID.
-    pub usage: BTreeMap<(String, String), u32>,
+    usage: BTreeMap<(String, String), u32>,
     /// Tenants Cloud Services answered `usage` for as hosted since the key was last
     /// listed or unlisted in `HOSTED_SERVER_KEYS`.
-    pub answered: BTreeSet<(String, String)>,
+    answered: BTreeSet<(String, String)>,
     /// The latest `valid_until` of an unlimited allowance Cloud Services answered each
     /// tenant: until then a server may admit it any number of devices.
-    pub unlimited_until: BTreeMap<(String, String), i64>,
+    unlimited_until: BTreeMap<(String, String), i64>,
     /// The key the world's replicas proved.
-    pub server_key: Option<String>,
+    server_key: Option<String>,
     /// Whether the world's server key is in `HOSTED_SERVER_KEYS`.
-    pub hosted_world: bool,
+    hosted_world: bool,
     /// The nonces of accepted upgrades, until their timestamps go stale.
     nonces: BTreeMap<String, i64>,
 }
 
 impl Cloud {
+    pub(crate) fn new(clock: Arc<dyn Clock>, mattrax: Arc<SimIdp>, hosted_world: bool) -> Self {
+        Self {
+            clock,
+            mattrax,
+            sockets: Vec::new(),
+            next_socket: 0,
+            next_request: 0,
+            activity: 0,
+            blocked: BTreeSet::new(),
+            tenants: BTreeMap::new(),
+            requests: BTreeMap::new(),
+            purges: BTreeSet::new(),
+            waiting: BTreeMap::new(),
+            apns: BTreeMap::new(),
+            usage: BTreeMap::new(),
+            answered: BTreeSet::new(),
+            unlimited_until: BTreeMap::new(),
+            server_key: None,
+            hosted_world,
+            nonces: BTreeMap::new(),
+        }
+    }
+
     pub(crate) fn hosted(&self, key: &str) -> bool {
         self.hosted_world && self.server_key.as_deref() == Some(key)
     }
@@ -325,15 +352,80 @@ impl Cloud {
     }
 }
 
-impl ServicesFake {
-    pub(crate) fn cloud(&self) -> MutexGuard<'_, Cloud> {
-        self.cloud.lock().unwrap_or_else(PoisonError::into_inner)
+impl Cloud {
+    pub(crate) fn partition(&mut self, replica: usize) -> bool {
+        self.blocked.insert(replica)
+    }
+
+    pub(crate) fn reconnect(&mut self, replica: usize) -> bool {
+        self.blocked.remove(&replica)
+    }
+
+    pub(crate) fn heal_partitions(&mut self) {
+        self.blocked.clear();
+    }
+
+    pub(crate) fn rehost_target(&self) -> bool {
+        !self.hosted_world
+    }
+
+    pub(crate) fn server_key(&self) -> Option<String> {
+        self.server_key.clone()
+    }
+
+    pub(crate) fn requests_to(&self, key: &str) -> u64 {
+        self.requests.get(key).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn usage(&self, key: &str, tenant: &str) -> Option<u32> {
+        self.usage
+            .get(&(key.to_owned(), tenant.to_owned()))
+            .copied()
+    }
+
+    pub(crate) fn forget_purge(&mut self, key: &str, tenant: &str) -> bool {
+        self.purges.remove(&(key.to_owned(), tenant.to_owned()))
+    }
+
+    pub(crate) fn answered(&self, key: &str, tenant: &str) -> bool {
+        self.answered.contains(&(key.to_owned(), tenant.to_owned()))
+    }
+
+    pub(crate) fn unlimited_until(&self, key: &str, tenant: &str) -> Option<i64> {
+        self.unlimited_until
+            .get(&(key.to_owned(), tenant.to_owned()))
+            .copied()
+    }
+
+    pub(crate) fn first_live_purge(&self) -> Option<(String, String)> {
+        self.purges
+            .iter()
+            .find(|(key, tenant)| self.subscribed(key, tenant))
+            .cloned()
+    }
+
+    pub(crate) fn settle_mark(&self) -> u64 {
+        self.activity
+    }
+
+    pub(crate) fn apns_left(&self, key: &str) -> u32 {
+        let day = self
+            .clock
+            .now()
+            .to_offset_date_time()
+            .unix_timestamp()
+            .div_euclid(86_400);
+        APNS_SIGNS_PER_DAY
+            .saturating_sub(self.apns.get(&(key.to_owned(), day)).copied().unwrap_or(0))
     }
 
     /// The Worker's upgrade route and the Durable Object's `fetch`: accepts the
     /// socket when its signature proves a key for Cloud Services, now, with a nonce
     /// not seen before.
-    pub(crate) fn upgrade(&self, request: &WebSocketRequest) -> ConnectFuture<'_> {
+    pub(crate) fn upgrade(
+        shared: &Arc<Mutex<Cloud>>,
+        request: &WebSocketRequest,
+    ) -> ConnectFuture<'static> {
         let header = |name: &str| {
             request
                 .headers
@@ -341,7 +433,7 @@ impl ServicesFake {
                 .and_then(|value| value.to_str().ok())
         };
         let replica = header(REPLICA_HEADER).and_then(|value| value.parse::<usize>().ok());
-        let now = self.clock.now().unix_timestamp();
+        let now = lock(shared).clock.now().unix_timestamp();
         let audience = url::Url::parse(SERVICES_URL)
             .map(|url| url.origin().ascii_serialization())
             .unwrap_or_default();
@@ -352,7 +444,7 @@ impl ServicesFake {
                 Some((key, connect))
             });
         let accepted = {
-            let mut cloud = self.cloud();
+            let mut cloud = lock(shared);
             cloud.activity += 1;
             cloud
                 .nonces
@@ -386,21 +478,20 @@ impl ServicesFake {
                 _ => Err("Cloud Services refused the upgrade"),
             }
         };
-        let fake = self.me.clone();
+        let shared = Arc::downgrade(shared);
         Box::pin(async move {
             let (id, from_cloud) = accepted.map_err(mttx_egress::Error::new)?;
             Ok(WebSocket {
-                sink: Box::pin(ToCloud { fake, id }),
+                sink: Box::pin(ToCloud { cloud: shared, id }),
                 stream: Box::pin(from_cloud.map(Ok)),
             })
         })
     }
 
     /// The Durable Object's `webSocketMessage`.
-    fn receive(&self, id: u64, text: &str) -> Result<(), mttx_egress::Error> {
-        let mut cloud = self.cloud();
-        cloud.activity += 1;
-        let Some(index) = cloud
+    fn receive(&mut self, id: u64, text: &str) -> Result<(), mttx_egress::Error> {
+        self.activity += 1;
+        let Some(index) = self
             .sockets
             .iter()
             .position(|socket| socket.id == id && socket.open())
@@ -408,29 +499,29 @@ impl ServicesFake {
             return Err(mttx_egress::Error::new("the socket is closed"));
         };
         let Ok(frame) = decode_cloud_inbound(text) else {
-            cloud.close(index);
+            self.close(index);
             return Ok(());
         };
-        let key = cloud.sockets[index].key_id.clone();
+        let key = self.sockets[index].key_id.clone();
         match frame {
             CloudInbound::Ping => {
-                cloud.sockets[index].active_at = cloud.activity;
-                cloud.write(index, mttx_services_sdk::PONG.to_owned());
+                self.sockets[index].active_at = self.activity;
+                self.write(index, mttx_services_sdk::PONG.to_owned());
             }
             CloudInbound::Request(RequestFrame { id, request }) => {
-                let outcome = self.handle(&mut cloud, index, &key, request);
-                cloud.write(index, encode(&ResponseFrame { id, outcome }));
+                let outcome = self.handle(index, &key, request);
+                self.write(index, encode(&ResponseFrame { id, outcome }));
             }
             CloudInbound::Response(ResponseFrame {
                 id: request,
                 outcome,
             }) => {
-                let socket = cloud.sockets[index].id;
-                if cloud
+                let socket = self.sockets[index].id;
+                if self
                     .waiting
                     .get(&request)
                     .is_some_and(|waiting| waiting.socket == socket)
-                    && let Some(waiting) = cloud.waiting.remove(&request)
+                    && let Some(waiting) = self.waiting.remove(&request)
                     && let Some(waiter) = waiting.waiter
                 {
                     let _ = waiter.send(outcome);
@@ -441,19 +532,13 @@ impl ServicesFake {
     }
 
     /// Landing's `handleServerRequest` for the socket at `index`.
-    fn handle(
-        &self,
-        cloud: &mut Cloud,
-        index: usize,
-        key: &str,
-        request: ServerRequest,
-    ) -> Outcome {
+    fn handle(&mut self, index: usize, key: &str, request: ServerRequest) -> Outcome {
         let now = self.clock.now().to_offset_date_time().unix_timestamp();
         match request {
             ServerRequest::Hello(Hello { origin, .. }) => {
-                cloud.sockets[index].origin = Some(origin);
+                self.sockets[index].origin = Some(origin);
                 Outcome::Ok(json!(HelloReply {
-                    hosted: cloud.hosted(key),
+                    hosted: self.hosted(key),
                     client_secret: self.mattrax.client_secret(key),
                 }))
             }
@@ -462,29 +547,29 @@ impl ServicesFake {
                 active_devices,
             }) => {
                 let tenant = (key.to_owned(), tenant_id.as_str().to_owned());
-                let allowance = cloud.allowance(key, &tenant.1, now);
+                let allowance = self.allowance(key, &tenant.1, now);
                 let Allowance::Hosted(hosted) = allowance else {
                     return Outcome::Ok(json!({}));
                 };
                 if hosted.allowed_devices.is_none() {
-                    let until = cloud.unlimited_until.entry(tenant.clone()).or_default();
+                    let until = self.unlimited_until.entry(tenant.clone()).or_default();
                     *until = (*until).max(hosted.valid_until);
                 }
-                cloud.usage.insert(tenant.clone(), active_devices);
-                cloud.answered.insert(tenant);
+                self.usage.insert(tenant.clone(), active_devices);
+                self.answered.insert(tenant);
                 Outcome::Ok(json!(allowance))
             }
             ServerRequest::Purged(Purged { tenant_id }) => {
                 let tenant = tenant_id.as_str().to_owned();
-                cloud.end_subscription(key, &tenant, now);
-                cloud.purges.insert((key.to_owned(), tenant));
+                self.end_subscription(key, &tenant, now);
+                self.purges.insert((key.to_owned(), tenant));
                 Outcome::Ok(json!(Empty {}))
             }
             ServerRequest::ApnsSign(ApnsSign { csr, .. }) => {
                 let Ok(csr) = STANDARD.decode(csr) else {
                     return Outcome::error("invalid_request", "The apns_sign body is not valid.");
                 };
-                let used = cloud
+                let used = self
                     .apns
                     .entry((key.to_owned(), now.div_euclid(86_400)))
                     .or_insert(0);
@@ -502,41 +587,23 @@ impl ServicesFake {
     }
 
     /// The Durable Object's `webSocketClose`, when the server closes its end.
-    fn closed(&self, id: u64) {
-        let mut cloud = self.cloud();
-        if let Some(index) = cloud.sockets.iter().position(|socket| socket.id == id) {
-            cloud.close(index);
+    fn closed(&mut self, id: u64) {
+        if let Some(index) = self.sockets.iter().position(|socket| socket.id == id) {
+            self.close(index);
         }
-    }
-
-    /// APNs signings `key` has left today.
-    pub(crate) fn apns_left(&self, key: &str) -> u32 {
-        let day = self
-            .clock
-            .now()
-            .to_offset_date_time()
-            .unix_timestamp()
-            .div_euclid(86_400);
-        APNS_SIGNS_PER_DAY.saturating_sub(
-            self.cloud()
-                .apns
-                .get(&(key.to_owned(), day))
-                .copied()
-                .unwrap_or(0),
-        )
     }
 }
 
 /// The server's end of the socket: every frame it sends reaches the Durable
 /// Object at once, and dropping it closes the socket.
 struct ToCloud {
-    fake: Weak<ServicesFake>,
+    cloud: Weak<Mutex<Cloud>>,
     id: u64,
 }
 
 impl ToCloud {
-    fn fake(&self) -> Result<Arc<ServicesFake>, mttx_egress::Error> {
-        self.fake
+    fn live(&self) -> Result<Arc<Mutex<Cloud>>, mttx_egress::Error> {
+        self.cloud
             .upgrade()
             .ok_or_else(|| mttx_egress::Error::new("Cloud Services is gone"))
     }
@@ -550,7 +617,9 @@ impl Sink<String> for ToCloud {
     }
 
     fn start_send(self: Pin<&mut Self>, item: String) -> Result<(), Self::Error> {
-        self.fake()?.receive(self.id, &item)
+        let cloud = self.live()?;
+        let sent = lock(&cloud).receive(self.id, &item);
+        sent
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
@@ -558,8 +627,8 @@ impl Sink<String> for ToCloud {
     }
 
     fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        if let Ok(fake) = self.fake() {
-            fake.closed(self.id);
+        if let Ok(cloud) = self.live() {
+            lock(&cloud).closed(self.id);
         }
         Poll::Ready(Ok(()))
     }
@@ -567,8 +636,8 @@ impl Sink<String> for ToCloud {
 
 impl Drop for ToCloud {
     fn drop(&mut self) {
-        if let Some(fake) = self.fake.upgrade() {
-            fake.closed(self.id);
+        if let Some(cloud) = self.cloud.upgrade() {
+            lock(&cloud).closed(self.id);
         }
     }
 }
