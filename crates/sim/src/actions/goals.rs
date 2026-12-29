@@ -150,7 +150,7 @@ fn toward(prng: &mut Prng, env: &Env) -> Vec<Action> {
                 deployment.android && (!max || deployment.max_devices == Some(1))
             };
             let model = env.tenant(tenant);
-            if model.active_deployment().is_some_and(wanted) {
+            if model.active().is_some_and(wanted) {
                 return vec![Action::EnrollAndroid {
                     actor: Actor::Alice,
                     replica,
@@ -251,7 +251,7 @@ fn lockout(prng: &mut Prng, env: &Env, replica: usize) -> Action {
                 Some(deployment.version) != active && bob_admin(deployment) == want
             })
         };
-    if model.active_deployment().is_some_and(bob_admin) {
+    if model.active().is_some_and(bob_admin) {
         return match pending(false) {
             Some(deployment) => approve(Actor::Bob, replica, tenant, deployment.version),
             None => deploy(

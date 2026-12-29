@@ -168,7 +168,8 @@ pub(crate) fn admin_including_deleted(env: &Env, actor: Actor, tenant: usize) ->
     !env.tenant(tenant).purged
         && env
             .tenant(tenant)
-            .active_access()
+            .active()
+            .map(|deployment| &deployment.access)
             .and_then(|access| access.get(&actor))
             == Some(&Role::Administrator)
 }
@@ -294,7 +295,7 @@ pub(crate) async fn enroll_by_domain(
         .map(str::to_owned);
     let android = env
         .tenant(holder)
-        .active_deployment()
+        .active()
         .is_some_and(|deployment| deployment.android);
     let answered = if android {
         found.status == 200 && found_id.as_deref() == Some(env.tenant(holder).id.as_str())
@@ -350,7 +351,8 @@ pub(crate) async fn judge_queue(
         device_index(env, tenant, device).expect("a queued action names an existing device");
     let model = env.tenant(tenant).devices[index].clone();
     let device_id = model
-        .server()
+        .server
+        .as_ref()
         .expect("an enrolled device has a server row")
         .id
         .clone();
@@ -487,7 +489,7 @@ pub(crate) async fn device_request(
     payload: &Value,
 ) -> Result<Reply, Failure> {
     let model = env.tenant(tenant).devices[index].clone();
-    let android = model.android();
+    let android = model.platform.android();
     let sequence = android.sequence + 1;
     let plaintext =
         serde_json::to_vec(payload).map_err(|error| Failure::new("setup", error.to_string()))?;
@@ -513,7 +515,10 @@ pub(crate) async fn device_request(
     );
     let opener = Some((&prepared.response_key, &prepared.context_hash));
     let reply = mdm_bytes(env, services, replica, path, body, opener).await?;
-    env.tenant_mut(tenant).devices[index].android_mut().sequence = sequence;
+    env.tenant_mut(tenant).devices[index]
+        .platform
+        .android_mut()
+        .sequence = sequence;
     Ok(reply)
 }
 
@@ -526,8 +531,12 @@ pub(crate) async fn device_leaves(
     tenant: usize,
     index: usize,
 ) -> Result<(), Failure> {
-    let acks: Vec<CommandAck> =
-        std::mem::take(&mut env.tenant_mut(tenant).devices[index].android_mut().acks);
+    let acks: Vec<CommandAck> = std::mem::take(
+        &mut env.tenant_mut(tenant).devices[index]
+            .platform
+            .android_mut()
+            .acks,
+    );
     let sync = SyncRequest {
         manifest_token: None,
         status_token: None,
@@ -587,7 +596,8 @@ pub(crate) async fn device_leaves(
     }
     let device = &mut env.tenant_mut(tenant).devices[index];
     device
-        .server_mut()
+        .server
+        .as_mut()
         .expect("an enrolled device has a server row")
         .state = DeviceState::Unenrolled;
     for action in &mut device.actions {
@@ -609,7 +619,8 @@ pub(crate) fn judge_command(
 ) -> Result<(), Failure> {
     let device = &env.tenant(tenant).devices[index];
     let device_id = &device
-        .server()
+        .server
+        .as_ref()
         .expect("an enrolled device has a server row")
         .id;
     match device.actions.iter().find(|action| action.id == id) {
@@ -1274,10 +1285,10 @@ pub(crate) async fn check_in(
         return Ok(());
     };
     let model = env.tenant(tenant).devices[index].clone();
-    if model.unenrolled() || model.android().abandoned {
+    if model.unenrolled() || model.platform.android().abandoned {
         return Ok(());
     }
-    let android = model.android();
+    let android = model.platform.android();
     let live = env.tenant(tenant).live();
     let sequence = android.sequence + 1;
     let path = format!("{MDM_PREFIX}/sync");
@@ -1327,7 +1338,10 @@ pub(crate) async fn check_in(
                 ),
             ));
         }
-        env.tenant_mut(tenant).devices[index].android_mut().sequence = sequence;
+        env.tenant_mut(tenant).devices[index]
+            .platform
+            .android_mut()
+            .sequence = sequence;
         env.cover("deleted-device-refused");
         return Ok(());
     }
@@ -1361,12 +1375,13 @@ pub(crate) async fn check_in(
         judge_command(env, tenant, index, command.id().as_str())?;
     }
     let stored = &mut env.tenant_mut(tenant).devices[index];
-    stored.android_mut().sequence = sequence;
+    stored.platform.android_mut().sequence = sequence;
     stored
-        .server_mut()
+        .server
+        .as_mut()
         .expect("an enrolled device has a server row")
         .checked_in = true;
-    let acks = std::mem::take(&mut stored.android_mut().acks);
+    let acks = std::mem::take(&mut stored.platform.android_mut().acks);
     for ack in acks {
         if let Some(action) = stored
             .actions
@@ -1380,7 +1395,7 @@ pub(crate) async fn check_in(
     let mut redelivered = false;
     for command in &response.commands {
         let id = command.id().as_str().to_owned();
-        let android = stored.android_mut();
+        let android = stored.platform.android_mut();
         let count = android.executed.entry(id.clone()).or_insert(0);
         if *count == 0 {
             *count = 1;
@@ -1402,7 +1417,7 @@ pub(crate) async fn check_in(
         {
             action.state = CommandState::Delivered;
             if action.kind == DeviceActionKind::Unenroll
-                && let Some(server) = stored.server_mut()
+                && let Some(server) = stored.server.as_mut()
                 && server.state == DeviceState::Enrolled
             {
                 server.state = DeviceState::Unenrolling;

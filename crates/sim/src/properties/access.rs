@@ -85,7 +85,8 @@ pub(crate) async fn check_access(
                         .body
                         .pointer("/active_deployment")
                         .and_then(Value::as_str)
-                        .and_then(|id| model.version_of(id));
+                        .and_then(|id| model.deployment_by_id(id))
+                        .map(|deployment| deployment.version);
                     if observed != model.active {
                         return Err(Failure::new(
                             "activation-atomic",
@@ -132,11 +133,13 @@ pub(crate) async fn check_access(
     }
     for tenant in env.tenants_where(|tenant| tenant.live()) {
         let (Some(id), Some(credential), Some(access)) = (
-            tenant
-                .active
-                .and_then(|version| tenant.deployment_id(version)),
+            tenant.active.and_then(|version| {
+                tenant
+                    .deployment(version)
+                    .and_then(|deployment| deployment.id.clone())
+            }),
             env.first_credential(tenant.creator),
-            tenant.active_access(),
+            tenant.active().map(|deployment| &deployment.access),
         ) else {
             continue;
         };

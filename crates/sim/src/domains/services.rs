@@ -286,7 +286,8 @@ impl ServicesWorld {
         env.tenants_where(|tenant| tenant.live())
             .filter_map(|tenant| {
                 tenant
-                    .active_access()
+                    .active()
+                    .map(|deployment| &deployment.access)
                     .and_then(|access| access.get(&actor))
                     .map(|role| (tenant.id.to_string(), *role))
             })

@@ -1,7 +1,7 @@
 //! Builds the request an action sends and sends it, for the judges that read the reply.
 
 use http::Method;
-use mttx_domain::{DeviceActionKind, DevicePlatform};
+use mttx_domain::{DeploymentId, DeviceActionKind, DevicePlatform};
 use serde_json::json;
 
 use crate::access::grants::deploy_access;
@@ -11,6 +11,7 @@ use crate::reply::{Failure, Reply};
 use crate::run::trace::{Action, Intent, Prepared};
 use crate::state::env::Env;
 use crate::tenant::model::DeploymentModel;
+use crate::tenant::model::TenantModel;
 
 /// Builds the request an action sends, from the model as it stands: the
 /// replica, the credential, and what the model should record if the server
@@ -129,7 +130,7 @@ pub(crate) fn request_for(
             });
         }
         Action::Approve { version, force, .. } => {
-            let id = env.tenant(tenant).approval_target(*version);
+            let id = approval_target(env.tenant(tenant), *version);
             prepared.path = format!("{base}/deployments/{id}/approve");
             prepared.body = Some(json!({ "force": force }));
         }
@@ -149,7 +150,10 @@ pub(crate) fn request_for(
                 return Ok(None);
             }
             let model = &env.tenant(tenant).devices[index];
-            let server = model.server().expect("an enrolled device has a server row");
+            let server = model
+                .server
+                .as_ref()
+                .expect("an enrolled device has a server row");
             let device_path = format!("{base}/devices/{}", server.id);
             if *kind == DeviceActionKind::Unenroll && model.unenrolled() {
                 prepared.method = Method::DELETE;
@@ -173,7 +177,10 @@ pub(crate) fn request_for(
             let Some(pending) = model.actions.iter().find(|action| action.pending()) else {
                 return Ok(None);
             };
-            let server = model.server().expect("an enrolled device has a server row");
+            let server = model
+                .server
+                .as_ref()
+                .expect("an enrolled device has a server row");
             prepared.method = Method::DELETE;
             prepared.path = format!("{base}/devices/{}/actions/{}", server.id, pending.id);
         }
@@ -194,4 +201,13 @@ pub(crate) async fn send_once(
         return Err(Failure::new("setup", "the action has no request to send"));
     };
     services.send(env, &request).await
+}
+
+/// The deployment an approval targets: the version's ID, or a placeholder when
+/// the version was never recorded.
+pub(crate) fn approval_target(model: &TenantModel, version: u32) -> DeploymentId {
+    model
+        .deployment(version)
+        .and_then(|deployment| deployment.id.clone())
+        .unwrap_or_else(|| DeploymentId::from_label(&format!("dpl_unknown{version}")))
 }

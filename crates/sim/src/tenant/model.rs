@@ -1,6 +1,6 @@
 //! The world's model of each tenant: its deployments, devices and queued actions, as the server must hold them. Pure data and the transitions that record what the server did.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use android_dm_protocol::EnrollmentCompleteResponse;
@@ -35,22 +35,75 @@ pub(crate) struct TenantModel {
 }
 
 impl TenantModel {
-    /// A tenant whose genesis grants `creator` administrator, created with a
-    /// grant from `created_by`.
-    pub fn genesis(
-        id: TenantId,
-        deployment: DeploymentId,
-        creator: Actor,
-        created_by: CreatedBy,
-    ) -> Self {
+    /// Whether the tenant is live: neither deleted nor purged.
+    pub fn live(&self) -> bool {
+        self.deleted_at.is_none() && !self.purged
+    }
+
+    /// How many of the tenant's devices run on `platform`.
+    pub fn platform_count(&self, platform: DevicePlatform) -> usize {
+        self.devices
+            .iter()
+            .filter(|device| device.platform.kind() == platform)
+            .count()
+    }
+
+    /// The index in `devices` of the `device`th device on `platform`, counting
+    /// modulo how many there are, or `None` when there are none.
+    pub fn device_index(&self, platform: DevicePlatform, device: usize) -> Option<usize> {
+        let indices: Vec<usize> = self
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(_, model)| model.platform.kind() == platform)
+            .map(|(index, _)| index)
+            .collect();
+        (!indices.is_empty()).then(|| indices[device % indices.len()])
+    }
+}
+
+impl TenantModel {
+    /// The deployment that's active, if any.
+    pub fn active(&self) -> Option<&DeploymentModel> {
+        self.deployment(self.active?)
+    }
+
+    pub fn deployment(&self, version: u32) -> Option<&DeploymentModel> {
+        self.deployments
+            .iter()
+            .find(|deployment| deployment.version == version)
+    }
+
+    pub fn deployment_by_id(&self, id: &str) -> Option<&DeploymentModel> {
+        self.deployments.iter().find(|deployment| {
+            deployment
+                .id
+                .as_ref()
+                .is_some_and(|known| known.as_str() == id)
+        })
+    }
+}
+
+/// What a tenant is created with: its ID, the deployment its genesis
+/// configuration was committed as, and the administrator it grants.
+pub(crate) struct Genesis {
+    pub id: TenantId,
+    pub deployment: DeploymentId,
+    pub creator: Actor,
+    pub created_by: CreatedBy,
+}
+
+impl From<Genesis> for TenantModel {
+    /// A tenant whose genesis grants its creator administrator.
+    fn from(genesis: Genesis) -> Self {
         Self {
-            id,
-            creator,
-            created_by,
+            id: genesis.id,
+            creator: genesis.creator,
+            created_by: genesis.created_by,
             deployments: vec![DeploymentModel {
                 version: 1,
-                id: Some(deployment),
-                access: BTreeMap::from([(creator, Role::Administrator)]),
+                id: Some(genesis.deployment),
+                access: BTreeMap::from([(genesis.creator, Role::Administrator)]),
                 android: false,
                 max_devices: None,
                 extras: Extras::default(),
@@ -62,78 +115,6 @@ impl TenantModel {
             purged: false,
             domain: false,
         }
-    }
-
-    /// Whether the tenant is live: neither deleted nor purged.
-    pub fn live(&self) -> bool {
-        self.deleted_at.is_none() && !self.purged
-    }
-
-    /// How many of the tenant's devices run on `platform`.
-    pub fn platform_count(&self, platform: DevicePlatform) -> usize {
-        self.devices
-            .iter()
-            .filter(|device| device.kind() == platform)
-            .count()
-    }
-
-    /// The index in `devices` of the `device`th device on `platform`, counting
-    /// modulo how many there are, or `None` when there are none.
-    pub fn device_index(&self, platform: DevicePlatform, device: usize) -> Option<usize> {
-        let indices: Vec<usize> = self
-            .devices
-            .iter()
-            .enumerate()
-            .filter(|(_, model)| model.kind() == platform)
-            .map(|(index, _)| index)
-            .collect();
-        (!indices.is_empty()).then(|| indices[device % indices.len()])
-    }
-}
-
-impl TenantModel {
-    /// The deployment that's active, if any.
-    pub fn active_deployment(&self) -> Option<&DeploymentModel> {
-        self.deployment(self.active?)
-    }
-
-    /// The access the active configuration grants, if there is one.
-    pub fn active_access(&self) -> Option<&BTreeMap<Actor, Role>> {
-        self.deployment(self.active?)
-            .map(|deployment| &deployment.access)
-    }
-
-    pub fn version_of(&self, id: &str) -> Option<u32> {
-        self.deployments
-            .iter()
-            .find(|deployment| {
-                deployment
-                    .id
-                    .as_ref()
-                    .is_some_and(|known| known.as_str() == id)
-            })
-            .map(|deployment| deployment.version)
-    }
-
-    pub fn deployment(&self, version: u32) -> Option<&DeploymentModel> {
-        self.deployments
-            .iter()
-            .find(|deployment| deployment.version == version)
-    }
-
-    pub fn deployment_by_id(&self, id: &DeploymentId) -> Option<&DeploymentModel> {
-        self.deployments
-            .iter()
-            .find(|deployment| deployment.id.as_ref() == Some(id))
-    }
-
-    pub fn deployment_id(&self, version: u32) -> Option<DeploymentId> {
-        self.deployment(version)?.id.clone()
-    }
-
-    pub fn approval_target(&self, version: u32) -> DeploymentId {
-        self.deployment_id(version)
-            .unwrap_or_else(|| DeploymentId::from_label(&format!("dpl_unknown{version}")))
     }
 }
 
@@ -210,38 +191,15 @@ impl ActionModel {
 }
 
 impl DeviceModel {
-    /// The platform this device runs on.
-    pub(crate) fn kind(&self) -> DevicePlatform {
-        match self.platform {
-            Platform::Android(_) => DevicePlatform::Android,
-            Platform::Apple(_) => DevicePlatform::Apple,
-        }
-    }
-
     /// The server's lifecycle state, or `None` without a row.
     pub(crate) fn state(&self) -> Option<DeviceState> {
         self.server.as_ref().map(|server| server.state)
     }
 
-    /// The server's row, if it has one.
-    pub(crate) fn server(&self) -> Option<&ServerDevice> {
-        self.server.as_ref()
-    }
-
-    /// The server's row, if it has one, for changing.
-    pub(crate) fn server_mut(&mut self) -> Option<&mut ServerDevice> {
-        self.server.as_mut()
-    }
-
-    /// Whether the server holds the device as unenrolled: it left management.
-    pub(crate) fn unenrolled(&self) -> bool {
-        self.state() == Some(DeviceState::Unenrolled)
-    }
-
     /// Whether the device counts toward its tenant's device limit. Android
     /// devices count while enrolled or unenrolling, as the depot counts them.
     pub(crate) fn counted(&self) -> bool {
-        match (self.kind(), self.state()) {
+        match (self.platform.kind(), self.state()) {
             (_, None) => false,
             (DevicePlatform::Android, Some(state)) => {
                 matches!(state, DeviceState::Enrolled | DeviceState::Unenrolling)
@@ -250,9 +208,24 @@ impl DeviceModel {
         }
     }
 
+    /// Whether the server holds the device as unenrolled: it left management.
+    pub(crate) fn unenrolled(&self) -> bool {
+        self.state() == Some(DeviceState::Unenrolled)
+    }
+}
+
+impl Platform {
+    /// The platform this device runs on.
+    pub(crate) fn kind(&self) -> DevicePlatform {
+        match self {
+            Platform::Android(_) => DevicePlatform::Android,
+            Platform::Apple(_) => DevicePlatform::Apple,
+        }
+    }
+
     /// The device's Android client state. Panics on an Apple device.
     pub(crate) fn android(&self) -> &AndroidDevice {
-        match &self.platform {
+        match self {
             Platform::Android(android) => android,
             Platform::Apple(_) => panic!("an Apple device was read as Android"),
         }
@@ -260,7 +233,7 @@ impl DeviceModel {
 
     /// The device's Android client state, for changing. Panics on an Apple device.
     pub(crate) fn android_mut(&mut self) -> &mut AndroidDevice {
-        match &mut self.platform {
+        match self {
             Platform::Android(android) => android,
             Platform::Apple(_) => panic!("an Apple device was changed as Android"),
         }
@@ -268,7 +241,7 @@ impl DeviceModel {
 
     /// The device's Apple client state. Panics on an Android device.
     pub(crate) fn apple(&self) -> &AppleDevice {
-        match &self.platform {
+        match self {
             Platform::Apple(apple) => apple,
             Platform::Android(_) => panic!("an Android device was read as Apple"),
         }
@@ -276,15 +249,15 @@ impl DeviceModel {
 
     /// The device's Apple client state, for changing. Panics on an Android device.
     pub(crate) fn apple_mut(&mut self) -> &mut AppleDevice {
-        match &mut self.platform {
+        match self {
             Platform::Apple(apple) => apple,
-            Platform::Android(_) => panic!("an Android device was changed as Apple"),
+            Platform::Android(_) => panic!("an Apple device was changed as Apple"),
         }
     }
 
     /// How many times the device carried out each command, by command ID.
     pub(crate) fn executions(&self) -> &BTreeMap<String, u32> {
-        match &self.platform {
+        match self {
             Platform::Android(android) => &android.executed,
             Platform::Apple(apple) => &apple.executions,
         }
@@ -345,7 +318,7 @@ impl fmt::Debug for AppleDevice {
 
 impl TenantModel {
     pub(crate) fn record_deployment(&mut self, id: DeploymentId, deployment: &DeploymentModel) {
-        if self.deployment_by_id(&id).is_none() {
+        if self.deployment_by_id(id.as_str()).is_none() {
             let version = self
                 .deployments
                 .iter()
@@ -359,21 +332,5 @@ impl TenantModel {
                 ..deployment.clone()
             });
         }
-    }
-
-    pub(crate) fn role(&self, actor: Actor) -> Option<Role> {
-        if !self.live() {
-            return None;
-        }
-        self.active_access()
-            .and_then(|access| access.get(&actor))
-            .copied()
-    }
-
-    pub(crate) fn administrators(&self) -> BTreeSet<Actor> {
-        Actor::ALL
-            .into_iter()
-            .filter(|actor| matches!(self.role(*actor), Some(Role::Administrator)))
-            .collect()
     }
 }

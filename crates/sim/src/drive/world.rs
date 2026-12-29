@@ -16,6 +16,7 @@ use crate::state::env::Env;
 use crate::state::env::{
     CliModel, CliSession, MAX_SESSION_AGE, Replica, Session, SessionRef, Shared,
 };
+use crate::tenant::model::Genesis;
 use crate::tenant::model::TenantModel;
 
 use crate::access::creators::ServicesMode;
@@ -1408,12 +1409,12 @@ pub(crate) async fn judge_creation(
     match existing {
         None => {
             expect(reply, "tenant-create", |status| status == 201)?;
-            env.push_tenant(TenantModel::genesis(
-                id.to_owned(),
-                genesis_of(reply)?,
-                actor,
-                created_by,
-            ));
+            env.push_tenant(TenantModel::from(Genesis {
+                id: id.to_owned(),
+                deployment: genesis_of(reply)?,
+                creator: actor,
+                created_by: created_by,
+            }));
             env.cover(match created_by {
                 CreatedBy::Secret => "created-with-secret",
                 CreatedBy::Account(_) => "created-with-services",
@@ -1428,8 +1429,12 @@ pub(crate) async fn judge_creation(
                     .cloud()
                     .forget_purge(&key, id.as_str());
             }
-            *env.tenant_mut(index) =
-                TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);
+            *env.tenant_mut(index) = TenantModel::from(Genesis {
+                id: id.to_owned(),
+                deployment: genesis_of(reply)?,
+                creator: actor,
+                created_by: created_by,
+            });
             audit.forget(id);
             audit.expect_created(env, id, created_by);
             env.cover("purged-id-reused");
@@ -1621,7 +1626,8 @@ pub(crate) async fn observed_active(
         .body
         .pointer("/active_deployment")
         .and_then(Value::as_str)
-        .and_then(|id| env.tenant(tenant).version_of(id)))
+        .and_then(|id| env.tenant(tenant).deployment_by_id(id))
+        .map(|deployment| deployment.version))
 }
 
 pub(crate) async fn cross_site_write(
@@ -1875,7 +1881,7 @@ pub(crate) async fn tick(
                         continue;
                     };
                     let model = &env.tenant(tenant).devices[index];
-                    if model.unenrolled() || model.android().abandoned {
+                    if model.unenrolled() || model.platform.android().abandoned {
                         continue;
                     }
                     check_in(env, services, 0, tenant, device, false).await?;

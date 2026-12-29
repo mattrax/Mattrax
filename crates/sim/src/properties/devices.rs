@@ -3,6 +3,7 @@
 //! the person who confirmed it or nobody; every device's actions finished as it carried them out.
 
 use crate::domains::apple::AppleWorld;
+use crate::domains::apple::reachable;
 use crate::domains::services::ServicesWorld;
 use crate::state::env::Env;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,12 +37,16 @@ pub(crate) async fn check_devices(
         if !model.live() {
             continue;
         }
-        let Some(admin) = model.active_access().and_then(|access| {
-            access
-                .iter()
-                .find(|(_, role)| **role == Role::Administrator)
-                .map(|(actor, _)| *actor)
-        }) else {
+        let Some(admin) = model
+            .active()
+            .map(|deployment| &deployment.access)
+            .and_then(|access| {
+                access
+                    .iter()
+                    .find(|(_, role)| **role == Role::Administrator)
+                    .map(|(actor, _)| *actor)
+            })
+        else {
             continue;
         };
         let Some(credential) = env.first_credential(admin) else {
@@ -83,7 +88,8 @@ pub(crate) async fn check_devices(
             .iter()
             .filter_map(|device| {
                 device
-                    .server()
+                    .server
+                    .as_ref()
                     .map(|server| (server.id.clone(), server.state.as_str().to_owned()))
             })
             .collect();
@@ -97,7 +103,7 @@ pub(crate) async fn check_devices(
             ));
         }
         for (index, device) in model.devices.iter().enumerate() {
-            let Some(server) = device.server() else {
+            let Some(server) = device.server.as_ref() else {
                 if !device.actions.is_empty() {
                     return Err(Failure::new(
                         "devices-agree",
@@ -109,7 +115,8 @@ pub(crate) async fn check_devices(
                 }
                 continue;
             };
-            if device.kind() == DevicePlatform::Apple && device.reachable(env.now_unix()) {
+            if device.platform.kind() == DevicePlatform::Apple && reachable(device, env.now_unix())
+            {
                 apple.declarations_agree(env, replica, device).await?;
             }
             let detail = env
@@ -226,7 +233,8 @@ pub(crate) async fn check_devices(
                     continue;
                 };
                 let set = |field: &str| action.get(field).is_some_and(|at| !at.is_null());
-                if device.kind() == DevicePlatform::Apple && kind == DeviceActionKind::Sync.as_str()
+                if device.platform.kind() == DevicePlatform::Apple
+                    && kind == DeviceActionKind::Sync.as_str()
                 {
                     if set("failed_at")
                         && device
@@ -239,7 +247,12 @@ pub(crate) async fn check_devices(
                     continue;
                 }
                 if set("completed_at") && !set("failed_at") {
-                    let executed = device.executions().get(action_id).copied().unwrap_or(0);
+                    let executed = device
+                        .platform
+                        .executions()
+                        .get(action_id)
+                        .copied()
+                        .unwrap_or(0);
                     if executed != 1 {
                         return Err(Failure::new(
                             "one-action-one-execution",
@@ -251,7 +264,7 @@ pub(crate) async fn check_devices(
                 }
             }
             let removable = detail.body.get("removable").and_then(Value::as_bool);
-            let expected = !still_managed(device.kind(), server.state);
+            let expected = !still_managed(device.platform.kind(), server.state);
             if removable != Some(expected) {
                 return Err(Failure::new(
                     "device-removable",

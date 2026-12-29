@@ -46,64 +46,64 @@ impl DeviceModel {
             .iter()
             .any(|action| action.kind == kind && action.pending())
     }
+}
 
-    /// Whether the server should be pushing it: a push token, and a pending
-    /// action or an unenroll in flight.
-    pub(crate) fn due(&self) -> bool {
-        let Platform::Apple(apple) = &self.platform else {
-            return false;
-        };
-        apple.registered_push
-            && matches!(
-                self.state(),
-                Some(DeviceState::Enrolling | DeviceState::Enrolled | DeviceState::Unenrolling)
-            )
-            && (self.state() == Some(DeviceState::Unenrolling)
-                || self.actions.iter().any(ActionModel::pending))
-    }
+/// Whether the server should be pushing it: a push token, and a pending
+/// action or an unenroll in flight.
+pub(crate) fn due(device: &DeviceModel) -> bool {
+    let Platform::Apple(apple) = &device.platform else {
+        return false;
+    };
+    apple.registered_push
+        && matches!(
+            device.state(),
+            Some(DeviceState::Enrolling | DeviceState::Enrolled | DeviceState::Unenrolling)
+        )
+        && (device.state() == Some(DeviceState::Unenrolling)
+            || device.actions.iter().any(ActionModel::pending))
+}
 
-    /// Whether the certificate SCEP issued has expired. Nothing renews it, so
-    /// the server refuses the device from then on.
-    pub(crate) fn expired(&self, now: i64) -> bool {
-        self.server.is_some()
-            && matches!(&self.platform, Platform::Apple(apple) if apple.certificate.not_after() <= now)
-    }
+/// Whether the certificate SCEP issued has expired. Nothing renews it, so
+/// the server refuses the device from then on.
+pub(crate) fn expired(device: &DeviceModel, now: i64) -> bool {
+    device.server.is_some()
+        && matches!(&device.platform, Platform::Apple(apple) if apple.certificate.not_after() <= now)
+}
 
-    /// Whether the server can still reach the device: it has a row, it hasn't
-    /// left management, and its agent still works.
-    pub(crate) fn reachable(&self, now: i64) -> bool {
-        self.server.is_some()
-            && !self.unenrolled()
-            && !self.expired(now)
-            && !matches!(&self.platform, Platform::Android(android) if android.abandoned)
-    }
+/// Whether the server can still reach the device: it has a row, it hasn't
+/// left management, and its agent still works.
+pub(crate) fn reachable(device: &DeviceModel, now: i64) -> bool {
+    device.server.is_some()
+        && !device.unenrolled()
+        && !expired(device, now)
+        && !matches!(&device.platform, Platform::Android(android) if android.abandoned)
+}
 
-    /// The actions the server should accept for it now. The device reports
-    /// itself as an iPhone.
-    pub(super) fn available(&self, kind: DeviceActionKind) -> bool {
-        match self.state() {
-            Some(DeviceState::Enrolling) => kind == DeviceActionKind::Unenroll,
-            Some(DeviceState::Enrolled) => match kind {
-                DeviceActionKind::Sync
-                | DeviceActionKind::Lock
-                | DeviceActionKind::Wipe
-                | DeviceActionKind::Unenroll => true,
-                DeviceActionKind::Restart | DeviceActionKind::Shutdown => {
-                    self.apple().supervised == Some(true)
-                }
-                _ => false,
-            },
+/// The actions the server should accept for it now. The device reports
+/// itself as an iPhone.
+pub(super) fn available(device: &DeviceModel, kind: DeviceActionKind) -> bool {
+    match device.state() {
+        Some(DeviceState::Enrolling) => kind == DeviceActionKind::Unenroll,
+        Some(DeviceState::Enrolled) => match kind {
+            DeviceActionKind::Sync
+            | DeviceActionKind::Lock
+            | DeviceActionKind::Wipe
+            | DeviceActionKind::Unenroll => true,
+            DeviceActionKind::Restart | DeviceActionKind::Shutdown => {
+                device.platform.apple().supervised == Some(true)
+            }
             _ => false,
-        }
+        },
+        _ => false,
     }
+}
 
-    /// The state an unenroll that errored or was cancelled returns to.
-    pub(super) fn before_unenroll(&self) -> DeviceState {
-        if self.apple().registered_push {
-            DeviceState::Enrolled
-        } else {
-            DeviceState::Enrolling
-        }
+/// The state an unenroll that errored or was cancelled returns to.
+pub(super) fn before_unenroll(device: &DeviceModel) -> DeviceState {
+    if device.platform.apple().registered_push {
+        DeviceState::Enrolled
+    } else {
+        DeviceState::Enrolling
     }
 }
 

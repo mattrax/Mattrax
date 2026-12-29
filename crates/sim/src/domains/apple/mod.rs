@@ -26,6 +26,8 @@ use crate::seams::util::lock;
 
 mod commands;
 mod device;
+
+pub(crate) use device::{due, reachable};
 mod enrollment;
 mod generate;
 mod profiles;

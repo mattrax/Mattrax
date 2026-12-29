@@ -322,14 +322,15 @@ impl Mark {
                 .iter()
                 .filter_map(|device| {
                     device
-                        .server()
+                        .server
+                        .as_ref()
                         .map(|server| (server.id.clone(), server.state))
                 })
                 .collect(),
             actions: model
                 .devices
                 .iter()
-                .filter_map(|device| device.server().map(|server| (device, server)))
+                .filter_map(|device| device.server.as_ref().map(|server| (device, server)))
                 .flat_map(|(device, server)| {
                     device
                         .actions
@@ -357,7 +358,7 @@ impl AuditLedger {
     /// Each tenant's model as it is before a step.
     pub(crate) fn audit_marks(&self, env: &Env) -> Vec<Mark> {
         *self.before_step.borrow_mut() = (0..env.tenant_count())
-            .map(|index| env.tenant(index).administrators())
+            .map(|index| administrators(env.tenant(index)))
             .collect();
         self.approvals_recorded.set(false);
         (0..env.tenant_count())
@@ -442,7 +443,9 @@ impl AuditLedger {
         if before.active != model.active
             && !self.approvals_recorded.get()
             && let Some(version) = model.active
-            && let Some(deployment) = model.deployment_id(version)
+            && let Some(deployment) = model
+                .deployment(version)
+                .and_then(|deployment| deployment.id.clone())
         {
             found.push((
                 AuditKind::DeploymentApproved,
@@ -459,7 +462,7 @@ impl AuditLedger {
             found.push((kind, Names::default(), doer.acting(None)));
         }
         for device in &model.devices {
-            let Some(server) = device.server() else {
+            let Some(server) = device.server.as_ref() else {
                 continue;
             };
             let previous = before.devices.get(&server.id).copied();
@@ -559,7 +562,10 @@ impl AuditLedger {
     /// race sends.
     pub(crate) fn expect_approval(&mut self, env: &mut Env, tenant: usize, version: u32) {
         let model = &env.tenant(tenant);
-        let Some(deployment) = model.deployment_id(version) else {
+        let Some(deployment) = model
+            .deployment(version)
+            .and_then(|deployment| deployment.id.clone())
+        else {
             return;
         };
         let acting = self.person(env, model.creator);
@@ -772,7 +778,7 @@ impl AuditLedger {
         if !denials.is_empty() {
             env.cover("audit-denied");
         }
-        let now = env.tenant(index).administrators();
+        let now = administrators(env.tenant(index));
         self.judge_forward(env, index, id, &denials, &now)?;
         let mut actual: Vec<String> = denials
             .iter()
@@ -917,10 +923,11 @@ impl AuditLedger {
     /// The retention of a tenant's active configuration, which the default when it sets none.
     async fn retention_days(&self, env: &Env, index: usize) -> Result<u32, Failure> {
         let model = &env.tenant(index);
-        let Some(id) = model
-            .active
-            .and_then(|version| model.deployment_id(version))
-        else {
+        let Some(id) = model.active.and_then(|version| {
+            model
+                .deployment(version)
+                .and_then(|deployment| deployment.id.clone())
+        }) else {
             return Ok(DEFAULT_AUDIT_RETENTION_DAYS);
         };
         let fail = |message: String| Failure::new("audit-retention", message);
@@ -1107,4 +1114,18 @@ pub(crate) async fn resync_purged(env: &mut Env, complete: bool) -> Result<(), F
         }
     }
     Ok(())
+}
+
+/// The actors who are administrators of a tenant under its active configuration.
+fn administrators(tenant: &TenantModel) -> BTreeSet<Actor> {
+    Actor::ALL
+        .into_iter()
+        .filter(|actor| {
+            tenant.live()
+                && tenant
+                    .active()
+                    .and_then(|deployment| deployment.access.get(actor))
+                    == Some(&Role::Administrator)
+        })
+        .collect()
 }

@@ -123,10 +123,7 @@ pub(crate) fn generate(
         let enrollable: Vec<usize> = (0..tenants)
             .filter(|&tenant| {
                 let model = env.tenant(tenant);
-                model.live()
-                    && model
-                        .active_deployment()
-                        .is_some_and(|deployment| deployment.android)
+                model.live() && model.active().is_some_and(|deployment| deployment.android)
             })
             .collect();
         let tenant = if !enrollable.is_empty() && prng.chance(70) {

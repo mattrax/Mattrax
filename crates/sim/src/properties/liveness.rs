@@ -2,6 +2,7 @@
 //! "eventually" holds.
 
 use crate::domains::apple::AppleWorld;
+use crate::domains::apple::{due, reachable};
 use crate::domains::audit::AuditLedger;
 use crate::domains::services::ServicesWorld;
 use crate::state::env::Env;
@@ -46,7 +47,11 @@ pub(crate) async fn converged(
         ));
     }
     for tenant in env.tenants_where(|tenant| tenant.live()) {
-        for device in tenant.devices.iter().filter(|device| device.reachable(now)) {
+        for device in tenant
+            .devices
+            .iter()
+            .filter(|device| reachable(device, now))
+        {
             if let Some(action) = device.actions.iter().find(|action| action.pending()) {
                 return Err(Failure::new(
                     "no-convergence",
@@ -54,15 +59,15 @@ pub(crate) async fn converged(
                         "action {} ({:?}) on device {:?} is still {:?} after healing",
                         action.id,
                         action.kind,
-                        device.server().map(|server| &server.id),
+                        device.server.as_ref().map(|server| &server.id),
                         action.state
                     ),
                 ));
             }
-            if device.due() {
+            if due(device) {
                 let last = apple
                     .apns
-                    .pushes(&device.apple().push_token)
+                    .pushes(&device.platform.apple().push_token)
                     .last()
                     .copied();
                 if last.is_none_or(|at| now - at > REPUSH_SECONDS) {
@@ -70,7 +75,7 @@ pub(crate) async fn converged(
                         "no-convergence",
                         format!(
                             "Apple device {:?} has a due command but was last pushed at {last:?} (now {now})",
-                            device.server().map(|server| &server.id)
+                            device.server.as_ref().map(|server| &server.id)
                         ),
                     ));
                 }

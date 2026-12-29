@@ -522,7 +522,8 @@ impl Env {
             return None;
         }
         self.tenant(tenant)
-            .active_access()
+            .active()
+            .map(|deployment| &deployment.access)
             .and_then(|access| access.get(&actor))
             .copied()
     }
@@ -534,7 +535,8 @@ impl Env {
             .filter(|tenant| tenant.live())
             .filter(|tenant| {
                 tenant
-                    .active_access()
+                    .active()
+                    .map(|deployment| &deployment.access)
                     .is_some_and(|access| access.contains_key(&actor))
             })
             .map(|tenant| tenant.id.clone())

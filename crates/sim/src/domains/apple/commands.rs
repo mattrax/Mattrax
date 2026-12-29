@@ -1,3 +1,4 @@
+use super::device::{available, before_unenroll};
 use crate::run::trace::Answer;
 use crate::run::trace::AppleAction;
 
@@ -60,7 +61,7 @@ impl AppleWorld {
                 let Some(index) = self.apple_device(env, tenant, device) else {
                     return Ok(());
                 };
-                if env.tenant(tenant).devices[index].server().is_none() {
+                if env.tenant(tenant).devices[index].server.as_ref().is_none() {
                     return Ok(());
                 }
                 self.apple_session(env, replica, tenant, index, answer)
@@ -118,7 +119,7 @@ impl AppleWorld {
             return Ok(());
         };
         let model = env.tenant(tenant).devices[index].clone();
-        let Some(device_id) = model.server().map(|server| server.id.clone()) else {
+        let Some(device_id) = model.server.as_ref().map(|server| server.id.clone()) else {
             return Ok(());
         };
         let Some(credential) = env.first_credential(actor).cloned() else {
@@ -143,7 +144,7 @@ impl AppleWorld {
         let code = reply.code();
         let expected = if model.pending(kind) {
             Some("action-pending")
-        } else if !model.available(kind) {
+        } else if !available(&model, kind) {
             Some("action-unsupported")
         } else {
             None
@@ -156,7 +157,7 @@ impl AppleWorld {
                         "queueing {} on a {:?} device (supervised {:?}) expected 409 {expected}, got {} {}",
                         kind.as_str(),
                         model.state(),
-                        model.apple().supervised,
+                        model.platform.apple().supervised,
                         reply.status,
                         reply.body
                     ),
@@ -172,7 +173,7 @@ impl AppleWorld {
                     "queueing {} on a {:?} device (supervised {:?}) returned {} {}",
                     kind.as_str(),
                     model.state(),
-                    model.apple().supervised,
+                    model.platform.apple().supervised,
                     reply.status,
                     reply.body
                 ),
@@ -219,7 +220,7 @@ impl AppleWorld {
         };
         let model = env.tenant(tenant).devices[index].clone();
         let (Some(device_id), Some(action)) = (
-            model.server().map(|server| server.id.clone()),
+            model.server.as_ref().map(|server| server.id.clone()),
             model
                 .actions
                 .iter()
@@ -305,7 +306,7 @@ impl AppleWorld {
             model.state = CommandState::Cancelled;
         }
         if terminating(action.kind) && stored.state() == Some(DeviceState::Unenrolling) {
-            let resume = stored.before_unenroll();
+            let resume = before_unenroll(&stored);
             stored.set_state(resume);
         }
         env.cover("apple-action-cancelled");
@@ -331,7 +332,7 @@ impl AppleWorld {
             return Ok(());
         };
         let device = env.tenant(tenant).devices[index].clone();
-        if device.server().is_none() {
+        if device.server.as_ref().is_none() {
             return Ok(());
         }
         let reply = self
@@ -343,7 +344,7 @@ impl AppleWorld {
                 vec![("Topic", text(APPLE_TOPIC))],
             )
             .await?;
-        if device.apple().checked_out {
+        if device.platform.apple().checked_out {
             if (200..300).contains(&reply.status) {
                 return Err(Failure::new(
                     "retired-device",
@@ -360,7 +361,7 @@ impl AppleWorld {
         let stored = &mut env.tenant_mut(tenant).devices[index];
         complete_syncs(stored);
         stored.set_state(DeviceState::Unenrolled);
-        stored.apple_mut().checked_out = true;
+        stored.platform.apple_mut().checked_out = true;
         env.cover("apple-checked-out");
         Ok(())
     }
@@ -375,7 +376,7 @@ impl AppleWorld {
                 continue;
             }
             for (index, device) in model.devices.iter().enumerate() {
-                if device.kind() == DevicePlatform::Apple
+                if device.platform.kind() == DevicePlatform::Apple
                     && matches!(
                         device.state(),
                         Some(

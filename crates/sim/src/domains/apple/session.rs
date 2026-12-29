@@ -1,3 +1,4 @@
+use super::device::{before_unenroll, expired};
 use crate::run::trace::Answer;
 
 use mttx_depot::CommandState;
@@ -23,13 +24,13 @@ impl AppleWorld {
         let device = env.tenant(tenant).devices[index].clone();
         let idle = plist_xml(vec![
             ("Status", text("Idle")),
-            ("UDID", text(&device.apple().udid)),
+            ("UDID", text(&device.platform.apple().udid)),
         ]);
         if device.unenrolled() {
             let reply = self
                 .apple_mdm(env, replica, &device, RESULT_CONTENT_TYPE, idle)
                 .await?;
-            if device.apple().checked_out {
+            if device.platform.apple().checked_out {
                 if (200..300).contains(&reply.status) {
                     return Err(Failure::new(
                         "retired-device",
@@ -61,7 +62,7 @@ impl AppleWorld {
             env.cover("apple-zombie-check-in");
             return Ok(());
         }
-        if device.expired(env.now_unix()) {
+        if expired(&device, env.now_unix()) {
             let reply = self
                 .apple_mdm(env, replica, &device, RESULT_CONTENT_TYPE, idle)
                 .await?;
@@ -143,7 +144,7 @@ impl AppleWorld {
                 ));
             }
             let mut fields = vec![
-                ("UDID", text(&device.apple().udid)),
+                ("UDID", text(&device.platform.apple().udid)),
                 ("CommandUUID", text(&command.uuid)),
                 ("Status", text(status.status())),
             ];
@@ -151,7 +152,7 @@ impl AppleWorld {
                 let mut queries = plist::Dictionary::new();
                 queries.insert(
                     "IsSupervised".to_owned(),
-                    plist::Value::Boolean(device.apple().hardware_supervised),
+                    plist::Value::Boolean(device.platform.apple().hardware_supervised),
                 );
                 fields.push(("QueryResponses", plist::Value::Dictionary(queries)));
             }
@@ -169,6 +170,7 @@ impl AppleWorld {
             match status {
                 Answer::Acknowledged => {
                     let executed = stored
+                        .platform
                         .apple_mut()
                         .executions
                         .entry(command.uuid.clone())
@@ -184,7 +186,8 @@ impl AppleWorld {
                         ));
                     }
                     if command.request_type == "DeviceInformation" {
-                        stored.apple_mut().supervised = Some(device.apple().hardware_supervised);
+                        stored.platform.apple_mut().supervised =
+                            Some(device.platform.apple().hardware_supervised);
                     }
                     if !synthetic {
                         env.cover("apple-command-acknowledged");
@@ -218,7 +221,7 @@ impl AppleWorld {
                     if status == Answer::Acknowledged {
                         stored.set_state(DeviceState::Unenrolled);
                     } else if stored.state() == Some(DeviceState::Unenrolling) {
-                        let resume = stored.before_unenroll();
+                        let resume = before_unenroll(&stored);
                         stored.set_state(resume);
                     }
                 }

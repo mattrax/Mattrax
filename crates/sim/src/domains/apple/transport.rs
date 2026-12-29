@@ -104,7 +104,7 @@ impl AppleWorld {
         content_type: &str,
         body: Vec<u8>,
     ) -> Result<Raw, Failure> {
-        let apple = device.apple();
+        let apple = device.platform.apple();
         let signature = apple_certs::cms_sign_with_attributes(
             &body,
             &apple.certificate,
@@ -141,7 +141,7 @@ impl AppleWorld {
     ) -> Result<Raw, Failure> {
         let mut entries = vec![
             ("MessageType", text(message_type)),
-            ("UDID", text(&device.apple().udid)),
+            ("UDID", text(&device.platform.apple().udid)),
         ];
         entries.extend(fields);
         let reply = self
@@ -206,7 +206,7 @@ impl AppleWorld {
                         "declarations-agree",
                         format!(
                             "the declaration items for {} list {identifier} twice",
-                            device.apple().udid
+                            device.platform.apple().udid
                         ),
                     ));
                 }
@@ -338,7 +338,7 @@ pub(crate) fn judge_unrecorded_checkin(
     message_type: &str,
     reply: &Raw,
 ) -> Result<(), Failure> {
-    if device.server().is_some() || message_type == "Authenticate" {
+    if device.server.as_ref().is_some() || message_type == "Authenticate" {
         return Ok(());
     }
     if reply.status != 400 || reply.code().as_deref() != Some("unknown-device") {

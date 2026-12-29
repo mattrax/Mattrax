@@ -204,7 +204,7 @@ pub(crate) async fn create_draft(
         return Ok(());
     };
     let model = env.tenant(tenant).clone();
-    let Some(active) = model.active_deployment().cloned() else {
+    let Some(active) = model.active().cloned() else {
         return Ok(());
     };
     let extras = Extras {

@@ -115,7 +115,7 @@ impl AppleWorld {
         );
         let version = env
             .tenant(tenant)
-            .deployment_by_id(&id)
+            .deployment_by_id(id.as_str())
             .map(|deployment| deployment.version)
             .ok_or_else(|| Failure::new("deploy", "the created deployment isn't recorded"))?;
         let approved = crate::domains::dispatch::send_once(
@@ -330,17 +330,17 @@ impl AppleWorld {
             Some(index) => env.tenant(tenant).devices[index].clone(),
             None => self.apple_new_device(env)?,
         };
-        let scep_key = fake.apple().scep_key.clone();
+        let scep_key = fake.platform.apple().scep_key.clone();
         let attributes = plist_xml(vec![
-            ("UDID", text(&fake.apple().udid)),
-            ("SERIAL", text(&fake.apple().serial)),
+            ("UDID", text(&fake.platform.apple().udid)),
+            ("SERIAL", text(&fake.platform.apple().serial)),
             ("PRODUCT", text("iPhone17,1")),
             ("VERSION", text("22A3354")),
             ("CHALLENGE", text(&challenge)),
         ]);
         let signed = apple_certs::cms_sign_with_attributes(
             &attributes,
-            &fake.apple().identity,
+            &fake.platform.apple().identity,
             &maker().identity_key,
             &[],
             true,
@@ -456,12 +456,13 @@ impl AppleWorld {
             }
             env.cover("scep-challenge-reused-refused");
         }
-        fake.apple_mut().certificate = certificate;
+        fake.platform.apple_mut().certificate = certificate;
         let index = match existing {
             Some(index) => {
                 env.tenant_mut(tenant).devices[index]
+                    .platform
                     .apple_mut()
-                    .certificate = fake.apple().certificate.clone();
+                    .certificate = fake.platform.apple().certificate.clone();
                 index
             }
             None => {
@@ -537,13 +538,13 @@ impl AppleWorld {
                 &device,
                 "Authenticate",
                 vec![
-                    ("DeviceName", text(&device.apple().udid)),
+                    ("DeviceName", text(&device.platform.apple().udid)),
                     ("Model", text("iPhone17,1")),
                     ("ModelName", text("iPhone")),
                     ("OSVersion", text("18.0")),
                     ("BuildVersion", text("22A3354")),
                     ("ProductName", text("iPhone")),
-                    ("SerialNumber", text(&device.apple().serial)),
+                    ("SerialNumber", text(&device.platform.apple().serial)),
                     ("Topic", text(APPLE_TOPIC)),
                 ],
             )
@@ -592,7 +593,7 @@ impl AppleWorld {
                     platform: Some(DevicePlatform::Apple),
                     mode: None,
                     state: None,
-                    search: Some(device.apple().udid.clone()),
+                    search: Some(device.platform.apple().udid.clone()),
                     limit: 100,
                     cursor: None,
                 },
@@ -604,18 +605,18 @@ impl AppleWorld {
             .find(|stored| {
                 stored
                     .apple()
-                    .is_some_and(|apple| apple.udid == device.apple().udid)
+                    .is_some_and(|apple| apple.udid == device.platform.apple().udid)
             })
             .ok_or_else(|| {
                 Failure::new("apple-enrollment", "an authenticated device has no row")
             })?;
-        if let Some(previous) = device.server().map(|server| server.id.clone()) {
+        if let Some(previous) = device.server.as_ref().map(|server| server.id.clone()) {
             if previous != record.id.to_string() {
                 return Err(Failure::new(
                     "one-device-per-udid",
                     format!(
                         "UDID {} was {previous} and is now {}",
-                        device.apple().udid,
+                        device.platform.apple().udid,
                         record.id
                     ),
                 ));
@@ -629,7 +630,7 @@ impl AppleWorld {
             user,
             checked_in: true,
         });
-        let apple = stored.apple_mut();
+        let apple = stored.platform.apple_mut();
         apple.registered_push = false;
         apple.supervised = None;
         apple.checked_out = false;
@@ -675,13 +676,16 @@ impl AppleWorld {
                     ("Topic", text(APPLE_TOPIC)),
                     (
                         "Token",
-                        plist::Value::Data(device.apple().push_token.clone()),
+                        plist::Value::Data(device.platform.apple().push_token.clone()),
                     ),
-                    ("PushMagic", text(&format!("magic-{}", device.apple().udid))),
+                    (
+                        "PushMagic",
+                        text(&format!("magic-{}", device.platform.apple().udid)),
+                    ),
                 ],
             )
             .await?;
-        let accepted = !device.apple().checked_out
+        let accepted = !device.platform.apple().checked_out
             && matches!(
                 device.state(),
                 Some(DeviceState::Enrolling | DeviceState::Enrolled | DeviceState::Unenrolling)
@@ -693,7 +697,7 @@ impl AppleWorld {
                     format!(
                         "a {:?} device (checked out: {}) registered a push token: {}",
                         device.state(),
-                        device.apple().checked_out,
+                        device.platform.apple().checked_out,
                         reply.describe()
                     ),
                 ));
@@ -712,8 +716,8 @@ impl AppleWorld {
             ));
         }
         let stored = &mut env.tenant_mut(tenant).devices[index];
-        stored.apple_mut().registered_push = true;
-        if let Some(server) = stored.server_mut() {
+        stored.platform.apple_mut().registered_push = true;
+        if let Some(server) = stored.server.as_mut() {
             server.checked_in = true;
             if server.state == DeviceState::Enrolling {
                 server.state = DeviceState::Enrolled;

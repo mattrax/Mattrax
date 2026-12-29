@@ -521,7 +521,9 @@ impl CiWorld {
         env.remember_secret(minted.clone());
         let id = &model.id;
         let approve_id = match route {
-            CiRoute::Approve { version, .. } => Some(model.approval_target(*version)),
+            CiRoute::Approve { version, .. } => {
+                Some(crate::domains::dispatch::approval_target(&model, *version))
+            }
             _ => None,
         };
         let reply = match route {

@@ -21,7 +21,7 @@ use crate::seams::faults::Task;
 use crate::state::env::Env;
 use crate::tenant::judge::{genesis_of, id_of};
 use crate::tenant::model::TenantModel;
-use crate::tenant::model::{ActionModel, CreatedBy};
+use crate::tenant::model::{ActionModel, CreatedBy, Genesis};
 use android_dm_protocol::DeviceId;
 use mttx_domain::{CommandKind, TenantId};
 use mttx_domain::{DeviceActionKind, DevicePlatform};
@@ -82,8 +82,8 @@ pub(crate) fn administers(env: &Env, action: &Action, actor: Actor, tenant: usiz
         return false;
     }
     let access = match action {
-        Action::RestoreTenant { .. } => model.active_access(),
-        _ if model.live() => model.active_access(),
+        Action::RestoreTenant { .. } => model.active().map(|deployment| &deployment.access),
+        _ if model.live() => model.active().map(|deployment| &deployment.access),
         _ => None,
     };
     access.and_then(|access| access.get(&actor)) == Some(&Role::Administrator)
@@ -297,12 +297,12 @@ pub(crate) async fn reconcile(
                 };
                 match env.tenant_index_where(|tenant| &tenant.id == id) {
                     Some(index) if env.tenant(index).purged => {
-                        *env.tenant_mut(index) = TenantModel::genesis(
-                            id.clone(),
-                            genesis_of(reply)?,
-                            *actor,
-                            created_by,
-                        );
+                        *env.tenant_mut(index) = TenantModel::from(Genesis {
+                            id: id.clone(),
+                            deployment: genesis_of(reply)?,
+                            creator: *actor,
+                            created_by: created_by,
+                        });
                         audit.expect_created(env, id, created_by);
                         env.cover("purged-id-reused");
                     }
@@ -319,12 +319,12 @@ pub(crate) async fn reconcile(
                         env.cover("tenant-retry");
                     }
                     None => {
-                        env.push_tenant(TenantModel::genesis(
-                            id.clone(),
-                            genesis_of(reply)?,
-                            *actor,
-                            created_by,
-                        ));
+                        env.push_tenant(TenantModel::from(Genesis {
+                            id: id.clone(),
+                            deployment: genesis_of(reply)?,
+                            creator: *actor,
+                            created_by: created_by,
+                        }));
                         audit.expect_created(env, id, created_by);
                     }
                 }
@@ -475,7 +475,12 @@ impl Env {
                         .ok_or_else(|| {
                             Failure::new("resync", format!("tenant {id} has no deployment"))
                         })?;
-                    let model = TenantModel::genesis(id.clone(), genesis, *actor, created_by);
+                    let model = TenantModel::from(Genesis {
+                        id: id.clone(),
+                        deployment: genesis,
+                        creator: *actor,
+                        created_by: created_by,
+                    });
                     match self.tenant_index_where(|tenant| tenant.id == id) {
                         Some(index) => *self.tenant_mut(index) = model,
                         None => self.push_tenant(model),
@@ -488,7 +493,7 @@ impl Env {
             let mut ids = crate::state::env::deployment_ids(&depot, &row.id)
                 .await
                 .map_err(fail)?;
-            ids.retain(|id| self.tenant(index).deployment_by_id(id).is_none());
+            ids.retain(|id| self.tenant(index).deployment_by_id(id.as_str()).is_none());
             for id in ids {
                 match &intent {
                     Some(Intent::Deployment { tenant, deployment }) if *tenant == index => {
@@ -508,7 +513,7 @@ impl Env {
             let active = row
                 .active_deployment
                 .as_ref()
-                .and_then(|id| self.tenant(index).deployment_by_id(id))
+                .and_then(|id| self.tenant(index).deployment_by_id(id.as_str()))
                 .map(|deployment| deployment.version);
             let tenant = self.tenant_mut(index);
             tenant.active = active;
@@ -519,7 +524,7 @@ impl Env {
                 _ => {}
             }
             for device in tenant.devices.iter_mut() {
-                let Some(server_id) = device.server().map(|server| server.id.clone()) else {
+                let Some(server_id) = device.server.as_ref().map(|server| server.id.clone()) else {
                     continue;
                 };
                 let device_id = DeviceId::parse(&server_id)
