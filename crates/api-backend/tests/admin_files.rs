@@ -9,7 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use mttx_api_backend::blob_token::{self, Token};
+use mttx_api_backend::deploy::blob_token::{self, Token};
 use mttx_domain::{Clock, DeploymentId, FileInfo, Sha256, TenantId, Timestamp};
 use mttx_testkit::{
     PUBLIC_URL, StatusCode, TestResponseExt as _, TestServer, TestTenant, file_ref, minimal_config,

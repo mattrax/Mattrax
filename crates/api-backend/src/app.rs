@@ -6,11 +6,12 @@ use std::sync::Arc;
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, PeerAddr, Response, Responses, Router, status};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 
+use crate::apple::apple_device;
+use crate::http::management;
+use crate::net::tls;
 use crate::state::ApiState;
-use crate::{
-    apple_device, internal_router, management, root_auth_router, router, tls,
-    validate_access_control, windows_discovery,
-};
+use crate::windows::windows_discovery;
+use crate::{internal_router, root_auth_router, router, validate_access_control};
 
 /// The API under `/api/v1`, the web UI's routes under `/internal`, the sign-in and
 /// OAuth routes at the root, the device protocols, discovery and the origin's redirect.

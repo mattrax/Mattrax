@@ -12,7 +12,7 @@ use android_dm_policy::ManagementMode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use mttx_api::DeploymentUploads;
-use mttx_api_backend::{apple_deploy, windows_deploy};
+use mttx_api_backend::{apple::apple_deploy, windows::windows_deploy};
 use mttx_depot::Page;
 use mttx_domain::{Deployment, DeploymentDetail, DeploymentId, DeploymentState, Email};
 use mttx_source::SourceFile;
@@ -764,7 +764,9 @@ async fn approval_is_refused_when_the_configuration_cannot_be_loaded() {
     server
         .state
         .storage
-        .delete(&mttx_api_backend::keys::config_key(&tenant.id, &sha))
+        .delete(&mttx_api_backend::deploy::keys::config_key(
+            &tenant.id, &sha,
+        ))
         .await
         .unwrap();
     try_approve(&server, &tenant, &deployment.id, false)
@@ -1102,7 +1104,7 @@ async fn a_cached_catalogue_serves_only_tenants_that_store_its_bundle() {
     server.upload_targets(&other, &draft.uploads).await;
     let bundle = definitions_bundle();
     let sha = mttx_domain::Sha256::from_bytes(&bundle);
-    let stored = mttx_api_backend::keys::file_key(&other.id, &sha);
+    let stored = mttx_api_backend::deploy::keys::file_key(&other.id, &sha);
     server
         .state
         .storage

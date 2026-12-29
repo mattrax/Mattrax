@@ -137,7 +137,7 @@ impl TestServer {
             .state
             .crypto
             .encrypt_bytes(
-                &mttx_api_backend::apple_push::key_purpose(&tenant.id, id.as_str()),
+                &mttx_api_backend::apple::apple_push::key_purpose(&tenant.id, id.as_str()),
                 identity.private_key_pem.as_bytes(),
             )
             .expect("encrypt APNs key");

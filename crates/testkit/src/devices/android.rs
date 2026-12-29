@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 
 use crate::server::{TestServer, TestTenant};
 use crate::util::PUBLIC_URL;
-use mttx_api_backend::handoffs::HANDOFF_COOKIE;
-use mttx_api_backend::sso::BINDING_COOKIE;
+use mttx_api_backend::identity::handoffs::HANDOFF_COOKIE;
+use mttx_api_backend::identity::sso::BINDING_COOKIE;
 use mttx_api_backend::state::ApiState;
 use ruse::test::TestResponse;
 
@@ -326,7 +326,7 @@ impl MdmRequest {
                 body = Bytes::from(serde_json::to_vec(&prepared.request).expect("json"));
             }
         }
-        let response = mttx_api_backend::management::handle_request(
+        let response = mttx_api_backend::http::management::handle_request(
             &self.state,
             &self.method,
             &uri,

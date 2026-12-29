@@ -46,7 +46,7 @@ async fn android_management_stream_requires_a_signed_envelope() {
     let server = TestServer::new().await;
     let uri: Uri = "https://mdm.test/mdm/v1/events".parse().unwrap();
 
-    let response = mttx_api_backend::management::handle_request(
+    let response = mttx_api_backend::http::management::handle_request(
         &server.state,
         &Method::GET,
         &uri,

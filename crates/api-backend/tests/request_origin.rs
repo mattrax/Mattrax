@@ -10,10 +10,10 @@ use std::net::IpAddr;
 
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, StatusCode};
-use mttx_api_backend::identity;
-use mttx_api_backend::identity::Origin;
-use mttx_api_backend::identity::SignIn;
-use mttx_api_backend::sessions;
+use mttx_api_backend::identity::sessions;
+use mttx_api_backend::identity::sign_in;
+use mttx_api_backend::identity::sign_in::Origin;
+use mttx_api_backend::identity::sign_in::SignIn;
 use mttx_domain::audit::{AuditEvent, AuditFilter, AuditKind, RequestOrigin};
 use mttx_domain::{Email, TenantId};
 use mttx_egress::{Egress, Policy, Request, ReqwestEgress, Response};
@@ -153,7 +153,7 @@ async fn a_tenant_request_through_a_trusted_proxy_records_the_client_and_its_loc
     let server = proxied_server(&secret, Some("127.0.0.1")).await;
     let (tenant, owner) = create_tenant(&server, &secret, &[]).await;
 
-    let identity = identity::identity_from_claims(
+    let identity = sign_in::identity_from_claims(
         &server.mattrax_identity(),
         owner.as_str(),
         &json!({ "sub": owner.as_str(), "email": owner.as_str(), "email_verified": true }),

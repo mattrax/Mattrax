@@ -6,12 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lexopt::prelude::*;
-use mttx_api_backend::crypto::SecretCrypto;
-use mttx_api_backend::hosts::{Hosts, allows_path};
-use mttx_api_backend::settings::Settings;
+use mttx_api_backend::net::hosts::{Hosts, allows_path};
 use mttx_api_backend::state::Seams;
+use mttx_api_backend::util::crypto::SecretCrypto;
+use mttx_api_backend::util::settings::Settings;
 use mttx_api_backend::{
-    ApiState, app_router, management, purge, sweep, validate_app_access, worker,
+    ApiState, app_router,
+    http::management,
+    jobs::{purge, sweep, worker},
+    validate_app_access,
 };
 use mttx_depot::Depot;
 use mttx_egress::ReqwestEgress;
@@ -374,7 +377,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 .map_err(|error| format!("server configuration error: {error}"))?;
             let state = ApiState::new(&settings, storage, depot, crypto, seams).await?;
             tokio::spawn(purge::run(Arc::clone(&state)));
-            tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
+            tokio::spawn(mttx_api_backend::cloud::services::run(Arc::clone(&state)));
             tokio::spawn(worker::run(Arc::clone(&state)));
             tokio::spawn(sweep::run(Arc::clone(&state)));
             serve(state, &settings.listen_addr, &settings.restart_state_dir).await
@@ -490,8 +493,8 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     router = router.nest("/mdm/v1", android);
     if state.settings.analytics {
         router = router.nest(
-            mttx_api_backend::analytics::PROXY_PREFIX,
-            mttx_api_backend::analytics::proxy(Arc::clone(&state)),
+            mttx_api_backend::http::analytics::PROXY_PREFIX,
+            mttx_api_backend::http::analytics::proxy(Arc::clone(&state)),
         );
     }
     let assets = static_assets();

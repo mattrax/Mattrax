@@ -537,7 +537,10 @@ impl World {
             TestRequest::new(&*self.replicas[index].router, Method::POST, "/auth/sso/acs")
                 .header(
                     "cookie",
-                    format!("{}={binding}", mttx_api_backend::sso::BINDING_COOKIE),
+                    format!(
+                        "{}={binding}",
+                        mttx_api_backend::identity::sso::BINDING_COOKIE
+                    ),
                 )
                 .form(&[("SAMLResponse", response), ("RelayState", relay_state)]);
         self.finish(
@@ -707,7 +710,7 @@ impl World {
             start
                 .header("location")
                 .and_then(|location| url::Url::parse(location).ok()),
-            start.cookie(mttx_api_backend::sso::BINDING_COOKIE),
+            start.cookie(mttx_api_backend::identity::sso::BINDING_COOKIE),
         ) else {
             return fail("saml-sign-in", &start, "expected a redirect to the IdP");
         };

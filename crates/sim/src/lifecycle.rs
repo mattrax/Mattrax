@@ -13,7 +13,7 @@ use android_dm_protocol::{
 };
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use mttx_api_backend::sso::BINDING_COOKIE;
+use mttx_api_backend::identity::sso::BINDING_COOKIE;
 use mttx_depot::CommandState;
 use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, EntropyRng};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
@@ -640,17 +640,17 @@ impl World {
         let state = Arc::clone(&self.replicas[index].state);
         match job {
             Job::Purge => {
-                mttx_api_backend::purge::run_once(&state).await;
+                mttx_api_backend::jobs::purge::run_once(&state).await;
                 self.audit.purged_at = Some(self.shared.clock.now());
                 self.coverage.insert("job-purge");
                 self.resync_purged(true).await?;
             }
             Job::Sweep => {
-                mttx_api_backend::sweep::run_once(&state).await;
+                mttx_api_backend::jobs::sweep::run_once(&state).await;
                 self.coverage.insert("job-sweep");
             }
             Job::Worker => {
-                mttx_api_backend::worker::run_once(&state).await;
+                mttx_api_backend::jobs::worker::run_once(&state).await;
                 self.coverage.insert("job-worker");
             }
         }

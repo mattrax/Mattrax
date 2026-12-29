@@ -2,12 +2,18 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use http::{Method, StatusCode};
-use mttx_api_backend::crypto::SecretCrypto;
-use mttx_api_backend::identity::Origin;
-use mttx_api_backend::origin::{OriginSettings, parse_location_headers, parse_trusted_proxies};
-use mttx_api_backend::settings::Settings;
+use mttx_api_backend::identity::sign_in::Origin;
 use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::{app_router, identity, install_tls_provider, sessions, validate_app_access};
+use mttx_api_backend::util::crypto::SecretCrypto;
+use mttx_api_backend::util::origin::{
+    OriginSettings, parse_location_headers, parse_trusted_proxies,
+};
+use mttx_api_backend::util::settings::Settings;
+use mttx_api_backend::{
+    app_router,
+    identity::{self, sessions},
+    install_tls_provider, validate_app_access,
+};
 use mttx_authz::{
     CallerIdentity, DeploymentsApprove, DeploymentsWrite, Grant, Identity, Requirement,
     TenantsCreate, testing::mint,
@@ -191,7 +197,7 @@ impl TestServerBuilder {
             settings.services_url = Some(issuer.issuer().to_owned());
         }
         settings.management_url = self.management_url.as_deref().map(|template| {
-            mttx_api_backend::settings::parse_management_template(template)
+            mttx_api_backend::util::settings::parse_management_template(template)
                 .expect("a valid management URL template")
         });
         settings.trusted_domains = self.trusted_domains;
@@ -235,9 +241,9 @@ impl TestServerBuilder {
         .expect("trust the fake Apple device CA");
 
         let connection = self.cloud.is_some().then(|| {
-            Background(tokio::spawn(mttx_api_backend::services::run(Arc::clone(
-                &state,
-            ))))
+            Background(tokio::spawn(mttx_api_backend::cloud::services::run(
+                Arc::clone(&state),
+            )))
         });
         validate_app_access(Arc::clone(&state)).expect("the app declares its access control");
         let router = Arc::new(app_router(Arc::clone(&state)));
@@ -528,7 +534,10 @@ impl TestServer {
         let sha = mttx_domain::Sha256::from_hex(hex).expect("sha256");
         self.state
             .storage
-            .put(&mttx_api_backend::keys::config_key(tenant, &sha), &bytes)
+            .put(
+                &mttx_api_backend::deploy::keys::config_key(tenant, &sha),
+                &bytes,
+            )
             .await
             .expect("store config");
         sha
@@ -551,7 +560,7 @@ impl TestServer {
 
     /// The server key's ID. Panics when Cloud Services is off.
     pub async fn server_key_id(&self) -> String {
-        mttx_api_backend::services::key_id(&self.state)
+        mttx_api_backend::cloud::services::key_id(&self.state)
             .await
             .expect("read the server key")
             .expect("the server key needs Cloud Services on")
@@ -600,7 +609,7 @@ impl TestServer {
     ) -> Credential {
         let key = crate::keys::DpopKey::generate();
         let claims = serde_json::json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
-        let identity = identity::identity_from_claims(provider, email.as_str(), &claims);
+        let identity = identity::sign_in::identity_from_claims(provider, email.as_str(), &claims);
         let idp_refresh_token = match (origin, &self.oidc) {
             (Origin::Mattrax, Some(idp)) => {
                 let refresh = format!("refresh-{}", crate::new_ulid());
@@ -616,13 +625,13 @@ impl TestServer {
                 Some(
                     self.state
                         .crypto
-                        .encrypt_string(identity::SECRET_PURPOSE, &refresh)
+                        .encrypt_string(identity::sign_in::SECRET_PURPOSE, &refresh)
                         .expect("seal the refresh token"),
                 )
             }
             _ => None,
         };
-        let sign_in = identity::SignIn {
+        let sign_in = identity::sign_in::SignIn {
             identity,
             origin: origin.clone(),
             idp_refresh_token,

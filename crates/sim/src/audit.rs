@@ -519,9 +519,11 @@ impl World {
         let now = self.shared.clock.now();
         let acting = match created_by {
             crate::creators::CreatedBy::Secret => person_key(
-                mttx_api_backend::creation::SETUP_SECRET_PROVIDER,
-                &mttx_api_backend::creation::SecretHash::of(crate::creators::OPERATOR_SECRET)
-                    .to_hex(),
+                mttx_api_backend::cloud::creation::SETUP_SECRET_PROVIDER,
+                &mttx_api_backend::cloud::creation::SecretHash::of(
+                    crate::creators::OPERATOR_SECRET,
+                )
+                .to_hex(),
             ),
             crate::creators::CreatedBy::Account(actor) => {
                 person_key(&self.server_mattrax_identity(), actor.email().as_str())

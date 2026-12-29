@@ -9,7 +9,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_api_backend::blob_token::{self, Token};
+use mttx_api_backend::deploy::blob_token::{self, Token};
 use mttx_domain::{DeploymentId, Email, FileInfo, Sha256};
 use mttx_testkit::{
     PUBLIC_URL, StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, file_ref,

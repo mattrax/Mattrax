@@ -8,7 +8,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_api_backend::deployment_secrets::load_secret_map;
+use mttx_api_backend::deploy::deployment_secrets::load_secret_map;
 use mttx_domain::{
     DeploymentDetail, DeploymentId, SecretInfo, SecretName, SecretRef, SecretVersion,
 };

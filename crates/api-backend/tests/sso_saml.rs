@@ -9,8 +9,8 @@
 use std::sync::{Arc, Mutex};
 
 use http::StatusCode;
-use mttx_api_backend::fetch_cache::FetchCache;
-use mttx_api_backend::sso::{MetadataError, metadata_descriptor};
+use mttx_api_backend::identity::sso::{MetadataError, metadata_descriptor};
+use mttx_api_backend::net::fetch_cache::FetchCache;
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Email, TenantId, Timestamp};
 use mttx_testkit::TestClock;

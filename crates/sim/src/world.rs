@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::{Method, StatusCode};
-use mttx_api_backend::crypto::SecretCrypto;
-use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_access};
+use mttx_api_backend::util::crypto::SecretCrypto;
+use mttx_api_backend::util::settings::Settings;
+use mttx_api_backend::{app_router, identity::sessions, install_tls_provider, validate_app_access};
 use mttx_depot::{CommandState, Depot};
 use mttx_domain::{
     Clock, DeploymentId, DeviceActionKind, DevicePlatform, DeviceState, Entropy, TenantId,
@@ -38,10 +38,10 @@ use android_dm_protocol::{
     DeviceDescriptor, EncryptedResponse, EnrollmentCompleteResponse, MDM_PREFIX, SyncRequest,
     envelope,
 };
-use mttx_api_backend::handoffs::HANDOFF_COOKIE;
-use mttx_api_backend::identity;
-use mttx_api_backend::identity::Origin;
-use mttx_api_backend::sso::BINDING_COOKIE;
+use mttx_api_backend::identity::handoffs::HANDOFF_COOKIE;
+use mttx_api_backend::identity::sign_in;
+use mttx_api_backend::identity::sign_in::Origin;
+use mttx_api_backend::identity::sso::BINDING_COOKIE;
 use mttx_client::Context;
 use mttx_domain::EntropyRng;
 use mttx_services_sdk::Allowance;
@@ -470,7 +470,7 @@ impl Replica {
             clippy::disallowed_methods,
             reason = "the connection runs for the replica's life on the trial's runtime, as mattrax serve runs it; the world settles it after every step and aborts it with the replica"
         )]
-        let connection = tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
+        let connection = tokio::spawn(mttx_api_backend::cloud::services::run(Arc::clone(&state)));
         Self {
             state,
             router,
@@ -950,18 +950,18 @@ impl World {
         let claims =
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity =
-            identity::identity_from_claims(&self.people_identity(), email.as_str(), &claims);
+            sign_in::identity_from_claims(&self.people_identity(), email.as_str(), &claims);
         let origin = match &self.home {
             Some(home) => Origin::Tenant(home.clone(), idp::PROVIDER_ID.to_owned()),
             None => Origin::Mattrax,
         };
         let sealed = state
             .crypto
-            .encrypt_string(identity::SECRET_PURPOSE, &refresh)
+            .encrypt_string(sign_in::SECRET_PURPOSE, &refresh)
             .map_err(|error| Failure::new("sign-in", format!("{error:?}")))?;
         let secret = sessions::create(
             &state.env(),
-            &identity::SignIn {
+            &sign_in::SignIn {
                 identity,
                 origin,
                 idp_refresh_token: Some(sealed),
@@ -2870,7 +2870,7 @@ impl World {
             http::header::CONTENT_TYPE,
             http::HeaderValue::from_static("application/json"),
         );
-        let response = mttx_api_backend::management::handle_request(
+        let response = mttx_api_backend::http::management::handle_request(
             &self.replicas[replica].state,
             &method,
             &uri,
@@ -3248,7 +3248,7 @@ impl World {
         replica: usize,
     ) -> Result<bool, Failure> {
         let id = self.tenants[tenant].id.clone();
-        let stored = mttx_api_backend::services::allowance(&self.replicas[0].state, &id)
+        let stored = mttx_api_backend::cloud::services::allowance(&self.replicas[0].state, &id)
             .await
             .map_err(|error| Failure::new("setup", error))?;
         let state = &self.replicas[self.replica(replica)].state;

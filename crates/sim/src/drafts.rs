@@ -374,7 +374,7 @@ impl World {
                     .map(Some)
             }) as Task<'_, Result<Option<Outcome>, Failure>>;
             let sweep = Box::pin(async move {
-                mttx_api_backend::purge::run_once(&purge_state).await;
+                mttx_api_backend::jobs::purge::run_once(&purge_state).await;
                 Ok(None)
             }) as Task<'_, Result<Option<Outcome>, Failure>>;
             world

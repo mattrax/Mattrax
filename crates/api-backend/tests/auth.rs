@@ -7,9 +7,9 @@
 #![allow(clippy::unwrap_used)]
 
 use http::StatusCode;
-use mttx_api_backend::identity;
-use mttx_api_backend::identity::Origin;
-use mttx_api_backend::sessions;
+use mttx_api_backend::identity::sessions;
+use mttx_api_backend::identity::sign_in;
+use mttx_api_backend::identity::sign_in::Origin;
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Email, TenantId};
 use mttx_testkit::TestClock;
@@ -24,10 +24,10 @@ async fn cookie_session_through(
     email: &str,
 ) -> String {
     let claims = json!({ "sub": subject, "email": email, "email_verified": true });
-    let identity = identity::identity_from_claims(provider, subject, &claims);
+    let identity = sign_in::identity_from_claims(provider, subject, &claims);
     sessions::create(
         &server.state.env(),
-        &identity::SignIn {
+        &sign_in::SignIn {
             identity,
             origin: origin.clone(),
             idp_refresh_token: None,
@@ -420,7 +420,7 @@ async fn revoking_ends_a_session_at_once_and_a_purge_pass_keeps_live_ones() {
         .assert_status(StatusCode::NO_CONTENT);
     assert!(!session_is_stored(&server, &revoked).await);
 
-    mttx_api_backend::purge::run_once(&server.state).await;
+    mttx_api_backend::jobs::purge::run_once(&server.state).await;
 
     assert!(session_is_stored(&server, &live).await);
     server

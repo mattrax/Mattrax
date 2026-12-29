@@ -2,6 +2,12 @@
 
 use std::sync::Arc;
 
+use android::android_admin;
+use apple::apple_admin;
+use http::{
+    handlers_audit, handlers_auth, handlers_deployments, handlers_domains, handlers_secrets,
+    handlers_tenants, system,
+};
 use ruse::{Api, Router};
 
 /// Installs the ring rustls crypto provider for reqwest and SMTP TLS clients.
@@ -10,72 +16,23 @@ pub fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-pub mod access;
-pub mod analytics;
-pub mod android_admin;
-pub mod android_deploy;
+pub mod android;
 pub mod app;
-pub mod apple_admin;
-pub mod apple_deploy;
-pub mod apple_device;
-pub mod apple_pki;
-pub mod apple_push;
-pub mod auth;
-pub mod blob_token;
-pub mod branding;
-pub mod catalog_cache;
-pub mod cloud_link;
-pub mod config_cache;
-pub mod creation;
-pub mod crypto;
-mod deployment_lint;
-mod deployment_prepare;
-pub mod deployment_secrets;
-pub mod device_actions;
-pub mod dns;
-pub mod domain_connect;
-pub mod dpop;
-pub mod enrollment;
-pub mod env;
-pub mod fetch_cache;
-pub mod handlers_audit;
-pub mod handlers_auth;
-pub mod handlers_deployments;
-pub mod handlers_domains;
-pub mod handlers_files;
-pub mod handlers_secrets;
-pub mod handlers_tenants;
-pub mod handoff_machine;
-pub mod handoffs;
-pub mod hosts;
+pub mod apple;
+pub mod cloud;
+pub mod deploy;
+pub mod http;
 mod http_util;
 pub mod identity;
-pub mod keys;
-mod lease;
-mod lru;
-pub mod management;
-pub mod management_key;
-pub mod oidc;
-pub mod origin;
-pub mod providers;
-pub mod purge;
-pub mod services;
-pub mod sessions;
-pub mod settings;
-pub mod sso;
+pub mod jobs;
+pub mod net;
 pub mod state;
-pub mod sweep;
-pub mod system;
-mod time;
-pub mod tls;
-pub mod warnings;
-pub mod windows_deploy;
-pub mod windows_discovery;
-pub mod worker;
+pub mod util;
+pub mod windows;
 
 pub use app::{app_router, validate_app_access};
-pub use crypto::SecretCrypto;
 pub use state::ApiState;
+pub use util::crypto::SecretCrypto;
 
 /// The sign-in protocol and OAuth routes at the origin root, where identity
 /// providers, browsers and clients reach them.

@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used)]
 
 use http::StatusCode;
-use mttx_api_backend::sessions::{self, StoredSession};
+use mttx_api_backend::identity::sessions::{self, StoredSession};
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Clock, Email};
 use mttx_testkit::TestClock;
