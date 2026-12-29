@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_api::{SignInProvider, SignInProvidersQuery};
-use mttx_config_schema::ProviderIdentity;
+use mttx_config_schema::{MATTRAX_PROVIDER, ProviderIdentity};
 use mttx_domain::TenantId;
 
 use crate::client::{Client, normalise_server};
@@ -16,9 +16,6 @@ use crate::credentials::{Credentials, StoredCredential, StoredKey};
 use crate::dpop::DpopKey;
 use crate::error::Error;
 use crate::services::Services;
-
-/// The ID of the built-in Mattrax SSO provider.
-pub const MATTRAX_PROVIDER: &str = "mattrax";
 
 /// Which credential a tenant command uses.
 #[derive(Clone, Debug, PartialEq, Eq)]

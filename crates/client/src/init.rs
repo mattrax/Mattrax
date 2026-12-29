@@ -6,7 +6,7 @@ use mttx_domain::{Email, TenantId};
 use serde_json::json;
 
 use crate::error::Error;
-use crate::select::MATTRAX_PROVIDER;
+use mttx_config_schema::MATTRAX_PROVIDER;
 
 /// What a setup secret's genesis configuration grants: the first administrator,
 /// by email or subject, through one sign-in provider.
