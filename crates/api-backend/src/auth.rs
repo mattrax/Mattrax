@@ -17,7 +17,9 @@ use mttx_authz::{
 use mttx_domain::audit::{
     AuditActor, AuditData, AuditEvent, Credential, Outcome, RequestOrigin, SessionHint,
 };
-use mttx_domain::{AuditEventId, DeviceId, DevicePlatform, Identifier, PermissionSet, TenantId};
+use mttx_domain::{
+    AuditEventId, DeviceId, DevicePlatform, Identifier, PermissionSet, TenantId, Timestamp,
+};
 use ruse::{Body, Errors, LayerRequest, Next, PeerAddr, StatusCode};
 
 use crate::access::TenantContext;
@@ -99,7 +101,8 @@ impl Presented {
 /// Reads and checks the request's credential shape: the DPoP proof, the
 /// cookie's origin. Doesn't look the credential up.
 pub fn present(
-    state: &ApiState,
+    base_url: &str,
+    now: Timestamp,
     headers: &http::HeaderMap,
     method: &http::Method,
     uri: &http::Uri,
@@ -118,10 +121,9 @@ pub fn present(
                 .get("dpop")
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| unauthorized("a DPoP proof is required with a DPoP token"))?;
-            let url = format!("{}{}", state.base_url().trim_end_matches('/'), uri.path());
-            let verified =
-                crate::dpop::verify(proof, method.as_str(), &url, Some(token), state.now())
-                    .map_err(|error| unauthorized(error.to_string()))?;
+            let url = format!("{}{}", base_url.trim_end_matches('/'), uri.path());
+            let verified = crate::dpop::verify(proof, method.as_str(), &url, Some(token), now)
+                .map_err(|error| unauthorized(error.to_string()))?;
             if token.contains('.') {
                 return Ok(Presented::MattraxToken {
                     token: token.to_owned(),
@@ -143,7 +145,7 @@ pub fn present(
             let origin = headers
                 .get(http::header::ORIGIN)
                 .and_then(|value| value.to_str().ok());
-            if origin != Some(state.base_url().trim_end_matches('/')) {
+            if origin != Some(base_url.trim_end_matches('/')) {
                 return Err(forbidden(
                     "origin-mismatch",
                     "this request must come from the server's own origin",
@@ -178,7 +180,7 @@ impl ApiState {
         uri: &http::Uri,
         tenant: Option<&TenantContext>,
     ) -> Result<(Caller, Credential), Errors<()>> {
-        let presented = present(self, headers, method, uri)?;
+        let presented = present(self.base_url(), self.now(), headers, method, uri)?;
         let credential = presented.credential();
         let caller = match presented {
             Presented::Cookie(secret) => sessions::authenticate(&self.env(), &secret, None).await?,
