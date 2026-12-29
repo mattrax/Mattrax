@@ -20,7 +20,7 @@ impl World {
         let replica = self.env.steps() % self.env.replica_count();
         let mut deleted = Vec::new();
         for tenant in 0..self.env.tenant_count() {
-            deleted.push(self.tenant_deleted(tenant).await?);
+            deleted.push(self.env.tenant_deleted(tenant).await?);
         }
         let sessions = self.saml.sessions();
         let mut ended = Vec::new();
@@ -29,7 +29,9 @@ impl World {
             let mut listed_expected = BTreeSet::new();
             let mut alive = false;
             for tenant in 0..self.env.tenant_count() {
-                let expected = self.saml_expected(session, tenant, &deleted);
+                let expected = self
+                    .saml
+                    .saml_expected(&mut self.env, session, tenant, &deleted);
                 let id = self.env.tenant(tenant).id.clone();
                 let reply = self
                     .env

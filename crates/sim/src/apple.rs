@@ -1099,7 +1099,8 @@ impl World {
         let id = self.env.tenant(tenant).id.clone();
         let mut extras = active.extras.clone();
         extras.apple = true;
-        let config = self.config_with(
+        let config = self.saml.config_with(
+            &self.env,
             &id,
             &active.access,
             active.max_devices,

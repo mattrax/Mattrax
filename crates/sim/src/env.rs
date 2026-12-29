@@ -228,6 +228,18 @@ impl Env {
         taken
     }
 
+    /// Whether the depot holds `tenant` as soft-deleted, or not at all.
+    pub(crate) async fn tenant_deleted(&self, tenant: usize) -> Result<bool, Failure> {
+        let id = self.tenant(tenant).id.clone();
+        Ok(self
+            .depot()
+            .tenant_record(&id)
+            .await
+            .map_err(|error| Failure::new("setup", error.to_string()))?
+            .map(|record| record.tenant)
+            .is_none_or(|record| record.deleted_at.is_some()))
+    }
+
     pub(crate) fn steps(&self) -> usize {
         self.steps
     }

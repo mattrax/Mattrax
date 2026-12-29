@@ -1383,8 +1383,16 @@ impl World {
             } => self.csrf(*actor, *replica, *tenant, *target).await?,
             Action::Services(action) => self.services.act_services(&mut self.env, action).await?,
             Action::Apple(action) => self.act_apple(action).await?,
-            Action::Ci(action) => self.act_ci(action).await?,
-            Action::Saml(action) => self.act_saml(action).await?,
+            Action::Ci(action) => {
+                self.ci
+                    .act_ci(&mut self.env, &self.services.fake, &self.saml, action)
+                    .await?
+            }
+            Action::Saml(action) => {
+                self.saml
+                    .act_saml(&mut self.env, &self.services.fake, action)
+                    .await?
+            }
             Action::Draft(action) => self.act_draft(action).await?,
             Action::CheckIn {
                 replica,
@@ -1670,7 +1678,9 @@ impl World {
         let trusted = self.trusted_creator(actor, replica, creator);
         if creator != Creator::Services || self.config().provider == Provider::Tenant {
             let access = BTreeMap::from([(actor, Role::Administrator)]);
-            body["config"] = self.config_with(id, &access, None, false, &Extras::default());
+            body["config"] =
+                self.saml
+                    .config_with(&self.env, id, &access, None, false, &Extras::default());
         }
         Ok(Some((body, trusted)))
     }
@@ -2798,32 +2808,4 @@ pub(crate) fn deploy_access(creator: Actor, grants: &[Grant]) -> BTreeMap<Actor,
         }
     }
     access
-}
-
-impl World {
-    /// A configuration whose access grants `access` through the people's
-    /// provider, with each module's part from `extras`.
-    pub(crate) fn config_with(
-        &self,
-        tenant: &TenantId,
-        access: &BTreeMap<Actor, Role>,
-        max_devices: Option<u32>,
-        android: bool,
-        extras: &Extras,
-    ) -> Value {
-        let mut config = config_json(
-            self.config().provider,
-            tenant.as_str(),
-            access,
-            max_devices,
-            android,
-        );
-        if extras.domain {
-            config["tenant"]["domain"] = json!("example.test");
-        }
-        crate::apple::extend_config(extras.apple, &mut config);
-        crate::ci::extend_config(&extras.ci, &mut config);
-        crate::saml::extend_config(&self.saml, extras.saml.as_ref(), &mut config);
-        config
-    }
 }

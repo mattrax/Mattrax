@@ -47,7 +47,7 @@ impl World {
                         None,
                     )
                     .await?;
-                if reply.status == 404 && self.tenant_deleted(tenant).await? {
+                if reply.status == 404 && self.env.tenant_deleted(tenant).await? {
                     continue;
                 }
                 expect_denied(&reply, "no-cross-kind-identity")?;

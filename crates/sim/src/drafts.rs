@@ -233,7 +233,8 @@ impl World {
             apple: false,
             ..active.extras.clone()
         };
-        let mut config = self.config_with(
+        let mut config = self.saml.config_with(
+            &self.env,
             &model.id,
             &active.access,
             active.max_devices,

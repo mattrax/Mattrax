@@ -35,16 +35,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::base::config::PUBLIC_URL;
+use crate::base::config::config_json;
 use crate::base::failure::{Failure, Reply};
 use crate::base::people::{Actor, Role};
 use crate::base::seams::Prng;
 use crate::base::seams::{SimEntropy, splitmix};
 use crate::base::util::lock;
 use crate::ctx::Ctx;
+use crate::env::Env;
+use crate::fakes::services::ServicesFake;
 use crate::state::grants::Extras;
 use crate::state::tenant::TenantModel;
 use crate::trace::Action;
 use crate::world::{SESSION_COOKIE, World};
+use mttx_domain::TenantId;
 
 /// The IdP's entity ID, which every assertion's `Issuer` names.
 pub const IDP_ENTITY_ID: &str = "https://saml.example.test/idp";
@@ -453,6 +457,35 @@ pub(crate) fn generate_extras(prng: &mut Prng, world: &World, _tenant: usize, ex
 
 /// Adds this module's part of a generated configuration: the SAML provider
 /// with the IdP's metadata for the grant's key, and its access entries.
+impl SamlWorld {
+    /// A configuration whose access grants `access` through the people's
+    /// provider, with each module's part from `extras`.
+    pub(crate) fn config_with(
+        &self,
+        env: &Env,
+        tenant: &TenantId,
+        access: &BTreeMap<Actor, Role>,
+        max_devices: Option<u32>,
+        android: bool,
+        extras: &Extras,
+    ) -> Value {
+        let mut config = config_json(
+            env.config().provider,
+            tenant.as_str(),
+            access,
+            max_devices,
+            android,
+        );
+        if extras.domain {
+            config["tenant"]["domain"] = json!("example.test");
+        }
+        crate::apple::extend_config(extras.apple, &mut config);
+        crate::ci::extend_config(&extras.ci, &mut config);
+        extend_config(self, extras.saml.as_ref(), &mut config);
+        config
+    }
+}
+
 pub(crate) fn extend_config(saml: &SamlWorld, grant: Option<&SamlGrant>, config: &mut Value) {
     let Some(grant) = grant else {
         return;
@@ -536,15 +569,15 @@ impl Expected {
     }
 }
 
-impl World {
+impl SamlWorld {
     /// The server's SP metadata, parsed once.
-    async fn saml_sp(&mut self, replica: usize) -> Result<SpDescriptor, Failure> {
-        if let Some(cached) = self.saml.remembered_metadata() {
+    async fn saml_sp(&mut self, env: &mut Env, replica: usize) -> Result<SpDescriptor, Failure> {
+        if let Some(cached) = self.remembered_metadata() {
             return Ok(cached);
         }
-        let index = self.env.replica_slot(replica);
+        let index = env.replica_slot(replica);
         let response = TestRequest::new(
-            &*self.env.replica(index).router,
+            &*env.replica(index).router,
             Method::GET,
             "/auth/sso/metadata",
         )
@@ -558,46 +591,44 @@ impl World {
         }
         let descriptor = SpDescriptor::from_metadata_xml(response.text().as_bytes())
             .map_err(|error| Failure::new("saml-sign-in", format!("SP metadata: {error}")))?;
-        self.saml.remember_metadata(&descriptor);
+        self.remember_metadata(&descriptor);
         Ok(descriptor)
     }
 
     /// Posts a SAML response to a replica's ACS from the browser holding `binding`.
     async fn post_acs(
         &self,
+        env: &Env,
+        cloud: &ServicesFake,
         replica: usize,
         response: &str,
         relay_state: &str,
         binding: &str,
     ) -> Result<Reply, Failure> {
-        let index = self.env.replica_slot(replica);
-        let request = TestRequest::new(
-            &*self.env.replica(index).router,
-            Method::POST,
-            "/auth/sso/acs",
-        )
-        .header(
-            "cookie",
-            format!(
-                "{}={binding}",
-                mttx_api_backend::identity::sso::BINDING_COOKIE
-            ),
-        )
-        .form(&[("SAMLResponse", response), ("RelayState", relay_state)]);
-        self.env
-            .finish(
-                &self.services.fake,
-                "/auth/sso/acs",
-                &format!("POST /auth/sso/acs on replica {index}"),
-                request,
+        let index = env.replica_slot(replica);
+        let request = TestRequest::new(&*env.replica(index).router, Method::POST, "/auth/sso/acs")
+            .header(
+                "cookie",
+                format!(
+                    "{}={binding}",
+                    mttx_api_backend::identity::sso::BINDING_COOKIE
+                ),
             )
-            .await
+            .form(&[("SAMLResponse", response), ("RelayState", relay_state)]);
+        env.finish(
+            cloud,
+            "/auth/sso/acs",
+            &format!("POST /auth/sso/acs on replica {index}"),
+            request,
+        )
+        .await
     }
 
     /// What the IdP answers to the `AuthnRequest` at `location`, as the form
     /// the browser posts back: `(SAMLResponse, RelayState)`.
     fn idp_answer(
         &self,
+        env: &Env,
         sp: &SpDescriptor,
         location: &url::Url,
         actor: Actor,
@@ -620,10 +651,9 @@ impl World {
                 .into_bytes();
         }
         let key = self
-            .saml
             .idp_for(twist == SamlTwist::ForeignKey)
             .map_err(idp_failure)?;
-        let now = system_time(self.env.now_unix());
+        let now = system_time(env.now_unix());
         let parsed = key
             .idp
             .consume_authn_request(ConsumeAuthnRequest {
@@ -640,7 +670,7 @@ impl World {
             })
             .map_err(|error| idp_failure(format!("consuming the AuthnRequest: {error}")))?;
         let mut nonce = [0_u8; 8];
-        self.env.entropy().fill_bytes(&mut nonce);
+        env.entropy().fill_bytes(&mut nonce);
         let nonce = u64::from_le_bytes(nonce);
         let name_id = match twist {
             SamlTwist::Transient => NameId::new(format!("_t{nonce:016x}"), NameIdFormat::Transient),
@@ -648,7 +678,6 @@ impl World {
         };
         let mut attributes = vec![Attribute::new("email", vec![actor.email().to_string()])];
         let groups: Vec<String> = self
-            .saml
             .groups_of(actor)
             .into_iter()
             .map(|group| group.name().to_owned())
@@ -697,24 +726,25 @@ impl World {
 
     async fn saml_sign_in(
         &mut self,
+        env: &mut Env,
+        cloud: &ServicesFake,
         actor: Actor,
         tenant: usize,
         replica: usize,
         twist: SamlTwist,
     ) -> Result<(), Failure> {
-        let Some(tenant) = self.env.tenant_slot(tenant) else {
+        let Some(tenant) = env.tenant_slot(tenant) else {
             return Ok(());
         };
-        if twist == SamlTwist::ForeignKey && !self.saml.can_rotate() {
+        if twist == SamlTwist::ForeignKey && !self.can_rotate() {
             return Ok(());
         }
-        let id = self.env.tenant(tenant).id.clone();
-        let deleted = self.tenant_deleted(tenant).await?;
-        let grant = active_grant(self.env.tenant_slice(), tenant);
-        let start = self
-            .env
+        let id = env.tenant(tenant).id.clone();
+        let deleted = env.tenant_deleted(tenant).await?;
+        let grant = active_grant(env.tenant_slice(), tenant);
+        let start = env
             .browser(
-                &self.services.fake,
+                cloud,
                 replica,
                 Method::POST,
                 "/internal/auth/sso/start",
@@ -745,7 +775,7 @@ impl World {
             if start.status != 404 {
                 return fail("saml-sign-in", &start, "the tenant has no SAML provider");
             }
-            self.env.cover("saml-no-provider");
+            env.cover("saml-no-provider");
             return Ok(());
         };
         let (Some(location), Some(binding)) = (
@@ -759,14 +789,14 @@ impl World {
         if start.status != 303 || !location.as_str().starts_with(IDP_SSO_URL) {
             return fail("saml-sign-in", &start, "expected a redirect to the IdP");
         }
-        if self.saml.is_removed(actor) {
-            self.env.cover("saml-idp-refused");
+        if self.is_removed(actor) {
+            env.cover("saml-idp-refused");
             return Ok(());
         }
-        let sp = self.saml_sp(replica).await?;
-        let (response, relay_state) = self.idp_answer(&sp, &location, actor, twist)?;
+        let sp = self.saml_sp(env, replica).await?;
+        let (response, relay_state) = self.idp_answer(env, &sp, &location, actor, twist)?;
         let reply = self
-            .post_acs(replica, &response, &relay_state, &binding)
+            .post_acs(env, cloud, replica, &response, &relay_state, &binding)
             .await?;
         let rejected = reply.status == 401 && reply.code() == Some("saml-rejected");
         let refusal = match twist {
@@ -774,7 +804,7 @@ impl World {
             SamlTwist::Tampered => Some("saml-tampered-refused"),
             SamlTwist::ForeignKey => Some("saml-foreign-key-refused"),
             SamlTwist::Garbage => Some("saml-malformed-refused"),
-            SamlTwist::None | SamlTwist::Replay if !self.saml.is_current(grant.key) => {
+            SamlTwist::None | SamlTwist::Replay if !self.is_current(grant.key) => {
                 Some("saml-rotated-refused")
             }
             SamlTwist::None | SamlTwist::Replay => None,
@@ -784,25 +814,25 @@ impl World {
             if !rejected && !garbage {
                 return fail("saml-assertion", &reply, "the assertion must be refused");
             }
-            self.env.cover(label);
+            env.cover(label);
             return Ok(());
         }
-        let groups = self.saml.groups_of(actor);
+        let groups = self.groups_of(actor);
         if granted_roles(&grant, actor, &groups).is_empty() {
             if reply.status != 403 || reply.code() != Some("not-granted") {
                 return fail("effective-access", &reply, "no entry grants this person");
             }
-            self.env.cover("saml-not-granted");
+            env.cover("saml-not-granted");
             return Ok(());
         }
         let Some(secret) = reply.cookie(SESSION_COOKIE).filter(|_| reply.status == 303) else {
             return fail("saml-sign-in", &reply, "the sign-in must create a session");
         };
-        self.env.remember_secret(secret.clone());
-        self.env.cover("saml-signed-in");
+        env.remember_secret(secret.clone());
+        env.cover("saml-signed-in");
         if twist == SamlTwist::Replay {
             let again = self
-                .post_acs(replica + 1, &response, &relay_state, &binding)
+                .post_acs(env, cloud, replica + 1, &response, &relay_state, &binding)
                 .await?;
             if again.status != 400 || again.code() != Some("invalid-state") {
                 return fail(
@@ -811,21 +841,27 @@ impl World {
                     "a SAML assertion was accepted a second time",
                 );
             }
-            self.env.cover("saml-replay-refused");
+            env.cover("saml-replay-refused");
         }
-        self.saml.record_accepted(response, relay_state, binding);
-        let signed_in_at = self.env.now_unix();
-        self.saml
-            .record_session(actor, secret, tenant, signed_in_at, groups);
+        self.record_accepted(response, relay_state, binding);
+        let signed_in_at = env.now_unix();
+        self.record_session(actor, secret, tenant, signed_in_at, groups);
         Ok(())
     }
 
-    async fn saml_replay_last(&mut self, replica: usize) -> Result<(), Failure> {
-        let Some(accepted) = self.saml.last_accepted() else {
+    async fn saml_replay_last(
+        &mut self,
+        env: &mut Env,
+        cloud: &ServicesFake,
+        replica: usize,
+    ) -> Result<(), Failure> {
+        let Some(accepted) = self.last_accepted() else {
             return Ok(());
         };
         let reply = self
             .post_acs(
+                env,
+                cloud,
                 replica,
                 &accepted.response,
                 &accepted.relay_state,
@@ -841,37 +877,45 @@ impl World {
                 ),
             ));
         }
-        self.env.cover("saml-replay-refused");
+        env.cover("saml-replay-refused");
         Ok(())
     }
 
-    pub(crate) async fn act_saml(&mut self, action: &SamlAction) -> Result<(), Failure> {
+    pub(crate) async fn act_saml(
+        &mut self,
+        env: &mut Env,
+        cloud: &ServicesFake,
+        action: &SamlAction,
+    ) -> Result<(), Failure> {
         match action {
             SamlAction::SignIn {
                 actor,
                 tenant,
                 replica,
                 twist,
-            } => self.saml_sign_in(*actor, *tenant, *replica, *twist).await,
-            SamlAction::ReplayLast { replica } => self.saml_replay_last(*replica).await,
+            } => {
+                self.saml_sign_in(env, cloud, *actor, *tenant, *replica, *twist)
+                    .await
+            }
+            SamlAction::ReplayLast { replica } => self.saml_replay_last(env, cloud, *replica).await,
             SamlAction::RotateKey => {
-                if !self.saml.can_rotate() {
+                if !self.can_rotate() {
                     return Ok(());
                 }
-                self.saml.rotate();
-                self.env.cover("saml-key-rotated");
+                self.rotate();
+                env.cover("saml-key-rotated");
                 Ok(())
             }
             SamlAction::RemoveUser { actor } => {
-                self.saml.remove_user(*actor);
+                self.remove_user(*actor);
                 Ok(())
             }
             SamlAction::RestoreUser { actor } => {
-                self.saml.restore_user(*actor);
+                self.restore_user(*actor);
                 Ok(())
             }
             SamlAction::ToggleGroup { actor, group } => {
-                self.saml.toggle_group(*actor, *group);
+                self.toggle_group(*actor, *group);
                 Ok(())
             }
         }
@@ -881,6 +925,7 @@ impl World {
     /// tenants are deleted.
     pub(crate) fn saml_expected(
         &self,
+        env: &Env,
         session: &SamlSession,
         tenant: usize,
         deleted: &[bool],
@@ -888,9 +933,9 @@ impl World {
         if deleted.get(tenant).copied().unwrap_or(true) || deleted[session.origin] {
             return Expected::NotFound;
         }
-        let age = self.env.now_unix() - session.signed_in_at;
+        let age = env.now_unix() - session.signed_in_at;
         let through = |tenant: usize| {
-            active_grant(self.env.tenant_slice(), tenant)
+            active_grant(env.tenant_slice(), tenant)
                 .filter(|grant| grant.key == session.key && age <= grant.max_age.seconds())
         };
         if through(session.origin).is_none() {

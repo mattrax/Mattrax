@@ -201,7 +201,7 @@ impl World {
                 }
                 prepared.path = format!("{base}/deployments");
                 prepared.body = Some(json!({
-                    "config": self.config_with(&id, &access, *max_devices, true, extras),
+                    "config": self.saml.config_with(&self.env, &id, &access, *max_devices, true, extras),
                     "message": "simulation",
                 }));
                 prepared.intent = Some(Intent::Deployment {
