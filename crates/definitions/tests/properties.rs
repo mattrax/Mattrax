@@ -6,7 +6,9 @@ use mttx_definitions::{
     WindowsEdition, WindowsFormat, WindowsNode, WindowsSupport, bundle, check_definition,
     check_source, load, load_bundle,
 };
-use mttx_source::SourceFile;
+use std::path::Path;
+
+use mttx_source::{SourceFile, parse_document};
 use serde_json::json;
 
 const TEXTS: &[&str] = &[
@@ -423,6 +425,52 @@ fn load_never_panics_on_arbitrary_text(bytes: Vec<u8>) {
     let mut with_text_definition = files;
     with_text_definition.push(SourceFile::new("definitions/text.yaml", text));
     let _ = load(with_text_definition);
+}
+
+const MUTATIONS: &[char] = &[
+    '0', '7', '-', '.', ':', '"', '\'', '[', ']', '{', '}', '!', '~', '\n', ' ', 'n', 'x', '#',
+    '*', '&',
+];
+
+fn mutated(text: &str, bytes: &[u8]) -> String {
+    let mut characters: Vec<char> = text.chars().collect();
+    for pair in bytes.chunks_exact(2) {
+        if characters.is_empty() {
+            break;
+        }
+        let position = usize::from(pair[0]) % characters.len();
+        characters[position] = MUTATIONS[usize::from(pair[1]) % MUTATIONS.len()];
+    }
+    characters.into_iter().collect()
+}
+
+#[tear_pbt::test]
+fn serialised_definitions_decode_without_a_json_tree(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    for definition in &source.definitions {
+        let text = serde_norway::to_string(definition).unwrap();
+        let root = parse_document(Path::new("definition.yaml"), &text, &mut Vec::new()).unwrap();
+        assert_eq!(root.decode::<Definition>().as_ref(), Some(definition));
+    }
+}
+
+#[tear_pbt::test]
+fn direct_decoding_agrees_with_the_json_form_on_mutated_text(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    for definition in &source.definitions {
+        let text = serde_norway::to_string(definition).unwrap();
+        let candidate = mutated(&text, &bytes);
+        let Some(root) = parse_document(Path::new("definition.yaml"), &candidate, &mut Vec::new())
+        else {
+            continue;
+        };
+        if let Some(decoded) = root.decode::<Definition>() {
+            let via_json = root
+                .to_json(&mut Vec::new())
+                .and_then(|value| serde_json::from_value::<Definition>(value).ok());
+            assert_eq!(Some(decoded), via_json, "{candidate}");
+        }
+    }
 }
 
 #[tear_pbt::test]
