@@ -27,6 +27,64 @@ const BUNDLE_FILE: &str = "definitions.json";
 /// The cache index: a source's spec, mapped to the hash of its bundle.
 const INDEX_FILE: &str = "index.json";
 
+/// The operating system whose cache convention applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Os {
+    MacOs,
+    Windows,
+    Other,
+}
+
+impl Os {
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Where definition bundles are cached for `os`: `$XDG_CACHE_HOME/mattrax/definitions` when that is
+/// set, else the platform's cache directory. `env` gives a variable's value, or `None` when unset.
+pub fn cache_dir_in(os: Os, env: impl Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    if let Some(xdg) = env("XDG_CACHE_HOME") {
+        return Ok(PathBuf::from(xdg).join("mattrax").join("definitions"));
+    }
+    let required = |name: &str| {
+        env(name).ok_or_else(|| format!("{name} is not set; cannot locate the definitions cache"))
+    };
+    let base = match os {
+        Os::MacOs => PathBuf::from(required("HOME")?)
+            .join("Library")
+            .join("Caches")
+            .join("Mattrax"),
+        Os::Windows => PathBuf::from(required("LOCALAPPDATA")?)
+            .join("Mattrax")
+            .join("cache"),
+        Os::Other => PathBuf::from(required("HOME")?)
+            .join(".cache")
+            .join("mattrax"),
+    };
+    Ok(base.join("definitions"))
+}
+
+/// The definitions cache directory for this machine, from the process environment.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "production seam: reads the cache location once, from the process environment"
+)]
+pub fn cache_dir() -> Result<PathBuf, String> {
+    cache_dir_in(Os::current(), |name| {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    })
+}
+
 /// Attaches every definition source the configuration lists to `resolved`: each bundle is
 /// written to `cache` by its hash, and uploaded with the deployment. Releases and commits are
 /// immutable, so their bundles are reused from the cache without network. With `offline`, a
@@ -47,19 +105,24 @@ pub async fn attach(
         let cached = key
             .as_deref()
             .and_then(|key| index.cached(context, cache, key));
-        let bytes = match (cached, &key) {
-            (Some(bytes), _) => bytes,
+        let (sha256, bytes, fetched) = match (cached, &key) {
+            (Some((sha256, bytes)), _) => (sha256, bytes, false),
             (None, Some(_)) if offline => {
                 return Err(Error::Other(format!(
                     "definition source {} is not cached; run `mttx validate` online once to fetch it",
                     describe(&site.spec)
                 )));
             }
-            (None, _) => fetch(context, cache, &site.spec, &site.base).await?,
+            (None, _) => {
+                let bytes = fetch(context, cache, &site.spec, &site.base).await?;
+                (Sha256::from_bytes(&bytes), bytes, true)
+            }
         };
         let source = load_bundle(&bytes)
             .map_err(|message| Error::Other(format!("{}: {message}", describe(&site.spec))))?;
-        let sha256 = store(context, cache, &bytes)?;
+        if fetched {
+            store(context, cache, &sha256, &bytes)?;
+        }
         if let Some(key) = key
             && index.0.get(&key) != Some(&sha256)
         {
@@ -263,14 +326,12 @@ fn cache_file(cache: &Path, sha256: &Sha256) -> PathBuf {
     cache.join(format!("{sha256}.json"))
 }
 
-/// Writes a bundle to the cache by its hash, returning the hash.
-fn store(context: &Context, cache: &Path, bytes: &[u8]) -> Result<Sha256, Error> {
-    let sha256 = Sha256::from_bytes(bytes);
+/// Writes a fetched bundle to the cache under its hash.
+fn store(context: &Context, cache: &Path, sha256: &Sha256, bytes: &[u8]) -> Result<(), Error> {
     context
         .files
-        .write(&cache_file(cache, &sha256), bytes, Mode::Shared)
-        .map_err(|error| Error::Other(format!("could not write the definitions cache: {error}")))?;
-    Ok(sha256)
+        .write(&cache_file(cache, sha256), bytes, Mode::Shared)
+        .map_err(|error| Error::Other(format!("could not write the definitions cache: {error}")))
 }
 
 /// The cache index: each cached spec, with the hash of its bundle.
@@ -304,10 +365,28 @@ impl Index {
             })
     }
 
-    /// The cached bundle for `key`, when its file is present and still has its hash.
-    fn cached(&self, context: &Context, cache: &Path, key: &str) -> Option<Vec<u8>> {
+    /// The cached bundle for `key` and its hash, when its file is present and still has that hash.
+    fn cached(&self, context: &Context, cache: &Path, key: &str) -> Option<(Sha256, Vec<u8>)> {
         let sha256 = self.0.get(key)?;
         let bytes = context.files.read(&cache_file(cache, sha256)).ok()?;
-        (Sha256::from_bytes(&bytes) == *sha256).then_some(bytes)
+        (Sha256::from_bytes(&bytes) == *sha256).then(|| (sha256.clone(), bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdg_cache_home_wins_on_every_os() {
+        for os in [Os::MacOs, Os::Windows, Os::Other] {
+            let dir = cache_dir_in(os, |name| {
+                (name == "XDG_CACHE_HOME").then(|| "/xdg".to_owned())
+            });
+            assert_eq!(
+                dir,
+                Ok(PathBuf::from("/xdg").join("mattrax").join("definitions"))
+            );
+        }
     }
 }
