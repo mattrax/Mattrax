@@ -31,8 +31,6 @@ mod android;
 mod apple;
 mod auth;
 mod cloud;
-mod creator;
-mod dpop;
 mod fake_http;
 mod keys;
 mod oidc;
@@ -55,11 +53,9 @@ pub use apple::{
 };
 pub use auth::Browser;
 pub use cloud::{CloudSocket, FakeCloud};
-pub use creator::{GRANT_TYPE, TestSetupSecret, sign_es256};
-pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-pub use keys::Credential;
 pub use keys::fake_apple_device_ca;
+pub use keys::{Credential, DpopKey, GRANT_TYPE, TestSetupSecret, sign_es256};
 pub use oidc::{
     CLIENT_SECRET, GithubActions, GithubJob, IssuerKeys, OidcIssuer, discovery, sign_test_token,
     test_jwks,

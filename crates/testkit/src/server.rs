@@ -598,7 +598,7 @@ impl TestServer {
         provider: &str,
         email: &Email,
     ) -> Credential {
-        let key = crate::dpop::DpopKey::generate();
+        let key = crate::keys::DpopKey::generate();
         let claims = serde_json::json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity = sessions::identity_from_claims(provider, email.as_str(), &claims);
         let idp_refresh_token = match (origin, &self.oidc) {

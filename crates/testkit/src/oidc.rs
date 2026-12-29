@@ -221,7 +221,7 @@ impl OidcIssuer {
         subject: &str,
         email: &str,
     ) -> String {
-        self.sign_es256_stamped(crate::creator::GRANT_TYPE, |now| {
+        self.sign_es256_stamped(crate::keys::GRANT_TYPE, |now| {
             json!({
                 "iss": self.issuer(),
                 "aud": server_key,
@@ -406,7 +406,7 @@ impl IssuerKeys {
 
     /// Signs `claims` as an ES256 JWT with `typ`, exactly as given.
     pub fn sign_es256(&self, typ: &str, claims: &Value) -> String {
-        crate::creator::sign_es256(
+        crate::keys::sign_es256(
             &self.ec,
             &json!({ "alg": "ES256", "typ": typ, "kid": EC_KID }),
             claims,
