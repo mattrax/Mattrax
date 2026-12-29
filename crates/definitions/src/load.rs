@@ -1,5 +1,6 @@
 //! Loading definition sources from files and bundles.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -67,7 +68,7 @@ fn is_manifest(path: &Path) -> bool {
 
 /// Builds a source from its files and checks it.
 pub fn load(files: Vec<SourceFile>) -> Loaded {
-    let mut diagnostics = Vec::new();
+    let mut head = Vec::new();
     let mut manifest_file = None;
     let mut definition_files = Vec::new();
     for (index, file) in files.iter().enumerate() {
@@ -76,7 +77,7 @@ pub fn load(files: Vec<SourceFile>) -> Loaded {
         } else if manifest_file.is_none() {
             manifest_file = Some(index);
         } else {
-            diagnostics.push(Diagnostic::new(
+            head.push(Diagnostic::new(
                 "definition-duplicate-manifest",
                 format!("more than one `{MANIFEST_FILE}` in this source"),
                 Span::at_file_start(file.path.as_path()),
@@ -84,47 +85,43 @@ pub fn load(files: Vec<SourceFile>) -> Loaded {
         }
     }
     if manifest_file.is_none() {
-        diagnostics.push(Diagnostic::new(
+        head.push(Diagnostic::new(
             "definition-missing-manifest",
             format!("no `{MANIFEST_FILE}` in this source"),
             Span::at_file_start(Path::new(MANIFEST_FILE)),
         ));
     }
 
-    let mut roots = Vec::with_capacity(files.len());
-    for file in &files {
-        roots.push(parse_document(&file.path, &file.source, &mut diagnostics));
-    }
-
+    let mut parsed: Vec<Vec<Diagnostic>> = vec![Vec::new(); files.len()];
+    let mut schema = Vec::new();
     let mut manifest = None;
+    let mut unsupported = None;
     if let Some(index) = manifest_file
-        && let Some(root) = &roots[index]
-        && let Some(value) = root.to_json(&mut diagnostics)
+        && let Some(root) = parse_file(&files[index], &mut parsed[index])
+        && let Some(value) = root.to_json(&mut schema)
     {
-        if let Some(format) = unsupported_format(value.get("format")) {
-            diagnostics.push(
-                Diagnostic::new(
-                    "definition-unsupported-format",
-                    unsupported_format_message(format),
-                    field_span(root, "format"),
-                )
-                .with_help("upgrade mttx to use this source"),
-            );
-            return Loaded {
-                source: None,
-                diagnostics: Diagnostics::from_parts(diagnostics, files),
-            };
+        match unsupported_format(value.get("format")) {
+            Some(format) => {
+                unsupported = Some(
+                    Diagnostic::new(
+                        "definition-unsupported-format",
+                        unsupported_format_message(format),
+                        field_span(&root, "format"),
+                    )
+                    .with_help("upgrade mttx to use this source"),
+                );
+            }
+            None => manifest = deserialize(&root, value, &mut schema),
         }
-        manifest = deserialize(root, value, &mut diagnostics);
     }
 
     let mut definitions = Vec::new();
     let mut owners = Vec::new();
     for index in definition_files {
-        let Some(root) = &roots[index] else {
+        let Some(root) = parse_file(&files[index], &mut parsed[index]) else {
             continue;
         };
-        if let Some(definition) = decode_definition(root, &mut diagnostics) {
+        if let Some(definition) = decode_definition(&root, &mut schema) {
             definitions.push(definition);
             owners.push(index);
         }
@@ -141,13 +138,36 @@ pub fn load(files: Vec<SourceFile>) -> Loaded {
             problems.push((owner.map_or(index, |position| owners[position]), problem));
         }
     }
+
+    let mut trees: BTreeMap<usize, Option<Node>> = BTreeMap::new();
+    let mut located = Vec::with_capacity(problems.len());
     for (index, problem) in problems {
-        let Some(root) = &roots[index] else {
+        let root = trees
+            .entry(index)
+            .or_insert_with(|| parse_file(&files[index], &mut Vec::new()));
+        let Some(root) = root else {
             continue;
         };
         let span = pointer_span(root, &problem.pointer).unwrap_or_else(|| root.span.clone());
-        diagnostics.push(Diagnostic::new(problem.code, problem.message, span));
+        located.push(Diagnostic::new(problem.code, problem.message, span));
     }
+
+    if let Some(diagnostic) = unsupported {
+        let diagnostics = head
+            .into_iter()
+            .chain(parsed.into_iter().flatten())
+            .chain([diagnostic])
+            .collect();
+        return Loaded {
+            source: None,
+            diagnostics: Diagnostics::from_parts(diagnostics, files),
+        };
+    }
+
+    let mut diagnostics = head;
+    diagnostics.extend(parsed.into_iter().flatten());
+    diagnostics.extend(schema);
+    diagnostics.extend(located);
 
     let source = match manifest {
         Some(manifest)
@@ -166,6 +186,10 @@ pub fn load(files: Vec<SourceFile>) -> Loaded {
         source,
         diagnostics: Diagnostics::from_parts(diagnostics, files),
     }
+}
+
+fn parse_file(file: &SourceFile, diagnostics: &mut Vec<Diagnostic>) -> Option<Node> {
+    parse_document(&file.path, &file.source, diagnostics)
 }
 
 /// Reads a processed bundle.
