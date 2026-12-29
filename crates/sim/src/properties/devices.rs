@@ -105,7 +105,9 @@ impl World {
                     continue;
                 };
                 if device.kind() == DevicePlatform::Apple && device.reachable(self.env.now_unix()) {
-                    self.declarations_agree(replica, device).await?;
+                    self.apple
+                        .declarations_agree(&self.env, replica, device)
+                        .await?;
                 }
                 let detail = self
                     .env

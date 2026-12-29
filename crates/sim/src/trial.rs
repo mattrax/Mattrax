@@ -64,7 +64,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
     }
     let module: fn(&mut Prng, &World) -> Option<Action> = match prng.below(100) {
         0..=11 => crate::services::generate,
-        12..=15 => crate::apple::generate,
+        12..=15 => |prng, world| crate::apple::generate(prng, &world.env, &world.apple),
         16..=20 => crate::ci::generate,
         21..=24 => crate::saml::generate,
         25..=38 => crate::lifecycle::generate,
@@ -314,7 +314,7 @@ fn generate_extras(prng: &mut Prng, world: &World, tenant: usize) -> crate::stat
         domain: prng.chance(20),
         ..crate::state::grants::Extras::default()
     };
-    crate::apple::generate_extras(prng, world, tenant, &mut extras);
+    crate::apple::generate_extras(prng, &world.env, &world.apple, tenant, &mut extras);
     crate::ci::generate_extras(prng, world, tenant, &mut extras);
     crate::saml::generate_extras(prng, world, tenant, &mut extras);
     extras

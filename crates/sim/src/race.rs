@@ -10,15 +10,15 @@ use std::collections::BTreeMap;
 
 use http::Method;
 use mttx_testkit::Credential;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::base::failure::{Auth, Failure, Reply};
 use crate::base::people::{Actor, Role};
 use crate::faults::Task;
 use crate::state::judge::{genesis_of, id_of};
-use crate::state::tenant::{DeploymentModel, TenantModel};
+use crate::state::tenant::TenantModel;
 use crate::trace::Action;
-use crate::world::{Intent, World, deploy_access};
+use crate::world::{Intent, World};
 use mttx_domain::{DeviceActionKind, DevicePlatform};
 
 /// One action's request, built from the model as it stood before anything was
@@ -107,203 +107,18 @@ impl World {
         access.and_then(|access| access.get(&actor)) == Some(&Role::Administrator)
     }
 
-    /// Builds the request an action sends, from the model as it stands: the
-    /// replica, the credential, and what the model should record if the server
-    /// applies it. `None` when there is nothing to send.
-    pub(crate) fn request_for(&mut self, action: &Action) -> Result<Option<Prepared>, Failure> {
-        let (actor, replica, tenant) = match action {
-            Action::CreateTenant {
-                actor,
-                replica,
-                tenant,
-                ..
-            }
-            | Action::Deploy {
-                actor,
-                replica,
-                tenant,
-                ..
-            }
-            | Action::Approve {
-                actor,
-                replica,
-                tenant,
-                ..
-            }
-            | Action::DeleteTenant {
-                actor,
-                replica,
-                tenant,
-            }
-            | Action::RestoreTenant {
-                actor,
-                replica,
-                tenant,
-            }
-            | Action::QueueDeviceAction {
-                actor,
-                replica,
-                tenant,
-                ..
-            }
-            | Action::CancelDeviceAction {
-                actor,
-                replica,
-                tenant,
-                ..
-            } => (*actor, *replica, *tenant),
-            _ => return Ok(None),
-        };
-        let Some(credential) = self.env.first_credential(actor).cloned() else {
-            return Ok(None);
-        };
-        let replica = self.env.replica_slot(replica);
-        let mut prepared = Prepared {
-            action: action.clone(),
-            replica,
-            method: Method::POST,
-            path: String::new(),
-            credential,
-            body: None,
-            actor,
-            tenant: self.env.tenant_slot(tenant),
-            intent: None,
-        };
-        if let Action::CreateTenant { creator, .. } = action {
-            let id = self.creation_id(tenant);
-            let Some((body, created_by)) = self.creation(actor, replica, *creator, &id)? else {
-                return Ok(None);
-            };
-            prepared.path = "/api/v1/tenants".to_owned();
-            prepared.body = Some(body);
-            prepared.intent = Some(Intent::Creation {
-                id,
-                actor,
-                created_by,
-            });
-            return Ok(Some(prepared));
-        }
-        let Some(tenant) = self.env.tenant_slot(tenant) else {
-            return Ok(None);
-        };
-        let id = self.env.tenant(tenant).id.clone();
-        let base = format!("/api/v1/tenants/{id}");
-        match action {
-            Action::Deploy {
-                grants,
-                max_devices,
-                extras,
-                ..
-            } => {
-                let access = deploy_access(self.env.tenant(tenant).creator, grants);
-                if extras.domain {
-                    self.env.dns().publish(id.as_str());
-                }
-                prepared.path = format!("{base}/deployments");
-                prepared.body = Some(json!({
-                    "config": self.saml.config_with(&self.env, &id, &access, *max_devices, true, extras),
-                    "message": "simulation",
-                }));
-                prepared.intent = Some(Intent::Deployment {
-                    tenant,
-                    deployment: DeploymentModel {
-                        version: 0,
-                        id: None,
-                        access,
-                        android: true,
-                        max_devices: *max_devices,
-                        extras: extras.clone(),
-                    },
-                });
-            }
-            Action::Approve { version, force, .. } => {
-                let id = self.env.tenant(tenant).approval_target(*version);
-                prepared.path = format!("{base}/deployments/{id}/approve");
-                prepared.body = Some(json!({ "force": force }));
-            }
-            Action::DeleteTenant { .. } => {
-                prepared.method = Method::DELETE;
-                prepared.path = base;
-            }
-            Action::RestoreTenant { .. } => prepared.path = format!("{base}/restore"),
-            Action::QueueDeviceAction { device, kind, .. } => {
-                let Some(index) = self
-                    .env
-                    .tenant(tenant)
-                    .device_index(DevicePlatform::Android, *device)
-                else {
-                    return Ok(None);
-                };
-                if !self.env.tenant(tenant).live() {
-                    return Ok(None);
-                }
-                let model = &self.env.tenant(tenant).devices[index];
-                let server = model.server().expect("an enrolled device has a server row");
-                let device_path = format!("{base}/devices/{}", server.id);
-                if *kind == DeviceActionKind::Unenroll && model.unenrolled() {
-                    prepared.method = Method::DELETE;
-                    prepared.path = device_path;
-                } else {
-                    prepared.path = format!("{device_path}/actions");
-                    prepared.body = Some(json!({ "type": kind.as_str() }));
-                }
-            }
-            Action::CancelDeviceAction { device, .. } => {
-                let Some(index) = self
-                    .env
-                    .tenant(tenant)
-                    .device_index(DevicePlatform::Android, *device)
-                else {
-                    return Ok(None);
-                };
-                if !self.env.tenant(tenant).live() {
-                    return Ok(None);
-                }
-                let model = &self.env.tenant(tenant).devices[index];
-                let Some(pending) = model.actions.iter().find(|action| action.pending()) else {
-                    return Ok(None);
-                };
-                let server = model.server().expect("an enrolled device has a server row");
-                prepared.method = Method::DELETE;
-                prepared.path = format!("{base}/devices/{}/actions/{}", server.id, pending.id);
-            }
-            _ => return Ok(None),
-        }
-        Ok(Some(prepared))
-    }
-
-    /// Sends one prepared request to its replica.
-    pub(crate) async fn send(&self, request: &Prepared) -> Result<Reply, Failure> {
-        self.env
-            .call(
-                &self.services.fake,
-                request.replica,
-                request.method.clone(),
-                &request.path,
-                Auth::Bearer(&request.credential),
-                request.body.clone(),
-            )
-            .await
-    }
-
-    /// Builds and sends the request for an action whose reply the caller
-    /// judges itself.
-    pub(crate) async fn send_once(&mut self, action: &Action) -> Result<Reply, Failure> {
-        let Some(request) = self.request_for(action)? else {
-            return Err(Failure::new("setup", "the action has no request to send"));
-        };
-        self.send(&request).await
-    }
-
     /// Runs one action on its own: its request, then its strict judge. The
     /// intent stays in flight until the judge has read the reply, so a call
     /// that times out or a crash after a commit leaves it for `resync`.
     pub(crate) async fn solo(&mut self, action: &Action) -> Result<(), Failure> {
-        let Some(request) = self.request_for(action)? else {
+        let Some(request) = self
+            .env
+            .request_for(&self.saml, &mut self.services, action)?
+        else {
             return Ok(());
         };
         self.env.set_intent(request.intent.clone());
-        let reply = self.send(&request).await?;
+        let reply = self.env.send(&self.services.fake, &request).await?;
         let reply = match action {
             Action::Deploy { .. } => {
                 let deployments = format!(
@@ -373,12 +188,16 @@ impl World {
     async fn race_step(&mut self, actions: &[Action]) -> Result<Vec<bool>, Failure> {
         let mut prepared = Vec::new();
         for action in actions {
-            prepared.push(self.request_for(action)?.filter(|request| {
-                matches!(request.action, Action::CreateTenant { .. })
-                    || !request
-                        .tenant
-                        .is_some_and(|tenant| self.env.tenant(tenant).purged)
-            }));
+            prepared.push(
+                self.env
+                    .request_for(&self.saml, &mut self.services, action)?
+                    .filter(|request| {
+                        matches!(request.action, Action::CreateTenant { .. })
+                            || !request
+                                .tenant
+                                .is_some_and(|tenant| self.env.tenant(tenant).purged)
+                    }),
+            );
         }
         let before: Vec<Option<bool>> = prepared
             .iter()
@@ -407,7 +226,8 @@ impl World {
                                 kind(&part.action),
                                 part.replica
                             ),
-                            Box::pin(self.send(part)) as Task<'_, Result<Reply, Failure>>,
+                            Box::pin(self.env.send(&self.services.fake, part))
+                                as Task<'_, Result<Reply, Failure>>,
                         )
                     })
                     .collect(),

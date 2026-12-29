@@ -8,8 +8,8 @@ use crate::state::tenant::{
 };
 
 use crate::base::config::{
-    PUBLIC_HOST, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode, TENANT_NAME,
-    WorldConfig, config_json, sso_provider,
+    PUBLIC_HOST, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode, WorldConfig,
+    config_json, sso_provider,
 };
 use crate::base::failure::{
     Auth, Failure, Reply, confirmed, expect, expect_code, expect_denied, refreshing,
@@ -34,14 +34,13 @@ use serde_json::{Value, json};
 use crate::base::people::{Actor, Grant, Role};
 use crate::base::seams::{Background, SimEntropy, VirtualClock};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
-use crate::creators::{Creator, OPERATOR_SECRET, WRONG_SECRET};
+use crate::creators::{Creator, OPERATOR_SECRET};
 use crate::ctx::Ctx;
 use crate::faults::CrashGate;
 use crate::idp;
 use crate::idp::SimIdp;
 use crate::net::Net;
 use crate::race::Prepared;
-use crate::state::grants::Extras;
 use crate::state::judge::{genesis_of, id_of};
 use crate::state::tenant::CreatedBy;
 use crate::trace::Action;
@@ -58,7 +57,6 @@ use mttx_api_backend::identity::sign_in::Origin;
 use mttx_api_backend::identity::sso::BINDING_COOKIE;
 use mttx_client::Context;
 use mttx_domain::EntropyRng;
-use mttx_services_sdk::Allowance;
 use mttx_testkit::{DeviceKey, EnrollmentStart};
 
 const CLI_CREDENTIALS: &str = "/home/sim/.config/mattrax/credentials.json";
@@ -1369,7 +1367,11 @@ impl World {
                 target,
             } => self.csrf(*actor, *replica, *tenant, *target).await?,
             Action::Services(action) => self.services.act_services(&mut self.env, action).await?,
-            Action::Apple(action) => self.act_apple(action).await?,
+            Action::Apple(action) => {
+                self.apple
+                    .act_apple(&mut self.env, &mut self.services, &self.saml, action)
+                    .await?
+            }
             Action::Ci(action) => {
                 self.ci
                     .act_ci(&mut self.env, &self.services.fake, &self.saml, action)
@@ -1628,96 +1630,6 @@ impl World {
         Ok(())
     }
 
-    /// The `POST /tenants` body an actor sends with a grant from `creator`,
-    /// and who the server must record as the creator when it trusts the
-    /// grant. `None` when Cloud Services grants nothing: it's down, or its
-    /// rule doesn't let the actor create tenants on this server.
-    pub(crate) fn creation(
-        &mut self,
-        actor: Actor,
-        replica: usize,
-        creator: Creator,
-        id: &TenantId,
-    ) -> Result<Option<(Value, Option<CreatedBy>)>, Failure> {
-        let mut body = match creator {
-            Creator::Secret => {
-                json!({ "tenant_id": id, "name": TENANT_NAME, "setup_secret": OPERATOR_SECRET })
-            }
-            Creator::WrongSecret => {
-                json!({ "tenant_id": id, "name": TENANT_NAME, "setup_secret": WRONG_SECRET })
-            }
-            Creator::Services => {
-                match self
-                    .services
-                    .services_grant(&mut self.env, actor, replica, id.as_str())?
-                {
-                    Some((grant, true)) => {
-                        json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant })
-                    }
-                    Some((grant, false)) => {
-                        let body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
-                        return Ok(Some((body, None)));
-                    }
-                    None => return Ok(None),
-                }
-            }
-        };
-        let trusted = self.trusted_creator(actor, replica, creator);
-        if creator != Creator::Services || self.config().provider == Provider::Tenant {
-            let access = BTreeMap::from([(actor, Role::Administrator)]);
-            body["config"] =
-                self.saml
-                    .config_with(&self.env, id, &access, None, false, &Extras::default());
-        }
-        Ok(Some((body, trusted)))
-    }
-
-    /// Who the server records as the creator of a grant from `creator` sent to
-    /// `replica` on `actor`'s behalf, or `None` when it mustn't trust it.
-    pub(crate) fn trusted_creator(
-        &self,
-        actor: Actor,
-        replica: usize,
-        creator: Creator,
-    ) -> Option<CreatedBy> {
-        let services = self.config().services;
-        match creator {
-            Creator::Secret => {
-                crate::creators::trusts_secret(services).then_some(CreatedBy::Secret)
-            }
-            Creator::Services => self
-                .services
-                .services_allows(&self.env, actor, replica)
-                .then_some(CreatedBy::Account(actor)),
-            Creator::WrongSecret => None,
-        }
-    }
-
-    /// The status and code the server refuses a creation with, when it must
-    /// refuse the grant: `tenant-creation-off` on a replica with Cloud Services off
-    /// under Mattrax Cloud, `creator-not-allowed` for a services grant its rule
-    /// refuses, and `invalid-grant` otherwise.
-    pub(crate) fn refusal_of(&self, creator: Creator, replica: usize) -> (u16, &'static str) {
-        if self.config().services == ServicesMode::Cloud
-            && !self.services.services_on(&self.env, replica)
-        {
-            (403, "tenant-creation-off")
-        } else if creator == Creator::Services && self.services.services_on(&self.env, replica) {
-            (403, "creator-not-allowed")
-        } else {
-            (401, "invalid-grant")
-        }
-    }
-
-    /// The ID a creation of tenant index `tenant` names: the tenant's own, or
-    /// a new one past the last.
-    pub(crate) fn creation_id(&self, tenant: usize) -> TenantId {
-        match self.env.tenant_slot(tenant) {
-            Some(index) => self.env.tenant(index).id.clone(),
-            None => self.env.replica(0).state.new_id::<TenantId>(),
-        }
-    }
-
     async fn create_tenant(
         &mut self,
         actor: Actor,
@@ -1726,8 +1638,11 @@ impl World {
         creator: Creator,
     ) -> Result<(), Failure> {
         let existing = self.env.tenant_slot(tenant);
-        let id = self.creation_id(tenant);
-        let Some((body, created_by)) = self.creation(actor, replica, creator, &id)? else {
+        let id = self.env.creation_id(tenant);
+        let Some((body, created_by)) =
+            self.services
+                .creation(&mut self.env, &self.saml, actor, replica, creator, &id)?
+        else {
             return Ok(());
         };
         let reply = self
@@ -1772,7 +1687,7 @@ impl World {
             return Ok(());
         }
         let Some(created_by) = created_by else {
-            let (status, code) = self.refusal_of(creator, replica);
+            let (status, code) = self.services.refusal_of(&self.env, creator, replica);
             expect_code(reply, status, code, "tenant-creators")?;
             if existing.is_none() && self.services.tenant_exists(&mut self.env, id).await? {
                 return Err(Failure::new(
@@ -1968,20 +1883,28 @@ impl World {
             self.env.replica_slot(replicas.1),
         );
         let (Some(first_request), Some(second_request)) = (
-            self.request_for(&Action::Approve {
-                actor: creator,
-                replica: a,
-                tenant,
-                version: first,
-                force: true,
-            })?,
-            self.request_for(&Action::Approve {
-                actor: creator,
-                replica: b,
-                tenant,
-                version: second,
-                force: true,
-            })?,
+            self.env.request_for(
+                &self.saml,
+                &mut self.services,
+                &Action::Approve {
+                    actor: creator,
+                    replica: a,
+                    tenant,
+                    version: first,
+                    force: true,
+                },
+            )?,
+            self.env.request_for(
+                &self.saml,
+                &mut self.services,
+                &Action::Approve {
+                    actor: creator,
+                    replica: b,
+                    tenant,
+                    version: second,
+                    force: true,
+                },
+            )?,
         ) else {
             return Ok(());
         };
@@ -1991,11 +1914,12 @@ impl World {
             .run(vec![
                 (
                     format!("approve v{first} on replica {a}"),
-                    Box::pin(self.send(&first_request)) as crate::faults::Task<'_, _>,
+                    Box::pin(self.env.send(&self.services.fake, &first_request))
+                        as crate::faults::Task<'_, _>,
                 ),
                 (
                     format!("approve v{second} on replica {b}"),
-                    Box::pin(self.send(&second_request)),
+                    Box::pin(self.env.send(&self.services.fake, &second_request)),
                 ),
             ])
             .await?;
@@ -2419,13 +2343,20 @@ impl World {
             .and_then(|deployment| deployment.max_devices)
             .is_some_and(|max| enrolled >= max as usize);
         let other = (replica + 1) % self.env.replica_count();
-        let blocked = self.refused_by_allowance(tenant, replica).await?;
+        let blocked = self
+            .services
+            .refused_by_allowance(&mut self.env, tenant, replica)
+            .await?;
         let mixed = !full
             && matches!(
                 twist,
                 EnrollTwist::ConcurrentComplete | EnrollTwist::CompleteTwice
             )
-            && blocked != self.refused_by_allowance(tenant, other).await?;
+            && blocked
+                != self
+                    .services
+                    .refused_by_allowance(&mut self.env, tenant, other)
+                    .await?;
         let limited = !full && !mixed && blocked;
         let replies = match twist {
             EnrollTwist::ConcurrentComplete => {
@@ -2561,54 +2492,6 @@ impl World {
             "enrolled-self"
         });
         Ok(())
-    }
-
-    /// Whether the tenant's Cloud Services allowance refuses a new device on `replica`.
-    /// A stored allowance that is valid and admits one more device decides alone.
-    /// Otherwise, and for a tenant without one once the replica heard it is hosted,
-    /// Cloud Services is asked over the replica's connection. When it can't be, a valid
-    /// allowance still decides, an expired one allows its free devices, and none at all
-    /// allows no new device.
-    pub(crate) async fn refused_by_allowance(
-        &mut self,
-        tenant: usize,
-        replica: usize,
-    ) -> Result<bool, Failure> {
-        let id = self.env.tenant(tenant).id.clone();
-        let stored = mttx_api_backend::jobs::services::allowance(&self.env.replica(0).state, &id)
-            .await
-            .map_err(|error| Failure::new("setup", error))?;
-        let state = &self.env.replica(self.env.replica_slot(replica)).state;
-        let status = state.cloud.services.status();
-        let reachable = state.services_enabled() && status.connected;
-        let now = self.env.clock().now().unix_timestamp();
-        let counted = self.services.counted(&mut self.env, tenant);
-        let limit = match stored {
-            Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) && hosted.admits(counted) => {
-                hosted.allowed_devices
-            }
-            Some(Allowance::Unlimited) | None if !status.hosted => None,
-            _ => match self.services.fake.server_key().filter(|_| reachable) {
-                Some(key) => {
-                    self.env.cover("allowance-refreshed-live");
-                    match self.services.fake.cloud().allowance(&key, id.as_str(), now) {
-                        Allowance::Unlimited => None,
-                        Allowance::Hosted(fresh) => fresh.allowed_devices,
-                    }
-                }
-                None => match stored {
-                    Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) => {
-                        hosted.allowed_devices
-                    }
-                    Some(Allowance::Hosted(hosted)) => {
-                        self.env.cover("allowance-expired-offline");
-                        Some(hosted.free_devices)
-                    }
-                    Some(Allowance::Unlimited) | None => Some(0),
-                },
-            },
-        };
-        Ok(limit.is_some_and(|limit| counted >= limit))
     }
 
     /// An enrolled Android device syncs with an authenticated envelope. With

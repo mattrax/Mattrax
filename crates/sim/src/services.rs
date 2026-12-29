@@ -10,6 +10,12 @@
     reason = "the lock guards plain data and is never held across an await"
 )]
 
+use crate::base::config::TENANT_NAME;
+use crate::creators::{Creator, OPERATOR_SECRET, WRONG_SECRET};
+use crate::saml::SamlWorld;
+use crate::state::grants::Extras;
+use crate::state::tenant::CreatedBy;
+use mttx_services_sdk::Allowance;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -1015,6 +1021,134 @@ impl ServicesWorld {
             .map_err(|failure| fail(failure.to_string()))?;
         env.cover("services-converged");
         Ok(())
+    }
+
+    /// Whether the tenant's Cloud Services allowance refuses a new device on `replica`.
+    /// A stored allowance that is valid and admits one more device decides alone.
+    /// Otherwise, and for a tenant without one once the replica heard it is hosted,
+    /// Cloud Services is asked over the replica's connection. When it can't be, a valid
+    /// allowance still decides, an expired one allows its free devices, and none at all
+    /// allows no new device.
+    pub(crate) async fn refused_by_allowance(
+        &self,
+        env: &mut Env,
+        tenant: usize,
+        replica: usize,
+    ) -> Result<bool, Failure> {
+        let id = env.tenant(tenant).id.clone();
+        let stored = mttx_api_backend::jobs::services::allowance(&env.replica(0).state, &id)
+            .await
+            .map_err(|error| Failure::new("setup", error))?;
+        let state = &env.replica(env.replica_slot(replica)).state;
+        let status = state.cloud.services.status();
+        let reachable = state.services_enabled() && status.connected;
+        let now = env.clock().now().unix_timestamp();
+        let counted = self.counted(env, tenant);
+        let limit = match stored {
+            Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) && hosted.admits(counted) => {
+                hosted.allowed_devices
+            }
+            Some(Allowance::Unlimited) | None if !status.hosted => None,
+            _ => match self.fake.server_key().filter(|_| reachable) {
+                Some(key) => {
+                    env.cover("allowance-refreshed-live");
+                    match self.fake.cloud().allowance(&key, id.as_str(), now) {
+                        Allowance::Unlimited => None,
+                        Allowance::Hosted(fresh) => fresh.allowed_devices,
+                    }
+                }
+                None => match stored {
+                    Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) => {
+                        hosted.allowed_devices
+                    }
+                    Some(Allowance::Hosted(hosted)) => {
+                        env.cover("allowance-expired-offline");
+                        Some(hosted.free_devices)
+                    }
+                    Some(Allowance::Unlimited) | None => Some(0),
+                },
+            },
+        };
+        Ok(limit.is_some_and(|limit| counted >= limit))
+    }
+
+    /// The `POST /tenants` body an actor sends with a grant from `creator`,
+    /// and who the server must record as the creator when it trusts the
+    /// grant. `None` when Cloud Services grants nothing: it's down, or its
+    /// rule doesn't let the actor create tenants on this server.
+    pub(crate) fn creation(
+        &mut self,
+        env: &mut Env,
+        saml: &SamlWorld,
+        actor: Actor,
+        replica: usize,
+        creator: Creator,
+        id: &TenantId,
+    ) -> Result<Option<(Value, Option<CreatedBy>)>, Failure> {
+        let mut body = match creator {
+            Creator::Secret => {
+                json!({ "tenant_id": id, "name": TENANT_NAME, "setup_secret": OPERATOR_SECRET })
+            }
+            Creator::WrongSecret => {
+                json!({ "tenant_id": id, "name": TENANT_NAME, "setup_secret": WRONG_SECRET })
+            }
+            Creator::Services => match self.services_grant(env, actor, replica, id.as_str())? {
+                Some((grant, true)) => {
+                    json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant })
+                }
+                Some((grant, false)) => {
+                    let body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
+                    return Ok(Some((body, None)));
+                }
+                None => return Ok(None),
+            },
+        };
+        let trusted = self.trusted_creator(env, actor, replica, creator);
+        if creator != Creator::Services || env.config().provider == Provider::Tenant {
+            let access = BTreeMap::from([(actor, Role::Administrator)]);
+            body["config"] = saml.config_with(env, id, &access, None, false, &Extras::default());
+        }
+        Ok(Some((body, trusted)))
+    }
+
+    /// Who the server records as the creator of a grant from `creator` sent to
+    /// `replica` on `actor`'s behalf, or `None` when it mustn't trust it.
+    pub(crate) fn trusted_creator(
+        &self,
+        env: &Env,
+        actor: Actor,
+        replica: usize,
+        creator: Creator,
+    ) -> Option<CreatedBy> {
+        let services = env.config().services;
+        match creator {
+            Creator::Secret => {
+                crate::creators::trusts_secret(services).then_some(CreatedBy::Secret)
+            }
+            Creator::Services => self
+                .services_allows(env, actor, replica)
+                .then_some(CreatedBy::Account(actor)),
+            Creator::WrongSecret => None,
+        }
+    }
+
+    /// The status and code the server refuses a creation with, when it must
+    /// refuse the grant: `tenant-creation-off` on a replica with Cloud Services off
+    /// under Mattrax Cloud, `creator-not-allowed` for a services grant its rule
+    /// refuses, and `invalid-grant` otherwise.
+    pub(crate) fn refusal_of(
+        &self,
+        env: &Env,
+        creator: Creator,
+        replica: usize,
+    ) -> (u16, &'static str) {
+        if env.config().services == ServicesMode::Cloud && !self.services_on(env, replica) {
+            (403, "tenant-creation-off")
+        } else if creator == Creator::Services && self.services_on(env, replica) {
+            (403, "creator-not-allowed")
+        } else {
+            (401, "invalid-grant")
+        }
     }
 }
 

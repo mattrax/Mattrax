@@ -459,7 +459,7 @@ impl World {
                     }
                 }
             }
-            Tick::AppleCheckIn => self.apple_tick().await?,
+            Tick::AppleCheckIn => self.apple.apple_tick(&mut self.env).await?,
         }
         self.env.background().settle().await;
         Ok(())

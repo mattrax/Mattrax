@@ -505,4 +505,13 @@ impl Env {
         self.set_refresh_claims(stale.refreshing, stale.due);
         Ok(())
     }
+
+    /// The ID a creation of tenant index `tenant` names: the tenant's own, or
+    /// a new one past the last.
+    pub(crate) fn creation_id(&self, tenant: usize) -> TenantId {
+        match self.tenant_slot(tenant) {
+            Some(index) => self.tenant(index).id.clone(),
+            None => self.replica(0).state.new_id::<TenantId>(),
+        }
+    }
 }
