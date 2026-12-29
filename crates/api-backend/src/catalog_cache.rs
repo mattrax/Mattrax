@@ -114,7 +114,7 @@ fn parse_bundle(pointer: &str, bytes: &[u8]) -> Result<Source, Vec<Issue>> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use mttx_definitions::{Source, bundle, load};
+    use mttx_definitions::{DefinitionKind, Source, bundle, load};
     use mttx_domain::Sha256;
     use mttx_policy::Catalog;
     use mttx_source::SourceFile;
@@ -124,6 +124,14 @@ mod tests {
     const POOL: u8 = 5;
     const REQUESTS: usize = 40;
     const PICKS: usize = 3;
+    const KINDS: [DefinitionKind; 6] = [
+        DefinitionKind::ApplePayload,
+        DefinitionKind::AppleDeclaration,
+        DefinitionKind::WindowsCsp,
+        DefinitionKind::AndroidSetting,
+        DefinitionKind::AndroidAppConfig,
+        DefinitionKind::MattraxConfig,
+    ];
 
     fn bundle_bytes(variant: u8) -> Vec<u8> {
         let manifest = format!("format: 1\nname: pool\nversion: 1.0.{variant}\n");
@@ -146,7 +154,8 @@ mod tests {
     }
 
     fn same(left: &Catalog, right: &Catalog) -> bool {
-        left.definitions() == right.definitions() && left.windows_paths() == right.windows_paths()
+        left.definitions_of(&KINDS).eq(right.definitions_of(&KINDS))
+            && left.windows_paths() == right.windows_paths()
     }
 
     #[tear_pbt::test]

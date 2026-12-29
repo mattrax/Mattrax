@@ -349,7 +349,7 @@ mod tests {
 
     fn parse(yaml: &str) -> Node {
         let mut diagnostics = Vec::new();
-        mttx_source::parse_document(Path::new("policy.yaml"), yaml, &mut diagnostics).unwrap()
+        Node::parse(Path::new("policy.yaml"), yaml, &mut diagnostics).unwrap()
     }
 
     #[tear_pbt::test]

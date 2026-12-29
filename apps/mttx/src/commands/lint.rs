@@ -7,7 +7,7 @@ use apple_dm_policy::ApplePolicyKind;
 use mttx_config::{PolicyEntry, Resolved};
 use mttx_definitions::{Scope, Source};
 use mttx_policy::{Catalog, CheckedPolicy, DocumentKind, Target, check_policy, unwrap_signed};
-use mttx_source::{Diagnostic, Diagnostics, SourceFile, Span, pointer_span};
+use mttx_source::{Diagnostic, Diagnostics, SourceFile};
 
 use crate::error::{Error, Reported};
 
@@ -60,8 +60,7 @@ impl Report {
             return;
         }
         for lint in &policy.lints {
-            let span = pointer_span(&policy.parsed.document, &lint.pointer)
-                .unwrap_or_else(|| Span::at_file_start(source.path()));
+            let span = policy.parsed.document.span_at(&lint.pointer);
             let mut diagnostic = Diagnostic::warning(lint.code, lint.message.clone(), span);
             if let Some(fix) = &lint.fix {
                 diagnostic = diagnostic.with_help(fix.title.clone());

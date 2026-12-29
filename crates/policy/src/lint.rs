@@ -315,9 +315,7 @@ impl Linter<'_> {
         let fix = closest(
             ty,
             self.catalog
-                .definitions()
-                .iter()
-                .filter(|definition| definition.kind == kind)
+                .definitions_of(std::slice::from_ref(&kind))
                 .map(|definition| definition.target.as_str()),
         )
         .map(|target| Fix {
@@ -559,7 +557,7 @@ mod tests {
         AppleSupport, Availability, Definition, DefinitionKind, Manifest, Setting, Source,
         ValueType,
     };
-    use mttx_source::{Node, parse_document};
+    use mttx_source::Node;
 
     use super::{Edit, Fix, Rows, closest, lint};
     use crate::catalog::Catalog;
@@ -567,7 +565,7 @@ mod tests {
     use crate::target::{Platform, Target};
 
     fn yaml(text: &str) -> Node {
-        parse_document(Path::new("policy.apple.yaml"), text, &mut Vec::new()).expect("valid YAML")
+        Node::parse(Path::new("policy.apple.yaml"), text, &mut Vec::new()).expect("valid YAML")
     }
 
     fn setting(key: &str, value_type: ValueType) -> Setting {

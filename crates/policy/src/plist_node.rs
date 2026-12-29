@@ -4,7 +4,7 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use mttx_source::{ByteSpans, Diagnostic, MapEntry, Node, NodeKind, Span};
+use mttx_source::{Diagnostic, MapEntry, Node, NodeKind, SourceMap, Span};
 
 const CMS_SIGNED_DATA_OID: &[u8] = &[
     0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02,
@@ -32,11 +32,11 @@ pub fn parse_plist(path: &Path, bytes: &[u8]) -> Result<Node, Vec<Diagnostic>> {
         vec![Diagnostic::new(
             "policy-parse",
             error.to_string(),
-            ByteSpans::new(path, text).span(offset, offset + 1),
+            SourceMap::new(path, text).span(offset, offset + 1),
         )]
     })?;
 
-    let spans = ByteSpans::new(path, text);
+    let spans = SourceMap::new(path, text);
     let root = document.root_element();
     if root.tag_name().name() != "plist" {
         return Err(vec![Diagnostic::new(
@@ -115,7 +115,7 @@ fn line_column_offset(text: &str, row: u32, column: u32) -> usize {
     line_start + within
 }
 
-fn span_of(spans: &ByteSpans, node: roxmltree::Node<'_, '_>) -> Span {
+fn span_of(spans: &SourceMap, node: roxmltree::Node<'_, '_>) -> Span {
     let range = node.range();
     spans.span(range.start, range.end)
 }
@@ -127,7 +127,7 @@ fn text_of(node: roxmltree::Node<'_, '_>) -> String {
         .collect()
 }
 
-fn convert(node: roxmltree::Node<'_, '_>, spans: &ByteSpans, errors: &mut Vec<Diagnostic>) -> Node {
+fn convert(node: roxmltree::Node<'_, '_>, spans: &SourceMap, errors: &mut Vec<Diagnostic>) -> Node {
     let span = span_of(spans, node);
     let kind = match node.tag_name().name() {
         "dict" => NodeKind::Map(dict_entries(node, spans, errors)),
@@ -167,7 +167,7 @@ fn convert(node: roxmltree::Node<'_, '_>, spans: &ByteSpans, errors: &mut Vec<Di
 
 fn dict_entries(
     node: roxmltree::Node<'_, '_>,
-    spans: &ByteSpans,
+    spans: &SourceMap,
     errors: &mut Vec<Diagnostic>,
 ) -> Vec<MapEntry> {
     let mut entries = Vec::new();

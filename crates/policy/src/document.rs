@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use mttx_source::{Diagnostic, Node, Span, parse_document};
+use mttx_source::{Diagnostic, Node, Span};
 
 use crate::plist_node::{parse_plist, unwrap_signed};
 use crate::signature::SignatureStatus;
@@ -90,7 +90,7 @@ pub fn parse_policy(
                 )]
             })?;
             let mut diagnostics = Vec::new();
-            match parse_document(path, text, &mut diagnostics) {
+            match Node::parse(path, text, &mut diagnostics) {
                 Some(document) if diagnostics.is_empty() => Ok(ParsedPolicy {
                     kind,
                     document,

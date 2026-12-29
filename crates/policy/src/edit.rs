@@ -8,7 +8,7 @@ use std::io::Cursor;
 use std::ops::Range;
 use std::path::Path;
 
-use mttx_source::{MapEntry, Node, NodeKind, parse_document};
+use mttx_source::{MapEntry, Node, NodeKind};
 use serde_json::Value;
 
 use crate::document::DocumentKind;
@@ -272,7 +272,7 @@ impl Tree for plist::Value {
 
 fn apply_yaml(text: &str, edit: &Edit) -> Result<String, String> {
     let mut diagnostics = Vec::new();
-    let root = parse_document(Path::new("policy.yaml"), text, &mut diagnostics)
+    let root = Node::parse(Path::new("policy.yaml"), text, &mut diagnostics)
         .filter(|_| diagnostics.is_empty())
         .ok_or_else(|| "the document doesn't parse".to_owned())?;
     let (range, replacement) = yaml_edit(text, &root, edit)?;
@@ -623,7 +623,7 @@ mod tests {
 
     fn parse(text: &str) -> Value {
         let mut diagnostics = Vec::new();
-        parse_document(Path::new("policy.yaml"), text, &mut diagnostics)
+        Node::parse(Path::new("policy.yaml"), text, &mut diagnostics)
             .expect("parses")
             .to_json(&mut diagnostics)
             .expect("converts to JSON")

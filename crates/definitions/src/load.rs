@@ -6,8 +6,7 @@ use std::num::NonZero;
 use std::path::{Path, PathBuf};
 
 use mttx_source::{
-    Diagnostic, Diagnostics, MapEntry, Node, NodeKind, SourceFile, Span, parse_document,
-    pointer_span, serde_error_span,
+    Diagnostic, Diagnostics, MapEntry, Node, NodeKind, SourceFile, Span, decode_node,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -354,14 +353,14 @@ fn locate(files: &[SourceFile], problems: Vec<(usize, Problem)>) -> Vec<Diagnost
         let Some(root) = root else {
             continue;
         };
-        let span = pointer_span(root, &problem.pointer).unwrap_or_else(|| root.span.clone());
+        let span = root.span_at(&problem.pointer);
         located.push(Diagnostic::new(problem.code, problem.message, span));
     }
     located
 }
 
 fn parse_file(file: &SourceFile, diagnostics: &mut Vec<Diagnostic>) -> Option<Node> {
-    parse_document(&file.path, &file.source, diagnostics)
+    Node::parse(&file.path, &file.source, diagnostics)
 }
 /// Reads a processed bundle.
 pub fn load_bundle(bytes: &[u8]) -> Result<Source, String> {
@@ -429,7 +428,7 @@ fn unsupported_format_message(format: u64) -> String {
 }
 
 fn decode_definition(root: &Node, diagnostics: &mut Vec<Diagnostic>) -> Option<Definition> {
-    if let Some(definition) = root.decode() {
+    if let Some(definition) = decode_node(root) {
         return Some(definition);
     }
     let value = root.to_json(diagnostics)?;
@@ -444,7 +443,7 @@ fn deserialize<T: DeserializeOwned>(
     match serde_path_to_error::deserialize(value) {
         Ok(parsed) => Some(parsed),
         Err(error) => {
-            let span = serde_error_span(root, error.path(), &error.inner().to_string());
+            let span = root.error_span(error.path(), &error.inner().to_string());
             diagnostics.push(Diagnostic::new("schema", error.to_string(), span));
             None
         }

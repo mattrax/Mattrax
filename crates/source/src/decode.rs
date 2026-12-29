@@ -10,15 +10,13 @@ use serde::de::{
 
 use crate::node::{MapEntry, Node, NodeKind};
 
-impl Node {
-    /// Decodes the node into `T`.
-    ///
-    /// The result is the value `serde_json` decodes from `to_json`, so a
-    /// caller can decode this way first and fall back to the JSON form, which
-    /// reports the error with its path. `None` means that fallback is needed.
-    pub fn decode<T: DeserializeOwned>(&self) -> Option<T> {
-        T::deserialize(NodeDeserializer { node: self }).ok()
-    }
+/// Decodes `node` into `T`.
+///
+/// The result is the value `serde_json` decodes from `Node::to_json`, so a
+/// caller can decode this way first and fall back to the JSON form, which
+/// reports the error with its path. `None` means that fallback is needed.
+pub fn decode_node<T: DeserializeOwned>(node: &Node) -> Option<T> {
+    T::deserialize(NodeDeserializer { node }).ok()
 }
 
 #[derive(Debug)]

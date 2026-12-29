@@ -60,16 +60,6 @@ impl Node {
         }
     }
 
-    /// Whether two nodes came from the exact same place in the same file.
-    ///
-    /// A file reached twice through different `extends` branches yields nodes
-    /// with identical spans; they represent one definition and are merged once.
-    pub fn same_origin(&self, other: &Node) -> bool {
-        self.span.file == other.span.file
-            && self.span.start.offset == other.span.start.offset
-            && self.span.end.offset == other.span.end.offset
-    }
-
     /// Convert the node into a JSON value for schema validation.
     pub fn to_json(&self, diagnostics: &mut Vec<Diagnostic>) -> Option<Value> {
         match &self.kind {
@@ -109,7 +99,7 @@ impl Node {
 }
 
 /// Maps saphyr's character offsets and byte offsets in one source to spans.
-struct SourceMap<'a> {
+pub struct SourceMap<'a> {
     file: Arc<Path>,
     source: &'a str,
     /// Byte offset of the start of each line.
@@ -120,7 +110,7 @@ struct SourceMap<'a> {
 }
 
 impl<'a> SourceMap<'a> {
-    fn new(file: &Path, source: &'a str) -> Self {
+    pub fn new(file: &Path, source: &'a str) -> Self {
         let mut line_starts = vec![0];
         for (index, byte) in source.bytes().enumerate() {
             if byte == b'\n' {
@@ -162,9 +152,14 @@ impl<'a> SourceMap<'a> {
     }
 
     /// A span between two character offsets, clamped to the source.
-    fn span(&self, start: usize, end: usize) -> Span {
+    fn char_span(&self, start: usize, end: usize) -> Span {
         let start = self.byte_offset(start);
         let end = self.byte_offset(end).max(start);
+        self.span(start, end)
+    }
+
+    /// A span between two byte offsets.
+    pub fn span(&self, start: usize, end: usize) -> Span {
         Span::new(
             Arc::clone(&self.file),
             self.position(start),
@@ -173,75 +168,51 @@ impl<'a> SourceMap<'a> {
     }
 }
 
-/// Spans for byte offsets into a source text, for formats that index bytes
-/// rather than characters.
-pub struct ByteSpans<'a> {
-    map: SourceMap<'a>,
-}
+impl Node {
+    /// Parse a YAML or JSON document into the span-carrying node tree.
+    ///
+    /// JSON is a subset of YAML's flow syntax, so one parser handles both. The
+    /// file extension is used by the caller only to choose how files are treated;
+    /// both forms produce the same tags: YAML `!Tag` nodes and the reserved
+    /// single-key objects `{"$tag": ...}`.
+    pub fn parse(file: &Path, source: &str, diagnostics: &mut Vec<Diagnostic>) -> Option<Node> {
+        let map = SourceMap::new(file, source);
+        let documents = match MarkedYamlOwned::load_from_str(source) {
+            Ok(documents) => documents,
+            Err(error) => {
+                let index = error.marker().index();
+                diagnostics.push(Diagnostic::new(
+                    "parse",
+                    error.info().to_owned(),
+                    map.char_span(index, index.saturating_add(1)),
+                ));
+                return None;
+            }
+        };
 
-impl<'a> ByteSpans<'a> {
-    pub fn new(file: &'a Path, source: &'a str) -> Self {
-        Self {
-            map: SourceMap::new(file, source),
-        }
-    }
-
-    pub fn span(&self, start: usize, end: usize) -> Span {
-        Span::new(
-            Arc::clone(&self.map.file),
-            self.map.position(start),
-            self.map.position(end),
-        )
-    }
-}
-
-/// Parse a YAML or JSON document into the span-carrying node tree.
-///
-/// JSON is a subset of YAML's flow syntax, so one parser handles both. The
-/// file extension is used by the caller only to choose how files are treated;
-/// both forms produce the same tags: YAML `!Tag` nodes and the reserved
-/// single-key objects `{"$tag": ...}`.
-pub fn parse_document(
-    file: &Path,
-    source: &str,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<Node> {
-    let map = SourceMap::new(file, source);
-    let documents = match MarkedYamlOwned::load_from_str(source) {
-        Ok(documents) => documents,
-        Err(error) => {
-            let index = error.marker().index();
+        if documents.is_empty() {
             diagnostics.push(Diagnostic::new(
                 "parse",
-                error.info().to_owned(),
-                map.span(index, index.saturating_add(1)),
+                "configuration file is empty",
+                Span::at_file_start(Arc::<Path>::from(file)),
             ));
             return None;
         }
-    };
 
-    if documents.is_empty() {
-        diagnostics.push(Diagnostic::new(
-            "parse",
-            "configuration file is empty",
-            Span::at_file_start(Arc::<Path>::from(file)),
-        ));
-        return None;
+        if documents.len() > 1 {
+            let index = documents[1].span.start.index();
+            diagnostics.push(Diagnostic::new(
+                "parse",
+                "expected a single YAML document, found multiple documents",
+                map.char_span(index, index),
+            ));
+            return None;
+        }
+
+        let mut converter = Converter { map, diagnostics };
+        let document = documents.into_iter().next()?;
+        Some(converter.convert(document))
     }
-
-    if documents.len() > 1 {
-        let index = documents[1].span.start.index();
-        diagnostics.push(Diagnostic::new(
-            "parse",
-            "expected a single YAML document, found multiple documents",
-            map.span(index, index),
-        ));
-        return None;
-    }
-
-    let mut converter = Converter { map, diagnostics };
-    let document = documents.into_iter().next()?;
-    Some(converter.convert(document))
 }
 
 struct Converter<'a> {
@@ -251,7 +222,7 @@ struct Converter<'a> {
 
 impl Converter<'_> {
     fn span(&self, start_marker: saphyr::Marker, end_marker: saphyr::Marker) -> Span {
-        self.map.span(start_marker.index(), end_marker.index())
+        self.map.char_span(start_marker.index(), end_marker.index())
     }
 
     fn convert(&mut self, node: MarkedYamlOwned) -> Node {
@@ -328,85 +299,86 @@ impl Converter<'_> {
     }
 }
 
-/// The span of the node a JSON pointer refers to, or of its closest ancestor.
-pub fn pointer_span(root: &Node, pointer: &str) -> Option<Span> {
-    let mut current = root;
-    for segment in pointer.split('/').skip(1) {
-        let segment = segment.replace("~1", "/").replace("~0", "~");
-        let next = match &current.kind {
-            NodeKind::Map(entries) => entries
-                .iter()
-                .find(|entry| entry.key == segment)
-                .map(|entry| &entry.value),
-            NodeKind::Seq(items) => segment
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| items.get(index)),
-            _ => None,
-        };
-        match next {
-            Some(node) => current = node,
-            None => break,
+impl Node {
+    /// The span of the node a JSON pointer refers to, or of its closest ancestor.
+    pub fn span_at(&self, pointer: &str) -> Span {
+        let mut current = self;
+        for segment in pointer.split('/').skip(1) {
+            let segment = segment.replace("~1", "/").replace("~0", "~");
+            let next = match &current.kind {
+                NodeKind::Map(entries) => entries
+                    .iter()
+                    .find(|entry| entry.key == segment)
+                    .map(|entry| &entry.value),
+                NodeKind::Seq(items) => segment
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| items.get(index)),
+                _ => None,
+            };
+            match next {
+                Some(node) => current = node,
+                None => break,
+            }
         }
+        current.span.clone()
     }
-    Some(current.span.clone())
 }
 
-/// The span a serde error at `path` is about: the unknown or missing key when
-/// the message names one, otherwise the deepest node on the path.
-pub fn serde_error_span(
-    root: &Node,
-    path: &serde_path_to_error::Path,
-    inner_message: &str,
-) -> Span {
-    let mut current = root;
-    let mut last_span = root.span.clone();
+impl Node {
+    /// The span a serde error at `path` is about: the unknown or missing key when
+    /// the message names one, otherwise the deepest node on the path.
+    pub fn error_span(&self, path: &serde_path_to_error::Path, inner_message: &str) -> Span {
+        let mut current = self;
+        let mut last_span = self.span.clone();
 
-    for segment in path {
-        match segment {
-            serde_path_to_error::Segment::Seq { index } => {
-                if let NodeKind::Seq(items) = &current.kind {
-                    if let Some(item) = items.get(*index) {
-                        current = item;
-                        last_span = item.span.clone();
+        for segment in path {
+            match segment {
+                serde_path_to_error::Segment::Seq { index } => {
+                    if let NodeKind::Seq(items) = &current.kind {
+                        if let Some(item) = items.get(*index) {
+                            current = item;
+                            last_span = item.span.clone();
+                        } else {
+                            break;
+                        }
                     } else {
                         break;
                     }
-                } else {
-                    break;
                 }
-            }
-            serde_path_to_error::Segment::Map { key } => {
-                if let NodeKind::Map(entries) = &current.kind {
-                    let Some(entry) = entries.iter().find(|entry| &entry.key == key) else {
+                serde_path_to_error::Segment::Map { key } => {
+                    if let NodeKind::Map(entries) = &current.kind {
+                        let Some(entry) = entries.iter().find(|entry| &entry.key == key) else {
+                            break;
+                        };
+                        let key_span = entry.key_span.clone();
+                        current = &entry.value;
+                        last_span = entry.value.span.clone();
+                        if inner_message.starts_with("unknown field")
+                            && backticked_field(inner_message) == Some(key.as_str())
+                        {
+                            return key_span;
+                        }
+                    } else {
                         break;
-                    };
-                    let key_span = entry.key_span.clone();
-                    current = &entry.value;
-                    last_span = entry.value.span.clone();
-                    if inner_message.starts_with("unknown field")
-                        && backticked_field(inner_message) == Some(key.as_str())
-                    {
-                        return key_span;
                     }
-                } else {
-                    break;
                 }
+                serde_path_to_error::Segment::Enum { .. }
+                | serde_path_to_error::Segment::Unknown => {}
             }
-            serde_path_to_error::Segment::Enum { .. } | serde_path_to_error::Segment::Unknown => {}
         }
-    }
 
-    if let Some(field) = backticked_field(inner_message) {
-        if let Some(entry) = map_entry(current, field) {
-            return entry.key_span.clone();
+        if let Some(field) = backticked_field(inner_message) {
+            if let Some(entry) = map_entry(current, field) {
+                return entry.key_span.clone();
+            }
+            if let Some(entry) = map_entry(self, field) {
+                return entry.key_span.clone();
+            }
         }
-        if let Some(entry) = map_entry(root, field) {
-            return entry.key_span.clone();
-        }
-    }
 
-    last_span
+        last_span
+    }
 }
 
 fn backticked_field(message: &str) -> Option<&str> {
@@ -506,7 +478,7 @@ mod tests {
         let characters = source.chars().count();
         for start in 0..=characters + 2 {
             for end in start.saturating_sub(1)..=characters + 2 {
-                assert_eq!(lazy.span(start, end), eager.span(start, end));
+                assert_eq!(lazy.char_span(start, end), eager.span(start, end));
             }
         }
     }

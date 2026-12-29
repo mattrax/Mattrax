@@ -61,8 +61,18 @@ impl Catalog {
         self.definitions.is_empty()
     }
 
-    pub fn definitions(&self) -> &[Definition] {
-        &self.definitions
+    pub fn len(&self) -> usize {
+        self.definitions.len()
+    }
+
+    /// The definitions of any of `kinds`, in catalogue order.
+    pub fn definitions_of<'a>(
+        &'a self,
+        kinds: &'a [DefinitionKind],
+    ) -> impl Iterator<Item = &'a Definition> + 'a {
+        self.definitions
+            .iter()
+            .filter(move |definition| kinds.contains(&definition.kind))
     }
 
     /// Every Windows CSP setting path, `target/key` in definition order.

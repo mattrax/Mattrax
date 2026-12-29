@@ -58,6 +58,16 @@ impl Span {
             end: position,
         }
     }
+
+    /// Whether two spans cover the exact same bytes of the same file.
+    ///
+    /// A file reached twice through different `extends` branches yields nodes
+    /// with identical spans; they represent one definition and are merged once.
+    pub fn same_origin(&self, other: &Span) -> bool {
+        self.file == other.file
+            && self.start.offset == other.start.offset
+            && self.end.offset == other.end.offset
+    }
 }
 
 /// A source file kept alongside diagnostics so they can be rendered.
@@ -196,10 +206,6 @@ impl Diagnostics {
 
     pub fn is_empty(&self) -> bool {
         self.diagnostics.is_empty()
-    }
-
-    pub fn sources(&self) -> &[SourceFile] {
-        &self.sources
     }
 
     /// Render all diagnostics in a rustc-like format.

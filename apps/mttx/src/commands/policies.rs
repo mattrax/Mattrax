@@ -10,7 +10,7 @@ use mttx_policy::{
     Catalog, DocumentKind, Invalid, Platform, SignatureStatus, Target, compile_apple_yaml,
     compile_windows,
 };
-use mttx_source::{Diagnostic, Diagnostics, Span, pointer_span};
+use mttx_source::{Diagnostic, Diagnostics};
 
 use super::lint::{self, Checked};
 use super::{Kind, Node};
@@ -190,8 +190,7 @@ fn invalid(checked: &Checked, problems: Vec<Invalid>) -> Error {
     let diagnostics = problems
         .into_iter()
         .map(|problem| {
-            let span = pointer_span(document, &problem.pointer)
-                .unwrap_or_else(|| Span::at_file_start(checked.source.path()));
+            let span = document.span_at(&problem.pointer);
             Diagnostic::new("policy-schema", problem.message, span)
         })
         .collect();

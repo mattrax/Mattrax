@@ -9,7 +9,7 @@ use mttx_definitions::{
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use mttx_source::{SourceFile, parse_document};
+use mttx_source::{Node, SourceFile, decode_node};
 use serde_json::json;
 
 const TEXTS: &[&str] = &[
@@ -506,8 +506,8 @@ fn serialised_definitions_decode_without_a_json_tree(bytes: Vec<u8>) {
     let source = source(&mut Input::new(&bytes));
     for definition in &source.definitions {
         let text = serde_norway::to_string(definition).unwrap();
-        let root = parse_document(Path::new("definition.yaml"), &text, &mut Vec::new()).unwrap();
-        assert_eq!(root.decode::<Definition>().as_ref(), Some(definition));
+        let root = Node::parse(Path::new("definition.yaml"), &text, &mut Vec::new()).unwrap();
+        assert_eq!(decode_node::<Definition>(&root).as_ref(), Some(definition));
     }
 }
 
@@ -517,11 +517,11 @@ fn direct_decoding_agrees_with_the_json_form_on_mutated_text(bytes: Vec<u8>) {
     for definition in &source.definitions {
         let text = serde_norway::to_string(definition).unwrap();
         let candidate = mutated(&text, &bytes);
-        let Some(root) = parse_document(Path::new("definition.yaml"), &candidate, &mut Vec::new())
+        let Some(root) = Node::parse(Path::new("definition.yaml"), &candidate, &mut Vec::new())
         else {
             continue;
         };
-        if let Some(decoded) = root.decode::<Definition>() {
+        if let Some(decoded) = decode_node::<Definition>(&root) {
             let via_json = root
                 .to_json(&mut Vec::new())
                 .and_then(|value| serde_json::from_value::<Definition>(value).ok());

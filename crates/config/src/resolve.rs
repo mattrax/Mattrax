@@ -19,7 +19,7 @@ use mttx_policy::{
 };
 use mttx_source::{Diagnostic, Diagnostics, SourceFile, Span};
 
-use mttx_source::{MapEntry, Node, NodeKind, parse_document, pointer_span, serde_error_span};
+use mttx_source::{MapEntry, Node, NodeKind};
 
 /// What a policy entry's file is, once its entry and extension are read.
 enum PolicyKind {
@@ -172,8 +172,7 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
                         mttx_config_schema::Validated::into_warnings,
                     );
                     for issue in issues {
-                        let span = pointer_span(&resolved_node, &issue.pointer)
-                            .unwrap_or_else(|| resolved_node.span.clone());
+                        let span = resolved_node.span_at(&issue.pointer);
                         let diagnostic = Diagnostic::from_issue(issue, span);
                         if diagnostic.issue.is_error() {
                             resolver.diagnostics.push(diagnostic);
@@ -187,7 +186,7 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
                     let path = error.path().clone();
                     let inner_message = error.inner().to_string();
                     let message = error.to_string();
-                    let span = serde_error_span(&resolved_node, &path, &inner_message);
+                    let span = resolved_node.error_span(&path, &inner_message);
                     let mut diagnostic = Diagnostic::new(schema_code(&path), message, span);
                     if let Some(help) = plain_only_help(&path, &inner_message) {
                         diagnostic = diagnostic.with_help(help);
@@ -403,8 +402,7 @@ impl Resolver<'_> {
     ) -> Vec<DefinitionSpecSite> {
         let mut sites = Vec::with_capacity(specs.len());
         for (index, spec) in specs.into_iter().enumerate() {
-            let span = pointer_span(root, &format!("/definitions/{index}"))
-                .unwrap_or_else(|| root.span.clone());
+            let span = root.span_at(&format!("/definitions/{index}"));
             if let Some(problem) = spec.problem() {
                 self.diagnostics
                     .push(Diagnostic::new("schema", problem, span));
@@ -611,7 +609,6 @@ impl Resolver<'_> {
                         &joined,
                         &raw_path,
                         &bytes,
-                        entry_span,
                         |document| {
                             compile_windows(document, &Catalog::default(), "check").map(drop)
                         },
@@ -672,7 +669,6 @@ impl Resolver<'_> {
                         &joined,
                         &raw_path,
                         &bytes,
-                        entry_span,
                         |document| {
                             compile_apple_yaml(document, &Catalog::default(), "check").map(drop)
                         },
@@ -723,7 +719,6 @@ impl Resolver<'_> {
         path: &Path,
         raw_path: &str,
         bytes: &[u8],
-        entry_span: &Span,
         compile: impl FnOnce(&Node) -> Result<(), Vec<Invalid>>,
     ) -> bool {
         if !self.sources.iter().any(|existing| existing.path == path) {
@@ -743,8 +738,7 @@ impl Resolver<'_> {
             return true;
         };
         for problem in problems {
-            let span =
-                pointer_span(&document, &problem.pointer).unwrap_or_else(|| entry_span.clone());
+            let span = document.span_at(&problem.pointer);
             let issue = Issue::error("policy-schema", problem.pointer, problem.message);
             self.diagnostics
                 .push(prefixed_diagnostic(raw_path, issue, span));
@@ -835,7 +829,7 @@ impl Resolver<'_> {
 
         self.loading.push((canonical.clone(), display.clone()));
 
-        let parsed = parse_document(&display, &source, &mut self.diagnostics);
+        let parsed = Node::parse(&display, &source, &mut self.diagnostics);
         let Some(mut root) = parsed else {
             self.loading.pop();
             self.cache.insert(canonical, None);
@@ -863,7 +857,7 @@ impl Resolver<'_> {
     }
 
     fn merge_nodes(&mut self, previous: Node, current: Node, path: &mut Vec<String>) -> Node {
-        if previous.same_origin(&current) {
+        if previous.span.same_origin(&current.span) {
             return previous;
         }
 
@@ -883,7 +877,7 @@ impl Resolver<'_> {
                     if let Some(existing) =
                         previous_entries.iter_mut().find(|entry| entry.key == key)
                     {
-                        if existing.value.same_origin(&current_entry.value) {
+                        if existing.value.span.same_origin(&current_entry.value.span) {
                             continue;
                         }
                         path.push(key);
