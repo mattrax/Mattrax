@@ -8,6 +8,7 @@ use crate::audit::AuditLedger;
 use crate::ci::CiWorld;
 use crate::env::Env;
 use crate::saml::SamlWorld;
+use crate::seams::Prng;
 use crate::services::ServicesWorld;
 use crate::tenant::{
     AndroidDevice, DeploymentModel, DeviceModel, Platform, ServerDevice, TenantModel,
@@ -391,15 +392,26 @@ impl World {
     }
 
     /// The environment this world was built with.
+    pub(crate) fn generated_action(&self, prng: &mut Prng) -> Action {
+        crate::trial::generate(prng, &self.env, &self.services, &self.saml, &self.apple)
+    }
+
+    pub(crate) fn directed_action(&self, prng: &mut Prng, in_flight: &[Action]) -> Action {
+        crate::goals::directed(
+            prng,
+            &self.env,
+            &self.services,
+            &self.saml,
+            &self.apple,
+            in_flight,
+        )
+    }
+
     pub fn config(&self) -> WorldConfig {
         self.env.config().clone()
     }
 
     /// The requirements this world has reached so far, such as `cross-site-refused`.
-    pub(crate) fn seed(&self) -> u64 {
-        self.env.seed()
-    }
-
     pub(crate) fn set_outage(&mut self, outage: bool) {
         self.env.inject_outage(outage);
     }

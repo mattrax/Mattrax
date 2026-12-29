@@ -4,6 +4,10 @@
 //! ([`run_actions`](crate::model::run_actions)), so a trace is a seed and its
 //! actions, and it replays exactly.
 
+use crate::apple::AppleWorld;
+use crate::env::Env;
+use crate::saml::SamlWorld;
+use crate::services::ServicesWorld;
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
@@ -14,14 +18,13 @@ use crate::model::{ActionRun, ChoiceRun, replay_choices, run_actions};
 use crate::people::{Actor, Grant, Role};
 use crate::seams::Prng;
 use crate::trace::{Action, EnrollTwist};
-use crate::world::World;
 use mttx_domain::DevicePlatform;
 use mttx_machine::sim::Trace as ChoiceTrace;
 
 /// What a generated creation carries: mostly a creator the world's server
 /// trusts, sometimes one it must refuse.
-pub(crate) fn creator(prng: &mut Prng, world: &World) -> Creator {
-    let services = world.config().services;
+pub(crate) fn creator(prng: &mut Prng, env: &Env) -> Creator {
+    let services = env.config().services;
     match prng.below(100) {
         0..=13 => Creator::WrongSecret,
         14..=19 => Creator::Services,
@@ -42,10 +45,16 @@ pub(crate) fn creator(prng: &mut Prng, world: &World) -> Creator {
 /// Chooses the next action from what the world allows. The choices are weighted
 /// toward valid actions, and valid-looking invalid ones (stale versions, other
 /// people's tenants, signed-out sessions) come up on purpose.
-pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
+pub(crate) fn generate(
+    prng: &mut Prng,
+    env: &Env,
+    services: &ServicesWorld,
+    saml: &SamlWorld,
+    apple: &AppleWorld,
+) -> Action {
     let actor = prng.pick(&Actor::ALL);
-    let replica = prng.below(world.replicas());
-    let tenants = world.env.tenant_count();
+    let replica = prng.below(env.replica_count());
+    let tenants = env.tenant_count();
     let create = |prng: &mut Prng| {
         let tenant = if tenants == 0 || (tenants < 3 && prng.chance(60)) {
             tenants
@@ -56,22 +65,21 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
             actor,
             replica,
             tenant,
-            creator: creator(prng, world),
+            creator: creator(prng, env),
         }
     };
-    if world.env.credentials(actor).is_empty() && prng.chance(70) {
+    if env.credentials(actor).is_empty() && prng.chance(70) {
         return Action::SignIn { actor };
     }
-    let module: fn(&mut Prng, &World) -> Option<Action> = match prng.below(100) {
-        0..=11 => crate::services::generate,
-        12..=15 => |prng, world| crate::apple::generate(prng, &world.env, &world.apple),
-        16..=20 => crate::ci::generate,
-        21..=24 => crate::saml::generate,
-        25..=38 => crate::lifecycle::generate,
-        39..=41 => crate::drafts::generate,
-        _ => |_, _| None,
-    };
-    if let Some(action) = module(prng, world) {
+    if let Some(action) = match prng.below(100) {
+        0..=11 => crate::services::generate(prng, env, services),
+        12..=15 => crate::apple::generate(prng, env, apple),
+        16..=20 => crate::ci::generate(prng, env),
+        21..=24 => crate::saml::generate(prng, env, saml),
+        25..=38 => crate::lifecycle::generate(prng, env),
+        39..=41 => crate::drafts::generate(prng, env),
+        _ => None,
+    } {
         return action;
     }
     let roll = prng.below(100);
@@ -79,10 +87,10 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         return create(prng);
     }
     if prng.chance(14) {
-        let services = world.config().services != crate::config::ServicesMode::Off;
+        let services = env.config().services != crate::config::ServicesMode::Off;
         let account = services && prng.chance(40);
-        return if (account && !crate::world::cli_account(&world.env, actor))
-            || (!account && !crate::world::cli_session_usable(&world.env, actor) && prng.chance(70))
+        return if (account && !crate::world::cli_account(env, actor))
+            || (!account && !crate::world::cli_session_usable(env, actor) && prng.chance(70))
         {
             Action::CliSignIn {
                 actor,
@@ -107,13 +115,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         };
     }
     let enrolled: Vec<usize> = (0..tenants)
-        .filter(|&tenant| {
-            world
-                .env
-                .tenant(tenant)
-                .platform_count(DevicePlatform::Android)
-                > 0
-        })
+        .filter(|&tenant| env.tenant(tenant).platform_count(DevicePlatform::Android) > 0)
         .collect();
     if !enrolled.is_empty() && prng.chance(10) {
         return Action::CheckIn {
@@ -126,7 +128,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
     if tenants > 0 && prng.chance(12) {
         let enrollable: Vec<usize> = (0..tenants)
             .filter(|&tenant| {
-                let model = &world.env.tenant(tenant);
+                let model = env.tenant(tenant);
                 model.live()
                     && model
                         .active_deployment()
@@ -139,7 +141,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
             prng.below(tenants)
         };
         let actor = if prng.chance(50) {
-            world.env.tenant(tenant).creator
+            env.tenant(tenant).creator
         } else {
             actor
         };
@@ -159,11 +161,11 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         };
     }
     if prng.chance(5) {
-        let first = prng.below(world.replicas());
+        let first = prng.below(env.replica_count());
         return Action::RefreshRace {
             actor,
             index: prng.below(4),
-            replicas: (first, (first + 1) % world.replicas()),
+            replicas: (first, (first + 1) % env.replica_count()),
             wait: prng.pick(&[0, 0, 400]),
         };
     }
@@ -177,7 +179,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
     }
     match roll {
         0..=7 => {
-            if world.env.credentials(actor).len() >= 3 {
+            if env.credentials(actor).len() >= 3 {
                 Action::Advance { seconds: 60 }
             } else {
                 Action::SignIn { actor }
@@ -191,7 +193,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         16..=27 => create(prng),
         28..=49 => {
             let tenant = prng.below(tenants);
-            let creator = world.env.tenant(tenant).creator;
+            let creator = env.tenant(tenant).creator;
             let mut grants = Vec::new();
             for other in [Actor::Bob, Actor::Mallory] {
                 if other != creator && prng.chance(40) {
@@ -207,13 +209,13 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
                 tenant,
                 grants,
                 max_devices,
-                extras: generate_extras(prng, world, tenant),
+                extras: generate_extras(prng, env, saml, apple, tenant),
             }
         }
         50..=73 => {
             let waiting: Vec<usize> = (0..tenants)
                 .filter(|&tenant| {
-                    let model = &world.env.tenant(tenant);
+                    let model = env.tenant(tenant);
                     model.live()
                         && model
                             .deployments
@@ -226,7 +228,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
             } else {
                 prng.below(tenants)
             };
-            let model = &world.env.tenant(tenant);
+            let model = env.tenant(tenant);
             let versions: Vec<u32> = model
                 .deployments
                 .iter()
@@ -253,14 +255,13 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         }
         74..=79 => {
             let racing: Vec<usize> = (0..tenants)
-                .filter(|&tenant| world.env.tenant(tenant).deployments.len() >= 2)
+                .filter(|&tenant| env.tenant(tenant).deployments.len() >= 2)
                 .collect();
             if racing.is_empty() {
                 return create(prng);
             }
             let tenant = prng.pick(&racing);
-            let versions: Vec<u32> = world
-                .env
+            let versions: Vec<u32> = env
                 .tenant(tenant)
                 .deployments
                 .iter()
@@ -272,8 +273,8 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
                 second = versions
                     [(versions.iter().position(|&v| v == first).unwrap_or(0) + 1) % versions.len()];
             }
-            let other_replica =
-                (replica + 1 + prng.below(world.replicas().max(2) - 1)) % world.replicas().max(1);
+            let other_replica = (replica + 1 + prng.below(env.replica_count().max(2) - 1))
+                % env.replica_count().max(1);
             Action::ConcurrentApprove {
                 tenant,
                 first,
@@ -309,14 +310,20 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
 
 /// Draws the parts of a generated configuration each module owns: the domain
 /// claim, Apple enrollment, token providers and a SAML provider.
-fn generate_extras(prng: &mut Prng, world: &World, tenant: usize) -> crate::grants::Extras {
+fn generate_extras(
+    prng: &mut Prng,
+    env: &Env,
+    saml: &SamlWorld,
+    apple: &AppleWorld,
+    tenant: usize,
+) -> crate::grants::Extras {
     let mut extras = crate::grants::Extras {
         domain: prng.chance(20),
         ..crate::grants::Extras::default()
     };
-    crate::apple::generate_extras(prng, &world.env, &world.apple, tenant, &mut extras);
-    crate::ci::generate_extras(prng, world, tenant, &mut extras);
-    crate::saml::generate_extras(prng, world, tenant, &mut extras);
+    crate::apple::generate_extras(prng, env, apple, tenant, &mut extras);
+    crate::ci::generate_extras(prng, tenant, &mut extras);
+    crate::saml::generate_extras(prng, saml, tenant, &mut extras);
     extras
 }
 
@@ -330,7 +337,7 @@ pub fn explore(seed: u64, steps: usize) -> ActionRun {
             return None;
         }
         remaining -= 1;
-        Some(model.with_world(|world| generate(&mut prng, world)))
+        Some(model.with_world(|world| world.generated_action(&mut prng)))
     })
 }
 
@@ -406,5 +413,5 @@ impl Recorded {
 
 /// Random choices through the machine simulator, from `seed`, for `steps` steps.
 pub fn explore_choices(seed: u64, steps: u64) -> ChoiceRun {
-    crate::model::explore_choices(seed, steps, generate)
+    crate::model::explore_choices(seed, steps, |prng, world| world.generated_action(prng))
 }

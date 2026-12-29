@@ -28,7 +28,7 @@ use crate::race::Prepared;
 use crate::seams::Prng;
 use crate::tenant::ActionModel;
 use crate::trace::{Action, CsrfTarget, EnrollTwist, Job};
-use crate::world::{EVIL_ORIGIN, Replica, SESSION_COOKIE, World};
+use crate::world::{EVIL_ORIGIN, Replica, SESSION_COOKIE};
 
 /// The resolver's host.
 pub(crate) const DNS_HOST: &str = "dns.test";
@@ -57,29 +57,23 @@ pub(crate) const REQUIRED: &[&str] = &[
 ];
 
 /// Picks a lifecycle, device action, job, restart or cross-site action.
-pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
+pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
     let actor = prng.pick(&Actor::ALL);
-    let replica = prng.below(world.replicas());
-    let tenants = world.env.tenant_count();
+    let replica = prng.below(env.replica_count());
+    let tenants = env.tenant_count();
     if tenants == 0 {
         return None;
     }
     let tenant = prng.below(tenants);
     let admin = |prng: &mut Prng| {
         if prng.chance(75) {
-            world.env.tenant(tenant).creator
+            env.tenant(tenant).creator
         } else {
             actor
         }
     };
     let with_devices: Vec<usize> = (0..tenants)
-        .filter(|&index| {
-            world
-                .env
-                .tenant(index)
-                .platform_count(DevicePlatform::Android)
-                > 0
-        })
+        .filter(|&index| env.tenant(index).platform_count(DevicePlatform::Android) > 0)
         .collect();
     Some(match prng.below(100) {
         0..=7 => Action::DeleteTenant {
@@ -101,7 +95,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             let tenant = prng.pick(&with_devices);
             Action::QueueDeviceAction {
                 actor: if prng.chance(80) {
-                    world.env.tenant(tenant).creator
+                    env.tenant(tenant).creator
                 } else {
                     actor
                 },
@@ -120,7 +114,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         52..=59 if !with_devices.is_empty() => {
             let tenant = prng.pick(&with_devices);
             Action::CancelDeviceAction {
-                actor: world.env.tenant(tenant).creator,
+                actor: env.tenant(tenant).creator,
                 replica,
                 tenant,
                 device: prng.below(4),
@@ -130,7 +124,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             replica,
             job: prng.pick(&[Job::Purge, Job::Sweep, Job::Worker]),
         },
-        72..=75 if world.config().services != ServicesMode::Off => Action::RestartWithEnv {
+        72..=75 if env.config().services != ServicesMode::Off => Action::RestartWithEnv {
             replica,
             services: prng.chance(50),
         },

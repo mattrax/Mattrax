@@ -6,14 +6,17 @@
 //! the state the world is in. The plain `act` choice still runs alongside,
 //! so the goal's chain is interleaved with everything else.
 
+use crate::apple::AppleWorld;
 use crate::creators::Creator;
 use crate::drafts::DraftAction;
+use crate::env::Env;
 use crate::grants::Extras;
 use crate::people::{Actor, Grant, Role};
+use crate::saml::SamlWorld;
 use crate::seams::Prng;
+use crate::services::ServicesWorld;
 use crate::tenant::DeploymentModel;
 use crate::trace::{Action, EnrollTwist, Job};
-use crate::world::World;
 
 /// What a trial steers toward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,9 +46,9 @@ const GOALS: [(Goal, u64); 6] = [
     (Goal::DraftExpiry, 2),
 ];
 
-fn goal(world: &World) -> Goal {
+fn goal(env: &Env) -> Goal {
     let total: u64 = GOALS.iter().map(|(_, weight)| weight).sum();
-    let mut draw = crate::seams::splitmix(world.seed() ^ 0x6041_0000) % total;
+    let mut draw = crate::seams::splitmix(env.seed() ^ 0x6041_0000) % total;
     for (goal, weight) in GOALS {
         if draw < weight {
             return goal;
@@ -69,11 +72,11 @@ fn same(one: &Action, other: &Action) -> bool {
 
 /// The steps that take an abandoned draft to expiry: it's created, the clock passes its
 /// lifetime, a purge runs, then the draft is committed too late.
-fn draft_expiry(world: &World, replica: usize) -> Vec<Action> {
-    let Some(tenant) = owned(world, Actor::Alice) else {
-        return vec![create(world, Actor::Alice, replica)];
+fn draft_expiry(env: &Env, replica: usize) -> Vec<Action> {
+    let Some(tenant) = owned(env, Actor::Alice) else {
+        return vec![create(env, Actor::Alice, replica)];
     };
-    let model = &world.env.tenant(tenant);
+    let model = env.tenant(tenant);
     let Some(draft) = model.drafts.first() else {
         return vec![Action::Draft(DraftAction::Create {
             actor: Actor::Alice,
@@ -84,7 +87,7 @@ fn draft_expiry(world: &World, replica: usize) -> Vec<Action> {
             commit: false,
         })];
     };
-    if !crate::drafts::draft_expired(&world.env, draft) {
+    if !crate::drafts::draft_expired(env, draft) {
         return vec![Action::Advance {
             seconds: crate::world::MAX_ADVANCE,
         }];
@@ -105,41 +108,48 @@ fn draft_expiry(world: &World, replica: usize) -> Vec<Action> {
 
 /// The next action toward this trial's goal that isn't already on its way
 /// to a replica, or a plain generated action when every step toward it is.
-pub(crate) fn directed(prng: &mut Prng, world: &World, in_flight: &[Action]) -> Action {
-    let candidates = toward(prng, world);
+pub(crate) fn directed(
+    prng: &mut Prng,
+    env: &Env,
+    services: &ServicesWorld,
+    saml: &SamlWorld,
+    apple: &AppleWorld,
+    in_flight: &[Action],
+) -> Action {
+    let candidates = toward(prng, env);
     candidates
         .into_iter()
         .find(|candidate| !in_flight.iter().any(|sent| same(sent, candidate)))
-        .unwrap_or_else(|| crate::trial::generate(prng, world))
+        .unwrap_or_else(|| crate::trial::generate(prng, env, services, saml, apple))
 }
 
 /// Actions that move the goal forward, the most useful first.
-fn toward(prng: &mut Prng, world: &World) -> Vec<Action> {
-    let replica = prng.below(world.replicas());
+fn toward(prng: &mut Prng, env: &Env) -> Vec<Action> {
+    let replica = prng.below(env.replica_count());
     for actor in Actor::ALL {
-        if world.env.credentials(actor).is_empty() {
+        if env.credentials(actor).is_empty() {
             return vec![Action::SignIn { actor }];
         }
     }
-    vec![match goal(world) {
+    vec![match goal(env) {
         Goal::RefreshRace => Action::RefreshRace {
             actor: Actor::Alice,
             index: 0,
-            replicas: (replica, (replica + 1) % world.replicas()),
+            replicas: (replica, (replica + 1) % env.replica_count()),
             wait: 400,
         },
-        Goal::Lockout => lockout(prng, world, replica),
-        Goal::DraftExpiry => return draft_expiry(world, replica),
-        Goal::DomainTaken => return domain(world, replica),
+        Goal::Lockout => lockout(prng, env, replica),
+        Goal::DraftExpiry => return draft_expiry(env, replica),
+        Goal::DomainTaken => return domain(env, replica),
         Goal::Enrollment | Goal::MaxDevices => {
-            let max = goal(world) == Goal::MaxDevices;
-            let Some(tenant) = owned(world, Actor::Alice) else {
-                return vec![create(world, Actor::Alice, replica)];
+            let max = goal(env) == Goal::MaxDevices;
+            let Some(tenant) = owned(env, Actor::Alice) else {
+                return vec![create(env, Actor::Alice, replica)];
             };
             let wanted = |deployment: &DeploymentModel| {
                 deployment.android && (!max || deployment.max_devices == Some(1))
             };
-            let model = &world.env.tenant(tenant);
+            let model = env.tenant(tenant);
             if model.active_deployment().is_some_and(wanted) {
                 return vec![Action::EnrollAndroid {
                     actor: Actor::Alice,
@@ -177,21 +187,19 @@ fn toward(prng: &mut Prng, world: &World) -> Vec<Action> {
 }
 
 /// A live tenant `creator` made, the newest first.
-fn owned(world: &World, creator: Actor) -> Option<usize> {
-    world
-        .env
-        .tenant_indices_where(|tenant| tenant.live() && tenant.creator == creator)
+fn owned(env: &Env, creator: Actor) -> Option<usize> {
+    env.tenant_indices_where(|tenant| tenant.live() && tenant.creator == creator)
         .last()
         .copied()
 }
 
 /// A new tenant for `actor`, with a creator the world's server trusts.
-pub(crate) fn create(world: &World, actor: Actor, replica: usize) -> Action {
+pub(crate) fn create(env: &Env, actor: Actor, replica: usize) -> Action {
     Action::CreateTenant {
         actor,
         replica,
-        tenant: world.env.tenant_count(),
-        creator: if crate::creators::trusts_secret(world.config().services) {
+        tenant: env.tenant_count(),
+        creator: if crate::creators::trusts_secret(env.config().services) {
             Creator::Secret
         } else {
             Creator::Services
@@ -228,11 +236,11 @@ fn deploy(
 }
 
 /// Grants Bob administrator, then has him approve a version without him.
-fn lockout(prng: &mut Prng, world: &World, replica: usize) -> Action {
-    let Some(tenant) = owned(world, Actor::Alice) else {
-        return create(world, Actor::Alice, replica);
+fn lockout(prng: &mut Prng, env: &Env, replica: usize) -> Action {
+    let Some(tenant) = owned(env, Actor::Alice) else {
+        return create(env, Actor::Alice, replica);
     };
-    let model = &world.env.tenant(tenant);
+    let model = env.tenant(tenant);
     let bob_admin = |deployment: &DeploymentModel| {
         deployment.access.get(&Actor::Bob) == Some(&Role::Administrator)
     };
@@ -274,9 +282,9 @@ fn lockout(prng: &mut Prng, world: &World, replica: usize) -> Action {
 
 /// Alice's tenant claims the domain, then Bob's tenant approves it too. The
 /// two tenants are made and configured side by side.
-fn domain(world: &World, replica: usize) -> Vec<Action> {
+fn domain(env: &Env, replica: usize) -> Vec<Action> {
     let claimable = |tenant: usize| {
-        let model = &world.env.tenant(tenant);
+        let model = env.tenant(tenant);
         model
             .deployments
             .iter()
@@ -301,21 +309,21 @@ fn domain(world: &World, replica: usize) -> Vec<Action> {
     let mut steps = Vec::new();
     let tenants: Vec<(Actor, Option<usize>)> = [Actor::Alice, Actor::Bob]
         .into_iter()
-        .map(|actor| (actor, owned(world, actor)))
+        .map(|actor| (actor, owned(env, actor)))
         .collect();
     for (actor, tenant) in &tenants {
         match tenant {
-            None => steps.push(create(world, *actor, replica)),
+            None => steps.push(create(env, *actor, replica)),
             Some(tenant)
                 if claimable(*tenant).is_none()
-                    && crate::lifecycle::domain_holder(&world.env) != Some(*tenant) =>
+                    && crate::lifecycle::domain_holder(env) != Some(*tenant) =>
             {
                 steps.push(claim(*actor, *tenant));
             }
             Some(_) => {}
         }
     }
-    let holder = crate::lifecycle::domain_holder(&world.env);
+    let holder = crate::lifecycle::domain_holder(env);
     for (actor, tenant) in tenants {
         let Some(tenant) = tenant else { continue };
         if holder.is_none() || holder.is_some_and(|holder| holder != tenant) {

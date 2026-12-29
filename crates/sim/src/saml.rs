@@ -47,7 +47,7 @@ use crate::seams::{SimEntropy, splitmix};
 use crate::tenant::TenantModel;
 use crate::trace::Action;
 use crate::util::lock;
-use crate::world::{SESSION_COOKIE, World};
+use crate::world::SESSION_COOKIE;
 use mttx_domain::TenantId;
 
 /// The IdP's entity ID, which every assertion's `Issuer` names.
@@ -379,16 +379,16 @@ fn active_grant(tenants: &[TenantModel], tenant: usize) -> Option<SamlGrant> {
 }
 
 /// Picks one of this module's actions, or `None` when none applies now.
-pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
-    let tenants = world.env.tenant_count();
+pub(crate) fn generate(prng: &mut Prng, env: &Env, saml: &SamlWorld) -> Option<Action> {
+    let tenants = env.tenant_count();
     if tenants == 0 {
         return None;
     }
     let granted: Vec<usize> = (0..tenants)
-        .filter(|&tenant| active_grant(world.env.tenant_slice(), tenant).is_some())
+        .filter(|&tenant| active_grant(env.tenant_slice(), tenant).is_some())
         .collect();
     let actor = prng.pick(&Actor::ALL);
-    let replica = prng.below(world.replicas());
+    let replica = prng.below(env.replica_count());
     let roll = prng.below(100);
     let sign_in = |prng: &mut Prng| {
         let tenant = if !granted.is_empty() && prng.chance(85) {
@@ -411,13 +411,13 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             twist,
         }
     };
-    if granted.is_empty() && !world.saml.has_sessions() {
+    if granted.is_empty() && !saml.has_sessions() {
         return (roll < 20).then(|| Action::Saml(sign_in(prng)));
     }
     Some(Action::Saml(match roll {
         0..=54 => sign_in(prng),
-        55..=63 if world.saml.can_replay() => SamlAction::ReplayLast { replica },
-        64..=69 if world.saml.can_rotate() => SamlAction::RotateKey,
+        55..=63 if saml.can_replay() => SamlAction::ReplayLast { replica },
+        64..=69 if saml.can_rotate() => SamlAction::RotateKey,
         70..=78 => SamlAction::RemoveUser { actor },
         79..=88 => SamlAction::RestoreUser { actor },
         89..=99 => SamlAction::ToggleGroup {
@@ -429,11 +429,16 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
 }
 
 /// Draws the SAML part of a generated configuration for `tenant`.
-pub(crate) fn generate_extras(prng: &mut Prng, world: &World, _tenant: usize, extras: &mut Extras) {
+pub(crate) fn generate_extras(
+    prng: &mut Prng,
+    saml: &SamlWorld,
+    _tenant: usize,
+    extras: &mut Extras,
+) {
     if !prng.chance(20) {
         return;
     }
-    let key = world.saml.pick_key(prng);
+    let key = saml.pick_key(prng);
     let mut entries = Vec::new();
     for _ in 0..1 + prng.below(3) {
         let actor = prng.pick(&Actor::ALL);

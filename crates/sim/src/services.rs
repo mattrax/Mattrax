@@ -42,7 +42,6 @@ use crate::fake_services::{GrantRefused, ServicesFake, TENANTS_WRITE, account};
 use crate::people::{Actor, Role};
 use crate::seams::Prng;
 use crate::trace::Action;
-use crate::world::World;
 
 /// This module's part of a world.
 pub(crate) struct ServicesWorld {
@@ -122,13 +121,13 @@ pub(crate) const REQUIRED: &[&str] = &[
 ];
 
 /// Picks one of this module's actions, or `None` when none applies now.
-pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
-    if world.config().services == ServicesMode::Off {
+pub(crate) fn generate(prng: &mut Prng, env: &Env, services: &ServicesWorld) -> Option<Action> {
+    if env.config().services == ServicesMode::Off {
         return None;
     }
     let actor = prng.pick(&Actor::ALL);
-    let replica = prng.below(world.replicas());
-    let tenant = prng.below(world.env.tenant_count().max(1));
+    let replica = prng.below(env.replica_count());
+    let tenant = prng.below(env.tenant_count().max(1));
     Some(Action::Services(match prng.below(100) {
         0..=9 => ServicesAction::Outage {
             down: prng.chance(30),
@@ -143,7 +142,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         58..=63 => ServicesAction::Lapse { tenant },
         64..=70 => ServicesAction::Usage { replica },
         71..=78 => ServicesAction::Squat {
-            on: world.services.squatter.is_none(),
+            on: services.squatter.is_none(),
         },
         79..=94 => ServicesAction::SignApns {
             actor,
@@ -151,7 +150,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             tenant,
         },
         _ => ServicesAction::Rehost {
-            hosted: world.services.fake.cloud().rehost_target(),
+            hosted: services.fake.cloud().rehost_target(),
         },
     }))
 }

@@ -26,7 +26,6 @@ use crate::seams::Prng;
 use crate::tenant::DeploymentModel;
 use crate::tenant::DraftModel;
 use crate::trace::Action;
-use crate::world::World;
 
 /// The files a configuration can reference, each small enough to upload whole.
 pub(crate) const FILES: [&[u8]; 3] = [b"sim icon one", b"sim icon two", b"sim icon three"];
@@ -127,18 +126,18 @@ fn bytes_of(sha256: &Value) -> Option<&'static [u8]> {
 }
 
 /// Picks a draft step: a new draft, or the commit of an abandoned one.
-pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
-    let tenants = world.env.tenant_count();
+pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
+    let tenants = env.tenant_count();
     if tenants == 0 {
         return None;
     }
-    let replica = prng.below(world.replicas());
+    let replica = prng.below(env.replica_count());
     let with_drafts: Vec<usize> = (0..tenants)
-        .filter(|&tenant| !world.env.tenant(tenant).drafts.is_empty())
+        .filter(|&tenant| !env.tenant(tenant).drafts.is_empty())
         .collect();
     if !with_drafts.is_empty() && prng.chance(35) {
         let tenant = prng.pick(&with_drafts);
-        let model = &world.env.tenant(tenant);
+        let model = env.tenant(tenant);
         let actor = model.creator;
         let draft = prng.below(model.drafts.len());
         return Some(Action::Draft(if prng.chance(30) {
@@ -147,7 +146,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
                 replica,
                 tenant,
                 draft,
-                purge: prng.below(world.replicas()),
+                purge: prng.below(env.replica_count()),
             }
         } else {
             DraftAction::Resume {
@@ -159,7 +158,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         }));
     }
     let tenant = prng.below(tenants);
-    let model = &world.env.tenant(tenant);
+    let model = env.tenant(tenant);
     let actor = if prng.chance(80) {
         model.creator
     } else {

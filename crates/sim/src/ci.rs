@@ -39,7 +39,6 @@ use crate::saml::SamlWorld;
 use crate::seams::Prng;
 use crate::tenant::{DeploymentModel, TenantModel};
 use crate::trace::Action;
-use crate::world::World;
 
 /// How long a minted token lives.
 const TOKEN_LIFETIME: i64 = 300;
@@ -293,20 +292,20 @@ pub(crate) fn active_grants(tenants: &[TenantModel], tenant: usize) -> Vec<CiGra
 }
 
 /// Picks one of this module's actions, or `None` when none applies now.
-pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
-    let tenants = world.env.tenant_count();
+pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
+    let tenants = env.tenant_count();
     if tenants == 0 {
         return None;
     }
     let granted: Vec<usize> = (0..tenants)
-        .filter(|&tenant| !active_grants(world.env.tenant_slice(), tenant).is_empty())
+        .filter(|&tenant| !active_grants(env.tenant_slice(), tenant).is_empty())
         .collect();
     let tenant = if !granted.is_empty() && prng.chance(75) {
         prng.pick(&granted)
     } else {
         prng.below(tenants)
     };
-    let grants = active_grants(world.env.tenant_slice(), tenant);
+    let grants = active_grants(env.tenant_slice(), tenant);
     let issuers = CiIssuer::CONFIGURABLE;
     let mut token = if !grants.is_empty() && prng.chance(75) {
         let grant = &grants[prng.below(grants.len())];
@@ -342,7 +341,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         44..=51 => token.issuer = CiIssuer::Unknown,
         _ => {}
     }
-    let model = &world.env.tenant(tenant);
+    let model = env.tenant(tenant);
     let route = match prng.below(100) {
         0..=44 => CiRoute::Read,
         45..=69 => CiRoute::Write,
@@ -365,19 +364,14 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
     };
     Some(Action::Ci(CiAction::Call {
         tenant,
-        replica: prng.below(world.replicas()),
+        replica: prng.below(env.replica_count()),
         route,
         token,
     }))
 }
 
 /// Draws the CI part of a generated configuration for `tenant`.
-pub(crate) fn generate_extras(
-    prng: &mut Prng,
-    _world: &World,
-    _tenant: usize,
-    extras: &mut Extras,
-) {
+pub(crate) fn generate_extras(prng: &mut Prng, _tenant: usize, extras: &mut Extras) {
     if !prng.chance(25) {
         return;
     }

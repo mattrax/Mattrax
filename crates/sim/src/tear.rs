@@ -164,9 +164,9 @@ fn run_step(app: &mut App, steps: Vec<Step>) -> Result<Vec<StepReply>, Failure> 
                 let mut prng = Prng::new(draw.unsigned_abs());
                 let action = app.world.model.with_world(|world| {
                     if step.goal {
-                        crate::goals::directed(&mut prng, world, &in_flight)
+                        world.directed_action(&mut prng, &in_flight)
                     } else {
-                        crate::trial::generate(&mut prng, world)
+                        world.generated_action(&mut prng)
                     }
                 });
                 Some(
