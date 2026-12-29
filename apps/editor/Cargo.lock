@@ -2399,6 +2399,7 @@ dependencies = [
  "mttx-machine",
  "rand",
  "serde",
+ "sha2",
  "specta",
  "time",
  "ulid",
