@@ -132,14 +132,6 @@ impl World {
         ))
     }
 
-    /// The actors that administer a tenant in the model's active configuration.
-    pub(crate) fn admins_of(&self, index: usize) -> BTreeSet<Actor> {
-        Actor::ALL
-            .into_iter()
-            .filter(|actor| matches!(self.role_of(*actor, index), Some(Role::Administrator)))
-            .collect()
-    }
-
     /// Every denial the log holds was a real refusal, and every refusal the server gave a route
     /// the model drove is in the log.
     fn check_denials(
@@ -155,7 +147,7 @@ impl World {
         if !denials.is_empty() {
             self.coverage.insert("audit-denied");
         }
-        let now = self.admins_of(index);
+        let now = self.tenants[index].administrators();
         self.judge_forward(index, id, &denials, &now)?;
         let mut actual: Vec<String> = denials
             .iter()

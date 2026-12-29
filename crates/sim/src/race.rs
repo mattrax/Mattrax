@@ -15,9 +15,11 @@ use serde_json::{Value, json};
 use crate::base::failure::{Auth, Failure, Reply};
 use crate::base::people::{Actor, Role};
 use crate::faults::Task;
+use crate::state::judge::{genesis_of, id_of};
+use crate::state::tenant::{DeploymentModel, TenantModel};
 use crate::trace::Action;
-use crate::world::{DeploymentModel, Intent, TenantModel, World, deploy_access};
-use mttx_domain::{DeploymentId, DeviceActionKind, DevicePlatform};
+use crate::world::{Intent, World, deploy_access};
+use mttx_domain::{DeviceActionKind, DevicePlatform};
 
 /// One action's request, built from the model as it stood before anything was
 /// sent. A solo step and a racing round both send it through `send`, and
@@ -40,25 +42,6 @@ impl Prepared {
         self.tenant
             .expect("a tenant-scoped request names an existing tenant")
     }
-}
-
-/// The version a deployment's reply names.
-pub(crate) fn id_of(reply: &Reply) -> Result<DeploymentId, Failure> {
-    reply
-        .body
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|id| DeploymentId::parse(id).ok())
-        .ok_or_else(|| Failure::new("deploy", format!("no deployment ID in {}", reply.body)))
-}
-
-pub(crate) fn genesis_of(reply: &Reply) -> Result<DeploymentId, Failure> {
-    reply
-        .body
-        .get("active_deployment")
-        .and_then(Value::as_str)
-        .and_then(|id| DeploymentId::parse(id).ok())
-        .ok_or_else(|| Failure::new("setup", format!("no genesis deployment in {}", reply.body)))
 }
 
 fn kind(action: &Action) -> &'static str {
@@ -347,29 +330,6 @@ impl World {
         Ok(())
     }
 
-    pub(crate) fn record_deployment(
-        &mut self,
-        tenant: usize,
-        id: DeploymentId,
-        deployment: &DeploymentModel,
-    ) {
-        let model = &mut self.tenants[tenant];
-        if model.deployment_by_id(&id).is_none() {
-            let version = model
-                .deployments
-                .iter()
-                .map(|deployment| deployment.version)
-                .max()
-                .unwrap_or(0)
-                + 1;
-            model.deployments.push(DeploymentModel {
-                version,
-                id: Some(id),
-                ..deployment.clone()
-            });
-        }
-    }
-
     /// Runs `actions` as one concurrent step. Returns, for each, whether it
     /// applied, so a lost response can be retried by its sender.
     pub(crate) async fn race(&mut self, actions: &[Action]) -> Result<Vec<bool>, Failure> {
@@ -549,7 +509,7 @@ impl World {
                         .await?;
                     if ok(&committed) {
                         let id = id_of(&committed)?;
-                        self.record_deployment(*tenant, id, deployment);
+                        self.tenants[*tenant].record_deployment(id, deployment);
                     }
                 }
                 _ => {

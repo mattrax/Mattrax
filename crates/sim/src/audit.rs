@@ -28,7 +28,8 @@ use mttx_domain::{AuditEventId, DeviceState, TenantId, Timestamp};
 use crate::base::failure::Failure;
 use crate::base::people::Actor;
 use crate::ci::CiAction;
-use crate::world::{TenantModel, World};
+use crate::state::tenant::TenantModel;
+use crate::world::World;
 
 /// The kinds of change the model observes: the ones property 1 checks for exactly one event.
 pub(crate) const OBSERVED: &[AuditKind] = &[
@@ -323,7 +324,7 @@ impl World {
     /// Each tenant's model as it is before a step.
     pub(crate) fn audit_marks(&self) -> Vec<Mark> {
         *self.audit.before_step.borrow_mut() = (0..self.tenants.len())
-            .map(|index| self.admins_of(index))
+            .map(|index| self.tenants[index].administrators())
             .collect();
         self.audit.approvals_recorded.set(false);
         self.tenants.iter().map(Mark::of).collect()
@@ -514,18 +515,16 @@ impl World {
     pub(crate) fn expect_created(
         &mut self,
         tenant: &TenantId,
-        created_by: crate::creators::CreatedBy,
+        created_by: crate::state::tenant::CreatedBy,
     ) {
         let now = self.shared.clock.now();
         let acting = match created_by {
-            crate::creators::CreatedBy::Secret => person_key(
+            crate::state::tenant::CreatedBy::Secret => person_key(
                 mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER,
-                &mttx_api_backend::identity::creation::SecretHash::of(
-                    crate::creators::OPERATOR_SECRET,
-                )
-                .to_hex(),
+                &mttx_api_backend::identity::creation::SecretHash::of(crate::creators::OPERATOR_SECRET)
+                    .to_hex(),
             ),
-            crate::creators::CreatedBy::Account(actor) => {
+            crate::state::tenant::CreatedBy::Account(actor) => {
                 person_key(&self.server_mattrax_identity(), actor.email().as_str())
             }
         };

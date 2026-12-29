@@ -3,6 +3,10 @@
 //! step. Everything runs on the calling task, so a trial is a pure function of
 //! its seed and its actions.
 
+use crate::state::tenant::{
+    AndroidDevice, DeploymentModel, DeviceModel, Platform, ServerDevice, TenantModel,
+};
+
 use crate::base::config::{
     PUBLIC_HOST, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode, TENANT_NAME,
     WorldConfig, config_json, sso_provider,
@@ -22,9 +26,7 @@ use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{app_router, identity::sessions, install_tls_provider, validate_app_access};
 use mttx_depot::{CommandState, Depot};
-use mttx_domain::{
-    Clock, DeploymentId, DeviceActionKind, DevicePlatform, DeviceState, Entropy, TenantId,
-};
+use mttx_domain::{Clock, DeviceActionKind, DevicePlatform, DeviceState, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey, TestRequest};
 use serde_json::{Value, json};
@@ -32,13 +34,15 @@ use serde_json::{Value, json};
 use crate::base::people::{Actor, Grant, Role};
 use crate::base::seams::{Background, SimEntropy, VirtualClock};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
-use crate::creators::{CreatedBy, Creator, OPERATOR_SECRET, WRONG_SECRET};
+use crate::creators::{Creator, OPERATOR_SECRET, WRONG_SECRET};
 use crate::faults::{CrashGate, Sched};
 use crate::idp;
 use crate::idp::SimIdp;
 use crate::net::Net;
-use crate::race::{Prepared, genesis_of, id_of};
+use crate::race::Prepared;
 use crate::state::grants::Extras;
+use crate::state::judge::{genesis_of, id_of};
+use crate::state::tenant::CreatedBy;
 use crate::trace::Action;
 use crate::trace::EnrollTwist;
 use android_dm_policy::DeviceFacts;
@@ -98,96 +102,6 @@ pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;
 /// The most days one `AgeDays` step moves the clock: past the 90-day default retention.
 pub const MAX_AGE_DAYS: u64 = 120;
 
-/// The world's own record of what each tenant should look like.
-#[derive(Clone, Debug)]
-pub(crate) struct TenantModel {
-    pub id: TenantId,
-    /// The actor its genesis made administrator. Every generated
-    /// configuration keeps them one.
-    pub creator: Actor,
-    /// Whose creation grant created it, as the server must record.
-    pub created_by: CreatedBy,
-    pub deployments: Vec<DeploymentModel>,
-    /// Drafts the world abandoned, which may still be committed until they expire.
-    pub drafts: Vec<crate::drafts::DraftModel>,
-    pub active: Option<u32>,
-    pub devices: Vec<DeviceModel>,
-    /// When the tenant was soft-deleted, in Unix seconds.
-    pub deleted_at: Option<i64>,
-    /// Whether a purge removed it for good.
-    pub purged: bool,
-    /// Whether it holds `example.test` as its domain.
-    pub domain: bool,
-}
-
-impl TenantModel {
-    /// A tenant whose genesis grants `creator` administrator, created with a
-    /// grant from `created_by`.
-    pub fn genesis(
-        id: TenantId,
-        deployment: DeploymentId,
-        creator: Actor,
-        created_by: CreatedBy,
-    ) -> Self {
-        Self {
-            id,
-            creator,
-            created_by,
-            deployments: vec![DeploymentModel {
-                version: 1,
-                id: Some(deployment),
-                access: BTreeMap::from([(creator, Role::Administrator)]),
-                android: false,
-                max_devices: None,
-                extras: Extras::default(),
-            }],
-            drafts: Vec::new(),
-            active: Some(1),
-            devices: Vec::new(),
-            deleted_at: None,
-            purged: false,
-            domain: false,
-        }
-    }
-
-    /// Whether the tenant is live: neither deleted nor purged.
-    pub fn live(&self) -> bool {
-        self.deleted_at.is_none() && !self.purged
-    }
-
-    /// How many of the tenant's devices run on `platform`.
-    pub fn platform_count(&self, platform: DevicePlatform) -> usize {
-        self.devices
-            .iter()
-            .filter(|device| device.kind() == platform)
-            .count()
-    }
-
-    /// The index in `devices` of the `device`th device on `platform`, counting
-    /// modulo how many there are, or `None` when there are none.
-    pub fn device_index(&self, platform: DevicePlatform, device: usize) -> Option<usize> {
-        let indices: Vec<usize> = self
-            .devices
-            .iter()
-            .enumerate()
-            .filter(|(_, model)| model.kind() == platform)
-            .map(|(index, _)| index)
-            .collect();
-        (!indices.is_empty()).then(|| indices[device % indices.len()])
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct DeploymentModel {
-    pub version: u32,
-    pub id: Option<DeploymentId>,
-    pub access: BTreeMap<Actor, Role>,
-    /// Whether the configuration turns on Android enrollment. Genesis doesn't.
-    pub android: bool,
-    pub max_devices: Option<u32>,
-    pub extras: Extras,
-}
-
 /// What a request sent to the server is meant to make the model record.
 #[derive(Clone, Debug)]
 pub(crate) enum Intent {
@@ -203,195 +117,6 @@ pub(crate) enum Intent {
         tenant: usize,
         deployment: DeploymentModel,
     },
-}
-
-/// A device as the server holds it, and as the simulated client lives it.
-#[derive(Clone, Debug)]
-pub(crate) struct DeviceModel {
-    /// The server's row. A device holding only the certificate its maker built
-    /// in has none.
-    pub server: Option<ServerDevice>,
-    /// The client's own facts, which differ by platform.
-    pub platform: Platform,
-    /// Actions queued for it, by the server's ID, and where each is.
-    pub actions: Vec<ActionModel>,
-}
-
-/// The server's row for a device.
-#[derive(Clone, Debug)]
-pub(crate) struct ServerDevice {
-    pub id: String,
-    pub state: DeviceState,
-    /// The person it's recorded against, or `None` for a shared device.
-    pub user: Option<Actor>,
-    /// Whether the server holds a last check-in time for it.
-    pub checked_in: bool,
-}
-
-/// What the simulated client holds, by platform.
-#[derive(Clone, Debug)]
-pub(crate) enum Platform {
-    Android(AndroidDevice),
-    Apple(crate::apple::AppleDevice),
-}
-
-/// An Android device's client-side state.
-#[derive(Clone, Debug)]
-pub(crate) struct AndroidDevice {
-    pub key: DeviceKey,
-    pub enrolled: EnrollmentCompleteResponse,
-    /// The last envelope sequence number the device used.
-    pub sequence: u64,
-    /// Acknowledgements the device sends with its next sync.
-    pub acks: Vec<android_dm_protocol::CommandAck>,
-    /// How many times the device executed each command, by ID.
-    pub executed: BTreeMap<String, u32>,
-    /// The agent crashed after its completion committed and abandoned the
-    /// enrollment, deleting its key: the server keeps a device nobody drives.
-    pub abandoned: bool,
-}
-
-/// An action queued on a device.
-#[derive(Clone, Debug)]
-pub(crate) struct ActionModel {
-    pub id: String,
-    pub kind: DeviceActionKind,
-    pub state: CommandState,
-}
-
-impl ActionModel {
-    /// Neither completed, failed nor cancelled.
-    pub(crate) fn pending(&self) -> bool {
-        !self.state.is_terminal()
-    }
-}
-
-impl DeviceModel {
-    /// The platform this device runs on.
-    pub(crate) fn kind(&self) -> DevicePlatform {
-        match self.platform {
-            Platform::Android(_) => DevicePlatform::Android,
-            Platform::Apple(_) => DevicePlatform::Apple,
-        }
-    }
-
-    /// The server's lifecycle state, or `None` without a row.
-    pub(crate) fn state(&self) -> Option<DeviceState> {
-        self.server.as_ref().map(|server| server.state)
-    }
-
-    /// The server's row, if it has one.
-    pub(crate) fn server(&self) -> Option<&ServerDevice> {
-        self.server.as_ref()
-    }
-
-    /// The server's row, if it has one, for changing.
-    pub(crate) fn server_mut(&mut self) -> Option<&mut ServerDevice> {
-        self.server.as_mut()
-    }
-
-    /// Whether the server holds the device as unenrolled: it left management.
-    pub(crate) fn unenrolled(&self) -> bool {
-        self.state() == Some(DeviceState::Unenrolled)
-    }
-
-    /// Whether the device counts toward its tenant's device limit. Android
-    /// devices count while enrolled or unenrolling, as the depot counts them.
-    pub(crate) fn counted(&self) -> bool {
-        match (self.kind(), self.state()) {
-            (_, None) => false,
-            (DevicePlatform::Android, Some(state)) => {
-                matches!(state, DeviceState::Enrolled | DeviceState::Unenrolling)
-            }
-            (DevicePlatform::Apple, Some(state)) => state.is_active(),
-        }
-    }
-
-    /// The device's Android client state. Panics on an Apple device.
-    pub(crate) fn android(&self) -> &AndroidDevice {
-        match &self.platform {
-            Platform::Android(android) => android,
-            Platform::Apple(_) => panic!("an Apple device was read as Android"),
-        }
-    }
-
-    /// The device's Android client state, for changing. Panics on an Apple device.
-    pub(crate) fn android_mut(&mut self) -> &mut AndroidDevice {
-        match &mut self.platform {
-            Platform::Android(android) => android,
-            Platform::Apple(_) => panic!("an Apple device was changed as Android"),
-        }
-    }
-
-    /// The device's Apple client state. Panics on an Android device.
-    pub(crate) fn apple(&self) -> &crate::apple::AppleDevice {
-        match &self.platform {
-            Platform::Apple(apple) => apple,
-            Platform::Android(_) => panic!("an Android device was read as Apple"),
-        }
-    }
-
-    /// The device's Apple client state, for changing. Panics on an Android device.
-    pub(crate) fn apple_mut(&mut self) -> &mut crate::apple::AppleDevice {
-        match &mut self.platform {
-            Platform::Apple(apple) => apple,
-            Platform::Android(_) => panic!("an Android device was changed as Apple"),
-        }
-    }
-
-    /// How many times the device carried out each command, by command ID.
-    pub(crate) fn executions(&self) -> &BTreeMap<String, u32> {
-        match &self.platform {
-            Platform::Android(android) => &android.executed,
-            Platform::Apple(apple) => &apple.executions,
-        }
-    }
-}
-
-impl TenantModel {
-    /// The deployment that's active, if any.
-    pub fn active_deployment(&self) -> Option<&DeploymentModel> {
-        self.deployment(self.active?)
-    }
-
-    /// The access the active configuration grants, if there is one.
-    pub fn active_access(&self) -> Option<&BTreeMap<Actor, Role>> {
-        self.deployment(self.active?)
-            .map(|deployment| &deployment.access)
-    }
-
-    pub fn version_of(&self, id: &str) -> Option<u32> {
-        self.deployments
-            .iter()
-            .find(|deployment| {
-                deployment
-                    .id
-                    .as_ref()
-                    .is_some_and(|known| known.as_str() == id)
-            })
-            .map(|deployment| deployment.version)
-    }
-
-    pub fn deployment(&self, version: u32) -> Option<&DeploymentModel> {
-        self.deployments
-            .iter()
-            .find(|deployment| deployment.version == version)
-    }
-
-    pub fn deployment_by_id(&self, id: &DeploymentId) -> Option<&DeploymentModel> {
-        self.deployments
-            .iter()
-            .find(|deployment| deployment.id.as_ref() == Some(id))
-    }
-
-    pub fn deployment_id(&self, version: u32) -> Option<DeploymentId> {
-        self.deployment(version)?.id.clone()
-    }
-
-    pub fn approval_target(&self, version: u32) -> DeploymentId {
-        self.deployment_id(version)
-            .unwrap_or_else(|| DeploymentId::from_label(&format!("dpl_unknown{version}")))
-    }
 }
 
 pub(crate) struct Replica {
@@ -2419,7 +2144,7 @@ impl World {
                 "a deployment request carries its deployment",
             ));
         };
-        self.record_deployment(tenant, id_of(reply)?, deployment);
+        self.tenants[tenant].record_deployment(id_of(reply)?, deployment);
         Ok(())
     }
 

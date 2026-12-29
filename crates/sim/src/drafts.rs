@@ -18,10 +18,12 @@ use crate::base::failure::{Auth, Failure, Reply, expect, expect_denied};
 use crate::base::people::{Actor, Role};
 use crate::base::seams::Prng;
 use crate::faults::Task;
-use crate::race::id_of;
 use crate::state::grants::Extras;
+use crate::state::judge::id_of;
+use crate::state::tenant::DeploymentModel;
+use crate::state::tenant::DraftModel;
 use crate::trace::Action;
-use crate::world::{DeploymentModel, World};
+use crate::world::World;
 
 /// The files a configuration can reference, each small enough to upload whole.
 pub(crate) const FILES: [&[u8]; 3] = [b"sim icon one", b"sim icon two", b"sim icon three"];
@@ -74,16 +76,6 @@ pub enum DraftAction {
         draft: usize,
         purge: usize,
     },
-}
-
-/// A draft the world abandoned, which is waiting to be committed or to expire.
-#[derive(Clone, Debug)]
-pub(crate) struct DraftModel {
-    pub id: DeploymentId,
-    /// When the server created it, in Unix seconds.
-    pub created: i64,
-    /// What the model records if the draft is committed.
-    pub deployment: DeploymentModel,
 }
 
 /// How a draft's commit ended.
@@ -430,7 +422,7 @@ impl World {
                     self.coverage.insert("missing-files-converged");
                 }
                 self.coverage.insert("draft-committed");
-                self.record_deployment(tenant, draft.id.clone(), &draft.deployment);
+                self.tenants[tenant].record_deployment(draft.id.clone(), &draft.deployment);
                 Ok(true)
             }
             (false, Outcome::Missing) => Ok(false),

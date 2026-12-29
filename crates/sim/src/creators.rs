@@ -39,15 +39,6 @@ impl Creator {
     }
 }
 
-/// Who a tenant's creation recorded as its creator.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CreatedBy {
-    /// The operator's setup secret.
-    Secret,
-    /// The actor's Mattrax account.
-    Account(Actor),
-}
-
 /// The subject the server records for the operator's setup secret: its hash.
 pub(crate) fn operator_subject() -> String {
     SecretHash::of(OPERATOR_SECRET).to_hex()

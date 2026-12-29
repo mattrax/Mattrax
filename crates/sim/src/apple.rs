@@ -2,13 +2,14 @@
 //! Service, SCEP and MDM check-ins, driven by a fake device that signs every
 //! request with the identity certificate SCEP issued it. The server wakes
 //! devices through a fake APNs that records every push per device token.
+
 #![expect(
     clippy::disallowed_types,
     reason = "the APNs fake's lock guards plain data and is never held across an await"
 )]
 
+use crate::state::tenant::AppleDevice;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use apple_certs::{Certificate, PrivateKey};
@@ -29,11 +30,11 @@ use crate::base::people::{Actor, Role};
 use crate::base::seams::Prng;
 use crate::base::seams::SimEntropy;
 use crate::base::util::lock;
-use crate::properties::judge_unrecorded_checkin;
-use crate::race::id_of;
 use crate::state::grants::Extras;
+use crate::state::judge::id_of;
+use crate::state::tenant::{ActionModel, DeploymentModel, DeviceModel, Platform, ServerDevice};
 use crate::trace::Action;
-use crate::world::{ActionModel, Ctx, DeploymentModel, DeviceModel, Platform, ServerDevice, World};
+use crate::world::{Ctx, World};
 
 /// The topic in the APNs certificate every tenant gets.
 const APPLE_TOPIC: &str = "com.apple.mgmt.sim";
@@ -143,39 +144,6 @@ impl Egress for Apns {
                 body: Bytes::new(),
             })
         })
-    }
-}
-
-/// One simulated Apple device's client facts: what the device holds and
-/// carries out. The server's row is on the device model.
-#[derive(Clone)]
-pub(crate) struct AppleDevice {
-    pub(crate) udid: String,
-    pub(crate) serial: String,
-    pub(crate) push_token: Vec<u8>,
-    /// What the device answers to `IsSupervised`.
-    pub(crate) hardware_supervised: bool,
-    /// The identity its maker built in, which signs Profile Service attributes.
-    pub(crate) identity: Certificate,
-    pub(crate) scep_key: PrivateKey,
-    /// The certificate SCEP issued, which signs every MDM request.
-    pub(crate) certificate: Certificate,
-    /// Whether the server holds the device's push token: a TokenUpdate since
-    /// it last authenticated.
-    pub(crate) registered_push: bool,
-    /// The supervision the server learned from DeviceInformation.
-    pub(crate) supervised: Option<bool>,
-    /// How many times the device carried out each command, by command UUID.
-    pub(crate) executions: BTreeMap<String, u32>,
-    /// It sent CheckOut, so the server revoked its certificate.
-    pub(crate) checked_out: bool,
-}
-
-impl fmt::Debug for AppleDevice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AppleDevice")
-            .field("udid", &self.udid)
-            .finish_non_exhaustive()
     }
 }
 
@@ -1155,8 +1123,7 @@ impl World {
         }
         expect(&reply, "deploy", |status| (200..300).contains(&status))?;
         let id = id_of(&reply)?;
-        self.record_deployment(
-            tenant,
+        self.tenants[tenant].record_deployment(
             id.clone(),
             &DeploymentModel {
                 version: 0,
@@ -2254,4 +2221,26 @@ impl World {
         }
         Ok(())
     }
+}
+
+/// A check-in from a device the server holds no record for is answered only
+/// for Authenticate: any other message is refused as an unknown device.
+pub(crate) fn judge_unrecorded_checkin(
+    device: &DeviceModel,
+    message_type: &str,
+    reply: &Raw,
+) -> Result<(), Failure> {
+    if device.server().is_some() || message_type == "Authenticate" {
+        return Ok(());
+    }
+    if reply.status != 400 || reply.code().as_deref() != Some("unknown-device") {
+        return Err(Failure::new(
+            "unknown-device",
+            format!(
+                "a device with no record sent {message_type}, answered {}",
+                reply.describe()
+            ),
+        ));
+    }
+    Ok(())
 }

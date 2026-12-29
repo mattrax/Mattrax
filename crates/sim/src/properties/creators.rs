@@ -5,7 +5,8 @@ use mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER;
 use mttx_domain::TenantId;
 
 use crate::base::failure::Failure;
-use crate::creators::{CreatedBy, operator_subject};
+use crate::creators::operator_subject;
+use crate::state::tenant::CreatedBy;
 use crate::world::World;
 
 impl World {

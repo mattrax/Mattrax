@@ -24,8 +24,9 @@ use crate::base::failure::{Auth, Failure, Reply, expect, expect_code, expect_den
 use crate::base::people::{Actor, Role};
 use crate::base::seams::Prng;
 use crate::race::Prepared;
+use crate::state::tenant::ActionModel;
 use crate::trace::{Action, CsrfTarget, EnrollTwist, Job};
-use crate::world::{ActionModel, EVIL_ORIGIN, Replica, SESSION_COOKIE, World};
+use crate::world::{EVIL_ORIGIN, Replica, SESSION_COOKIE, World};
 
 /// The resolver's host.
 pub(crate) const DNS_HOST: &str = "dns.test";

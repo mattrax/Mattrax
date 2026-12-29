@@ -25,8 +25,9 @@ use time::{Duration, OffsetDateTime};
 use crate::base::config::REPLICAS;
 use crate::base::failure::Failure;
 use crate::base::seams::Prng;
+use crate::state::tenant::{ActionModel, TenantModel};
 use crate::trace::{Action, Job};
-use crate::world::{ActionModel, TenantModel, World};
+use crate::world::World;
 use android_dm_protocol::DeviceId;
 use mttx_domain::{CommandKind, DevicePlatform};
 
@@ -351,7 +352,7 @@ impl World {
                     Some(crate::world::Intent::Deployment { tenant, deployment })
                         if *tenant == index =>
                     {
-                        self.record_deployment(index, id, deployment);
+                        self.tenants[index].record_deployment(id, deployment);
                     }
                     _ => {
                         return Err(Failure::new(

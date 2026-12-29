@@ -33,8 +33,9 @@ use serde_json::{Value, json};
 use crate::base::failure::{Failure, Reply};
 use crate::base::seams::Prng;
 use crate::state::grants::Extras;
+use crate::state::tenant::{DeploymentModel, TenantModel};
 use crate::trace::Action;
-use crate::world::{Ctx, DeploymentModel, TenantModel, World};
+use crate::world::{Ctx, World};
 
 /// How long a minted token lives.
 const TOKEN_LIFETIME: i64 = 300;
@@ -765,8 +766,7 @@ impl World {
                 let (true, Some(id)) = ((200..300).contains(&reply.status), id) else {
                     return fail("the token may write".to_owned());
                 };
-                self.record_deployment(
-                    tenant,
+                self.tenants[tenant].record_deployment(
                     id,
                     &DeploymentModel {
                         extras: Extras {

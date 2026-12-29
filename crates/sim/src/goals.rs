@@ -11,8 +11,9 @@ use crate::base::seams::Prng;
 use crate::creators::Creator;
 use crate::drafts::DraftAction;
 use crate::state::grants::Extras;
+use crate::state::tenant::DeploymentModel;
 use crate::trace::{Action, EnrollTwist, Job};
-use crate::world::{DeploymentModel, World};
+use crate::world::World;
 
 /// What a trial steers toward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

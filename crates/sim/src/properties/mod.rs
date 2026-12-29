@@ -4,10 +4,8 @@
 //! judges every response as it arrives; liveness runs once after healing.
 
 mod access;
-mod apple;
 mod audit;
 
-pub(crate) use apple::judge_unrecorded_checkin;
 mod ci;
 mod creators;
 mod devices;
