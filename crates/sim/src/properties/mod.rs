@@ -33,7 +33,7 @@ pub(crate) async fn check_all(
     saml: &mut SamlWorld,
     audit: &mut AuditLedger,
 ) -> Result<(), Failure> {
-    let unknown = env.net().take_unknown();
+    let unknown = env.shared.net.take_unknown();
     if !unknown.is_empty() {
         return Err(Failure::new(
             "known-hosts",

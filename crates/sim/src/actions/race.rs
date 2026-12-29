@@ -261,7 +261,7 @@ pub(crate) async fn race_step(
     if approvals.values().any(|count| *count > 1) {
         env.cover("concurrent-approve");
     }
-    env.background().settle().await;
+    env.shared.background.settle().await;
     env.advance_step();
     Ok(prepared.iter().map(Option::is_some).collect())
 }
@@ -436,7 +436,7 @@ impl Env {
         intent: Option<Intent>,
     ) -> Result<Vec<(TenantId, CreatedBy)>, Failure> {
         let mut created_tenants = Vec::new();
-        let depot = Arc::clone(self.depot());
+        let depot = Arc::clone(&self.shared.depot);
         let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
         let tenants = depot.tenant_list(true).await.map_err(fail)?;
         let now = self.now_unix();

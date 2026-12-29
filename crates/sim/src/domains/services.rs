@@ -95,7 +95,7 @@ pub(crate) const REQUIRED: &[&str] = &[
 
 /// Picks one of this module's actions, or `None` when none applies now.
 pub(crate) fn generate(prng: &mut Prng, env: &Env, services: &ServicesWorld) -> Option<Action> {
-    if env.config().services == ServicesMode::Off {
+    if env.shared.config.services == ServicesMode::Off {
         return None;
     }
     let actor = prng.pick(&Actor::ALL);
@@ -150,7 +150,7 @@ impl ServicesWorld {
         env: &mut Env,
         action: &ServicesAction,
     ) -> Result<(), Failure> {
-        if env.config().services == ServicesMode::Off {
+        if env.shared.config.services == ServicesMode::Off {
             return Ok(());
         }
         match action {
@@ -258,7 +258,7 @@ impl ServicesWorld {
     /// request: the tenants' rows and the live sessions.
     async fn access_fingerprint(&self, env: &Env) -> Result<String, Failure> {
         let fail = |error: mttx_depot::Error| Failure::new("setup", error.to_string());
-        let depot = &env.depot();
+        let depot = &env.shared.depot;
         let tenants: Vec<_> = depot
             .tenant_list(true)
             .await
@@ -267,7 +267,7 @@ impl ServicesWorld {
             .map(|tenant| (tenant.id, tenant.active_deployment, tenant.deleted_at))
             .collect();
         let sessions: Vec<String> = depot
-            .ephemeral_list("session", env.clock().now())
+            .ephemeral_list("session", env.shared.clock.now())
             .await
             .map_err(fail)?
             .into_iter()
@@ -280,7 +280,7 @@ impl ServicesWorld {
     /// active configuration gives the actor a role, with the role. Only the
     /// Mattrax provider gives an account a role.
     pub(crate) fn expected_access(&self, env: &Env, actor: Actor) -> BTreeMap<String, Role> {
-        if env.config().provider != Provider::Mattrax {
+        if env.shared.config.provider != Provider::Mattrax {
             return BTreeMap::new();
         }
         env.tenants_where(|tenant| tenant.live())
@@ -301,7 +301,7 @@ impl ServicesWorld {
         if !self.services_on(env, replica) {
             return false;
         }
-        match env.config().services {
+        match env.shared.config.services {
             ServicesMode::Off => false,
             ServicesMode::Cloud => true,
             ServicesMode::SelfHosted => actor == Actor::Alice,
@@ -521,7 +521,7 @@ impl ServicesWorld {
             }
             Some((_, CloudOutcome::Error(error))) => {
                 let explained =
-                    env.idp().is_down() || self.fake.sso_down() || unanswered(&error.code);
+                    env.shared.idp.is_down() || self.fake.sso_down() || unanswered(&error.code);
                 if !explained {
                     return Err(Failure::new(
                         "access",
@@ -542,7 +542,7 @@ impl ServicesWorld {
         if subscribed {
             env.cover("billing-portal");
         } else {
-            let now = env.clock().now().unix_timestamp();
+            let now = env.shared.clock.now().unix_timestamp();
             self.fake
                 .cloud()
                 .subscribe(&key, id.as_str(), "active", now);
@@ -561,14 +561,14 @@ impl ServicesWorld {
         if self.squatter.is_some() {
             return Ok(());
         }
-        let rogue = SigningKey::generate(&**env.entropy());
+        let rogue = SigningKey::generate(&*env.shared.entropy);
         let (url, audience) = mttx_api_backend::jobs::services::connect_url(SERVICES_URL)
             .map_err(|error| Failure::new("setup", error))?;
         let connect = rogue
             .connect(
                 &audience,
-                env.clock().now().unix_timestamp(),
-                &**env.entropy(),
+                env.shared.clock.now().unix_timestamp(),
+                &*env.shared.entropy,
             )
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         let mut request = WebSocketRequest::new(url);
@@ -602,7 +602,7 @@ impl ServicesWorld {
             return Ok(());
         };
         let id = env.tenant(index).id.clone();
-        let now = env.clock().now().unix_timestamp();
+        let now = env.shared.clock.now().unix_timestamp();
         {
             let mut cloud = self.fake.cloud();
             if !cloud.subscribed(&key, id.as_str()) {
@@ -636,7 +636,7 @@ impl ServicesWorld {
             )
             .await;
             let counted = self.counted(env, tenant);
-            let now = env.clock().now().unix_timestamp();
+            let now = env.shared.clock.now().unix_timestamp();
             let cloud = self.fake.cloud();
             let expected = cloud.allowance(&key, id.as_str(), now);
             let seen = cloud.usage(&key, id.as_str());
@@ -760,7 +760,8 @@ impl ServicesWorld {
         tenant: &TenantId,
     ) -> Result<bool, Failure> {
         Ok(env
-            .depot()
+            .shared
+            .depot
             .tenant_record(tenant)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
@@ -821,7 +822,7 @@ async fn send_request(
 impl ServicesWorld {
     /// The properties checked after every step.
     pub(crate) async fn check_services(&mut self, env: &mut Env) -> Result<(), Failure> {
-        if env.config().services == ServicesMode::Off {
+        if env.shared.config.services == ServicesMode::Off {
             return Ok(());
         }
         self.check_allowance(env).await?;
@@ -875,7 +876,7 @@ impl ServicesWorld {
             return Ok(());
         };
         let fail = |error: String| Failure::new("setup", error);
-        let now = env.clock().now().unix_timestamp();
+        let now = env.shared.clock.now().unix_timestamp();
         let previous = self.allowance.take();
         let mut checked = BTreeMap::new();
         let live: Vec<crate::tenant::model::TenantModel> =
@@ -883,7 +884,8 @@ impl ServicesWorld {
         for model in live {
             let id = model.id.clone();
             let counted = env
-                .depot()
+                .shared
+                .depot
                 .tenant_enrolled_device_count(&id)
                 .await
                 .map_err(|error| fail(error.to_string()))?;
@@ -944,7 +946,7 @@ impl ServicesWorld {
     /// each account's access as its active configurations give it, and every
     /// tenant's allowance, once reported, is Cloud Services'.
     pub(crate) async fn converged_services(&mut self, env: &mut Env) -> Result<(), Failure> {
-        if env.config().services == ServicesMode::Off {
+        if env.shared.config.services == ServicesMode::Off {
             return Ok(());
         }
         let fail = |detail: String| Failure::new("services-liveness", detail);
@@ -1011,7 +1013,7 @@ impl ServicesWorld {
         let state = &env.replica(env.replica_slot(replica)).state;
         let status = state.cloud.services.status();
         let reachable = state.services_enabled() && status.connected;
-        let now = env.clock().now().unix_timestamp();
+        let now = env.shared.clock.now().unix_timestamp();
         let counted = self.counted(env, tenant);
         let limit = match stored {
             Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) && hosted.admits(counted) => {
@@ -1073,7 +1075,7 @@ impl ServicesWorld {
             },
         };
         let trusted = self.trusted_creator(env, actor, replica, creator);
-        if creator != Creator::Services || env.config().provider == Provider::Tenant {
+        if creator != Creator::Services || env.shared.config.provider == Provider::Tenant {
             let access = BTreeMap::from([(actor, Role::Administrator)]);
             body["config"] = saml.config_with(env, id, &access, None, false, &Extras::default());
         }
@@ -1089,7 +1091,7 @@ impl ServicesWorld {
         replica: usize,
         creator: Creator,
     ) -> Option<CreatedBy> {
-        let services = env.config().services;
+        let services = env.shared.config.services;
         match creator {
             Creator::Secret => crate::access::trusts_secret(services).then_some(CreatedBy::Secret),
             Creator::Services => self
@@ -1109,7 +1111,7 @@ impl ServicesWorld {
         creator: Creator,
         replica: usize,
     ) -> (u16, &'static str) {
-        if env.config().services == ServicesMode::Cloud && !self.services_on(env, replica) {
+        if env.shared.config.services == ServicesMode::Cloud && !self.services_on(env, replica) {
             (403, "tenant-creation-off")
         } else if creator == Creator::Services && self.services_on(env, replica) {
             (403, "creator-not-allowed")

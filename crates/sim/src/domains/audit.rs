@@ -285,7 +285,7 @@ impl AuditLedger {
         let tenants: BTreeSet<TenantId> =
             refusals.iter().map(|(tenant, _)| tenant.clone()).collect();
         for (tenant, path) in refusals {
-            let now = env.clock().now();
+            let now = env.shared.clock.now();
             self.denials.push(Expected {
                 tenant,
                 key: key(AuditKind::AuthAccessDenied, &Names::default(), &path),
@@ -437,7 +437,7 @@ impl AuditLedger {
         doer: &Doer,
         approver: &Doer,
     ) {
-        let now = env.clock().now();
+        let now = env.shared.clock.now();
         let model = &env.tenant(tenant);
         let mut found: Vec<(AuditKind, Names, String)> = Vec::new();
         if before.active != model.active
@@ -527,7 +527,7 @@ impl AuditLedger {
         tenant: &TenantId,
         created_by: crate::tenant::model::CreatedBy,
     ) {
-        let now = env.clock().now();
+        let now = env.shared.clock.now();
         let acting = match created_by {
             crate::tenant::model::CreatedBy::Secret => person_key(
                 mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER,
@@ -569,7 +569,7 @@ impl AuditLedger {
             return;
         };
         let acting = self.person(env, model.creator);
-        let now = env.clock().now();
+        let now = env.shared.clock.now();
         self.committed.push(Expected {
             tenant: model.id.clone(),
             key: key(
@@ -603,7 +603,7 @@ impl AuditLedger {
         if !self.polling() {
             return Ok(());
         }
-        let now = env.clock().now();
+        let now = env.shared.clock.now();
         let mut tails = locked(&self.tails);
         for model in env.tenants_where(|model| !model.purged) {
             tails.entry(model.id.clone()).or_insert_with(|| Tail {
@@ -629,7 +629,7 @@ impl AuditLedger {
         reason = "the tailing client runs for as long as it is attached, as a replica's connection does; close_tails aborts it"
     )]
     fn start_poller(&mut self, env: &mut Env) {
-        let depot = Arc::clone(env.depot());
+        let depot = Arc::clone(&env.shared.depot);
         let tails = Arc::clone(&self.tails);
         let errors = Arc::clone(&self.errors);
         self.poller = Some(tokio::spawn(async move {
@@ -674,7 +674,8 @@ impl AuditLedger {
         let mut cursor = None;
         loop {
             let page = env
-                .depot()
+                .shared
+                .depot
                 .audit_list(tenant, &AuditFilter::All, cursor, PAGE)
                 .await
                 .map_err(read_failure)?;
@@ -730,7 +731,7 @@ impl AuditLedger {
     /// Every committed change the model observes has exactly one event in its tenant's log, with
     /// the same kind, names and actor. An event the model didn't expect is as much a failure.
     pub(crate) async fn purge_ran(&mut self, env: &mut Env) -> Result<(), Failure> {
-        self.purged_at = Some(env.clock().now());
+        self.purged_at = Some(env.shared.clock.now());
         env.cover("job-purge");
         resync_purged(env, true).await
     }
@@ -881,13 +882,14 @@ impl AuditLedger {
         logs: &BTreeMap<TenantId, Vec<AuditEvent>>,
         pairs: &[(TenantId, TenantId)],
     ) -> Result<(), Failure> {
-        let now = env.clock().now();
+        let now = env.shared.clock.now();
         for (id, other) in pairs {
             let Some(event) = logs.get(other).and_then(|events| events.first()) else {
                 continue;
             };
             let found = env
-                .depot()
+                .shared
+                .depot
                 .audit_get(id, &event.id)
                 .await
                 .map_err(read_failure)?;
@@ -903,7 +905,8 @@ impl AuditLedger {
             let filter = query::parse(&format!("device:{device}"), now)
                 .map_err(|error| Failure::new("audit-isolation", error.to_string()))?;
             let page = env
-                .depot()
+                .shared
+                .depot
                 .audit_list(id, &filter, None, PAGE)
                 .await
                 .map_err(read_failure)?;
@@ -932,7 +935,8 @@ impl AuditLedger {
         };
         let fail = |message: String| Failure::new("audit-retention", message);
         let artefacts = env
-            .depot()
+            .shared
+            .depot
             .deployment_artefacts(&model.id, &id)
             .await
             .map_err(read_failure)?
@@ -943,7 +947,8 @@ impl AuditLedger {
             &artefacts.config,
         );
         let bytes = env
-            .storage()
+            .shared
+            .storage
             .get(&key)
             .await
             .map_err(|error| fail(error.to_string()))?
@@ -995,7 +1000,7 @@ impl AuditLedger {
     pub(crate) async fn converged_audit(&mut self, env: &mut Env) -> Result<(), Failure> {
         self.refresh_tails(env)?;
         self.stop_poller();
-        poll_connections(env.depot(), &self.tails)
+        poll_connections(&env.shared.depot, &self.tails)
             .await
             .map_err(|error| Failure::new("audit-read", error))?;
         let tails: BTreeMap<TenantId, _> = locked(&self.tails).clone().into_iter().collect();
@@ -1089,7 +1094,8 @@ pub(crate) async fn resync_purged(env: &mut Env, complete: bool) -> Result<(), F
         }
         let id = env.tenant(tenant).id.clone();
         let present = env
-            .depot()
+            .shared
+            .depot
             .tenant_record(&id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?

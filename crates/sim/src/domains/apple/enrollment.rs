@@ -153,7 +153,7 @@ impl AppleWorld {
         }
         let model = &env.tenant(tenant);
         let tenant_id = model.id.clone();
-        let now = env.clock().now();
+        let now = env.shared.clock.now();
         let certificate = Certificate::self_signed_with_uid(
             &mut self.apple_rng(env),
             &maker().apns_key,
@@ -180,7 +180,8 @@ impl AppleWorld {
                 key_pem.as_bytes(),
             )
             .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;
-        env.depot()
+        env.shared
+            .depot
             .apple_apns_import(
                 &grant,
                 mttx_depot::ApnsImportSource::OwnKey {
@@ -275,7 +276,8 @@ impl AppleWorld {
         };
         let tenant_id = env.tenant(tenant).id.clone();
         if env
-            .depot()
+            .shared
+            .depot
             .tenant_record(&tenant_id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
@@ -366,7 +368,7 @@ impl AppleWorld {
             ));
         }
         let profile = enrollment_profile(&answered.body)?;
-        let now = unix(env.clock().now());
+        let now = unix(env.shared.clock.now());
         let temporary = Certificate::self_signed_ca(
             &mut self.apple_rng(env),
             &scep_key,
@@ -586,7 +588,8 @@ impl AppleWorld {
         }
         let tenant_id = env.tenant(tenant).id.clone();
         let record = env
-            .depot()
+            .shared
+            .depot
             .device_list_all(
                 &tenant_id,
                 DeviceListFilter {

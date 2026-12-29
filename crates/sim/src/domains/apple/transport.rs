@@ -15,12 +15,12 @@ use crate::tenant::model::DeviceModel;
 
 impl AppleWorld {
     pub(super) fn apple_rng<'a>(&self, env: &'a Env) -> EntropyRng<'a> {
-        EntropyRng::new(&**env.entropy())
+        EntropyRng::new(&*env.shared.entropy)
     }
 
     pub(super) fn apple_random(&self, env: &Env) -> u64 {
         let mut bytes = [0_u8; 8];
-        env.entropy().fill_bytes(&mut bytes);
+        env.shared.entropy.fill_bytes(&mut bytes);
         u64::from_le_bytes(bytes)
     }
 
@@ -266,7 +266,7 @@ impl AppleWorld {
             apple_certs::cms_enveloped_encrypt(&mut self.apple_rng(env), &csr, &profile.ca)
                 .map_err(|error| Failure::new("setup", format!("encrypting a CSR: {error}")))?;
         let mut nonce = [0_u8; 16];
-        env.entropy().fill_bytes(&mut nonce);
+        env.shared.entropy.fill_bytes(&mut nonce);
         let transaction = format!("tx-{:016x}", self.apple_random(env));
         let attributes = vec![
             (

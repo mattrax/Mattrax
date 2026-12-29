@@ -199,7 +199,8 @@ impl World {
         let mut built = Vec::new();
         let routers = Arc::new(Routers::default());
         for index in 0..replicas.max(1) {
-            let (state, authority) = shared.state(index, services_on).await?;
+            let (state, authority) =
+                crate::state::env::replica_state(&shared, index, services_on).await?;
             let replica = Replica::new(state, authority, services_on);
             routers.set(index, Arc::clone(&replica.router));
             built.push(replica);
@@ -244,7 +245,7 @@ impl World {
     }
 
     pub fn config(&self) -> WorldConfig {
-        *self.env.config()
+        self.env.shared.config
     }
 
     /// The requirements this world has reached so far, such as `cross-site-refused`.
@@ -326,11 +327,11 @@ impl Env {
 /// Signs `actor` in at the IdP and creates a DPoP-bound session holding the
 /// IdP's refresh token, as the CLI's device flow does.
 pub(crate) async fn sign_in(env: &mut Env, actor: Actor) -> Result<(), Failure> {
-    let Some(refresh) = env.idp().sign_in(actor.email().as_str()) else {
+    let Some(refresh) = env.shared.idp.sign_in(actor.email().as_str()) else {
         env.cover("idp-refused-sign-in");
         return Ok(());
     };
-    let key = DpopKey::generate_from(&**env.entropy());
+    let key = DpopKey::generate_from(&*env.shared.entropy);
     let email = actor.email();
     let state = Arc::clone(&env.replica(0).state);
     let claims = json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
@@ -380,11 +381,11 @@ pub(crate) fn cli_context(
     let files = env
         .cli(actor)
         .map(|cli| Arc::clone(&cli.files))
-        .unwrap_or_else(|| Arc::new(MemFiles::new(Arc::clone(env.clock()))));
-    let services_on = env.config().services != ServicesMode::Off;
+        .unwrap_or_else(|| Arc::new(MemFiles::new(Arc::clone(&env.shared.clock))));
+    let services_on = env.shared.config.services != ServicesMode::Off;
     Context {
-        clock: Arc::clone(env.clock()),
-        entropy: Arc::clone(env.entropy()),
+        clock: Arc::clone(&env.shared.clock),
+        entropy: Arc::clone(&env.shared.entropy),
         egress: Arc::new(ReplicaEgress {
             routers: env.routers(),
             replica: env.replica_slot(replica),
@@ -406,7 +407,7 @@ pub(crate) fn cli_context(
 
 /// The actor's CLI, made with an empty credentials file if it has none.
 pub(crate) fn cli(env: &mut Env, actor: Actor) -> &mut CliModel {
-    let clock = Arc::clone(env.clock());
+    let clock = Arc::clone(&env.shared.clock);
     env.cli_or_insert(actor, || CliModel {
         files: Arc::new(MemFiles::new(clock)),
         session: None,
@@ -435,7 +436,7 @@ pub(crate) fn cli_disturbed(env: &mut Env, services: &mut ServicesWorld, actor: 
     }
     env.idp_down_anywhere()
         || services.fake_handle().is_down()
-        || !env.idp().is_active(actor.email().as_str())
+        || !env.shared.idp.is_active(actor.email().as_str())
 }
 
 /// Fails the step if the CLI saw a server error that no outage explains.
@@ -472,7 +473,7 @@ pub(crate) async fn cli_sign_in(
     if env.cli_session_usable(actor) {
         return Ok(());
     }
-    let tenant_id = match env.config().provider {
+    let tenant_id = match env.shared.config.provider {
         Provider::Tenant => match env.visible(actor).into_iter().next() {
             Some(tenant) => Some(tenant),
             None => return Ok(()),
@@ -588,7 +589,8 @@ pub(crate) async fn cli_sign_in(
     }
     judge_replacement(&before, &after, Some((&identity, &credential.token)))?;
     let refresh = env
-        .idp()
+        .shared
+        .idp
         .latest_grant(actor.email().as_str())
         .ok_or_else(|| Failure::new("cli-sign-in", "the IdP granted nothing"))?;
     env.remember_secret(credential.token.clone());
@@ -611,7 +613,7 @@ pub(crate) async fn cli_account_sign_in(
     actor: Actor,
     wrong_code: bool,
 ) -> Result<(), Failure> {
-    if env.config().services == ServicesMode::Off
+    if env.shared.config.services == ServicesMode::Off
         || env.cli_account(actor)
         || services.fake_handle().is_down()
         || !services
@@ -681,7 +683,7 @@ pub(crate) async fn cli_list_tenants(
     if (session.is_none() && !account) || cli_disturbed(env, services, actor) {
         return Ok(());
     }
-    let mattrax = env.config().provider == Provider::Mattrax;
+    let mattrax = env.shared.config.provider == Provider::Mattrax;
     let session_ok = env.cli_session_usable(actor);
     let sees = session_ok || (mattrax && account);
     let context = cli_context(env, services, actor, replica);
@@ -818,7 +820,7 @@ pub(crate) async fn cli_show_tenant(
         other => other,
     };
     cli_errors(env)?;
-    let mattrax = env.config().provider == Provider::Mattrax;
+    let mattrax = env.shared.config.provider == Provider::Mattrax;
     let mattrax_identity = offered
         .iter()
         .find(|provider| provider.id == mttx_config_schema::MATTRAX_PROVIDER)
@@ -1000,13 +1002,13 @@ pub(crate) async fn act_step(
             account,
         } => cli_sign_out(env, services, *actor, *replica, *account).await?,
         Action::IdpRemove { actor } => {
-            env.idp().remove(actor.email().as_str());
+            env.shared.idp.remove(actor.email().as_str());
         }
         Action::IdpRestore { actor } => {
-            env.idp().restore(actor.email().as_str());
+            env.shared.idp.restore(actor.email().as_str());
         }
         Action::IdpOutage { down } => {
-            env.idp().set_down(*down);
+            env.shared.idp.set_down(*down);
         }
         Action::SignOut {
             actor,
@@ -1151,7 +1153,7 @@ pub(crate) async fn act_step(
             env.load_refresh_claims().await?;
         }
     };
-    env.background().settle().await;
+    env.shared.background.settle().await;
     env.advance_step();
     Ok(())
 }
@@ -1160,7 +1162,7 @@ pub(crate) async fn act_step(
 pub(crate) async fn restart_replica(env: &mut Env, replica: usize) -> Result<(), Failure> {
     let index = env.replica_slot(replica);
     let services = env.replica(index).services;
-    let (state, authority) = env.state_for(index, services).await?;
+    let (state, authority) = crate::state::env::replica_state(&env.shared, index, services).await?;
     env.replace_replica(index, Replica::new(state, authority, services));
     env.routers()
         .set(index, Arc::clone(&env.replica(index).router));
@@ -1200,7 +1202,7 @@ pub(crate) async fn refresh_race(
     let age = env.age(view);
     let refresh = env.needs_refresh(view);
     let held = env.refreshing(view);
-    let active = env.idp().is_active(actor.email().as_str());
+    let active = env.shared.idp.is_active(actor.email().as_str());
     let expected_on = |replica: usize| match (refresh, held, env.idp_down_for(replica), active) {
         (false, ..) => 200,
         (true, true, ..) => 503,
@@ -1653,7 +1655,7 @@ pub(crate) async fn cross_site_write(
             Method::POST,
             &format!("/api/v1/tenants/{id}/deployments"),
             Auth::Cookie(&credential, EVIL_ORIGIN),
-            Some(json!({ "config": config_json(env.config().provider, id.as_str(), &access, None, false), "message": "cross-site" })),
+            Some(json!({ "config": config_json(env.shared.config.provider, id.as_str(), &access, None, false), "message": "cross-site" })),
         )
         .await?;
     if (200..300).contains(&reply.status) {
@@ -1671,7 +1673,7 @@ pub(crate) async fn cross_site_write(
 
 impl World {
     pub(crate) fn now(&self) -> OffsetDateTime {
-        self.env.clock().now().to_offset_date_time()
+        self.env.shared.clock.now().to_offset_date_time()
     }
 
     pub(crate) async fn catch_up(&mut self) -> Result<(), Failure> {
@@ -1890,6 +1892,6 @@ pub(crate) async fn tick(
         }
         Tick::AppleCheckIn => apple.apple_tick(env).await?,
     }
-    env.background().settle().await;
+    env.shared.background.settle().await;
     Ok(())
 }

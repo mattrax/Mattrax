@@ -176,7 +176,7 @@ impl Env {
         let mut still = 0;
         let mut last = None;
         while still < 4 {
-            self.background().settle().await;
+            self.shared.background.settle().await;
             tokio::task::yield_now().await;
             let now = cloud.cloud().settle_mark();
             if last == Some(now) {

@@ -13,7 +13,8 @@ use crate::tenant::model::CreatedBy;
 /// the `mattrax` identity.
 pub(crate) async fn check_creators(env: &Env) -> Result<(), Failure> {
     let tenants = env
-        .depot()
+        .shared
+        .depot
         .tenant_list(true)
         .await
         .map_err(|error| Failure::new("setup", error.to_string()))?;
@@ -38,7 +39,8 @@ pub(crate) async fn check_creators(env: &Env) -> Result<(), Failure> {
             }
         };
         let recorded = env
-            .depot()
+            .shared
+            .depot
             .tenant_record(&stored.id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?

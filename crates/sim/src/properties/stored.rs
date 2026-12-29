@@ -110,7 +110,7 @@ pub(crate) async fn check_core(env: &mut Env) -> Result<(), Failure> {
 pub(crate) async fn stored_devices(
     env: &Env,
 ) -> Result<Vec<(Device, Vec<DeviceActionRecord>)>, Failure> {
-    let depot = &env.depot();
+    let depot = &env.shared.depot;
     let fail = |error: mttx_depot::Error| Failure::new("stored-states-parse", error.to_string());
     let mut rows = Vec::new();
     for tenant in depot.tenant_list(true).await.map_err(fail)? {
@@ -150,7 +150,7 @@ pub(crate) async fn stored_devices(
 /// stored configuration has policies of that platform.
 pub(crate) async fn check_deployment_manifests(env: &Env) -> Result<(), Failure> {
     let fail = |message: String| Failure::new("deployment-manifests", message);
-    let depot = &env.depot();
+    let depot = &env.shared.depot;
     for tenant in depot
         .tenant_list(true)
         .await
@@ -176,7 +176,8 @@ pub(crate) async fn check_deployment_manifests(env: &Env) -> Result<(), Failure>
                 &artefacts.config,
             );
             let bytes = env
-                .storage()
+                .shared
+                .storage
                 .get(&key)
                 .await
                 .map_err(|error| fail(error.to_string()))?

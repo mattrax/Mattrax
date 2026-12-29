@@ -15,7 +15,7 @@ use crate::state::env::deployment_ids;
 /// still in use fails here.
 pub(crate) async fn check_committed_objects(env: &Env) -> Result<(), Failure> {
     let fail = |message: String| Failure::new("committed-objects", message);
-    let depot = &env.depot();
+    let depot = &env.shared.depot;
     for tenant in depot
         .tenant_list(true)
         .await
@@ -35,7 +35,8 @@ pub(crate) async fn check_committed_objects(env: &Env) -> Result<(), Failure> {
             for (kind, sha256) in objects {
                 let key = mttx_api_backend::deploy::keys::object_key(&tenant.id, kind, &sha256);
                 let stored = env
-                    .storage()
+                    .shared
+                    .storage
                     .head(&key)
                     .await
                     .map_err(|error| fail(error.to_string()))?;
@@ -67,7 +68,7 @@ pub(crate) async fn check_drafts(
         let Some(credential) = env.first_credential(model.creator).cloned() else {
             continue;
         };
-        let committed = deployment_ids(env.depot(), &model.id)
+        let committed = deployment_ids(&env.shared.depot, &model.id)
             .await
             .map_err(|error| Failure::new("draft-hidden", error.to_string()))?;
         let listed = env
@@ -160,7 +161,8 @@ pub(crate) async fn check_purged(
     id: &DeploymentId,
 ) -> Result<bool, Failure> {
     let objects = env
-        .depot()
+        .shared
+        .depot
         .deployment_objects(
             &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(tenant),
             id,

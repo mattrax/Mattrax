@@ -18,7 +18,7 @@ use mttx_domain::DevicePlatform;
 /// What a generated creation carries: mostly a creator the world's server
 /// trusts, sometimes one it must refuse.
 pub(crate) fn creator(prng: &mut Prng, env: &Env) -> Creator {
-    let services = env.config().services;
+    let services = env.shared.config.services;
     match prng.below(100) {
         0..=13 => Creator::WrongSecret,
         14..=19 => Creator::Services,
@@ -79,7 +79,7 @@ pub(crate) fn generate(
         return create(prng);
     }
     if prng.chance(14) {
-        let services = env.config().services != crate::access::ServicesMode::Off;
+        let services = env.shared.config.services != crate::access::ServicesMode::Off;
         let account = services && prng.chance(40);
         return if (account && !env.cli_account(actor))
             || (!account && !env.cli_session_usable(actor) && prng.chance(70))

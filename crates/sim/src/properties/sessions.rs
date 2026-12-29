@@ -76,7 +76,7 @@ pub(crate) async fn check_sessions(
                 ));
             }
             env.cover("idp-unavailable");
-        } else if env.idp().is_active(actor.email().as_str()) {
+        } else if env.shared.idp.is_active(actor.email().as_str()) {
             if reply.status != 200 {
                 return Err(Failure::new(
                     "sessions-follow-idp",
@@ -100,7 +100,7 @@ pub(crate) async fn check_sessions(
             ending.push((actor, position));
         }
     }
-    let (refreshes, refusals) = env.idp().counts();
+    let (refreshes, refusals) = env.shared.idp.counts();
     if refreshes > 0 {
         env.cover("session-refreshed");
     }

@@ -199,7 +199,7 @@ pub(crate) fn create(env: &Env, actor: Actor, replica: usize) -> Action {
         actor,
         replica,
         tenant: env.tenant_count(),
-        creator: if crate::access::trusts_secret(env.config().services) {
+        creator: if crate::access::trusts_secret(env.shared.config.services) {
             Creator::Secret
         } else {
             Creator::Services

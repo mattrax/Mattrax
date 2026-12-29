@@ -24,7 +24,7 @@ pub(crate) async fn converged(
     audit: &mut AuditLedger,
 ) -> Result<(), Failure> {
     let now = env.now_unix();
-    let at = env.clock().now();
+    let at = env.shared.clock.now();
     let sweep = mttx_authz::testing::mint::<Sweep, Server, System>(
         System {
             task: SystemTask::Sweep,
@@ -32,7 +32,8 @@ pub(crate) async fn converged(
         Server,
     );
     let overdue = env
-        .depot()
+        .shared
+        .depot
         .apple_push_due(&sweep, at.add_seconds(-REPUSH_SECONDS), 100)
         .await
         .map_err(|error| Failure::new("setup", error.to_string()))?;

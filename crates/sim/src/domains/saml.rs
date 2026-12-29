@@ -440,7 +440,7 @@ impl SamlWorld {
         extras: &Extras,
     ) -> Value {
         let mut config = config_json(
-            env.config().provider,
+            env.shared.config.provider,
             tenant.as_str(),
             access,
             max_devices,
@@ -640,7 +640,7 @@ impl SamlWorld {
             })
             .map_err(|error| idp_failure(format!("consuming the AuthnRequest: {error}")))?;
         let mut nonce = [0_u8; 8];
-        env.entropy().fill_bytes(&mut nonce);
+        env.shared.entropy.fill_bytes(&mut nonce);
         let nonce = u64::from_le_bytes(nonce);
         let name_id = match twist {
             SamlTwist::Transient => NameId::new(format!("_t{nonce:016x}"), NameIdFormat::Transient),
@@ -931,7 +931,7 @@ impl SamlWorld {
 pub(crate) fn sso_start_body(env: &Env, tenant: Option<&str>, handoff: Option<&str>) -> Value {
     let home = env.home_tenant();
     let mut body = match (
-        env.config().provider,
+        env.shared.config.provider,
         tenant.or(home.as_ref().map(TenantId::as_str)),
     ) {
         (Provider::Tenant, Some(tenant)) => json!({

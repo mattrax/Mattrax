@@ -128,7 +128,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
             replica,
             job: prng.pick(&[Job::Purge, Job::Sweep, Job::Worker]),
         },
-        72..=75 if env.config().services != ServicesMode::Off => Action::RestartWithEnv {
+        72..=75 if env.shared.config.services != ServicesMode::Off => Action::RestartWithEnv {
             replica,
             services: prng.chance(50),
         },
@@ -493,7 +493,7 @@ pub(crate) async fn device_request(
     let sequence = android.sequence + 1;
     let plaintext =
         serde_json::to_vec(payload).map_err(|error| Failure::new("setup", error.to_string()))?;
-    let mut rng = EntropyRng::new(&**env.entropy());
+    let mut rng = EntropyRng::new(&*env.shared.entropy);
     let mut prepared = envelope::prepare_device_request(
         &mut rng,
         &android.enrolled.server_public_key_spki_b64,
@@ -502,7 +502,7 @@ pub(crate) async fn device_request(
         &android.enrolled.server_key_id,
         "POST",
         path,
-        env.clock().now(),
+        env.shared.clock.now(),
         sequence,
         &plaintext,
     )
@@ -667,11 +667,11 @@ pub(crate) async fn restart_with_env(
     replica: usize,
     services: bool,
 ) -> Result<(), Failure> {
-    if env.config().services == ServicesMode::Off {
+    if env.shared.config.services == ServicesMode::Off {
         return Ok(());
     }
     let index = env.replica_slot(replica);
-    let (state, authority) = env.state_for(index, services).await?;
+    let (state, authority) = crate::state::env::replica_state(&env.shared, index, services).await?;
     let services = state.services_enabled();
     env.replace_replica(index, Replica::new(state, authority, services));
     env.routers()
@@ -850,7 +850,7 @@ pub(crate) async fn login_csrf(
             "the sign-in start lacks a nonce, state or binding",
         ));
     };
-    let Some(code) = env.idp().authorize(attacker.email().as_str(), &nonce) else {
+    let Some(code) = env.shared.idp.authorize(attacker.email().as_str(), &nonce) else {
         return Ok(());
     };
     let callback = env
@@ -952,7 +952,8 @@ pub(crate) async fn enroll_android(
     }
     let id = model.id.clone();
     if env
-        .depot()
+        .shared
+        .depot
         .tenant_record(&id)
         .await
         .map_err(|error| Failure::new("setup", error.to_string()))?
@@ -973,7 +974,7 @@ pub(crate) async fn enroll_android(
     let live = model.live();
     let email = actor.email();
     let start = EnrollmentStart {
-        key: DeviceKey::generate_from(&**env.entropy()),
+        key: DeviceKey::generate_from(&*env.shared.entropy),
         mode: ManagementMode::DeviceOwner,
         tenant: (!by_email).then_some(id.clone()),
         email: by_email.then_some(email),
@@ -1144,7 +1145,7 @@ pub(crate) async fn enroll_android(
         EnrollTwist::AgentCrashAfterPersist => {
             let lost = complete(env, services, replica, &id, &session, &start.key).await?;
             env.cover("agent-crash-after-persist");
-            let fresh = DeviceKey::generate_from(&**env.entropy());
+            let fresh = DeviceKey::generate_from(&*env.shared.entropy);
             let again = complete(env, services, other, &id, &session, &fresh).await?;
             if (200..300).contains(&again.status) {
                 return Err(Failure::new(
@@ -1306,7 +1307,7 @@ pub(crate) async fn check_in(
     };
     let plaintext =
         serde_json::to_vec(&request).map_err(|error| Failure::new("setup", error.to_string()))?;
-    let mut rng = EntropyRng::new(&**env.entropy());
+    let mut rng = EntropyRng::new(&*env.shared.entropy);
     let mut prepared = envelope::prepare_device_request(
         &mut rng,
         &android.enrolled.server_public_key_spki_b64,
@@ -1315,7 +1316,7 @@ pub(crate) async fn check_in(
         &android.enrolled.server_key_id,
         "POST",
         &path,
-        env.clock().now(),
+        env.shared.clock.now(),
         sequence,
         &plaintext,
     )
@@ -1520,7 +1521,7 @@ pub(crate) async fn browser_confirm(
             format!("the sign-in start redirected to {location} without a nonce, state or binding"),
         ));
     };
-    let Some(code) = env.idp().authorize(actor.email().as_str(), &nonce) else {
+    let Some(code) = env.shared.idp.authorize(actor.email().as_str(), &nonce) else {
         return Ok(None);
     };
     let callback = env

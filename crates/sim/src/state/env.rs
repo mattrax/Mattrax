@@ -41,7 +41,7 @@ use mttx_api_backend::Authority;
 /// The state every domain shares: the replicas, the people's sessions, the
 /// model of tenants, and what the trial records.
 pub(crate) struct Env {
-    shared: Shared,
+    pub(crate) shared: Shared,
     replicas: Vec<Replica>,
     /// Each actor's sessions that haven't ended. Some may be unusable for now:
     /// stale while the IdP is down.
@@ -149,46 +149,6 @@ impl Env {
     pub(crate) fn replicas(&self) -> std::slice::Iter<'_, Replica> {
         self.replicas.iter()
     }
-
-    pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
-        &self.shared.clock
-    }
-
-    pub(crate) fn entropy(&self) -> &Arc<dyn Entropy> {
-        &self.shared.entropy
-    }
-
-    pub(crate) fn idp(&self) -> &Arc<SimIdp> {
-        &self.shared.idp
-    }
-
-    pub(crate) fn depot(&self) -> &Arc<Depot> {
-        &self.shared.depot
-    }
-
-    pub(crate) fn storage(&self) -> &Arc<dyn Storage> {
-        &self.shared.storage
-    }
-
-    pub(crate) fn background(&self) -> &Arc<Background> {
-        &self.shared.background
-    }
-
-    pub(crate) fn net(&self) -> &Arc<Net> {
-        &self.shared.net
-    }
-
-    pub(crate) fn config(&self) -> &WorldConfig {
-        &self.shared.config
-    }
-
-    pub(crate) async fn state_for(
-        &self,
-        replica: usize,
-        services: bool,
-    ) -> Result<(Arc<ApiState>, Authority), Failure> {
-        self.shared.state(replica, services).await
-    }
 }
 
 impl Env {
@@ -247,7 +207,8 @@ impl Env {
     pub(crate) async fn tenant_deleted(&self, tenant: usize) -> Result<bool, Failure> {
         let id = self.tenant(tenant).id.clone();
         Ok(self
-            .depot()
+            .shared
+            .depot
             .tenant_record(&id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
@@ -256,7 +217,7 @@ impl Env {
     }
 
     pub(crate) fn people_identity(&self) -> String {
-        match self.config().provider {
+        match self.shared.config.provider {
             Provider::Tenant => mttx_config_schema::oidc_identity(
                 crate::run::config::ISSUER,
                 crate::access::CLIENT_ID,
@@ -297,19 +258,19 @@ impl Env {
     }
 
     pub(crate) fn begin_delivery(&mut self, calls: Vec<CallFate>, timeouts: bool) {
-        self.net().set_fates(calls);
+        self.shared.net.set_fates(calls);
         self.outage_injected = timeouts;
     }
 
     pub(crate) fn end_delivery(&mut self) -> bool {
-        self.net().set_fates(Vec::new());
-        let timed_out = !self.net().take_timed_out().is_empty();
+        self.shared.net.set_fates(Vec::new());
+        let timed_out = !self.shared.net.take_timed_out().is_empty();
         self.outage_injected = false;
         timed_out
     }
 
     pub(crate) fn heal_network(&mut self) {
-        self.idp().set_down(false);
+        self.shared.idp.set_down(false);
         self.outage_injected = false;
     }
 
@@ -438,7 +399,11 @@ impl Env {
 
 impl Env {
     pub(crate) fn now_unix(&self) -> i64 {
-        self.clock().now().to_offset_date_time().unix_timestamp()
+        self.shared
+            .clock
+            .now()
+            .to_offset_date_time()
+            .unix_timestamp()
     }
 
     /// Seconds since the IdP last vouched for this session's claims, which is
@@ -446,7 +411,8 @@ impl Env {
     pub(crate) fn age(&self, session: SessionRef<'_>) -> i64 {
         self.now_unix()
             - self
-                .idp()
+                .shared
+                .idp
                 .confirmed_at(session.refresh)
                 .unwrap_or(i64::MIN / 2)
     }
@@ -458,15 +424,15 @@ impl Env {
         age <= MAX_SESSION_AGE
             && !self.refreshing(session)
             && (!self.needs_refresh(session)
-                || (!self.idp_down_anywhere() && self.idp().is_active(actor.email().as_str())))
+                || (!self.idp_down_anywhere() && self.shared.idp.is_active(actor.email().as_str())))
     }
 
     /// Whether `replica` can't reach the people's IdP: it is down, or the people sign
     /// in through Mattrax SSO and the replica hasn't had its client secret from Cloud
     /// Services' `hello` since it started.
     pub(crate) fn idp_down_for(&self, replica: usize) -> bool {
-        self.idp().is_down()
-            || (self.config().provider == Provider::Mattrax
+        self.shared.idp.is_down()
+            || (self.shared.config.provider == Provider::Mattrax
                 && self
                     .replica(self.replica_slot(replica))
                     .state
@@ -544,17 +510,21 @@ impl Env {
     }
 
     pub(crate) fn iat(&self) -> i64 {
-        self.clock().now().to_offset_date_time().unix_timestamp()
+        self.shared
+            .clock
+            .now()
+            .to_offset_date_time()
+            .unix_timestamp()
     }
 
     pub(crate) fn jti(&self) -> String {
-        mttx_domain::new_ulid(&**self.clock(), &**self.entropy()).to_string()
+        mttx_domain::new_ulid(&*self.shared.clock, &*self.shared.entropy).to_string()
     }
 
     /// Reads which sessions' claims the server holds as due for a refresh,
     /// and which of those another request has claimed to refresh.
     pub(crate) async fn load_refresh_claims(&mut self) -> Result<(), Failure> {
-        let now = self.clock().now();
+        let now = self.shared.clock.now();
         let stale = sessions::stale(&self.replica(0).state.env(), now)
             .await
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
@@ -677,50 +647,9 @@ pub(crate) struct Shared {
     pub(crate) prepare: fn(&mut Arc<ApiState>) -> Result<(), Failure>,
 }
 
-impl Shared {
-    /// A replica's state. With `services` off, the replica runs with
-    /// `MATTRAX_SERVICES=off` whatever the world's config says.
-    pub(crate) async fn state(
-        &self,
-        replica: usize,
-        services: bool,
-    ) -> Result<(Arc<ApiState>, Authority), Failure> {
-        let seams = Seams {
-            clock: Arc::clone(&self.clock),
-            entropy: Arc::clone(&self.entropy),
-            egress: Arc::new(crate::infra::net::ReplicaNet {
-                net: Arc::clone(&self.net),
-                replica,
-            }) as Arc<dyn mttx_egress::Egress>,
-            spawner: Arc::clone(&self.background) as Arc<dyn mttx_api_backend::state::Spawner>,
-            sleeper: Arc::new(mttx_api_backend::state::TokioSleeper),
-        };
-        let mut settings = self.settings.clone();
-        let services = services || self.config.provider == Provider::Mattrax;
-        if !services {
-            settings.services_url = None;
-        }
-        settings.tenant_creators = Some(crate::access::creators_setting(
-            self.config.services,
-            services,
-        ));
-        let (mut state, authority) = ApiState::compose(
-            &settings,
-            Arc::clone(&self.storage),
-            Arc::clone(&self.depot),
-            SecretCrypto::new(CRYPTO_KEY, Arc::clone(&self.entropy)),
-            seams,
-        )
-        .await
-        .map_err(|error| Failure::new("setup", error))?;
-        (self.prepare)(&mut state)?;
-        Ok((state, authority))
-    }
-}
-
 impl Env {
     pub(crate) fn people_provider(&self) -> &'static str {
-        match self.config().provider {
+        match self.shared.config.provider {
             Provider::Tenant => crate::run::config::PROVIDER_ID,
             Provider::Mattrax => mttx_config_schema::MATTRAX_PROVIDER,
         }
@@ -773,4 +702,43 @@ pub(crate) async fn deployment_ids(
             }
         }
     }
+}
+
+/// A replica's state. With `services` off, the replica runs with
+/// `MATTRAX_SERVICES=off` whatever the world's config says.
+pub(crate) async fn replica_state(
+    shared: &Shared,
+    replica: usize,
+    services: bool,
+) -> Result<(Arc<ApiState>, Authority), Failure> {
+    let seams = Seams {
+        clock: Arc::clone(&shared.clock),
+        entropy: Arc::clone(&shared.entropy),
+        egress: Arc::new(crate::infra::net::ReplicaNet {
+            net: Arc::clone(&shared.net),
+            replica,
+        }) as Arc<dyn mttx_egress::Egress>,
+        spawner: Arc::clone(&shared.background) as Arc<dyn mttx_api_backend::state::Spawner>,
+        sleeper: Arc::new(mttx_api_backend::state::TokioSleeper),
+    };
+    let mut settings = shared.settings.clone();
+    let services = services || shared.config.provider == Provider::Mattrax;
+    if !services {
+        settings.services_url = None;
+    }
+    settings.tenant_creators = Some(crate::access::creators_setting(
+        shared.config.services,
+        services,
+    ));
+    let (mut state, authority) = ApiState::compose(
+        &settings,
+        Arc::clone(&shared.storage),
+        Arc::clone(&shared.depot),
+        SecretCrypto::new(CRYPTO_KEY, Arc::clone(&shared.entropy)),
+        seams,
+    )
+    .await
+    .map_err(|error| Failure::new("setup", error))?;
+    (shared.prepare)(&mut state)?;
+    Ok((state, authority))
 }
