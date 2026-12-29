@@ -131,15 +131,29 @@ struct Accepted {
     binding: String,
 }
 
+/// The SP metadata fetched from the server, parsed once.
+#[derive(Default)]
+struct SpMetadata(Option<SpDescriptor>);
+
+impl SpMetadata {
+    fn get(&self) -> Option<SpDescriptor> {
+        self.0.clone()
+    }
+
+    fn set(&mut self, sp: &SpDescriptor) {
+        self.0 = Some(sp.clone());
+    }
+}
+
 /// This module's part of a world.
 pub(crate) struct SamlWorld {
     key_seed: u64,
     keys: Mutex<BTreeMap<u32, Arc<IdpKey>>>,
-    sp: Option<SpDescriptor>,
+    metadata: SpMetadata,
     generation: u32,
     removed: BTreeSet<Actor>,
     groups: BTreeMap<Actor, BTreeSet<SamlGroup>>,
-    pub(crate) sessions: Vec<SamlSession>,
+    sessions: Vec<SamlSession>,
     last: Option<Accepted>,
 }
 
@@ -150,7 +164,7 @@ impl SamlWorld {
         Self {
             key_seed: u64::from_le_bytes(seed),
             keys: Mutex::new(BTreeMap::new()),
-            sp: None,
+            metadata: SpMetadata::default(),
             generation: 0,
             removed: BTreeSet::new(),
             groups: BTreeMap::from([
@@ -164,6 +178,120 @@ impl SamlWorld {
             sessions: Vec::new(),
             last: None,
         }
+    }
+
+    pub(crate) fn has_sessions(&self) -> bool {
+        !self.sessions.is_empty()
+    }
+
+    pub(crate) fn sessions(&self) -> Vec<SamlSession> {
+        self.sessions.clone()
+    }
+
+    pub(crate) fn forget_session(&mut self, position: usize) {
+        self.sessions.remove(position);
+    }
+
+    pub(crate) fn record_session(
+        &mut self,
+        actor: Actor,
+        secret: String,
+        origin: usize,
+        signed_in_at: i64,
+        groups: BTreeSet<SamlGroup>,
+    ) {
+        if self.sessions.len() >= MAX_SESSIONS {
+            self.sessions.remove(0);
+        }
+        self.sessions.push(SamlSession {
+            actor,
+            secret,
+            origin,
+            key: self.generation,
+            signed_in_at,
+            groups,
+        });
+    }
+
+    pub(crate) fn can_rotate(&self) -> bool {
+        self.generation < MAX_GENERATION
+    }
+
+    pub(crate) fn rotate(&mut self) {
+        self.generation += 1;
+    }
+
+    pub(crate) fn is_current(&self, key: u32) -> bool {
+        key == self.generation
+    }
+
+    /// The key generation a generated configuration's grant picks, given the
+    /// caller's draws.
+    pub(crate) fn pick_key(&self, prng: &mut Prng) -> u32 {
+        let generation = self.generation;
+        if generation > 0 && prng.chance(15) {
+            generation - 1
+        } else {
+            generation
+        }
+    }
+
+    pub(crate) fn can_replay(&self) -> bool {
+        self.last.is_some()
+    }
+
+    fn last_accepted(&self) -> Option<Accepted> {
+        self.last.clone()
+    }
+
+    fn record_accepted(&mut self, response: String, relay_state: String, binding: String) {
+        self.last = Some(Accepted {
+            response,
+            relay_state,
+            binding,
+        });
+    }
+
+    pub(crate) fn is_removed(&self, actor: Actor) -> bool {
+        self.removed.contains(&actor)
+    }
+
+    pub(crate) fn remove_user(&mut self, actor: Actor) {
+        self.removed.insert(actor);
+    }
+
+    pub(crate) fn restore_user(&mut self, actor: Actor) {
+        self.removed.remove(&actor);
+    }
+
+    pub(crate) fn groups_of(&self, actor: Actor) -> BTreeSet<SamlGroup> {
+        self.groups.get(&actor).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn toggle_group(&mut self, actor: Actor, group: SamlGroup) {
+        let groups = self.groups.entry(actor).or_default();
+        if !groups.remove(&group) {
+            groups.insert(group);
+        }
+    }
+
+    pub(crate) fn remembered_metadata(&self) -> Option<SpDescriptor> {
+        self.metadata.get()
+    }
+
+    pub(crate) fn remember_metadata(&mut self, sp: &SpDescriptor) {
+        self.metadata.set(sp);
+    }
+
+    /// The IdP that signs assertions for a sign-in: the current key, or the
+    /// next one for a foreign-key twist.
+    fn idp_for(&self, foreign_key: bool) -> Result<Arc<IdpKey>, String> {
+        let generation = if foreign_key {
+            self.generation + 1
+        } else {
+            self.generation
+        };
+        self.key(generation)
     }
 
     /// The IdP with key `generation`, generated on first use from a seed drawn
@@ -278,13 +406,13 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             twist,
         }
     };
-    if granted.is_empty() && world.saml.sessions.is_empty() {
+    if granted.is_empty() && !world.saml.has_sessions() {
         return (roll < 20).then(|| Action::Saml(sign_in(prng)));
     }
     Some(Action::Saml(match roll {
         0..=54 => sign_in(prng),
-        55..=63 if world.saml.last.is_some() => SamlAction::ReplayLast { replica },
-        64..=69 if world.saml.generation < MAX_GENERATION => SamlAction::RotateKey,
+        55..=63 if world.saml.can_replay() => SamlAction::ReplayLast { replica },
+        64..=69 if world.saml.can_rotate() => SamlAction::RotateKey,
         70..=78 => SamlAction::RemoveUser { actor },
         79..=88 => SamlAction::RestoreUser { actor },
         89..=99 => SamlAction::ToggleGroup {
@@ -300,12 +428,7 @@ pub(crate) fn generate_extras(prng: &mut Prng, world: &World, _tenant: usize, ex
     if !prng.chance(20) {
         return;
     }
-    let generation = world.saml.generation;
-    let key = if generation > 0 && prng.chance(15) {
-        generation - 1
-    } else {
-        generation
-    };
+    let key = world.saml.pick_key(prng);
     let mut entries = Vec::new();
     for _ in 0..1 + prng.below(3) {
         let actor = prng.pick(&Actor::ALL);
@@ -415,8 +538,8 @@ impl Expected {
 impl World {
     /// The server's SP metadata, parsed once.
     async fn saml_sp(&mut self, replica: usize) -> Result<SpDescriptor, Failure> {
-        if let Some(sp) = &self.saml.sp {
-            return Ok(sp.clone());
+        if let Some(cached) = self.saml.remembered_metadata() {
+            return Ok(cached);
         }
         let index = self.replica(replica);
         let response = TestRequest::new(
@@ -432,10 +555,10 @@ impl World {
                 format!("the SP metadata returned {}", response.status),
             ));
         }
-        let sp = SpDescriptor::from_metadata_xml(response.text().as_bytes())
+        let descriptor = SpDescriptor::from_metadata_xml(response.text().as_bytes())
             .map_err(|error| Failure::new("saml-sign-in", format!("SP metadata: {error}")))?;
-        self.saml.sp = Some(sp.clone());
-        Ok(sp)
+        self.saml.remember_metadata(&descriptor);
+        Ok(descriptor)
     }
 
     /// Posts a SAML response to a replica's ACS from the browser holding `binding`.
@@ -490,11 +613,10 @@ impl World {
                 )
                 .into_bytes();
         }
-        let generation = match twist {
-            SamlTwist::ForeignKey => self.saml.generation + 1,
-            _ => self.saml.generation,
-        };
-        let key = self.saml.key(generation).map_err(idp_failure)?;
+        let key = self
+            .saml
+            .idp_for(twist == SamlTwist::ForeignKey)
+            .map_err(idp_failure)?;
         let now = system_time(self.now_unix());
         let parsed = key
             .idp
@@ -521,10 +643,8 @@ impl World {
         let mut attributes = vec![Attribute::new("email", vec![actor.email().to_string()])];
         let groups: Vec<String> = self
             .saml
-            .groups
-            .get(&actor)
+            .groups_of(actor)
             .into_iter()
-            .flatten()
             .map(|group| group.name().to_owned())
             .collect();
         if !groups.is_empty() {
@@ -579,7 +699,7 @@ impl World {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(());
         };
-        if twist == SamlTwist::ForeignKey && self.saml.generation >= MAX_GENERATION {
+        if twist == SamlTwist::ForeignKey && !self.saml.can_rotate() {
             return Ok(());
         }
         let id = self.tenants[tenant].id.clone();
@@ -631,7 +751,7 @@ impl World {
         if start.status != 303 || !location.as_str().starts_with(IDP_SSO_URL) {
             return fail("saml-sign-in", &start, "expected a redirect to the IdP");
         }
-        if self.saml.removed.contains(&actor) {
+        if self.saml.is_removed(actor) {
             self.coverage.insert("saml-idp-refused");
             return Ok(());
         }
@@ -646,7 +766,7 @@ impl World {
             SamlTwist::Tampered => Some("saml-tampered-refused"),
             SamlTwist::ForeignKey => Some("saml-foreign-key-refused"),
             SamlTwist::Garbage => Some("saml-malformed-refused"),
-            SamlTwist::None | SamlTwist::Replay if grant.key != self.saml.generation => {
+            SamlTwist::None | SamlTwist::Replay if !self.saml.is_current(grant.key) => {
                 Some("saml-rotated-refused")
             }
             SamlTwist::None | SamlTwist::Replay => None,
@@ -659,7 +779,7 @@ impl World {
             self.coverage.insert(label);
             return Ok(());
         }
-        let groups = self.saml.groups.get(&actor).cloned().unwrap_or_default();
+        let groups = self.saml.groups_of(actor);
         if granted_roles(&grant, actor, &groups).is_empty() {
             if reply.status != 403 || reply.code() != Some("not-granted") {
                 return fail("effective-access", &reply, "no entry grants this person");
@@ -685,31 +805,24 @@ impl World {
             }
             self.coverage.insert("saml-replay-refused");
         }
-        self.saml.last = Some(Accepted {
-            response,
-            relay_state,
-            binding,
-        });
-        if self.saml.sessions.len() >= MAX_SESSIONS {
-            self.saml.sessions.remove(0);
-        }
-        self.saml.sessions.push(SamlSession {
-            actor,
-            secret,
-            origin: tenant,
-            key: self.saml.generation,
-            signed_in_at: self.now_unix(),
-            groups,
-        });
+        self.saml.record_accepted(response, relay_state, binding);
+        let signed_in_at = self.now_unix();
+        self.saml
+            .record_session(actor, secret, tenant, signed_in_at, groups);
         Ok(())
     }
 
     async fn saml_replay_last(&mut self, replica: usize) -> Result<(), Failure> {
-        let Some(last) = self.saml.last.clone() else {
+        let Some(accepted) = self.saml.last_accepted() else {
             return Ok(());
         };
         let reply = self
-            .post_acs(replica, &last.response, &last.relay_state, &last.binding)
+            .post_acs(
+                replica,
+                &accepted.response,
+                &accepted.relay_state,
+                &accepted.binding,
+            )
             .await?;
         if reply.status != 400 || reply.body["code"] != "invalid-state" {
             return Err(Failure::new(
@@ -734,26 +847,23 @@ impl World {
             } => self.saml_sign_in(*actor, *tenant, *replica, *twist).await,
             SamlAction::ReplayLast { replica } => self.saml_replay_last(*replica).await,
             SamlAction::RotateKey => {
-                if self.saml.generation >= MAX_GENERATION {
+                if !self.saml.can_rotate() {
                     return Ok(());
                 }
-                self.saml.generation += 1;
+                self.saml.rotate();
                 self.coverage.insert("saml-key-rotated");
                 Ok(())
             }
             SamlAction::RemoveUser { actor } => {
-                self.saml.removed.insert(*actor);
+                self.saml.remove_user(*actor);
                 Ok(())
             }
             SamlAction::RestoreUser { actor } => {
-                self.saml.removed.remove(actor);
+                self.saml.restore_user(*actor);
                 Ok(())
             }
             SamlAction::ToggleGroup { actor, group } => {
-                let groups = self.saml.groups.entry(*actor).or_default();
-                if !groups.remove(group) {
-                    groups.insert(*group);
-                }
+                self.saml.toggle_group(*actor, *group);
                 Ok(())
             }
         }

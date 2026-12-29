@@ -120,13 +120,13 @@ pub(crate) fn account(user: &str) -> mttx_services_sdk::Account {
 
 /// Cloud Services and mattrax.app, in process.
 pub(crate) struct ServicesFake {
-    pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) entropy: Arc<dyn Entropy>,
+    clock: Arc<dyn Clock>,
+    entropy: Arc<dyn Entropy>,
     /// Mattrax SSO: the people's IdP when they sign in through `mattrax`.
-    pub(crate) mattrax: Arc<SimIdp>,
+    mattrax: Arc<SimIdp>,
     state: Mutex<State>,
     /// The server connection's Durable Object and Cloud Services' rows.
-    pub(crate) cloud: Arc<Mutex<crate::fakes::cloud::Cloud>>,
+    cloud: Arc<Mutex<crate::fakes::cloud::Cloud>>,
 }
 
 impl ServicesFake {
@@ -404,6 +404,26 @@ impl ServicesFake {
     pub(crate) fn is_down(&self) -> bool {
         self.state().down
     }
+
+    pub(crate) fn cloud_handle(&self) -> Arc<Mutex<crate::fakes::cloud::Cloud>> {
+        Arc::clone(&self.cloud)
+    }
+
+    pub(crate) fn sso_down(&self) -> bool {
+        self.mattrax.is_down()
+    }
+
+    pub(crate) fn sso_routes(&self, subject: &str) -> Vec<String> {
+        self.mattrax.routes_of(subject)
+    }
+
+    pub(crate) fn sso_unroute(&self, subject: &str, key: &str) {
+        self.mattrax.unroute(subject, key);
+    }
+
+    pub(crate) fn sso_issued(&self, subject: &str, key: &str) -> bool {
+        self.mattrax.issued(subject, key)
+    }
 }
 
 impl Egress for ServicesFake {
@@ -463,7 +483,7 @@ impl ServicesWorld {
     /// Whether Cloud Services can't vouch for anything it signed: its API or
     /// Mattrax SSO, which serves the keys, is down.
     pub(crate) fn unverifiable(&self) -> bool {
-        self.fake.is_down() || self.fake.mattrax.is_down()
+        self.fake.is_down() || self.fake.sso_down()
     }
 
     /// The key the world's replicas proved to Cloud Services.
@@ -811,7 +831,7 @@ impl World {
     /// with no tenants forgets the route; a key that isn't connected is offline.
     pub(crate) async fn dashboard(&mut self, actor: Actor) -> Result<Vec<DashboardEntry>, Failure> {
         let subject = actor.email();
-        let keys = self.services.fake.mattrax.routes_of(subject.as_str());
+        let keys = self.services.fake.sso_routes(subject.as_str());
         let mut entries = Vec::new();
         for key in keys {
             let before = self.services.fake.cloud().requests_to(&key);
@@ -828,7 +848,7 @@ impl World {
                             )
                         })?;
                     if reply.tenants.is_empty() {
-                        self.services.fake.mattrax.unroute(subject.as_str(), &key);
+                        self.services.fake.sso_unroute(subject.as_str(), &key);
                     }
                     Some(reply.tenants)
                 }
@@ -944,7 +964,7 @@ impl World {
             }
             Some((_, CloudOutcome::Error(error))) => {
                 let explained = self.shared.idp.is_down()
-                    || self.services.fake.mattrax.is_down()
+                    || self.services.fake.sso_down()
                     || unanswered(&error.code);
                 if !explained {
                     return Err(Failure::new(
@@ -1004,7 +1024,8 @@ impl World {
                     .map_err(|error| Failure::new("setup", error.to_string()))?,
             );
         }
-        let mut socket = crate::fakes::cloud::Cloud::upgrade(&self.services.fake.cloud, &request)
+        let cloud = self.services.fake.cloud_handle();
+        let mut socket = crate::fakes::cloud::Cloud::upgrade(&cloud, &request)
             .await
             .map_err(|error| Failure::new("squat", error.to_string()))?;
         let hello = ServerRequest::Hello(Hello {

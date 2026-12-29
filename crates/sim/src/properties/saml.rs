@@ -14,7 +14,7 @@ impl World {
     /// provider's entries count, in tenants declaring the same identity, each
     /// within its own `max_session_age`.
     pub(crate) async fn check_saml(&mut self) -> Result<(), Failure> {
-        if self.saml.sessions.is_empty() {
+        if !self.saml.has_sessions() {
             return Ok(());
         }
         let replica = self.steps % self.replicas.len();
@@ -22,7 +22,7 @@ impl World {
         for tenant in 0..self.tenants.len() {
             deleted.push(self.tenant_deleted(tenant).await?);
         }
-        let sessions = self.saml.sessions.clone();
+        let sessions = self.saml.sessions();
         let mut ended = Vec::new();
         for (position, session) in sessions.iter().enumerate() {
             let cookie = [("cookie", format!("{SESSION_COOKIE}={}", session.secret))];
@@ -101,7 +101,7 @@ impl World {
             }
         }
         for position in ended.into_iter().rev() {
-            self.saml.sessions.remove(position);
+            self.saml.forget_session(position);
         }
         Ok(())
     }

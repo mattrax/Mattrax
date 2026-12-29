@@ -60,14 +60,14 @@ impl World {
         let subject = actor.email();
         for entry in entries {
             if let Some(asked) = entry.asked.iter().find(|asked| {
-                **asked != entry.key || !self.services.fake.mattrax.issued(subject.as_str(), asked)
+                **asked != entry.key || !self.services.fake.sso_issued(subject.as_str(), asked)
             }) {
                 return Err(Failure::new(
                     "dashboard-routing",
                     format!(
                         "the dashboard asked {asked} about {actor:?} while listing {}, but Cloud Services issued {actor:?} ID tokens only for {:?}",
                         entry.key,
-                        self.services.fake.mattrax.routes_of(subject.as_str())
+                        self.services.fake.sso_routes(subject.as_str())
                     ),
                 ));
             }
