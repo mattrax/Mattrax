@@ -5,7 +5,7 @@ import { createServicesApp } from "./app";
 import { Connections } from "./connections";
 import { APPLE_TEAM_ID, OPERATOR_EMAIL } from "./constants";
 import { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
-import { StripeClient } from "./stripe";
+import { StripeClient, stripeApiKey } from "./stripe";
 import { Database } from "./store";
 
 /** Development has no federated credentials, so it signs with a throwaway key. */
@@ -30,7 +30,7 @@ const config = {
   freeDevices: freeDevices(env.FREE_DEVICES),
 };
 
-const stripe = new Stripe(env.STRIPE_API_KEY ?? "", { httpClient: Stripe.createFetchHttpClient() });
+const stripe = new Stripe(stripeApiKey(env.STRIPE_API_KEY, inMemoryVendor), { httpClient: Stripe.createFetchHttpClient() });
 
 const app = createServicesApp({
   infrastructure: Layer.mergeAll(
