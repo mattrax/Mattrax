@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use mttx_config::{DiskFiles, resolve};
 use mttx_definitions::{Source, bundle, load, load_bundle, read_dir};
-use mttx_policy::{Catalog, compile_apple_yaml, compile_windows};
+use mttx_policy::{
+    Catalog, DocumentKind, Target, check_policy, compile_apple_yaml, compile_windows,
+};
 use mttx_source::{Diagnostic, parse_document};
 
 pub mod alloc;
@@ -160,6 +162,57 @@ pub fn scenarios() -> Vec<Scenario> {
         });
     }
     {
+        let catalog = catalog.clone();
+        let path = fixtures().join("editor/restrictions-typo.apple.yaml");
+        let bytes = std::fs::read(&path).expect("typo fixture");
+        out.push(Scenario {
+            area: "policy",
+            name: "lint_apple_restrictions_typo",
+            run: Box::new(move || {
+                std::hint::black_box(editor_check(
+                    DocumentKind::AppleYaml,
+                    &path,
+                    &bytes,
+                    &catalog,
+                ));
+            }),
+        });
+    }
+    {
+        let catalog = catalog.clone();
+        let path = policy_path("restrictions.apple.yaml");
+        let bytes = std::fs::read(&path).expect("apple policy fixture");
+        out.push(Scenario {
+            area: "policy",
+            name: "lint_apple_restrictions_valid",
+            run: Box::new(move || {
+                std::hint::black_box(editor_check(
+                    DocumentKind::AppleYaml,
+                    &path,
+                    &bytes,
+                    &catalog,
+                ));
+            }),
+        });
+    }
+    {
+        let catalog = catalog.clone();
+        let path = policy_path("device-lock.windows.yaml");
+        let bytes = std::fs::read(&path).expect("windows policy fixture");
+        out.push(Scenario {
+            area: "policy",
+            name: "lint_windows_device_lock",
+            run: Box::new(move || {
+                std::hint::black_box(editor_check(
+                    DocumentKind::WindowsPolicy,
+                    &path,
+                    &bytes,
+                    &catalog,
+                ));
+            }),
+        });
+    }
+    {
         let node = policy_android_text("hello_android.yaml");
         out.push(Scenario {
             area: "android",
@@ -233,6 +286,22 @@ pub fn scenarios() -> Vec<Scenario> {
         });
     }
     out
+}
+
+fn editor_check(kind: DocumentKind, path: &Path, bytes: &[u8], catalog: &Catalog) -> usize {
+    let checked = match check_policy(kind, path, bytes, &Target::default(), catalog, 0, false) {
+        Ok(checked) => checked,
+        Err(diagnostics) => return diagnostics.len(),
+    };
+    let node = checked.parsed.document;
+    let json = node.to_json(&mut Vec::new());
+    let invalid = match kind {
+        _ if catalog.is_empty() => None,
+        DocumentKind::AppleYaml => compile_apple_yaml(&node, catalog, "perf").err(),
+        DocumentKind::WindowsPolicy => compile_windows(&node, catalog, "perf").err(),
+        _ => None,
+    };
+    usize::from(json.is_some()) + invalid.map_or(0, |items| items.len()) + checked.lints.len()
 }
 
 fn apple_bundle(
