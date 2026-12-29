@@ -114,7 +114,8 @@ struct SourceMap<'a> {
     /// Byte offset of the start of each line.
     line_starts: Vec<usize>,
     /// Byte offset of each character, plus the source length as a final entry.
-    char_offsets: Vec<usize>,
+    /// Only built when the source has multi-byte characters.
+    char_offsets: Option<Vec<usize>>,
 }
 
 impl<'a> SourceMap<'a> {
@@ -125,8 +126,11 @@ impl<'a> SourceMap<'a> {
                 line_starts.push(index + 1);
             }
         }
-        let mut char_offsets: Vec<usize> = source.char_indices().map(|(index, _)| index).collect();
-        char_offsets.push(source.len());
+        let char_offsets = (!source.is_ascii()).then(|| {
+            let mut offsets: Vec<usize> = source.char_indices().map(|(index, _)| index).collect();
+            offsets.push(source.len());
+            offsets
+        });
         Self {
             file,
             source,
@@ -142,15 +146,24 @@ impl<'a> SourceMap<'a> {
             Err(index) => index.saturating_sub(1),
         };
         let line_start = self.line_starts[line_index];
-        let column = self.source[line_start..offset].chars().count() + 1;
+        let column = match self.char_offsets {
+            None => offset - line_start + 1,
+            Some(_) => self.source[line_start..offset].chars().count() + 1,
+        };
         Position::new(offset, line_index + 1, column)
+    }
+
+    fn byte_offset(&self, char_index: usize) -> usize {
+        match &self.char_offsets {
+            None => char_index.min(self.source.len()),
+            Some(offsets) => offsets[char_index.min(offsets.len() - 1)],
+        }
     }
 
     /// A span between two character offsets, clamped to the source.
     fn span(&self, start: usize, end: usize) -> Span {
-        let max_index = self.char_offsets.len().saturating_sub(1);
-        let start = self.char_offsets[start.min(max_index)];
-        let end = self.char_offsets[end.min(max_index)].max(start);
+        let start = self.byte_offset(start);
+        let end = self.byte_offset(end).max(start);
         Span::new(self.file, self.position(start), self.position(end))
     }
 }
@@ -405,5 +418,90 @@ fn map_entry<'a>(node: &'a Node, key: &str) -> Option<&'a MapEntry> {
         NodeKind::Map(entries) => entries.iter().find(|entry| entry.key == key),
         NodeKind::Tagged { value, .. } => map_entry(value, key),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::SourceMap;
+    use crate::diagnostic::{Position, Span};
+
+    const CHARACTERS: [char; 10] = ['a', 'b', '\n', '\r', ' ', '\t', 'é', '日', '😀', ':'];
+
+    fn text(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .map(|byte| CHARACTERS[usize::from(*byte) % CHARACTERS.len()])
+            .collect()
+    }
+
+    struct Eager<'a> {
+        file: &'a Path,
+        source: &'a str,
+        line_starts: Vec<usize>,
+        char_offsets: Vec<usize>,
+    }
+
+    impl<'a> Eager<'a> {
+        fn new(file: &'a Path, source: &'a str) -> Self {
+            let mut line_starts = vec![0];
+            for (index, byte) in source.bytes().enumerate() {
+                if byte == b'\n' {
+                    line_starts.push(index + 1);
+                }
+            }
+            let mut char_offsets: Vec<usize> =
+                source.char_indices().map(|(index, _)| index).collect();
+            char_offsets.push(source.len());
+            Self {
+                file,
+                source,
+                line_starts,
+                char_offsets,
+            }
+        }
+
+        fn position(&self, offset: usize) -> Position {
+            let offset = offset.min(self.source.len());
+            let line_index = match self.line_starts.binary_search(&offset) {
+                Ok(index) => index,
+                Err(index) => index.saturating_sub(1),
+            };
+            let line_start = self.line_starts[line_index];
+            let column = self.source[line_start..offset].chars().count() + 1;
+            Position::new(offset, line_index + 1, column)
+        }
+
+        fn span(&self, start: usize, end: usize) -> Span {
+            let max_index = self.char_offsets.len().saturating_sub(1);
+            let start = self.char_offsets[start.min(max_index)];
+            let end = self.char_offsets[end.min(max_index)].max(start);
+            Span::new(self.file, self.position(start), self.position(end))
+        }
+    }
+
+    #[tear_pbt::test]
+    fn positions_match_the_eager_reference(bytes: Vec<u8>) {
+        let source = text(&bytes[..bytes.len().min(48)]);
+        let file = Path::new("probe.yaml");
+        let lazy = SourceMap::new(file, &source);
+        let eager = Eager::new(file, &source);
+
+        let boundaries = source
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain([source.len(), source.len() + 3]);
+        for offset in boundaries {
+            assert_eq!(lazy.position(offset), eager.position(offset));
+        }
+
+        let characters = source.chars().count();
+        for start in 0..=characters + 2 {
+            for end in start.saturating_sub(1)..=characters + 2 {
+                assert_eq!(lazy.span(start, end), eager.span(start, end));
+            }
+        }
     }
 }
