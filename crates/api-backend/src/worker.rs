@@ -30,7 +30,9 @@ pub async fn run_once(state: &ApiState) {
     let unenroll_cutoff =
         now.add_minutes(-(state.mdm.unenroll_unconfirmed_hours.clamp(1, 24 * 365) * 60));
     let cleanup = lease::while_held(
-        state,
+        &state.depot,
+        &*state.clock,
+        &*state.entropy,
         "android-cleanup",
         ANDROID_CLEANUP_LEASE,
         ANDROID_CLEANUP_SECONDS,

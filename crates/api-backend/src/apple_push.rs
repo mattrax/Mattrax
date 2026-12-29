@@ -12,13 +12,14 @@ use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Method, StatusCode};
 use mttx_depot::{
-    ApnsCertificate, ApnsState, AppleApnsRecord, Device, DeviceChange, DeviceListFilter,
+    ApnsCertificate, ApnsState, AppleApnsRecord, Depot, Device, DeviceChange, DeviceListFilter,
     DevicePlatform, DeviceState,
 };
-use mttx_domain::TenantId;
-use mttx_egress::{ClientIdentity, Policy, Request};
+use mttx_domain::{TenantId, Timestamp};
 
+use crate::crypto::SecretCrypto;
 use crate::state::ApiState;
+use mttx_egress::{ClientIdentity, Policy, Request};
 
 #[derive(Clone, Debug)]
 pub struct ApnsCredentials {
@@ -46,19 +47,19 @@ pub(crate) fn active_record(
 }
 
 pub async fn active_credentials(
-    state: &ApiState,
+    depot: &Depot,
+    crypto: &SecretCrypto,
+    now: Timestamp,
     tenant: &TenantId,
 ) -> Result<Option<ApnsCredentials>, String> {
-    let records = state
-        .depot
+    let records = depot
         .apple_apns_request_list(tenant)
         .await
         .map_err(|error| error.to_string())?;
     let Some((record, certificate)) = active_record(&records) else {
         return Ok(None);
     };
-    let key_pem = state
-        .crypto
+    let key_pem = crypto
         .decrypt_bytes(
             &key_purpose(tenant, record.id.as_str()),
             &record.encrypted_key,
@@ -66,7 +67,7 @@ pub async fn active_credentials(
         .map_err(|error| format!("decrypt APNs private key: {error}"))?;
     let key_pem =
         String::from_utf8(key_pem).map_err(|_| "APNs private key is not UTF-8".to_owned())?;
-    if certificate.not_after <= state.now() {
+    if certificate.not_after <= now {
         return Err("APNs certificate has expired".to_owned());
     }
     Ok(Some(ApnsCredentials {
@@ -214,17 +215,18 @@ pub async fn push_device(
     let Some((token, push_magic)) = device.apple().and_then(|apple| apple.push()) else {
         return Err("the device has not registered an APNs push token".to_owned());
     };
-    let credentials = match active_credentials(state, tenant).await {
-        Ok(Some(credentials)) => credentials,
-        Ok(None) => {
-            tracing::warn!(%tenant, "apple push: tenant has no active APNs certificate");
-            return Err("the tenant has no active APNs certificate".to_owned());
-        }
-        Err(error) => {
-            tracing::error!(%tenant, %error, "apple push: APNs certificate is unusable");
-            return Err(format!("the tenant APNs certificate is unusable: {error}"));
-        }
-    };
+    let credentials =
+        match active_credentials(&state.depot, &state.crypto, state.now(), tenant).await {
+            Ok(Some(credentials)) => credentials,
+            Ok(None) => {
+                tracing::warn!(%tenant, "apple push: tenant has no active APNs certificate");
+                return Err("the tenant has no active APNs certificate".to_owned());
+            }
+            Err(error) => {
+                tracing::error!(%tenant, %error, "apple push: APNs certificate is unusable");
+                return Err(format!("the tenant APNs certificate is unusable: {error}"));
+            }
+        };
     match send_with_retries(state, &credentials, token, push_magic).await {
         Ok(()) => {
             let now = state.now();
@@ -324,10 +326,11 @@ pub async fn push_user_channel(
     let (Some(token), Some(push_magic)) = (token, push_magic) else {
         return;
     };
-    let credentials = match active_credentials(state, tenant).await {
-        Ok(Some(credentials)) => credentials,
-        _ => return,
-    };
+    let credentials =
+        match active_credentials(&state.depot, &state.crypto, state.now(), tenant).await {
+            Ok(Some(credentials)) => credentials,
+            _ => return,
+        };
     match send_with_retries(state, &credentials, token, push_magic).await {
         Ok(()) => {}
         Err(error @ PushError::Rejected(_)) => {

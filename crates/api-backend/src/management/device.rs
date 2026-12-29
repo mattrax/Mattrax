@@ -201,7 +201,8 @@ pub(super) async fn desired_manifest(
         return Ok(Some(Manifest::new(Vec::new())));
     };
     let Some(token) =
-        crate::android_deploy::deployment_manifest_token(state, tenant, &deployment).await?
+        crate::android_deploy::deployment_manifest_token(&state.deploy(), tenant, &deployment)
+            .await?
     else {
         return Ok(Some(Manifest::new(Vec::new())));
     };

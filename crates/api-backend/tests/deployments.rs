@@ -1006,10 +1006,13 @@ async fn a_windows_policy_is_stored_as_commands_in_the_deployment_bundle() {
         .await
         .expect("artefacts read")
         .expect("the deployment exists");
-    let bundle =
-        windows_deploy::load_bundle(&server.state, &tenant.id, artefacts.windows_bundle.as_ref())
-            .await
-            .expect("the Windows bundle loads");
+    let bundle = windows_deploy::load_bundle(
+        &server.state.deploy(),
+        &tenant.id,
+        artefacts.windows_bundle.as_ref(),
+    )
+    .await
+    .expect("the Windows bundle loads");
     assert_eq!(bundle.policies.len(), 1);
     assert_eq!(bundle.policies[0].source, "policies/lock.windows.yaml");
     let commands = &bundle.policies[0].policy.commands;
@@ -1045,7 +1048,7 @@ async fn an_apple_yaml_profile_is_compiled_and_deployed_as_a_profile() {
         .expect("artefacts read")
         .expect("the deployment exists");
     let bundle = apple_deploy::load_bundle(
-        &server.state,
+        &server.state.deploy(),
         &apple.tenant.id,
         artefacts.apple_bundle.as_ref(),
     )

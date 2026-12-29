@@ -26,7 +26,7 @@ pub async fn run(state: Arc<ApiState>) {
 pub async fn run_once(state: &ApiState) {
     let now = state.now();
     let cutoff = now.add_minutes(-PUSH_INTERVAL_MINUTES);
-    let swept = lease::while_held(state, "sweep", LEASE, 60, || async {
+    let swept = lease::while_held(&state.depot, &*state.clock, &*state.entropy, "sweep", LEASE, 60, || async {
         let grant = state.authority.system_server::<Sweep>();
         let due = state
             .depot

@@ -239,11 +239,11 @@ pub(crate) async fn create_genesis(
     origin: Option<RequestOrigin>,
 ) -> Result<TenantCreated, Errors<()>> {
     let id = grant.tenant();
-    let (checked, compilation) = prepare(state, id, config, Stage::Genesis).await?;
+    let (checked, compilation) = prepare(&state.deploy(), id, config, Stage::Genesis).await?;
     state
         .compile_access(&checked.config, &BTreeMap::new())
         .map_err(invalid_config)?;
-    let bundles = persist(state, id, &checked, &compilation).await?;
+    let bundles = persist(&state.deploy(), id, &checked, &compilation).await?;
     let mattrax = state.mattrax_identity().unwrap_or_default();
     let creator = state
         .authority

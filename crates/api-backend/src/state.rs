@@ -23,7 +23,7 @@ use crate::catalog_cache::CatalogCache;
 use crate::config_cache::ConfigCache;
 use crate::creation::TenantCreators;
 use crate::crypto::SecretCrypto;
-use crate::env::Env;
+use crate::env::{Deploy, Env};
 use crate::fetch_cache::FetchCache;
 use crate::hosts::Hosts;
 use crate::management_key::ManagementKey;
@@ -239,6 +239,21 @@ impl ApiState {
             server: self.server_context(),
             base_url: &self.public_url,
             client_secret: self.services.client_secret(),
+        }
+    }
+
+    /// What a deployment runs with, for one request.
+    pub fn deploy(&self) -> Deploy<'_> {
+        Deploy {
+            depot: &self.depot,
+            storage: &*self.storage,
+            clock: &*self.clock,
+            entropy: &*self.entropy,
+            crypto: &self.crypto,
+            apple_pki: &self.apple_pki,
+            catalogs: &self.catalogs,
+            hosts: &self.hosts,
+            server: self.server_context(),
         }
     }
 

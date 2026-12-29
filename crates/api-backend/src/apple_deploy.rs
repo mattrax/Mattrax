@@ -19,8 +19,8 @@ use mttx_policy::{Catalog, DocumentKind, Target, check_policy, compile_apple_yam
 use serde::{Deserialize, Serialize};
 
 use crate::deployment_lint::{invalid_issues, lint_issues, parse_issues};
+use crate::env::Deploy;
 use crate::keys::{apple_asset_key, apple_bundle_key};
-use crate::state::ApiState;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoredAppleAsset {
@@ -63,7 +63,7 @@ impl PreparedApple {
 
 /// Validate, sign (when needed) and compile every Apple policy in a config.
 pub async fn prepare_apple_compilation(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     config: &ResolvedConfig,
     origin: &str,
@@ -154,7 +154,7 @@ pub async fn prepare_apple_compilation(
                     profile = %policy.source,
                     "profile is unsigned and will be signed by the tenant CA; devices will show it as unverified unless raw: true is set"
                 );
-                match state.apple_pki.current_ca(tenant).await {
+                match env.apple_pki.current_ca(tenant).await {
                     Ok((_, ca_cert, ca_key)) => {
                         match apple_certs::cms_sign_inline(&bytes, &ca_cert, &ca_key) {
                             Ok(signed_bytes) => bytes = signed_bytes,
@@ -177,7 +177,7 @@ pub async fn prepare_apple_compilation(
                         continue;
                     }
                 }
-            } else if let Ok((_, ca_cert, _)) = state.apple_pki.current_ca(tenant).await
+            } else if let Ok((_, ca_cert, _)) = env.apple_pki.current_ca(tenant).await
                 && let Ok(parsed) = apple_certs::cms_parse_signed_data(&bytes)
                 && parsed
                     .signer_certificate
@@ -244,7 +244,7 @@ pub async fn prepare_apple_compilation(
 /// is created. Returns the bundle's content hash, or none when the configuration
 /// has no Apple policies.
 pub async fn store_apple_compilation(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     prepared: &PreparedApple,
 ) -> Result<Option<Sha256>, String> {
@@ -252,8 +252,7 @@ pub async fn store_apple_compilation(
         return Ok(None);
     }
     for (sha256, bytes) in &prepared.assets {
-        state
-            .storage
+        env.storage
             .put(&apple_asset_key(tenant, sha256.as_hex()), bytes)
             .await
             .map_err(|error| format!("store Apple asset: {error}"))?;
@@ -261,8 +260,7 @@ pub async fn store_apple_compilation(
     let bytes = serde_json::to_vec(&prepared.bundle)
         .map_err(|error| format!("encode Apple bundle: {error}"))?;
     let sha = Sha256::from_bytes(&bytes);
-    state
-        .storage
+    env.storage
         .put(&apple_bundle_key(tenant, &sha), &bytes)
         .await
         .map_err(|error| format!("store Apple bundle: {error}"))?;
@@ -272,14 +270,14 @@ pub async fn store_apple_compilation(
 /// The bundle of a deployment. A deployment without Apple policies has no bundle
 /// and gets an empty one; a bundle the deployment names must exist in storage.
 pub async fn load_bundle(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     sha: Option<&Sha256>,
 ) -> Result<AppleDeploymentBundle, String> {
     let Some(sha) = sha else {
         return Ok(AppleDeploymentBundle::default());
     };
-    let bytes = state
+    let bytes = env
         .storage
         .get(&apple_bundle_key(tenant, sha))
         .await
@@ -481,11 +479,11 @@ impl BuiltManifest {
 
 /// Build the manifest for a device using the active deployment's bundle.
 pub async fn active_manifest_for_device(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     device: &Apple,
 ) -> Result<Option<BuiltManifest>, String> {
-    let Some(tenant_record) = state
+    let Some(tenant_record) = env
         .depot
         .tenant_get(tenant)
         .await
@@ -496,18 +494,18 @@ pub async fn active_manifest_for_device(
     let Some(deployment) = tenant_record.active_deployment.clone() else {
         return Ok(None);
     };
-    let artefacts = state
+    let artefacts = env
         .depot
         .deployment_artefacts(tenant, &deployment)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("deployment {deployment} is missing"))?;
-    let bundle = load_bundle(state, tenant, artefacts.apple_bundle.as_ref()).await?;
+    let bundle = load_bundle(env, tenant, artefacts.apple_bundle.as_ref()).await?;
     if bundle.policies.is_empty() {
         return Ok(None);
     }
     let facts = policy_facts(device);
-    let origin = state.management_url(&tenant_record);
+    let origin = env.management_url(&tenant_record);
     Ok(Some(build_manifest(
         &bundle,
         &facts,

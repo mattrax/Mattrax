@@ -11,8 +11,8 @@ use mttx_policy::{
 use serde::{Deserialize, Serialize};
 
 use crate::deployment_lint::{invalid_issues, lint_issues, parse_issues};
+use crate::env::Deploy;
 use crate::keys::windows_bundle_key;
-use crate::state::ApiState;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoredWindowsPolicy {
@@ -91,7 +91,7 @@ pub fn prepare_windows_compilation(
 /// Returns the bundle's content hash, or none when the configuration has no
 /// Windows policies.
 pub async fn store_windows_compilation(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     prepared: &PreparedWindows,
 ) -> Result<Option<Sha256>, String> {
@@ -101,8 +101,7 @@ pub async fn store_windows_compilation(
     let bytes = serde_json::to_vec(&prepared.bundle)
         .map_err(|error| format!("encode Windows bundle: {error}"))?;
     let sha = Sha256::from_bytes(&bytes);
-    state
-        .storage
+    env.storage
         .put(&windows_bundle_key(tenant, &sha), &bytes)
         .await
         .map_err(|error| format!("store Windows bundle: {error}"))?;
@@ -112,14 +111,14 @@ pub async fn store_windows_compilation(
 /// The bundle a deployment names. A deployment without Windows policies has no
 /// bundle and gets an empty one; a bundle the deployment names must exist in storage.
 pub async fn load_bundle(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     sha: Option<&Sha256>,
 ) -> Result<WindowsDeploymentBundle, String> {
     let Some(sha) = sha else {
         return Ok(WindowsDeploymentBundle::default());
     };
-    let bytes = state
+    let bytes = env
         .storage
         .get(&windows_bundle_key(tenant, sha))
         .await

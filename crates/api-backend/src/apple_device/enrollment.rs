@@ -124,7 +124,7 @@ pub(super) fn tenant_max_devices(config: &mttx_config_schema::ResolvedConfig) ->
 }
 
 async fn apns_topic(state: &ApiState, tenant: &TenantId) -> Result<String, Response<Body>> {
-    match apple_push::active_credentials(state, tenant).await {
+    match apple_push::active_credentials(&state.depot, &state.crypto, state.now(), tenant).await {
         Ok(Some(credentials)) => Ok(credentials.topic),
         Ok(None) => Err(problem(
             StatusCode::CONFLICT,

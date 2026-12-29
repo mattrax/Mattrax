@@ -58,16 +58,17 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let tenant = grant.tenant().clone();
             let CreateDeploymentRequest { config, message } = req.payload;
 
-            let checked = check(&state, &tenant, config, Stage::Existing)?;
+            let checked = check(&state.deploy(), &tenant, config, Stage::Existing)?;
             let files = unique_files(&checked.files);
             let missing = files_to_upload(&state, grant, &files).await?;
             let planned = plan_uploads(&state, &missing)?;
             let compiled = if missing.is_empty() {
-                let compilation = compile(&state, &tenant, &checked, Stage::Existing).await?;
-                let bundles = persist(&state, &tenant, &checked, &compilation).await?;
+                let compilation =
+                    compile(&state.deploy(), &tenant, &checked, Stage::Existing).await?;
+                let bundles = persist(&state.deploy(), &tenant, &checked, &compilation).await?;
                 Some(compiled_of(bundles, &compilation))
             } else {
-                store_config(&state, &tenant, &checked).await?;
+                store_config(&state.deploy(), &tenant, &checked).await?;
                 None
             };
 
@@ -174,9 +175,10 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             }
             if !draft.compiled {
                 let config = stored_config(&state, tenant, &draft.config).await?;
-                let checked = check(&state, tenant, config, Stage::Existing)?;
-                let compilation = compile(&state, tenant, &checked, Stage::Existing).await?;
-                let bundles = store_bundles(&state, tenant, &compilation).await?;
+                let checked = check(&state.deploy(), tenant, config, Stage::Existing)?;
+                let compilation =
+                    compile(&state.deploy(), tenant, &checked, Stage::Existing).await?;
+                let bundles = store_bundles(&state.deploy(), tenant, &compilation).await?;
                 let recorded = state
                     .depot
                     .deployment_draft_compile(grant, deployment, compiled_of(bundles, &compilation))

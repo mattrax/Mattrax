@@ -9,8 +9,6 @@ use std::time::Duration;
 use mttx_depot::{Depot, Expect};
 use mttx_domain::{Clock, Entropy};
 
-use crate::state::ApiState;
-
 /// Takes lease `name` for `duration_seconds` from the injected clock. Returns
 /// `false` while another holder's lease is still running.
 pub(crate) async fn try_acquire(
@@ -39,7 +37,9 @@ pub(crate) async fn try_acquire(
 /// when another replica holds the lease, so `work` doesn't run. A system grant is minted inside
 /// `work`, so it exists only while the lease is held.
 pub(crate) async fn while_held<T, E, Fut>(
-    state: &ApiState,
+    depot: &Depot,
+    clock: &dyn Clock,
+    entropy: &dyn Entropy,
     label: &str,
     name: &str,
     duration_seconds: i64,
@@ -49,16 +49,7 @@ where
     Fut: Future<Output = Result<T, E>>,
     E: From<mttx_depot::Error>,
 {
-    if !try_acquire(
-        &state.depot,
-        &*state.clock,
-        &*state.entropy,
-        label,
-        name,
-        duration_seconds,
-    )
-    .await?
-    {
+    if !try_acquire(depot, clock, entropy, label, name, duration_seconds).await? {
         return Ok(None);
     }
     work().await.map(Some)

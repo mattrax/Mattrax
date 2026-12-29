@@ -615,7 +615,7 @@ async fn manifest_or_empty(
     tenant: &TenantId,
     apple: &Apple,
 ) -> Result<BuiltManifest, Response<Body>> {
-    match active_manifest_for_device(state, tenant, apple).await {
+    match active_manifest_for_device(&state.deploy(), tenant, apple).await {
         Ok(Some(manifest)) => return Ok(manifest),
         Ok(None) => {}
         Err(error) => return Err(internal_error(error)),
@@ -1058,7 +1058,7 @@ pub(super) async fn asset_response(
     let MdmCaller::Enrolled { tenant, apple, .. } = caller else {
         return unknown_device();
     };
-    let manifest = match active_manifest_for_device(state, &tenant, &apple).await {
+    let manifest = match active_manifest_for_device(&state.deploy(), &tenant, &apple).await {
         Ok(Some(manifest)) => manifest,
         Ok(None) => {
             return problem(StatusCode::NOT_FOUND, "not-found", "asset not found");

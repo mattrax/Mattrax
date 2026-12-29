@@ -56,7 +56,9 @@ pub async fn run_once(state: &ApiState) {
 /// inside the lease.
 async fn purge_ephemeral(state: &ApiState, now: Timestamp) {
     let purged = lease::while_held(
-        state,
+        &state.depot,
+        &*state.clock,
+        &*state.entropy,
         "ephemeral-purge",
         EPHEMERAL_PURGE_LEASE,
         EPHEMERAL_PURGE_EVERY_SECONDS,
@@ -75,7 +77,9 @@ async fn purge_ephemeral(state: &ApiState, now: Timestamp) {
 /// a time. The purge grant is minted inside the lease, and purging records no event.
 async fn purge_audit(state: &ApiState, now: Timestamp) {
     let purged = lease::while_held(
-        state,
+        &state.depot,
+        &*state.clock,
+        &*state.entropy,
         "audit-purge",
         AUDIT_PURGE_LEASE,
         AUDIT_PURGE_EVERY_SECONDS,

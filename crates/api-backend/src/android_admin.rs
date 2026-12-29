@@ -239,7 +239,7 @@ async fn desired_manifest_token<L: ruse::ResponseSet>(
     let Some(deployment) = tenant_record.active_deployment else {
         return Ok(None);
     };
-    crate::android_deploy::deployment_manifest_token(state, tenant, &deployment)
+    crate::android_deploy::deployment_manifest_token(&state.deploy(), tenant, &deployment)
         .await
         .or_internal()
 }

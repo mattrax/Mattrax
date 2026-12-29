@@ -5,8 +5,8 @@ use mttx_api::Issue;
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_domain::{Sha256, TenantId};
 
+use crate::env::Deploy;
 use crate::keys::{android_declaration_key, android_manifest_key};
-use crate::state::ApiState;
 
 /// A validated, compiled deployment ready to persist.
 pub struct PreparedCompilation {
@@ -32,7 +32,7 @@ impl PreparedCompilation {
 /// Validate and compile all Android policies in a configuration without
 /// mutating server state. Conflicting settings refuse publication.
 pub async fn prepare_android_compilation(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     config: &ResolvedConfig,
 ) -> Result<PreparedCompilation, Vec<Issue>> {
@@ -54,7 +54,7 @@ pub async fn prepare_android_compilation(
             }
         };
         let source_key = policy.source.as_str().to_owned();
-        let existing = state
+        let existing = env
             .depot
             .policy_mapping_get(tenant, &source_key)
             .await
@@ -65,7 +65,7 @@ pub async fn prepare_android_compilation(
                     error.to_string(),
                 )]
             })?;
-        let policy_id = existing.unwrap_or_else(|| state.new_id::<PolicyId>());
+        let policy_id = existing.unwrap_or_else(|| env.new_id::<PolicyId>());
         validated.push((policy_id, source_key, document));
     }
 
@@ -102,23 +102,21 @@ pub async fn prepare_android_compilation(
 /// that references them is created. They are content-addressed, so a deployment
 /// that fails afterwards leaves only unreferenced objects.
 pub async fn store_android_compilation(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     prepared: &PreparedCompilation,
 ) -> Result<(), String> {
     for declaration in &prepared.compilation.declarations {
         let key = android_declaration_key(tenant, declaration.token());
         let bytes = serde_json::to_vec(declaration).map_err(|error| error.to_string())?;
-        state
-            .storage
+        env.storage
             .put(&key, &bytes)
             .await
             .map_err(|error| error.to_string())?;
     }
     let manifest = &prepared.compilation.manifest;
     let manifest_bytes = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
-    state
-        .storage
+    env.storage
         .put(
             &android_manifest_key(tenant, &manifest.token),
             &manifest_bytes,
@@ -130,11 +128,11 @@ pub async fn store_android_compilation(
 /// The Android manifest a deployment compiled to. A deployment always has one,
 /// so a missing deployment is an error.
 pub async fn deployment_manifest_token(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     deployment: &mttx_domain::DeploymentId,
 ) -> Result<Option<Sha256>, String> {
-    let artefacts = state
+    let artefacts = env
         .depot
         .deployment_artefacts(tenant, deployment)
         .await

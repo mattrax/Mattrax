@@ -17,10 +17,10 @@ use crate::android_deploy::{
 };
 use crate::apple_deploy::{PreparedApple, prepare_apple_compilation, store_apple_compilation};
 use crate::deployment_lint::{management_host_of, split_validation};
+use crate::env::Deploy;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, invalid_config, problem_with};
 use crate::keys::config_key;
-use crate::state::ApiState;
 use crate::windows_deploy::{
     PreparedWindows, prepare_windows_compilation, store_windows_compilation,
 };
@@ -67,7 +67,7 @@ pub(crate) struct Bundles {
 
 /// Checks a configuration without reading its files. Refusals are returned as problems; nothing is stored.
 pub(crate) fn check(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     mut config: ResolvedConfig,
     stage: Stage,
@@ -83,7 +83,7 @@ pub(crate) fn check(
             format!("configuration is for tenant {configured}, not {tenant}"),
         ));
     }
-    let (errors, warnings) = split_validation(&config, &state.server_context());
+    let (errors, warnings) = split_validation(&config, &env.server.clone());
     issues.extend(errors);
     let references = config.references();
     let files: Vec<FileInfo> = references
@@ -127,14 +127,14 @@ pub(crate) fn check(
 /// Compiles a checked configuration: its definitions, and its Android, Apple and Windows policies.
 /// Every file the configuration references must be stored, since compiling reads them.
 pub(crate) async fn compile(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     checked: &Checked,
     stage: Stage,
 ) -> Result<Compilation, Errors<()>> {
     let config = &checked.config;
     if stage == Stage::Existing && needs_apns(config) {
-        let message = match crate::apple_push::active_credentials(state, tenant).await {
+        let message = match crate::apple_push::active_credentials(env.depot, env.crypto, env.now(), tenant).await {
             Ok(Some(_)) => None,
             Ok(None) => Some("Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned()),
             Err(error) => Some(format!("the APNs certificate is unusable: {error}; run `mttx apple apns setup` to renew it")),
@@ -156,16 +156,16 @@ pub(crate) async fn compile(
         }
     }
 
-    let catalog = state
+    let catalog = env
         .catalogs
-        .catalog(state, tenant, config)
+        .catalog(env.storage, tenant, config)
         .await
         .map_err(invalid_config)?;
-    let now = state.now().unix_timestamp();
+    let now = env.now().unix_timestamp();
 
     let android = if config.has_policies(PolicyPlatform::Android) {
         Some(
-            prepare_android_compilation(state, tenant, config)
+            prepare_android_compilation(env, tenant, config)
                 .await
                 .map_err(invalid_config)?,
         )
@@ -174,11 +174,11 @@ pub(crate) async fn compile(
     };
     let apple = match stage {
         Stage::Existing => {
-            let origin = state
-                .hosts()
+            let origin = env
+                .hosts
                 .management_origin_for(tenant, management_host_of(config).as_deref());
             Some(
-                prepare_apple_compilation(state, tenant, config, &origin, &catalog, now)
+                prepare_apple_compilation(env, tenant, config, &origin, &catalog, now)
                     .await
                     .map_err(invalid_config)?,
             )
@@ -207,25 +207,24 @@ pub(crate) async fn compile(
 
 /// Checks and compiles a configuration whose files are all stored.
 pub(crate) async fn prepare(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     config: ResolvedConfig,
     stage: Stage,
 ) -> Result<(Checked, Compilation), Errors<()>> {
-    let checked = check(state, tenant, config, stage)?;
-    let compilation = compile(state, tenant, &checked, stage).await?;
+    let checked = check(env, tenant, config, stage)?;
+    let compilation = compile(env, tenant, &checked, stage).await?;
     Ok((checked, compilation))
 }
 
 /// Stores a checked configuration. Content-addressed, so a refused or abandoned deployment leaves
 /// nothing that a later one can't reuse.
 pub(crate) async fn store_config(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     checked: &Checked,
 ) -> Result<(), Errors<()>> {
-    state
-        .storage
+    env.storage
         .put(&config_key(tenant, &checked.sha), &checked.bytes)
         .await
         .map_err(|error| internal(format!("store configuration: {error}")))
@@ -233,13 +232,13 @@ pub(crate) async fn store_config(
 
 /// Stores a compilation's bundles and returns their hashes, which a deployment records.
 pub(crate) async fn store_bundles(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     compilation: &Compilation,
 ) -> Result<Bundles, Errors<()>> {
     let android_manifest = match &compilation.android {
         Some(android) => {
-            store_android_compilation(state, tenant, android)
+            store_android_compilation(env, tenant, android)
                 .await
                 .or_internal()?;
             Some(android.manifest_token().clone())
@@ -247,13 +246,13 @@ pub(crate) async fn store_bundles(
         None => None,
     };
     let apple_bundle = match &compilation.apple {
-        Some(apple) => store_apple_compilation(state, tenant, apple)
+        Some(apple) => store_apple_compilation(env, tenant, apple)
             .await
             .or_internal()?,
         None => None,
     };
     let windows_bundle = match &compilation.windows {
-        Some(windows) => store_windows_compilation(state, tenant, windows)
+        Some(windows) => store_windows_compilation(env, tenant, windows)
             .await
             .or_internal()?,
         None => None,
@@ -267,13 +266,13 @@ pub(crate) async fn store_bundles(
 
 /// Stores the configuration and its compilations, and returns the bundle hashes a deployment records.
 pub(crate) async fn persist(
-    state: &ApiState,
+    env: &Deploy<'_>,
     tenant: &TenantId,
     checked: &Checked,
     compilation: &Compilation,
 ) -> Result<Bundles, Errors<()>> {
-    store_config(state, tenant, checked).await?;
-    store_bundles(state, tenant, compilation).await
+    store_config(env, tenant, checked).await?;
+    store_bundles(env, tenant, compilation).await
 }
 
 /// Apple policies and enrollment need an APNs certificate.

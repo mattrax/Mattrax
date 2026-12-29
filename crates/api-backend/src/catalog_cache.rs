@@ -13,11 +13,11 @@ use mttx_config_schema::ResolvedConfig;
 use mttx_definitions::Source;
 use mttx_domain::{Issue, Sha256, TenantId};
 use mttx_policy::Catalog;
+use mttx_storage::Storage;
 use tokio::sync::Mutex;
 
 use crate::keys::file_key;
 use crate::lru::Lru;
-use crate::state::ApiState;
 
 const CAPACITY: usize = 4;
 
@@ -37,7 +37,7 @@ impl CatalogCache {
     /// configuration.
     pub async fn catalog(
         &self,
-        state: &ApiState,
+        storage: &dyn Storage,
         tenant: &TenantId,
         config: &ResolvedConfig,
     ) -> Result<Arc<Catalog>, Vec<Issue>> {
@@ -46,7 +46,7 @@ impl CatalogCache {
             .iter()
             .map(|definition| definition.bundle.file.sha256.clone())
             .collect();
-        self.get_or_load(shas, || load_catalog(state, tenant, config))
+        self.get_or_load(shas, || load_catalog(storage, tenant, config))
             .await
     }
 
@@ -75,7 +75,7 @@ impl Default for CatalogCache {
 }
 
 async fn load_catalog(
-    state: &ApiState,
+    storage: &dyn Storage,
     tenant: &TenantId,
     config: &ResolvedConfig,
 ) -> Result<Catalog, Vec<Issue>> {
@@ -83,8 +83,7 @@ async fn load_catalog(
     for (index, definition) in config.definitions.iter().enumerate() {
         let pointer = format!("/definitions/{index}/bundle");
         let file = &definition.bundle.file;
-        let bytes = state
-            .storage
+        let bytes = storage
             .get(&file_key(tenant, &file.sha256))
             .await
             .map_err(|error| {
