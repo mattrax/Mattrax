@@ -5,7 +5,7 @@ import { AuthShell, ErrorAlert, ServerIdentity, ServicesHead } from "~/component
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
 import { hostOf, isServerOrigin, MATTRAX_CLOUD_ORIGIN, originOf } from "~/site/server-origin";
-import { authClient, authError } from "~/services/auth-client";
+import { authClient, authError } from "~/services/auth/auth-client";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
 

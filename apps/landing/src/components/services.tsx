@@ -5,7 +5,7 @@ import { createSignal, onCleanup, Show } from "solid-js";
 import wordmark from "~/assets/mattrax.webp";
 import wordmarkWhite from "~/assets/mattrax-white.webp";
 import { hostOf, shortKey } from "~/site/server-origin";
-import type { Server as ServerRecord } from "~/services/client";
+import type { Server as ServerRecord } from "~/services/core/client";
 
 /** The title and crawler rules every Services page shares. */
 export function ServicesHead(props: { title: string }) {

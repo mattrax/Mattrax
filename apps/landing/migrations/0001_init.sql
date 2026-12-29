@@ -1,7 +1,7 @@
 -- Cloud Services: Better Auth tables (users, sessions, passkeys, Mattrax SSO
 -- provider, CLI device codes), then the vendor certificate tables and which
 -- server keys Cloud issued each account ID tokens for. The Better Auth tables are generated from the
--- configuration in src/services/auth.ts; regenerate them when a plugin
+-- configuration in src/services/auth/auth.ts; regenerate them when a plugin
 -- changes its schema.
 
 DROP TABLE IF EXISTS subscription;

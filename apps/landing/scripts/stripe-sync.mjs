@@ -6,7 +6,7 @@
  *   price    - ensure the Cloud product, its active-device Billing Meter and
  *              flat per-unit metered price. The price carries a stable lookup
  *              key, which the Worker resolves at runtime
- *              (src/services/stripe.ts), so no price ID is passed to the build.
+ *              (src/services/core/stripe.ts), so no price ID is passed to the build.
  *
  * Needs STRIPE_SETUP_API_KEY, a restricted live key with Products, Prices and
  * Billing Meters write access. The Worker's own runtime key is separate; it

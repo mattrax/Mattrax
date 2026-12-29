@@ -4,8 +4,8 @@ import { createSignal, Match, Show, Switch } from "solid-js";
 import { AuthShell, ErrorAlert, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
-import { authClient, session } from "~/services/auth-client";
-import { MTTX_CLIENT_ID } from "~/services/tokens";
+import { authClient, session } from "~/services/auth/auth-client";
+import { MTTX_CLIENT_ID } from "~/services/trust/tokens";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
 
