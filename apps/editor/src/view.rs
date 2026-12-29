@@ -64,14 +64,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 fn main_panel(s: &State, ctx: &mut Ctx) -> El {
     let panel = col().w_full().h_full().min_h(0.0);
-    let body = match s.doc.as_ref().map(|doc| doc.kind) {
-        None => keyed("body-empty", empty_state(ctx)),
-        Some(_) => match s.view {
-            View::Form => keyed("body-form", form::view(s, ctx)),
-            View::Source => keyed("body-source", source::view(s, ctx)),
-        },
-    };
-    panel.child(body).child(problems::view(s, ctx))
+    match s.doc.as_ref().map(|doc| doc.kind) {
+        None => panel.child(keyed("body-empty", empty_state(s, ctx))),
+        Some(_) => {
+            let body = match s.view {
+                View::Form => keyed("body-form", form::view(s, ctx)),
+                View::Source => keyed("body-source", source::view(s, ctx)),
+            };
+            panel.child(body).child(problems::view(s, ctx))
+        }
+    }
 }
 
 fn keyed(key: &str, child: El) -> El {
@@ -84,7 +86,7 @@ fn keyed(key: &str, child: El) -> El {
         .child(child)
 }
 
-fn empty_state(ctx: &mut Ctx) -> El {
+fn empty_state(s: &State, ctx: &mut Ctx) -> El {
     let k = ctx.k;
     let mark = col()
         .size(40.0, 40.0)
@@ -139,7 +141,17 @@ fn empty_state(ctx: &mut Ctx) -> El {
                     "Edit Apple, Windows and Android policies with live validation.",
                 ))
                 .child(col().h(16.0))
-                .child(list),
+                .child(list)
+                .children((!s.status.is_empty()).then(|| {
+                    text(s.status.clone())
+                        .key("empty-status")
+                        .font(TextStyle::new(13.0, 400.0).lh(18.0))
+                        .color(k.c.danger.fg)
+                        .wrap()
+                        .w_full()
+                        .align(rune::Align::Center)
+                        .mt(16.0)
+                })),
         )
 }
 
