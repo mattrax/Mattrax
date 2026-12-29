@@ -674,7 +674,8 @@ impl AuditLedger {
     /// The audit log's properties, after every step.
     pub(crate) async fn check_audit(&mut self, env: &mut Env) -> Result<(), Failure> {
         self.take_refusals(&env);
-        if let Some(purged_at) = self.purged_at.take() {
+        if let Some(purged_at) = self.purged_at {
+            self.purged_at = None;
             self.check_retention(env, purged_at).await?;
         }
         let mut logs: BTreeMap<TenantId, Vec<AuditEvent>> = BTreeMap::new();

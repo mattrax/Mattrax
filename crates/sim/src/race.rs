@@ -249,7 +249,7 @@ pub(crate) async fn send_once(
     let Some(request) = request_for(env, saml, services, action)? else {
         return Err(Failure::new("setup", "the action has no request to send"));
     };
-    env.send(&services.fake, &request).await
+    services.send(env, &request).await
 }
 
 /// Whether `action` is one request whose effect the world reads back from
@@ -307,7 +307,7 @@ pub(crate) async fn solo(
         return Ok(());
     };
     env.begin_solo(request.intent.clone());
-    let reply = env.send(&services.fake, &request).await?;
+    let reply = services.send(env, &request).await?;
     let reply = match action {
         Action::Deploy { .. } => {
             let deployments = format!(
@@ -419,8 +419,7 @@ pub(crate) async fn race_step(
                             kind(&part.action),
                             part.replica
                         ),
-                        Box::pin(env.send(&services.fake, part))
-                            as Task<'_, Result<Reply, Failure>>,
+                        Box::pin(services.send(env, part)) as Task<'_, Result<Reply, Failure>>,
                     )
                 })
                 .collect(),

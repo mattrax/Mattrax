@@ -38,8 +38,10 @@ use crate::ctx::Ctx;
 use crate::env::Env;
 use crate::failure::Auth;
 use crate::failure::Failure;
+use crate::failure::Reply;
 use crate::fake_services::{GrantRefused, ServicesFake, TENANTS_WRITE, account};
 use crate::people::{Actor, Role};
+use crate::race::Prepared;
 use crate::seams::Prng;
 use crate::trace::Action;
 
@@ -53,6 +55,10 @@ pub(crate) struct ServicesWorld {
 }
 
 impl ServicesWorld {
+    pub(crate) async fn send(&self, env: &Env, request: &Prepared) -> Result<Reply, Failure> {
+        env.send(&self.fake, request).await
+    }
+
     pub(crate) fn new(ctx: &Ctx<'_>) -> Self {
         let fake = ServicesFake::new(ctx);
         if ctx.config.services != ServicesMode::Off {

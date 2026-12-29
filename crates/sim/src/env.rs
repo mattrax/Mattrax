@@ -354,7 +354,9 @@ impl Env {
     }
 
     pub(crate) fn end_solo(&mut self) -> Option<Intent> {
-        self.in_flight.take()
+        let intent = self.in_flight.clone();
+        self.in_flight = None;
+        intent
     }
 
     pub(crate) fn remember_secret(&mut self, secret: String) {
