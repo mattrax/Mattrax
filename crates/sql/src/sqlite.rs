@@ -419,6 +419,18 @@ impl Worker {
         }
     }
 
+    async fn commit(&mut self) -> Result<(), Error> {
+        self.run(|connection| {
+            connection.prepare_cached("COMMIT")?.execute([])?;
+            Ok(())
+        })
+        .await?;
+        if let Some(Gate(gate)) = &self.gate {
+            gate.committed();
+        }
+        Ok(())
+    }
+
     /// Queues `job` to run before the connection's next statement. Inline
     /// connections run it now.
     fn send(&mut self, job: Job) {
@@ -455,6 +467,13 @@ impl SqliteConn {
             None => Err(Error::closed()),
         }
     }
+
+    async fn commit(&mut self) -> Result<(), Error> {
+        match &mut self.worker {
+            Some(worker) => worker.commit().await,
+            None => Err(Error::closed()),
+        }
+    }
 }
 
 impl Drop for SqliteConn {
@@ -486,21 +505,8 @@ impl fmt::Debug for SqliteTransaction {
 
 impl SqliteTransaction {
     pub async fn commit(mut self) -> Result<(), Error> {
-        self.conn
-            .run(|connection| {
-                connection.prepare_cached("COMMIT")?.execute([])?;
-                Ok(())
-            })
-            .await?;
+        self.conn.commit().await?;
         self.finished = true;
-        if let Some(Gate(gate)) = self
-            .conn
-            .worker
-            .as_ref()
-            .and_then(|worker| worker.gate.as_ref())
-        {
-            gate.committed();
-        }
         Ok(())
     }
 
