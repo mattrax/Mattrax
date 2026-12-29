@@ -157,3 +157,17 @@ Samples from samply (`--save-only`), symbolicated with `atos` against the binary
 - The server needs `MATTRAX_RESTART_STATE_DIR` set to a short path on macOS. The default `<data-dir>/run` under `$TMPDIR` overflows the Unix socket path limit and the server exits at startup ("the state directory is too long for a control socket path"). I used `/private/var/folders/ft/fkt3bwqd01g7f54wvyz9wgjc0000gn/T/mxr`.
 - samply was already installed. No system tools were installed. `cargo flamegraph` and `xctrace` were not used.
 - New dev dependencies: `criterion 0.7` (root `mattrax-perf` and `apps/editor` dev-dependencies). Both are for this temporary bench only.
+
+## Linux allocator (Docker, linux/arm64)
+
+Built in `rust:1.100-slim-bookworm` (release profile, the same tree at `b05a575e`) in three variants: `mimalloc` (shipped), `system` (the `#[global_allocator]` removed from `mattrax` and `mttx`) and `jemalloc` (tikv-jemallocator 0.6.1 as the `mattrax` global allocator only). Run in `debian:bookworm` containers on Docker Desktop (arm64, glibc) with `MATTRAX_SERVICES=off`, `MATTRAX_ANALYTICS=off`, sqlite and fs storage on tmpfs. Load from the host with `oha -c 16`: 5,000 `GET /api/v1/health`, then 2,000 `GET /api/openapi.json`. Memory is from `/proc/1/smaps_rollup`, medians of 6 runs (mimalloc, system) or 3 runs (jemalloc). Sizes in MB (kB / 1024).
+
+| Variant | Idle RSS | Idle PSS | After health RSS | After openapi RSS (PSS) | Peak (VmHWM) | Health req/s (p50) | Openapi req/s (p50) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mimalloc | 48.2 | 47.5 | 49.4 | 61.3 (60.6) | 62.3 | 18,778 (0.82 ms) | 1,653 (9.38 ms) |
+| system | 48.2 | 47.5 | 49.4 | 59.0 (58.3) | 61.8 | 18,711 (0.81 ms) | 1,586 (9.63 ms) |
+| jemalloc (3 runs) | 157.7 | 157.1 | 204.0 | 218.6 (217.9) | 218.6 | 18,376 (0.84 ms) | 2,160 (7.25 ms) |
+
+`mttx validate --offline` on the example tenant, 9 runs each in `debian:bookworm` with `/usr/bin/time -v`: mimalloc median max RSS 40.2 MB, system 39.3 MB. Wall time is 0.07–0.09 s for both; `time` resolves 10 ms.
+
+Decision: keep mimalloc for `mattrax` and `mttx` on Linux. Idle RSS is identical to system, RSS after 7,000 requests is +3.9% (peak +0.8%), and `mttx` is +2.5%, all within the +10% bar. The openapi throughput difference (system about 4% lower median) is within the run-to-run spread. jemalloc is rejected: its idle RSS is 3.3× the others with the default configuration in this container, so it would need tuning to be worth considering, and it would still need a Windows build gate.
