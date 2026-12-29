@@ -408,10 +408,10 @@ pub fn parse_max_session_age(value: &str) -> Option<u64> {
 pub const DEFAULT_AUDIT_RETENTION_DAYS: u32 = 90;
 
 /// The longest retention a tenant may set, in days.
-pub const MAX_AUDIT_RETENTION_DAYS: u32 = 3650;
+const MAX_AUDIT_RETENTION_DAYS: u32 = 3650;
 
 /// Parses an audit retention: a whole number of days and `d`, from 1 to 3650, such as `90d`.
-pub fn parse_audit_retention(value: &str) -> Option<u32> {
+fn parse_audit_retention(value: &str) -> Option<u32> {
     let digits = value.strip_suffix('d')?;
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -606,6 +606,50 @@ impl ResolvedConfig {
     /// issue, warnings included, for diagnostics.
     pub fn validate(&self, server: &ServerContext) -> Result<Validated<'_>, Vec<Issue>> {
         let mut issues = Vec::new();
+        let public_url = match server {
+            ServerContext::Known { public_url, .. } => Some(public_url.as_str()),
+            ServerContext::Unknown => None,
+        };
+        let mattrax_available = !matches!(server, ServerContext::Known { mattrax: None, .. });
+        let mattrax = match server {
+            ServerContext::Known {
+                mattrax: Some(sso), ..
+            } => Some(sso),
+            _ => None,
+        };
+
+        self.check_tenant(&mut issues);
+        self.check_providers(public_url, &mut issues);
+        self.check_sign_in_overlaps(public_url, mattrax, &mut issues);
+        self.check_policy_sources(&mut issues);
+        let role_permissions = self.check_roles(&mut issues);
+        let access = self.check_access(mattrax_available, &role_permissions, &mut issues);
+
+        if issues.iter().any(Issue::is_error) {
+            return Err(issues);
+        }
+        let mut providers: Vec<ValidatedProvider<'_>> = self
+            .tenant
+            .providers
+            .iter()
+            .map(ValidatedProvider::Tenant)
+            .collect();
+        if let Some(sso) = mattrax.filter(|_| {
+            self.tenant
+                .access
+                .iter()
+                .any(|entry| entry.provider == MATTRAX_PROVIDER)
+        }) {
+            providers.push(ValidatedProvider::Mattrax(sso.clone()));
+        }
+        Ok(Validated {
+            providers,
+            access,
+            warnings: issues,
+        })
+    }
+
+    fn check_tenant(&self, issues: &mut Vec<Issue>) {
         let mut issue = |code: &'static str, pointer: String, message: String| {
             issues.push(Issue::error(code, pointer, message))
         };
@@ -693,14 +737,13 @@ impl ResolvedConfig {
                 ),
             );
         }
+    }
 
-        let public_url = match server {
-            ServerContext::Known { public_url, .. } => Some(public_url.as_str()),
-            ServerContext::Unknown => None,
+    fn check_providers(&self, public_url: Option<&str>, issues: &mut Vec<Issue>) {
+        let mut issue = |code: &'static str, pointer: String, message: String| {
+            issues.push(Issue::error(code, pointer, message))
         };
-        let mattrax_available = !matches!(server, ServerContext::Known { mattrax: None, .. });
 
-        // Providers.
         let providers = self.tenant.providers.as_slice();
         for (index, provider) in providers.iter().enumerate() {
             let pointer = format!("/tenant/providers/{index}");
@@ -774,7 +817,6 @@ impl ResolvedConfig {
                 );
             }
         }
-
         let mut sign_in_keys: BTreeMap<String, usize> = BTreeMap::new();
         for (index, provider) in providers.iter().enumerate() {
             if !provider.is_token_provider()
@@ -788,12 +830,19 @@ impl ResolvedConfig {
                 );
             }
         }
-        let mattrax = match server {
-            ServerContext::Known {
-                mattrax: Some(sso), ..
-            } => Some(sso),
-            _ => None,
+    }
+
+    fn check_sign_in_overlaps(
+        &self,
+        public_url: Option<&str>,
+        mattrax: Option<&MattraxSso>,
+        issues: &mut Vec<Issue>,
+    ) {
+        let mut issue = |code: &'static str, pointer: String, message: String| {
+            issues.push(Issue::error(code, pointer, message))
         };
+
+        let providers = self.tenant.providers.as_slice();
         let sign_in: Vec<(&str, &str)> = providers
             .iter()
             .filter_map(|provider| provider.oidc.as_ref())
@@ -840,6 +889,12 @@ impl ResolvedConfig {
                 );
             }
         }
+    }
+
+    fn check_policy_sources(&self, issues: &mut Vec<Issue>) {
+        let mut issue = |code: &'static str, pointer: String, message: String| {
+            issues.push(Issue::error(code, pointer, message))
+        };
 
         let mut policy_sources = BTreeSet::new();
         for (index, entry) in self.policies.iter().enumerate() {
@@ -852,8 +907,13 @@ impl ResolvedConfig {
                 );
             }
         }
+    }
 
-        // Roles.
+    fn check_roles<'a>(&'a self, issues: &mut Vec<Issue>) -> BTreeMap<&'a str, PermissionSet> {
+        let mut issue = |code: &'static str, pointer: String, message: String| {
+            issues.push(Issue::error(code, pointer, message))
+        };
+
         let mut role_permissions: BTreeMap<&str, PermissionSet> = BTreeMap::new();
         for (name, permissions) in &self.tenant.roles {
             let pointer = format!("/tenant/roles/{name}");
@@ -879,7 +939,20 @@ impl ResolvedConfig {
             }
             role_permissions.insert(name.as_str(), set);
         }
+        role_permissions
+    }
 
+    fn check_access<'a>(
+        &'a self,
+        mattrax_available: bool,
+        role_permissions: &BTreeMap<&str, PermissionSet>,
+        issues: &mut Vec<Issue>,
+    ) -> Vec<ValidatedEntry<'a>> {
+        let mut issue = |code: &'static str, pointer: String, message: String| {
+            issues.push(Issue::error(code, pointer, message))
+        };
+
+        let providers = self.tenant.providers.as_slice();
         let role_known = |name: &str| {
             mttx_domain::built_in_role(name).is_some() || self.tenant.roles.contains_key(name)
         };
@@ -1000,29 +1073,7 @@ impl ResolvedConfig {
                 ));
             }
         }
-
-        if issues.iter().any(Issue::is_error) {
-            return Err(issues);
-        }
-        let mut providers: Vec<ValidatedProvider<'_>> = self
-            .tenant
-            .providers
-            .iter()
-            .map(ValidatedProvider::Tenant)
-            .collect();
-        if let Some(sso) = mattrax.filter(|_| {
-            self.tenant
-                .access
-                .iter()
-                .any(|entry| entry.provider == MATTRAX_PROVIDER)
-        }) {
-            providers.push(ValidatedProvider::Mattrax(sso.clone()));
-        }
-        Ok(Validated {
-            providers,
-            access: validated_access,
-            warnings: issues,
-        })
+        validated_access
     }
 }
 
@@ -1118,12 +1169,6 @@ pub struct ConfigSecretRef {
     #[serde(rename = "$secret")]
     pub name: SecretName,
     pub version: SecretVersion,
-}
-
-impl ConfigSecretRef {
-    pub fn to_domain(&self) -> DomainSecretRef {
-        DomainSecretRef::new(self.name.clone(), self.version)
-    }
 }
 
 /// One entry in `policies:`.
@@ -1470,7 +1515,7 @@ impl Text {
         }
     }
 
-    pub fn secret_ref(&self) -> Option<DomainSecretRef> {
+    fn secret_ref(&self) -> Option<DomainSecretRef> {
         match self {
             Self::Plain(_) => None,
             Self::Secret { name, version } => Some(DomainSecretRef::new(name.clone(), *version)),
