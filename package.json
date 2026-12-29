@@ -11,8 +11,8 @@
     "api:generate": "MATTRAX_UPDATE_OPENAPI=1 cargo test -p mttx-api-backend --test openapi committed_document_matches_the_server && pnpm --filter @mattrax/api generate",
     "doc:build": "rspress build -c docs/.config/rspress.config.ts",
     "typecheck": "tsc --noEmit -p packages/ui/tsconfig.json && pnpm --filter @mattrax/web typecheck && pnpm --filter @mattrax/landing typecheck",
-    "lint": "vp lint",
-    "lint:fix": "vp lint --fix"
+    "lint": "pnpm --filter @mattrax/api generate && vp lint",
+    "lint:fix": "pnpm --filter @mattrax/api generate && vp lint --fix"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "catalog:",
