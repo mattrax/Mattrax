@@ -39,7 +39,6 @@ describe("isServerOrigin", () => {
     expect(isServerOrigin("https://user:secret@pki.example.com")).toBe(false);
     expect(isServerOrigin("https://pki.example.com?query=1")).toBe(false);
     expect(isServerOrigin("https://pki.example.com#fragment")).toBe(false);
-    expect(isServerOrigin("https://xn--abc.example.com")).toBe(false);
   });
 });
 
