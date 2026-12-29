@@ -1,6 +1,6 @@
 import type { ComponentProps } from "@solidjs/web";
-import { splitProps } from "./lib/solid";
-import { cn } from "./lib/cn";
+import { splitProps } from "../lib/solid";
+import { cn } from "../lib/cn";
 
 /** Shared field surface for text inputs, textareas and native selects. */
 export const fieldBase =

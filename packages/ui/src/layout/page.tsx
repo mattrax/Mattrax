@@ -1,6 +1,6 @@
 import type { ComponentProps } from "@solidjs/web";
-import { splitProps } from "./lib/solid";
-import { cn } from "./lib/cn";
+import { splitProps } from "../lib/solid";
+import { cn } from "../lib/cn";
 
 /**
  * A page masthead: optional breadcrumb above, title and supporting line, with

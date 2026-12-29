@@ -1,8 +1,8 @@
 import type { ComponentProps } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
-import { splitProps } from "./lib/solid";
-import { cn } from "./lib/cn";
-import { Eye, EyeOff } from "./icons";
+import { splitProps } from "../lib/solid";
+import { cn } from "../lib/cn";
+import { Eye, EyeOff } from "../icons";
 import { Input } from "./input";
 
 export type PasswordInputProps = Omit<ComponentProps<"input">, "type">;

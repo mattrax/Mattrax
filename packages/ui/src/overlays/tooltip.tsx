@@ -4,8 +4,8 @@ import {
   TooltipContent,
   TooltipTrigger as TooltipTriggerPrimitive,
 } from "@ui-sdk/solid/tooltip";
-import { splitProps } from "./lib/solid";
-import { cn } from "./lib/cn";
+import { splitProps } from "../lib/solid";
+import { cn } from "../lib/cn";
 
 type TooltipProps = ComponentProps<typeof TooltipPrimitive> & { children?: JSX.Element };
 

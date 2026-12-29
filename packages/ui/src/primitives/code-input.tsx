@@ -1,5 +1,5 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import { cn } from "./lib/cn";
+import { cn } from "../lib/cn";
 
 export type CodeInputProps = {
   /** Number of characters in a complete code. */

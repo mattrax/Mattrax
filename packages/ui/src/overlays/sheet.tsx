@@ -1,5 +1,5 @@
 import type { ComponentProps, JSX } from "@solidjs/web";
-import { splitProps } from "./lib/solid";
+import { splitProps } from "../lib/solid";
 import {
   Dialog as DialogPrimitive,
   DialogBackdrop,
@@ -9,8 +9,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@ui-sdk/solid/dialog";
-import { cn } from "./lib/cn";
-import { X } from "./icons";
+import { cn } from "../lib/cn";
+import { X } from "../icons";
 
 /** A side panel that keeps the page in view, built on the same dialog behaviour. */
 function Sheet(props: ComponentProps<typeof DialogPrimitive> & { children?: JSX.Element }) {

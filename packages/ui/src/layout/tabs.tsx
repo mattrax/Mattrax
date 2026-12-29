@@ -1,5 +1,5 @@
 import type { ComponentProps, JSX } from "@solidjs/web";
-import { splitProps } from "./lib/solid";
+import { splitProps } from "../lib/solid";
 import {
   Tabs as TabsPrimitive,
   TabsIndicator,
@@ -7,7 +7,7 @@ import {
   TabsPanel,
   TabsTab,
 } from "@ui-sdk/solid/tabs";
-import { cn } from "./lib/cn";
+import { cn } from "../lib/cn";
 
 type TabsProps = ComponentProps<typeof TabsPrimitive> & { children?: JSX.Element };
 

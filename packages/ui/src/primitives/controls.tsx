@@ -1,9 +1,9 @@
 import type { ComponentProps, JSX } from "@solidjs/web";
-import { splitProps } from "./lib/solid";
+import { splitProps } from "../lib/solid";
 import { Checkbox as CheckboxPrimitive, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
 import { Switch as SwitchPrimitive, SwitchThumb } from "@ui-sdk/solid/switch";
-import { cn } from "./lib/cn";
-import { Check } from "./icons";
+import { cn } from "../lib/cn";
+import { Check } from "../icons";
 
 type CheckboxProps = ComponentProps<typeof CheckboxPrimitive> & {
   class?: string;

@@ -1,7 +1,7 @@
 import type { ComponentProps, JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { splitProps } from "./lib/solid";
-import { cn } from "./lib/cn";
+import { splitProps } from "../lib/solid";
+import { cn } from "../lib/cn";
 
 /** A keyboard chord, e.g. ⌘K. Purely presentational; the control owns the shortcut. */
 function Kbd(props: ComponentProps<"kbd">) {

@@ -1,6 +1,6 @@
 import type { ComponentProps } from "@solidjs/web";
-import { cn } from "./lib/cn";
-import { splitProps } from "./lib/solid";
+import { cn } from "../lib/cn";
+import { splitProps } from "../lib/solid";
 
 export type DotMatrixPattern = "wave" | "spiral" | "rain" | "ripple" | "snake" | "scan";
 /** Pixel widths the dot field is designed for. */

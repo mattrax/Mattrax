@@ -1,8 +1,8 @@
 import type { ComponentProps } from "@solidjs/web";
-import { splitProps } from "./lib/solid";
+import { splitProps } from "../lib/solid";
 import { cva } from "class-variance-authority";
 import type { VariantProps } from "class-variance-authority";
-import { cn } from "./lib/cn";
+import { cn } from "../lib/cn";
 
 const badgeVariants = cva(
   "inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border px-1.5 text-xs font-medium tracking-normal whitespace-nowrap [&_svg:not([class*='size-'])]:size-3",

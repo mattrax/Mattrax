@@ -4,8 +4,8 @@ import {
   HoverCardContent as HoverCardContentPrimitive,
   HoverCardTrigger as HoverCardTriggerPrimitive,
 } from "@ui-sdk/solid/hover-card";
-import { cn } from "./lib/cn";
-import { splitProps } from "./lib/solid";
+import { cn } from "../lib/cn";
+import { splitProps } from "../lib/solid";
 
 /**
  * A structured preview of where a link goes, shown while the pointer rests on

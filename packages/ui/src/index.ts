@@ -5,9 +5,9 @@
  * Import the stylesheet once from the app entry: `@mattrax/ui/styles.css`.
  */
 
-export { Badge, badgeVariants, type BadgeProps } from "./badge";
+export { Badge, badgeVariants, type BadgeProps } from "./primitives/badge";
 
-export { Button, buttonVariants, type ButtonProps } from "./button";
+export { Button, buttonVariants, type ButtonProps } from "./primitives/button";
 
 export {
   Card,
@@ -18,11 +18,11 @@ export {
   CardHeader,
   CardLabel,
   CardTitle,
-} from "./card";
+} from "./layout/card";
 
-export { default as CodeInput, type CodeInputProps } from "./code-input";
+export { default as CodeInput, type CodeInputProps } from "./primitives/code-input";
 
-export { Checkbox, CheckboxField, Switch } from "./controls";
+export { Checkbox, CheckboxField, Switch } from "./primitives/controls";
 
 export {
   Dialog,
@@ -33,7 +33,7 @@ export {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-} from "./dialog";
+} from "./overlays/dialog";
 
 export { Alert, Breadcrumb, EmptyState, type AlertTone } from "./feedback";
 
@@ -73,11 +73,11 @@ export {
   type FilterFieldKind,
   type FilterOperator,
   type FilterOption,
-} from "./filter";
+} from "./data/filter";
 
-export { Field, FieldError, FieldHint, Input, Label, Textarea } from "./input";
+export { Field, FieldError, FieldHint, Input, Label, Textarea } from "./primitives/input";
 
-export { HoverCard, HoverCardContent, HoverCardTrigger } from "./hover-card";
+export { HoverCard, HoverCardContent, HoverCardTrigger } from "./overlays/hover-card";
 
 export {
   DropdownMenu,
@@ -91,7 +91,7 @@ export {
   DropdownMenuSeparator,
   DropdownMenuShortcut,
   DropdownMenuTrigger,
-} from "./menu";
+} from "./overlays/menu";
 
 export {
   Page,
@@ -101,11 +101,11 @@ export {
   PageHeaderBody,
   PageTitle,
   Stat,
-} from "./page";
+} from "./layout/page";
 
-export { default as PasswordInput, type PasswordInputProps } from "./password-input";
+export { default as PasswordInput, type PasswordInputProps } from "./primitives/password-input";
 
-export { Avatar, IdentityRow, Kbd, Separator, Skeleton } from "./primitives";
+export { Avatar, IdentityRow, Kbd, Separator, Skeleton } from "./primitives/primitives";
 
 export {
   NativeSelect,
@@ -117,9 +117,9 @@ export {
   SelectLabel,
   SelectTrigger,
   SelectValue,
-} from "./select";
+} from "./primitives/select";
 
-export { SegmentedControl, SegmentedControlItem } from "./segmented-control";
+export { SegmentedControl, SegmentedControlItem } from "./primitives/segmented-control";
 
 export {
   Sheet,
@@ -130,9 +130,9 @@ export {
   SheetHeader,
   SheetTitle,
   SheetTrigger,
-} from "./sheet";
+} from "./overlays/sheet";
 
-export { default as Spinner } from "./spinner";
+export { default as Spinner } from "./primitives/spinner";
 
 export {
   default as DotMatrix,
@@ -140,9 +140,9 @@ export {
   type DotMatrixProps,
   type DotMatrixSize,
   type DotMatrixState,
-} from "./dot-matrix";
+} from "./data/dot-matrix";
 
-export { default as LoadingState, type LoadingStateProps } from "./loading-state";
+export { default as LoadingState, type LoadingStateProps } from "./data/loading-state";
 
 export {
   IndeterminateBar,
@@ -153,7 +153,7 @@ export {
   type ProgressSegment,
   type ProgressTone,
   type SegmentedProgressProps,
-} from "./progress";
+} from "./primitives/progress";
 
 export {
   Table,
@@ -163,10 +163,10 @@ export {
   TableHead,
   TableHeader,
   TableRow,
-} from "./table";
+} from "./data/table";
 
-export { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from "./tabs";
+export { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from "./layout/tabs";
 
-export { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
+export { Tooltip, TooltipContent, TooltipTrigger } from "./overlays/tooltip";
 
 export { cn } from "./lib/cn";

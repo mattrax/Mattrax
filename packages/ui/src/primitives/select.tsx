@@ -1,5 +1,5 @@
 import type { ComponentProps, JSX } from "@solidjs/web";
-import { splitProps } from "./lib/solid";
+import { splitProps } from "../lib/solid";
 import {
   Select as SelectPrimitive,
   SelectContent,
@@ -10,9 +10,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@ui-sdk/solid/select";
-import { cn } from "./lib/cn";
+import { cn } from "../lib/cn";
 import { fieldBase } from "./input";
-import { Check, ChevronDown } from "./icons";
+import { Check, ChevronDown } from "../icons";
 
 type SelectProps = ComponentProps<typeof SelectPrimitive> & { children?: JSX.Element };
 

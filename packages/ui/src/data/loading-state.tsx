@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
-import { cn } from "./lib/cn";
-import { splitProps } from "./lib/solid";
+import { cn } from "../lib/cn";
+import { splitProps } from "../lib/solid";
 import DotMatrix from "./dot-matrix";
 import type { DotMatrixPattern, DotMatrixSize, DotMatrixState } from "./dot-matrix";
 

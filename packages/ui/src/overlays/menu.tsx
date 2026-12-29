@@ -1,6 +1,6 @@
 import type { ComponentProps, JSX } from "@solidjs/web";
 import { createContext, Show, useContext } from "solid-js";
-import { splitProps } from "./lib/solid";
+import { splitProps } from "../lib/solid";
 import {
   Menu,
   MenuCheckboxItem,
@@ -14,8 +14,8 @@ import {
   MenuShortcut,
   MenuTrigger,
 } from "@ui-sdk/solid/menu";
-import { cn } from "./lib/cn";
-import { Check, ChevronRight } from "./icons";
+import { cn } from "../lib/cn";
+import { Check, ChevronRight } from "../icons";
 
 type Placement = "bottom-start" | "bottom-end" | "top-start" | "top-end" | "bottom" | "top";
 

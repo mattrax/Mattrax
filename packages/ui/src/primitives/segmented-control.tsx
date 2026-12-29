@@ -1,11 +1,11 @@
 import type { ComponentProps, JSX } from "@solidjs/web";
-import { splitProps } from "./lib/solid";
+import { splitProps } from "../lib/solid";
 import {
   SegmentedControl as SegmentedControlPrimitive,
   SegmentedControlIndicator,
   SegmentedControlItem,
 } from "@ui-sdk/solid/segmented-control";
-import { cn } from "./lib/cn";
+import { cn } from "../lib/cn";
 
 type SegmentedControlProps = ComponentProps<typeof SegmentedControlPrimitive> & {
   class?: string;

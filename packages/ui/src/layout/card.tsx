@@ -1,6 +1,6 @@
 import type { ComponentProps } from "@solidjs/web";
-import { splitProps } from "./lib/solid";
-import { cn } from "./lib/cn";
+import { splitProps } from "../lib/solid";
+import { cn } from "../lib/cn";
 
 function Card(props: ComponentProps<"div"> & { interactive?: boolean }) {
   const [local, others] = splitProps(props, ["class", "interactive"]);

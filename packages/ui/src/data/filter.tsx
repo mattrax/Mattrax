@@ -17,8 +17,8 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@ui-sdk/solid/popover";
-import { cn } from "./lib/cn";
-import { Check, ChevronDown, Filter as FilterIcon, Plus, Search, X } from "./icons";
+import { cn } from "../lib/cn";
+import { Check, ChevronDown, Filter as FilterIcon, Plus, Search, X } from "../icons";
 import {
   formatFilterValues,
   isMultiFilterValue,

@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
-import { cn } from "./lib/cn";
-import { splitProps } from "./lib/solid";
+import { cn } from "../lib/cn";
+import { splitProps } from "../lib/solid";
 
 export type ProgressTone = "brand" | "success" | "warning" | "destructive" | "info" | "muted";
 
