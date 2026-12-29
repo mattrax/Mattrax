@@ -16,9 +16,8 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use mttx_domain::Timestamp;
 use mttx_storage::{
-    Error, Expected, FileInfo, MultipartUpload, PartSpec, Presign, PresignedRequest,
-    RESERVED_SEGMENT, Storage, validate_expected, validate_key, validate_part_number,
-    validate_prefix, validate_sha256,
+    Backend, Checked, Error, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
+    PresignedRequest, RESERVED_SEGMENT, validate_sha256,
 };
 use sha2::{Digest, Sha256};
 use tokio::fs;
@@ -32,7 +31,7 @@ pub struct FsStorage {
 
 impl FsStorage {
     /// Parses an fs://path or file://path URL, creating the directory if needed.
-    pub fn from_url(url: &str) -> Result<Self, Error> {
+    pub fn from_url(url: &str) -> Result<Checked<Self>, Error> {
         let path = url
             .strip_prefix("fs://")
             .or_else(|| url.strip_prefix("file://"))
@@ -77,9 +76,9 @@ impl FsStorage {
         let root = std::fs::canonicalize(&root)
             .map_err(|error| Error::backend("resolve filesystem storage directory", error))?;
 
-        Ok(Self {
+        Ok(Checked::new(Self {
             root: Arc::new(root),
-        })
+        }))
     }
 
     fn path_for(&self, key: &str) -> PathBuf {
@@ -90,7 +89,7 @@ impl FsStorage {
 }
 
 #[async_trait]
-impl Storage for FsStorage {
+impl Backend for FsStorage {
     fn kind(&self) -> &'static str {
         "fs"
     }
@@ -114,7 +113,6 @@ impl Storage for FsStorage {
     }
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
-        validate_key(key)?;
         let path = self.path_for(key);
 
         match fs::read(&path).await {
@@ -125,7 +123,6 @@ impl Storage for FsStorage {
     }
 
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error> {
-        validate_key(key)?;
         let path = self.path_for(key);
         let parent = path.parent().ok_or_else(|| {
             Error::backend(
@@ -160,7 +157,6 @@ impl Storage for FsStorage {
     }
 
     async fn delete(&self, key: &str) -> Result<bool, Error> {
-        validate_key(key)?;
         let path = self.path_for(key);
 
         match fs::remove_file(&path).await {
@@ -171,8 +167,6 @@ impl Storage for FsStorage {
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, Error> {
-        validate_prefix(prefix)?;
-
         let root = Arc::clone(&self.root);
         let prefix = prefix.to_owned();
         tokio::task::spawn_blocking(move || walk(root.as_ref(), &prefix))
@@ -182,7 +176,6 @@ impl Storage for FsStorage {
     }
 
     async fn head(&self, key: &str) -> Result<Option<u64>, Error> {
-        validate_key(key)?;
         let path = self.path_for(key);
 
         match fs::metadata(&path).await {
@@ -199,9 +192,6 @@ impl Storage for FsStorage {
         mut body: BoxStream<'_, io::Result<Bytes>>,
         expect: Expected,
     ) -> Result<(), Error> {
-        validate_key(key)?;
-        validate_expected(&expect)?;
-
         let path = self.path_for(key);
         let parent = path.parent().ok_or_else(|| {
             Error::backend(
@@ -297,8 +287,7 @@ impl Storage for FsStorage {
         Ok(())
     }
 
-    async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error> {
-        request.validate()?;
+    async fn presign(&self, _request: Presign) -> Result<Option<PresignedRequest>, Error> {
         Ok(None)
     }
 
@@ -308,9 +297,6 @@ impl Storage for FsStorage {
         expect: Expected,
         now: Timestamp,
     ) -> Result<MultipartUpload, Error> {
-        validate_key(key)?;
-        validate_expected(&expect)?;
-
         let staging = self.staging_dir(key)?;
         fs::create_dir_all(&staging)
             .await
@@ -336,12 +322,7 @@ impl Storage for FsStorage {
         part: PartSpec,
         mut body: BoxStream<'_, io::Result<Bytes>>,
     ) -> Result<(), Error> {
-        validate_key(&upload.key)?;
         validate_upload_id(&upload.upload_id)?;
-        validate_part_number(part.part_number)?;
-        if !part.sha256.is_empty() {
-            validate_sha256(&part.sha256)?;
-        }
 
         let directory = self.upload_dir(&upload.key, &upload.upload_id)?;
         if !is_directory(&directory).await {
@@ -362,9 +343,6 @@ impl Storage for FsStorage {
     }
 
     async fn multipart_finalize(&self, key: &str, expect: &Expected) -> Result<bool, Error> {
-        validate_key(key)?;
-        validate_expected(expect)?;
-
         let mut candidates = Vec::new();
         for directory in child_directories(&self.staging_dir(key)?).await? {
             let Some(meta) = read_meta(&directory).await else {
@@ -406,7 +384,6 @@ impl Storage for FsStorage {
     }
 
     async fn multipart_abort_pending(&self, key: &str) -> Result<(), Error> {
-        validate_key(key)?;
         self.discard_staging(key).await
     }
 
@@ -418,17 +395,14 @@ impl Storage for FsStorage {
 
     async fn presign_part(
         &self,
-        upload: &MultipartUpload,
+        _upload: &MultipartUpload,
         part: PartSpec,
     ) -> Result<Option<PresignedRequest>, Error> {
-        validate_key(&upload.key)?;
-        validate_part_number(part.part_number)?;
         validate_sha256(&part.sha256)?;
         Ok(None)
     }
 
     async fn delete_prefix(&self, prefix: &str) -> Result<(), Error> {
-        validate_prefix(prefix)?;
         self.delete_files_under(prefix).await?;
         self.remove_pending_where(|meta| meta.is_some_and(|meta| meta.key.starts_with(prefix)))
             .await
@@ -517,8 +491,6 @@ impl FsStorage {
         Ok(())
     }
     async fn delete_files_under(&self, prefix: &str) -> Result<(), Error> {
-        validate_prefix(prefix)?;
-
         if prefix.is_empty() {
             let mut entries = match fs::read_dir(self.root.as_ref()).await {
                 Ok(entries) => entries,
@@ -949,7 +921,7 @@ mod tests {
     use bytes::Bytes;
     use mttx_domain::Timestamp;
     use mttx_storage::{
-        Error, Expected, MultipartUpload, PartSpec, Presign, RESERVED_SEGMENT, Storage,
+        Checked, Error, Expected, MultipartUpload, PartSpec, Presign, RESERVED_SEGMENT, Storage,
     };
     use sha2::{Digest, Sha256};
 
@@ -972,7 +944,7 @@ mod tests {
             Self { path }
         }
 
-        fn storage(&self) -> FsStorage {
+        fn storage(&self) -> Checked<FsStorage> {
             FsStorage::from_url(&format!("fs://{}", self.path.display()))
                 .expect("filesystem storage should initialize")
         }
@@ -1036,7 +1008,7 @@ mod tests {
     }
 
     async fn upload_part(
-        storage: &FsStorage,
+        storage: &Checked<FsStorage>,
         upload: &MultipartUpload,
         part_number: u32,
         bytes: &'static [u8],

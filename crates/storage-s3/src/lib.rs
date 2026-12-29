@@ -26,8 +26,8 @@ use futures_util::{SinkExt, StreamExt};
 use jiff::Timestamp;
 use mttx_aws::CredentialsProvider;
 use mttx_storage::{
-    Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
-    PresignedRequest, Storage, validate_expected, validate_key, validate_prefix, validate_sha256,
+    Backend, Checked, Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec,
+    Presign, PresignedRequest, validate_sha256,
 };
 use percent_encoding::percent_decode_str;
 use quick_xml::Reader;
@@ -86,8 +86,10 @@ impl S3Storage {
     /// optionally AWS_SESSION_TOKEN. When those are unset, temporary
     /// credentials are loaded from the EC2 instance metadata service for the
     /// instance's IAM role and refreshed before they expire.
-    pub fn from_url(url: &str) -> Result<Self, StorageError> {
-        Self::parse_url(url).map_err(|error| StorageError::backend("configure S3 storage", error))
+    pub fn from_url(url: &str) -> Result<Checked<Self>, StorageError> {
+        Self::parse_url(url)
+            .map(Checked::new)
+            .map_err(|error| StorageError::backend("configure S3 storage", error))
     }
 
     fn parse_url(url: &str) -> Result<Self, S3Error> {
@@ -644,7 +646,7 @@ impl S3Storage {
 }
 
 #[async_trait]
-impl Storage for S3Storage {
+impl Backend for S3Storage {
     fn kind(&self) -> &'static str {
         "s3"
     }
@@ -673,8 +675,6 @@ impl Storage for S3Storage {
     }
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        validate_key(key)?;
-
         let credentials = self.load_credentials().await?;
         let action = self.bucket.get_object(Some(&credentials), key);
         let signed = action.sign(SIGNED_FOR);
@@ -709,8 +709,6 @@ impl Storage for S3Storage {
     }
 
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), StorageError> {
-        validate_key(key)?;
-
         let length = bytes.len().to_string();
         let credentials = self.load_credentials().await?;
         let mut action = self.bucket.put_object(Some(&credentials), key);
@@ -745,8 +743,6 @@ impl Storage for S3Storage {
     }
 
     async fn delete(&self, key: &str) -> Result<bool, StorageError> {
-        validate_key(key)?;
-
         let credentials = self.load_credentials().await?;
         let action = self.bucket.head_object(Some(&credentials), key);
         let signed = action.sign(SIGNED_FOR);
@@ -795,8 +791,6 @@ impl Storage for S3Storage {
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, StorageError> {
-        validate_prefix(prefix)?;
-
         let mut files = Vec::new();
         let mut continuation: Option<String> = None;
 
@@ -866,8 +860,6 @@ impl Storage for S3Storage {
     }
 
     async fn head(&self, key: &str) -> Result<Option<u64>, StorageError> {
-        validate_key(key)?;
-
         let credentials = self.load_credentials().await?;
         let action = self.bucket.head_object(Some(&credentials), key);
         let signed = action.sign(SIGNED_FOR);
@@ -914,9 +906,6 @@ impl Storage for S3Storage {
         body: BoxStream<'_, io::Result<Bytes>>,
         expect: Expected,
     ) -> Result<(), StorageError> {
-        validate_key(key)?;
-        validate_expected(&expect)?;
-
         let length = expect.size.to_string();
         let checksum = checksum_base64(&expect.sha256)?;
 
@@ -1020,7 +1009,6 @@ impl Storage for S3Storage {
     }
 
     async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, StorageError> {
-        request.validate()?;
         let credentials = self.load_credentials().await?;
 
         let request = match request {
@@ -1102,9 +1090,6 @@ impl Storage for S3Storage {
         expect: Expected,
         _now: mttx_domain::Timestamp,
     ) -> Result<MultipartUpload, StorageError> {
-        validate_key(key)?;
-        validate_expected(&expect)?;
-
         let query = [("uploads", "1".to_owned())];
         let headers = [("content-length", "0".to_owned())];
         let signed = self
@@ -1183,20 +1168,18 @@ impl Storage for S3Storage {
         upload: &MultipartUpload,
         part: PartSpec,
     ) -> Result<Option<PresignedRequest>, StorageError> {
-        self.presign(Presign::UploadPart {
+        let request = Presign::UploadPart {
             upload: upload.clone(),
             part_number: part.part_number,
             size: part.size,
             sha256: part.sha256,
             expires_in: PART_PRESIGN_EXPIRES_IN,
-        })
-        .await
+        };
+        request.validate()?;
+        self.presign(request).await
     }
 
     async fn multipart_finalize(&self, key: &str, expect: &Expected) -> Result<bool, StorageError> {
-        validate_key(key)?;
-        validate_expected(expect)?;
-
         let mut candidates: Vec<ListedMultipartUpload> = self
             .collect_multipart_uploads(key)
             .await?
@@ -1234,7 +1217,6 @@ impl Storage for S3Storage {
     }
 
     async fn multipart_abort_pending(&self, key: &str) -> Result<(), StorageError> {
-        validate_key(key)?;
         for upload in self.collect_multipart_uploads(key).await? {
             if upload.key == key {
                 self.abort_multipart_raw(&upload.key, &upload.upload_id)
@@ -1255,8 +1237,6 @@ impl Storage for S3Storage {
         Ok(())
     }
     async fn delete_prefix(&self, prefix: &str) -> Result<(), StorageError> {
-        validate_prefix(prefix)?;
-
         let files = self.list(prefix).await?;
         let credentials = self.load_credentials().await?;
         for file in files {

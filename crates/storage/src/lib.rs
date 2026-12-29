@@ -17,7 +17,7 @@ use mttx_domain::Timestamp;
 
 mod memory;
 
-pub use memory::MemoryStorage;
+pub use memory::{MemoryBackend, MemoryStorage};
 
 /// Maximum key length in bytes, shared by every backend.
 ///
@@ -130,6 +130,170 @@ pub trait Storage: Send + Sync {
     /// Delete every object under prefix, including aborting pending multipart
     /// uploads for keys under prefix. Idempotent.
     async fn delete_prefix(&self, prefix: &str) -> Result<(), Error>;
+}
+
+/// What a backend does with input that [`Checked`] has already checked.
+#[async_trait]
+pub trait Backend: Send + Sync {
+    fn kind(&self) -> &'static str;
+    async fn health(&self) -> Result<(), Error>;
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error>;
+    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error>;
+    async fn delete(&self, key: &str) -> Result<bool, Error>;
+    async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, Error>;
+    async fn head(&self, key: &str) -> Result<Option<u64>, Error>;
+    async fn put_verified(
+        &self,
+        key: &str,
+        body: BoxStream<'_, std::io::Result<Bytes>>,
+        expect: Expected,
+    ) -> Result<(), Error>;
+    async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error>;
+    async fn multipart_create(
+        &self,
+        key: &str,
+        expect: Expected,
+        now: Timestamp,
+    ) -> Result<MultipartUpload, Error>;
+    async fn multipart_put_part(
+        &self,
+        upload: &MultipartUpload,
+        part: PartSpec,
+        body: BoxStream<'_, std::io::Result<Bytes>>,
+    ) -> Result<(), Error>;
+    async fn multipart_finalize(&self, key: &str, expect: &Expected) -> Result<bool, Error>;
+    async fn multipart_abort_pending(&self, key: &str) -> Result<(), Error>;
+    async fn cleanup_pending(&self, before: Timestamp) -> Result<(), Error>;
+    async fn presign_part(
+        &self,
+        upload: &MultipartUpload,
+        part: PartSpec,
+    ) -> Result<Option<PresignedRequest>, Error>;
+    async fn delete_prefix(&self, prefix: &str) -> Result<(), Error>;
+}
+
+/// A backend behind the checks every storage operation shares. Keys, prefixes,
+/// expectations and part numbers are checked here, once, before the backend
+/// sees them.
+pub struct Checked<B>(B);
+
+impl<B> Checked<B> {
+    pub fn new(backend: B) -> Self {
+        Self(backend)
+    }
+}
+
+impl<B: Default> Default for Checked<B> {
+    fn default() -> Self {
+        Self(B::default())
+    }
+}
+
+#[async_trait]
+impl<B: Backend> Storage for Checked<B> {
+    fn kind(&self) -> &'static str {
+        self.0.kind()
+    }
+
+    async fn health(&self) -> Result<(), Error> {
+        self.0.health().await
+    }
+
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        validate_key(key)?;
+        self.0.get(key).await
+    }
+
+    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error> {
+        validate_key(key)?;
+        self.0.put(key, bytes).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<bool, Error> {
+        validate_key(key)?;
+        self.0.delete(key).await
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, Error> {
+        validate_prefix(prefix)?;
+        self.0.list(prefix).await
+    }
+
+    async fn head(&self, key: &str) -> Result<Option<u64>, Error> {
+        validate_key(key)?;
+        self.0.head(key).await
+    }
+
+    async fn put_verified(
+        &self,
+        key: &str,
+        body: BoxStream<'_, std::io::Result<Bytes>>,
+        expect: Expected,
+    ) -> Result<(), Error> {
+        validate_key(key)?;
+        validate_expected(&expect)?;
+        self.0.put_verified(key, body, expect).await
+    }
+
+    async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error> {
+        request.validate()?;
+        self.0.presign(request).await
+    }
+
+    async fn multipart_create(
+        &self,
+        key: &str,
+        expect: Expected,
+        now: Timestamp,
+    ) -> Result<MultipartUpload, Error> {
+        validate_key(key)?;
+        validate_expected(&expect)?;
+        self.0.multipart_create(key, expect, now).await
+    }
+
+    async fn multipart_put_part(
+        &self,
+        upload: &MultipartUpload,
+        part: PartSpec,
+        body: BoxStream<'_, std::io::Result<Bytes>>,
+    ) -> Result<(), Error> {
+        validate_key(&upload.key)?;
+        validate_part_number(part.part_number)?;
+        if !part.sha256.is_empty() {
+            validate_sha256(&part.sha256)?;
+        }
+        self.0.multipart_put_part(upload, part, body).await
+    }
+
+    async fn multipart_finalize(&self, key: &str, expect: &Expected) -> Result<bool, Error> {
+        validate_key(key)?;
+        validate_expected(expect)?;
+        self.0.multipart_finalize(key, expect).await
+    }
+
+    async fn multipart_abort_pending(&self, key: &str) -> Result<(), Error> {
+        validate_key(key)?;
+        self.0.multipart_abort_pending(key).await
+    }
+
+    async fn cleanup_pending(&self, before: Timestamp) -> Result<(), Error> {
+        self.0.cleanup_pending(before).await
+    }
+
+    async fn presign_part(
+        &self,
+        upload: &MultipartUpload,
+        part: PartSpec,
+    ) -> Result<Option<PresignedRequest>, Error> {
+        validate_key(&upload.key)?;
+        validate_part_number(part.part_number)?;
+        self.0.presign_part(upload, part).await
+    }
+
+    async fn delete_prefix(&self, prefix: &str) -> Result<(), Error> {
+        validate_prefix(prefix)?;
+        self.0.delete_prefix(prefix).await
+    }
 }
 
 /// Metadata for one stored file returned by Storage::list.
@@ -264,7 +428,7 @@ pub struct PartSpec {
 }
 
 /// Check that a file key is a safe, relative slash-separated path within bounds.
-pub fn validate_key(key: &str) -> Result<(), Error> {
+fn validate_key(key: &str) -> Result<(), Error> {
     check_length("key", key)?;
 
     if key.starts_with('/') || key.ends_with('/') {
@@ -282,7 +446,7 @@ pub fn validate_key(key: &str) -> Result<(), Error> {
 /// The empty prefix is allowed (it matches every key). A single trailing slash
 /// and normal slash-separated segments are allowed; leading slashes, backslashes,
 /// NUL bytes, empty segments, and `.` or `..` segments are rejected.
-pub fn validate_prefix(prefix: &str) -> Result<(), Error> {
+fn validate_prefix(prefix: &str) -> Result<(), Error> {
     check_length("prefix", prefix)?;
 
     if prefix.is_empty() {
@@ -352,12 +516,12 @@ pub fn validate_sha256(sha256: &str) -> Result<(), Error> {
 }
 
 /// Check an upload's expected size and hash shape.
-pub fn validate_expected(expect: &Expected) -> Result<(), Error> {
+fn validate_expected(expect: &Expected) -> Result<(), Error> {
     validate_sha256(&expect.sha256)
 }
 
 /// Check that a multipart part number is in the valid S3 range.
-pub fn validate_part_number(part_number: u32) -> Result<(), Error> {
+fn validate_part_number(part_number: u32) -> Result<(), Error> {
     if !(1..=MAX_PART_NUMBER).contains(&part_number) {
         return Err(Error::InvalidArgument {
             field: "part_number",
@@ -369,7 +533,7 @@ pub fn validate_part_number(part_number: u32) -> Result<(), Error> {
 }
 
 /// Check that a signed URL lifetime is acceptable to S3.
-pub fn validate_expires_in(expires_in: Duration) -> Result<(), Error> {
+fn validate_expires_in(expires_in: Duration) -> Result<(), Error> {
     let seconds = expires_in.as_secs();
     if seconds == 0 {
         return Err(Error::InvalidArgument {

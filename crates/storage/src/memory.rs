@@ -14,14 +14,27 @@ use mttx_domain::Timestamp;
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    Error, Expected, FileInfo, MultipartUpload, PartSpec, Presign, PresignedRequest, Storage,
-    validate_expected, validate_key, validate_part_number, validate_prefix, validate_sha256,
+    Backend, Checked, Error, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
+    PresignedRequest,
 };
 
-/// An in-memory [`Storage`]. Built with [`MemoryStorage::refusing`], it can be
-/// armed to refuse every `put` whose key contains a fragment, to test failures.
+/// An in-memory [`Storage`], built with [`MemoryStorage::refusing`]: once armed it refuses
+/// every `put` whose key contains a fragment, to test failures.
+pub type MemoryStorage = Checked<MemoryBackend>;
+
+impl Checked<MemoryBackend> {
+    pub fn refusing(fragment: &'static str) -> Self {
+        Self::new(MemoryBackend::refusing(fragment))
+    }
+
+    pub fn arm(&self, armed: bool) {
+        self.0.arm(armed);
+    }
+}
+
+/// The in-memory store behind [`MemoryStorage`].
 #[derive(Default)]
-pub struct MemoryStorage {
+pub struct MemoryBackend {
     files: tokio::sync::Mutex<BTreeMap<String, Vec<u8>>>,
     uploads: tokio::sync::Mutex<BTreeMap<String, PendingUpload>>,
     next_upload: AtomicU64,
@@ -35,9 +48,9 @@ struct PendingUpload {
     parts: BTreeMap<u32, Vec<u8>>,
 }
 
-impl MemoryStorage {
+impl MemoryBackend {
     /// A store that refuses, once armed, every `put` whose key contains `fragment`.
-    pub fn refusing(fragment: &'static str) -> Self {
+    fn refusing(fragment: &'static str) -> Self {
         Self {
             refused_fragment: Some(fragment),
             ..Self::default()
@@ -45,7 +58,7 @@ impl MemoryStorage {
     }
 
     /// Start or stop refusing matching puts.
-    pub fn arm(&self, armed: bool) {
+    fn arm(&self, armed: bool) {
         self.armed.store(armed, Ordering::SeqCst);
     }
 
@@ -110,7 +123,7 @@ fn assemble(upload: &PendingUpload, expect: &Expected) -> Result<Vec<u8>, Error>
 }
 
 #[async_trait]
-impl Storage for MemoryStorage {
+impl Backend for MemoryBackend {
     fn kind(&self) -> &'static str {
         "memory"
     }
@@ -120,12 +133,10 @@ impl Storage for MemoryStorage {
     }
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
-        validate_key(key)?;
         Ok(self.files.lock().await.get(key).cloned())
     }
 
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error> {
-        validate_key(key)?;
         if self.refuses(key) {
             return Err(Error::backend(
                 "put",
@@ -140,12 +151,10 @@ impl Storage for MemoryStorage {
     }
 
     async fn delete(&self, key: &str) -> Result<bool, Error> {
-        validate_key(key)?;
         Ok(self.files.lock().await.remove(key).is_some())
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, Error> {
-        validate_prefix(prefix)?;
         Ok(self
             .files
             .lock()
@@ -160,7 +169,6 @@ impl Storage for MemoryStorage {
     }
 
     async fn head(&self, key: &str) -> Result<Option<u64>, Error> {
-        validate_key(key)?;
         Ok(self
             .files
             .lock()
@@ -175,9 +183,6 @@ impl Storage for MemoryStorage {
         body: BoxStream<'_, io::Result<Bytes>>,
         expect: Expected,
     ) -> Result<(), Error> {
-        validate_key(key)?;
-        validate_expected(&expect)?;
-
         let (bytes, sha256) = read_body(body).await?;
         check_content(&bytes, &sha256, expect.size, &expect.sha256)?;
 
@@ -185,8 +190,7 @@ impl Storage for MemoryStorage {
         Ok(())
     }
 
-    async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error> {
-        request.validate()?;
+    async fn presign(&self, _request: Presign) -> Result<Option<PresignedRequest>, Error> {
         Ok(None)
     }
 
@@ -196,9 +200,6 @@ impl Storage for MemoryStorage {
         expect: Expected,
         now: Timestamp,
     ) -> Result<MultipartUpload, Error> {
-        validate_key(key)?;
-        validate_expected(&expect)?;
-
         let upload_id = format!("mem-{}", self.next_upload.fetch_add(1, Ordering::SeqCst));
         self.uploads.lock().await.insert(
             upload_id.clone(),
@@ -222,12 +223,6 @@ impl Storage for MemoryStorage {
         part: PartSpec,
         body: BoxStream<'_, io::Result<Bytes>>,
     ) -> Result<(), Error> {
-        validate_key(&upload.key)?;
-        validate_part_number(part.part_number)?;
-        if !part.sha256.is_empty() {
-            validate_sha256(&part.sha256)?;
-        }
-
         let (bytes, sha256) = read_body(body).await?;
         check_content(&bytes, &sha256, part.size, &part.sha256)?;
 
@@ -243,9 +238,6 @@ impl Storage for MemoryStorage {
     }
 
     async fn multipart_finalize(&self, key: &str, expect: &Expected) -> Result<bool, Error> {
-        validate_key(key)?;
-        validate_expected(expect)?;
-
         let mut uploads = self.uploads.lock().await;
         let ids: Vec<String> = uploads
             .iter()
@@ -278,7 +270,6 @@ impl Storage for MemoryStorage {
     }
 
     async fn multipart_abort_pending(&self, key: &str) -> Result<(), Error> {
-        validate_key(key)?;
         self.uploads
             .lock()
             .await
@@ -296,16 +287,13 @@ impl Storage for MemoryStorage {
 
     async fn presign_part(
         &self,
-        upload: &MultipartUpload,
-        part: PartSpec,
+        _upload: &MultipartUpload,
+        _part: PartSpec,
     ) -> Result<Option<PresignedRequest>, Error> {
-        validate_key(&upload.key)?;
-        validate_part_number(part.part_number)?;
         Ok(None)
     }
 
     async fn delete_prefix(&self, prefix: &str) -> Result<(), Error> {
-        validate_prefix(prefix)?;
         self.files
             .lock()
             .await
