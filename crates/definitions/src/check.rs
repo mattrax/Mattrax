@@ -23,21 +23,32 @@ pub struct Problem {
 pub fn check_definition(definition: &Definition) -> Vec<Problem> {
     let mut problems = Vec::new();
     check_id(&definition.id, &mut problems);
-    check_non_empty(&definition.target, "/target", "target", &mut problems);
-    check_non_empty(&definition.title, "/title", "title", &mut problems);
+    check_non_empty(
+        &definition.target,
+        Pointer::name("target"),
+        "target",
+        &mut problems,
+    );
+    check_non_empty(
+        &definition.title,
+        Pointer::name("title"),
+        "title",
+        &mut problems,
+    );
     check_availability(
         &definition.availability,
         definition.kind,
-        "/availability",
+        Pointer::name("availability"),
         &mut problems,
     );
 
     if definition.kind == DefinitionKind::WindowsCsp {
+        let settings = Pointer::name("settings");
         for (index, setting) in definition.settings.iter().enumerate() {
             if setting.windows.is_none() {
                 problems.push(problem(
                     "definition-missing-windows",
-                    format!("/settings/{index}"),
+                    settings.child(Segment::Index(index)),
                     format!(
                         "setting `{}` needs `windows` details, as every setting of a Windows CSP definition does",
                         setting.key
@@ -51,7 +62,12 @@ pub fn check_definition(definition: &Definition) -> Vec<Problem> {
         kind: definition.kind,
         platforms: platform_names(&definition.availability),
     };
-    check_settings(&definition.settings, "/settings", &context, &mut problems);
+    check_settings(
+        &definition.settings,
+        Pointer::name("settings"),
+        &context,
+        &mut problems,
+    );
     problems
 }
 
@@ -74,7 +90,7 @@ pub fn check_source(
                 Some(index),
                 problem(
                     "definition-duplicate-id",
-                    "/id",
+                    Pointer::name("id"),
                     format!("another definition already uses the id `{}`", definition.id),
                 ),
             ));
@@ -89,10 +105,55 @@ struct Context {
     platforms: Vec<&'static str>,
 }
 
-fn problem(code: &'static str, pointer: impl Into<String>, message: impl Into<String>) -> Problem {
+#[derive(Clone, Copy)]
+struct Pointer<'a> {
+    parent: Option<&'a Pointer<'a>>,
+    segment: Segment,
+}
+
+#[derive(Clone, Copy)]
+enum Segment {
+    Name(&'static str),
+    Index(usize),
+}
+
+impl Pointer<'_> {
+    fn name(name: &'static str) -> Self {
+        Self {
+            parent: None,
+            segment: Segment::Name(name),
+        }
+    }
+
+    fn child(&self, segment: Segment) -> Pointer<'_> {
+        Pointer {
+            parent: Some(self),
+            segment,
+        }
+    }
+
+    fn render(&self) -> String {
+        let mut text = String::new();
+        self.write_to(&mut text);
+        text
+    }
+
+    fn write_to(&self, text: &mut String) {
+        if let Some(parent) = self.parent {
+            parent.write_to(text);
+        }
+        text.push('/');
+        match self.segment {
+            Segment::Name(name) => text.push_str(name),
+            Segment::Index(index) => text.push_str(&index.to_string()),
+        }
+    }
+}
+
+fn problem(code: &'static str, pointer: Pointer<'_>, message: impl Into<String>) -> Problem {
     Problem {
         code,
-        pointer: pointer.into(),
+        pointer: pointer.render(),
         message: message.into(),
     }
 }
@@ -103,30 +164,30 @@ fn check_manifest(manifest: &Manifest) -> Vec<Problem> {
     match manifest.format {
         0 => problems.push(problem(
             "definition-unsupported-format",
-            "/format",
+            Pointer::name("format"),
             "`format` must be a number starting at 1, not 0",
         )),
         format if format > FORMAT => problems.push(problem(
             "definition-unsupported-format",
-            "/format",
+            Pointer::name("format"),
             format!(
                 "this source uses format {format}, newer than the format {FORMAT} this mttx reads; use a newer mttx"
             ),
         )),
         format if format < FORMAT => problems.push(problem(
             "definition-unsupported-format",
-            "/format",
+            Pointer::name("format"),
             format!("this source uses format {format}, which this mttx no longer reads"),
         )),
         _ => {}
     }
 
-    check_non_empty(&manifest.name, "/name", "name", &mut problems);
+    check_non_empty(&manifest.name, Pointer::name("name"), "name", &mut problems);
 
     if !is_semver(&manifest.version) {
         problems.push(problem(
             "definition-invalid-version",
-            "/version",
+            Pointer::name("version"),
             format!(
                 "`version` must be a semantic version such as `1.4.2`, not `{}`",
                 manifest.version
@@ -148,7 +209,7 @@ fn check_id(id: &str, problems: &mut Vec<Problem>) {
     if !valid {
         problems.push(problem(
             "definition-invalid-id",
-            "/id",
+            Pointer::name("id"),
             format!(
                 "id `{id}` must use only letters, digits, `.`, `_`, `-` and `/`, without a leading or trailing `/` or a `//`"
             ),
@@ -156,7 +217,7 @@ fn check_id(id: &str, problems: &mut Vec<Problem>) {
     }
 }
 
-fn check_non_empty(value: &str, pointer: &str, field: &str, problems: &mut Vec<Problem>) {
+fn check_non_empty(value: &str, pointer: Pointer, field: &str, problems: &mut Vec<Problem>) {
     if value.trim().is_empty() {
         problems.push(problem(
             "definition-empty-field",
@@ -209,7 +270,7 @@ fn has_leading_zero(text: &str) -> bool {
 fn check_availability(
     availability: &Availability,
     kind: DefinitionKind,
-    pointer: &str,
+    pointer: Pointer,
     problems: &mut Vec<Problem>,
 ) {
     let apple = [
@@ -224,8 +285,8 @@ fn check_availability(
         let Some(support) = support else {
             continue;
         };
-        let pointer = format!("{pointer}/{platform}");
-        check_platform(platform, kind, &pointer, problems);
+        let pointer = pointer.child(Segment::Name(platform));
+        check_platform(platform, kind, pointer, problems);
         if !support.supported
             && **support
                 != (AppleSupport {
@@ -233,7 +294,7 @@ fn check_availability(
                     ..AppleSupport::default()
                 })
         {
-            push_unsupported(&pointer, platform, problems);
+            push_unsupported(pointer, platform, problems);
         }
         let versions = parse_versions(
             [
@@ -241,15 +302,15 @@ fn check_availability(
                 ("deprecated", support.deprecated.as_deref()),
                 ("removed", support.removed.as_deref()),
             ],
-            &pointer,
+            pointer,
             problems,
         );
-        check_order(versions, &pointer, problems);
+        check_order(versions, pointer, problems);
     }
 
     if let Some(support) = &availability.windows {
-        let pointer = format!("{pointer}/windows");
-        check_platform("windows", kind, &pointer, problems);
+        let pointer = pointer.child(Segment::Name("windows"));
+        check_platform("windows", kind, pointer, problems);
         if !support.supported
             && **support
                 != (WindowsSupport {
@@ -257,7 +318,7 @@ fn check_availability(
                     ..WindowsSupport::default()
                 })
         {
-            push_unsupported(&pointer, "windows", problems);
+            push_unsupported(pointer, "windows", problems);
         }
         let versions = parse_versions(
             [
@@ -265,15 +326,15 @@ fn check_availability(
                 ("deprecated", support.deprecated.as_deref()),
                 ("removed", support.removed.as_deref()),
             ],
-            &pointer,
+            pointer,
             problems,
         );
-        check_order(versions, &pointer, problems);
+        check_order(versions, pointer, problems);
     }
 
     if let Some(support) = &availability.android {
-        let pointer = format!("{pointer}/android");
-        check_platform("android", kind, &pointer, problems);
+        let pointer = pointer.child(Segment::Name("android"));
+        check_platform("android", kind, pointer, problems);
         if !support.supported
             && **support
                 != (AndroidSupport {
@@ -281,18 +342,18 @@ fn check_availability(
                     ..AndroidSupport::default()
                 })
         {
-            push_unsupported(&pointer, "android", problems);
+            push_unsupported(pointer, "android", problems);
         }
         let versions = [support.introduced, support.deprecated, support.removed]
             .map(|version| version.map(|version| [u64::from(version), 0, 0, 0]));
-        check_order(versions, &pointer, problems);
+        check_order(versions, pointer, problems);
     }
 }
 
 fn check_platform(
     platform: &str,
     kind: DefinitionKind,
-    pointer: &str,
+    pointer: Pointer,
     problems: &mut Vec<Problem>,
 ) {
     if !allowed_platforms(kind).contains(&platform) {
@@ -307,7 +368,7 @@ fn check_platform(
     }
 }
 
-fn push_unsupported(pointer: &str, platform: &str, problems: &mut Vec<Problem>) {
+fn push_unsupported(pointer: Pointer, platform: &str, problems: &mut Vec<Problem>) {
     problems.push(problem(
         "definition-unsupported-with-details",
         pointer,
@@ -359,8 +420,8 @@ fn parse_version(text: &str) -> Option<Version> {
 }
 
 fn parse_versions(
-    fields: [(&str, Option<&str>); 3],
-    pointer: &str,
+    fields: [(&'static str, Option<&str>); 3],
+    pointer: Pointer,
     problems: &mut Vec<Problem>,
 ) -> [Option<Version>; 3] {
     let mut versions = [None; 3];
@@ -372,7 +433,7 @@ fn parse_versions(
             Some(version) => *slot = Some(version),
             None => problems.push(problem(
                 "definition-invalid-version",
-                format!("{pointer}/{field}"),
+                pointer.child(Segment::Name(field)),
                 format!("`{field}` must be dot-separated numbers such as `17.4`, not `{text}`"),
             )),
         }
@@ -380,19 +441,19 @@ fn parse_versions(
     versions
 }
 
-fn check_order(versions: [Option<Version>; 3], pointer: &str, problems: &mut Vec<Problem>) {
+fn check_order(versions: [Option<Version>; 3], pointer: Pointer, problems: &mut Vec<Problem>) {
     let [introduced, deprecated, removed] = versions;
     if before(deprecated, introduced) {
         problems.push(problem(
             "definition-version-order",
-            format!("{pointer}/deprecated"),
+            pointer.child(Segment::Name("deprecated")),
             "`deprecated` can't be before `introduced`",
         ));
     }
     if before(removed, deprecated) || before(removed, introduced) {
         problems.push(problem(
             "definition-version-order",
-            format!("{pointer}/removed"),
+            pointer.child(Segment::Name("removed")),
             "`removed` can't be before `introduced` or `deprecated`",
         ));
     }
@@ -404,30 +465,30 @@ fn before(later: Option<Version>, earlier: Option<Version>) -> bool {
 
 fn check_settings(
     settings: &[Setting],
-    pointer: &str,
+    pointer: Pointer,
     context: &Context,
     problems: &mut Vec<Problem>,
 ) {
     let mut keys = BTreeSet::new();
     for (index, setting) in settings.iter().enumerate() {
-        let pointer = format!("{pointer}/{index}");
+        let pointer = pointer.child(Segment::Index(index));
         if !setting.key.is_empty() && !keys.insert(setting.key.as_str()) {
             problems.push(problem(
                 "definition-duplicate-key",
-                format!("{pointer}/key"),
+                pointer.child(Segment::Name("key")),
                 format!(
                     "key `{}` is already used by another setting in this list",
                     setting.key
                 ),
             ));
         }
-        check_setting(setting, &pointer, false, context, problems);
+        check_setting(setting, pointer, false, context, problems);
     }
 }
 
 fn check_setting(
     setting: &Setting,
-    pointer: &str,
+    pointer: Pointer,
     in_items: bool,
     context: &Context,
     problems: &mut Vec<Problem>,
@@ -436,7 +497,7 @@ fn check_setting(
         if !setting.key.is_empty() {
             problems.push(problem(
                 "definition-unexpected-key",
-                format!("{pointer}/key"),
+                pointer.child(Segment::Name("key")),
                 "array items don't have a `key`",
             ));
         }
@@ -453,11 +514,11 @@ fn check_setting(
     check_default(setting, pointer, problems);
 
     if !setting.availability.is_empty() {
-        let availability_pointer = format!("{pointer}/availability");
+        let availability_pointer = pointer.child(Segment::Name("availability"));
         check_availability(
             &setting.availability,
             context.kind,
-            &availability_pointer,
+            availability_pointer,
             problems,
         );
         if !context.platforms.is_empty() {
@@ -465,7 +526,7 @@ fn check_setting(
                 if !context.platforms.contains(&platform) {
                     problems.push(problem(
                         "definition-availability-platform",
-                        format!("{availability_pointer}/{platform}"),
+                        availability_pointer.child(Segment::Name(platform)),
                         format!(
                             "`{platform}` isn't listed on the definition's availability, so this setting can't apply there"
                         ),
@@ -481,7 +542,7 @@ fn check_setting(
         } else {
             problems.push(problem(
                 "definition-unexpected-windows",
-                format!("{pointer}/windows"),
+                pointer.child(Segment::Name("windows")),
                 "`windows` details only apply to `windows_csp` definitions",
             ));
         }
@@ -489,16 +550,22 @@ fn check_setting(
 
     check_settings(
         &setting.settings,
-        &format!("{pointer}/settings"),
+        pointer.child(Segment::Name("settings")),
         context,
         problems,
     );
     if let Some(items) = &setting.items {
-        check_setting(items, &format!("{pointer}/items"), true, context, problems);
+        check_setting(
+            items,
+            pointer.child(Segment::Name("items")),
+            true,
+            context,
+            problems,
+        );
     }
 }
 
-fn check_constraints(setting: &Setting, pointer: &str, problems: &mut Vec<Problem>) {
+fn check_constraints(setting: &Setting, pointer: Pointer, problems: &mut Vec<Problem>) {
     let value_type = setting.value_type;
     let applicable = [
         (
@@ -542,7 +609,7 @@ fn check_constraints(setting: &Setting, pointer: &str, problems: &mut Vec<Proble
         if present && !types.contains(&value_type) {
             problems.push(problem(
                 "definition-constraint-type",
-                format!("{pointer}/{field}"),
+                pointer.child(Segment::Name(field)),
                 format!(
                     "`{field}` only applies to {} settings, not `{}`",
                     join_types(types),
@@ -563,7 +630,7 @@ fn check_constraints(setting: &Setting, pointer: &str, problems: &mut Vec<Proble
     if let Some((min, max)) = setting.min.zip(setting.max).filter(|(min, max)| min > max) {
         problems.push(problem(
             "definition-invalid-range",
-            format!("{pointer}/max"),
+            pointer.child(Segment::Name("max")),
             format!("`min` ({min}) is larger than `max` ({max})"),
         ));
     }
@@ -575,7 +642,7 @@ fn check_constraints(setting: &Setting, pointer: &str, problems: &mut Vec<Proble
     {
         problems.push(problem(
             "definition-invalid-range",
-            format!("{pointer}/max_length"),
+            pointer.child(Segment::Name("max_length")),
             format!("`min_length` ({min}) is larger than `max_length` ({max})"),
         ));
     }
@@ -585,7 +652,7 @@ fn check_constraints(setting: &Setting, pointer: &str, problems: &mut Vec<Proble
             if let Some(bound) = bound.filter(|bound| bound.fract() != 0.0) {
                 problems.push(problem(
                     "definition-invalid-range",
-                    format!("{pointer}/{field}"),
+                    pointer.child(Segment::Name(field)),
                     format!("`{field}` of an `int` setting must be a whole number, not {bound}"),
                 ));
             }
@@ -595,17 +662,19 @@ fn check_constraints(setting: &Setting, pointer: &str, problems: &mut Vec<Proble
     if let Some(Err(_)) = setting.pattern.as_deref().map(regex::Regex::new) {
         problems.push(problem(
             "definition-invalid-pattern",
-            format!("{pointer}/pattern"),
+            pointer.child(Segment::Name("pattern")),
             "`pattern` isn't a valid regular expression",
         ));
     }
 }
 
-fn check_values(setting: &Setting, pointer: &str, problems: &mut Vec<Problem>) {
+fn check_values(setting: &Setting, pointer: Pointer, problems: &mut Vec<Problem>) {
     for (index, choice) in setting.values.iter().enumerate() {
-        let value_pointer = format!("{pointer}/values/{index}/value");
+        let values = pointer.child(Segment::Name("values"));
+        let item = values.child(Segment::Index(index));
+        let value_pointer = item.child(Segment::Name("value"));
         if let Some(message) = value_error(setting, &choice.value) {
-            problems.push(problem("definition-invalid-value", &value_pointer, message));
+            problems.push(problem("definition-invalid-value", value_pointer, message));
         }
         if setting.values[..index]
             .iter()
@@ -620,11 +689,11 @@ fn check_values(setting: &Setting, pointer: &str, problems: &mut Vec<Problem>) {
     }
 }
 
-fn check_default(setting: &Setting, pointer: &str, problems: &mut Vec<Problem>) {
+fn check_default(setting: &Setting, pointer: Pointer, problems: &mut Vec<Problem>) {
     let Some(value) = &setting.default else {
         return;
     };
-    let pointer = format!("{pointer}/default");
+    let pointer = pointer.child(Segment::Name("default"));
     if let Some(message) = value_error(setting, value) {
         problems.push(problem("definition-invalid-default", pointer, message));
     } else if !setting.values.is_empty()
@@ -644,7 +713,7 @@ fn check_default(setting: &Setting, pointer: &str, problems: &mut Vec<Problem>) 
 fn check_windows_format(
     setting: &Setting,
     windows: &WindowsNode,
-    pointer: &str,
+    pointer: Pointer,
     problems: &mut Vec<Problem>,
 ) {
     let formats = windows_formats(setting.value_type);
@@ -656,7 +725,9 @@ fn check_windows_format(
             .join(" or ");
         problems.push(problem(
             "definition-windows-format",
-            format!("{pointer}/windows/format"),
+            pointer
+                .child(Segment::Name("windows"))
+                .child(Segment::Name("format")),
             format!(
                 "`{}` format doesn't fit `{}` settings; use {expected}",
                 format_name(windows.format),
