@@ -156,6 +156,7 @@ async fn send_once(
     }
     request.body = Bytes::from(serde_json::json!({"mdm": push_magic}).to_string());
     let response = state
+        .net
         .egress
         .send(Policy::Trusted, request)
         .await
@@ -183,7 +184,7 @@ async fn send_with_retries(
         match send_once(
             state,
             &identity,
-            &state.apns_url,
+            &state.server.apns_url,
             &credentials.topic,
             token,
             push_magic,
@@ -215,22 +216,29 @@ pub async fn push_device(
     let Some((token, push_magic)) = device.apple().and_then(|apple| apple.push()) else {
         return Err("the device has not registered an APNs push token".to_owned());
     };
-    let credentials =
-        match active_credentials(&state.depot, &state.crypto, state.now(), tenant).await {
-            Ok(Some(credentials)) => credentials,
-            Ok(None) => {
-                tracing::warn!(%tenant, "apple push: tenant has no active APNs certificate");
-                return Err("the tenant has no active APNs certificate".to_owned());
-            }
-            Err(error) => {
-                tracing::error!(%tenant, %error, "apple push: APNs certificate is unusable");
-                return Err(format!("the tenant APNs certificate is unusable: {error}"));
-            }
-        };
+    let credentials = match active_credentials(
+        &state.store.depot,
+        &state.secrets.crypto,
+        state.now(),
+        tenant,
+    )
+    .await
+    {
+        Ok(Some(credentials)) => credentials,
+        Ok(None) => {
+            tracing::warn!(%tenant, "apple push: tenant has no active APNs certificate");
+            return Err("the tenant has no active APNs certificate".to_owned());
+        }
+        Err(error) => {
+            tracing::error!(%tenant, %error, "apple push: APNs certificate is unusable");
+            return Err(format!("the tenant APNs certificate is unusable: {error}"));
+        }
+    };
     match send_with_retries(state, &credentials, token, push_magic).await {
         Ok(()) => {
             let now = state.now();
             if let Err(error) = state
+                .store
                 .depot
                 .device_change(tenant, &device.id, DeviceChange::Woken, now)
                 .await
@@ -243,6 +251,7 @@ pub async fn push_device(
             tracing::warn!(%tenant, device = %device.id, %error, "apple push: clearing rejected token");
             let now = state.now();
             if let Err(error) = state
+                .store
                 .depot
                 .device_change(tenant, &device.id, DeviceChange::ClearPush, now)
                 .await
@@ -271,12 +280,14 @@ pub async fn push_sync(
     let recorded = match &result {
         Ok(()) => {
             state
+                .store
                 .depot
                 .device_action_mark_delivered(tenant, &device.id, action_id, now)
                 .await
         }
         Err(error) => {
             state
+                .store
                 .depot
                 .device_action_fail(
                     tenant,
@@ -299,7 +310,12 @@ pub async fn push_sync(
 
 /// Push every user channel on a device.
 async fn push_user_channels(state: &ApiState, tenant: &TenantId, device_id: &DeviceId) {
-    let Ok(channels) = state.depot.apple_user_channel_list(tenant, device_id).await else {
+    let Ok(channels) = state
+        .store
+        .depot
+        .apple_user_channel_list(tenant, device_id)
+        .await
+    else {
         return;
     };
     for channel in channels {
@@ -326,16 +342,23 @@ pub async fn push_user_channel(
     let (Some(token), Some(push_magic)) = (token, push_magic) else {
         return;
     };
-    let credentials =
-        match active_credentials(&state.depot, &state.crypto, state.now(), tenant).await {
-            Ok(Some(credentials)) => credentials,
-            _ => return,
-        };
+    let credentials = match active_credentials(
+        &state.store.depot,
+        &state.secrets.crypto,
+        state.now(),
+        tenant,
+    )
+    .await
+    {
+        Ok(Some(credentials)) => credentials,
+        _ => return,
+    };
     match send_with_retries(state, &credentials, token, push_magic).await {
         Ok(()) => {}
         Err(error @ PushError::Rejected(_)) => {
             tracing::warn!(%tenant, device = %device_id, user = %user_id, %error, "apple push: clearing rejected user token");
             let _ = state
+                .store
                 .depot
                 .apple_user_channel_clear_push(tenant, device_id, user_id)
                 .await;
@@ -358,7 +381,7 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
             limit: 100,
             cursor: cursor.clone(),
         };
-        let page = match state.depot.device_list_all(&tenant, filter).await {
+        let page = match state.store.depot.device_list_all(&tenant, filter).await {
             Ok(page) => page,
             Err(error) => {
                 tracing::error!(%tenant, %error, "apple push: could not list devices");

@@ -150,7 +150,7 @@ pub(super) async fn mdm_response(
     body: &[u8],
     peer: Option<IpAddr>,
 ) -> Response<Body> {
-    let origin = client_origin(peer, headers, &state.origin);
+    let origin = client_origin(peer, headers, &state.server.origin);
     let caller = match verify_mdm(&state, headers, body, origin).await {
         Ok(caller) => caller,
         Err(response) => return response,
@@ -213,6 +213,7 @@ pub(super) async fn mdm_response(
     {
         let now = state.now();
         let _ = state
+            .store
             .depot
             .device_action_complete_pending(bound, CommandKind::Action(DeviceActionKind::Sync), now)
             .await;
@@ -249,7 +250,12 @@ async fn handle_authenticate(
     };
     let device_id = match caller {
         MdmCaller::Enrolling { .. } => {
-            match state.depot.apple_device_id_for_udid(&tenant, &udid).await {
+            match state
+                .store
+                .depot
+                .apple_device_id_for_udid(&tenant, &udid)
+                .await
+            {
                 Ok(Some(id)) => id,
                 Ok(None) => caller.unbound(&state).principal().device.clone(),
                 Err(error) => {
@@ -308,6 +314,7 @@ async fn handle_authenticate(
         Err(error) => return checkin_failed(&state, &grant, checkin, error).await,
     };
     let outcome = state
+        .store
         .depot
         .apple_device_authenticate(
             &grant,
@@ -377,6 +384,7 @@ async fn change_checkin(
     now: Timestamp,
 ) -> Result<(), Response<Body>> {
     match state
+        .store
         .depot
         .apple_device_change(grant, checkin.clone(), change, declarations, now)
         .await
@@ -441,22 +449,24 @@ async fn handle_checkin(
             };
             checked_in(&state, bound, checkin, reply).await
         }
-        CheckinRequest::CheckOut(_) => match state.depot.apple_device_checkout(bound, now).await {
-            Ok(Some(_)) => ok(),
-            Ok(None) => {
-                answered(
-                    &state,
-                    bound,
-                    checkin,
-                    Outcome::Denied {
-                        reason: "the device can't check out from its state".to_owned(),
-                    },
-                    ok(),
-                )
-                .await
+        CheckinRequest::CheckOut(_) => {
+            match state.store.depot.apple_device_checkout(bound, now).await {
+                Ok(Some(_)) => ok(),
+                Ok(None) => {
+                    answered(
+                        &state,
+                        bound,
+                        checkin,
+                        Outcome::Denied {
+                            reason: "the device can't check out from its state".to_owned(),
+                        },
+                        ok(),
+                    )
+                    .await
+                }
+                Err(error) => checkin_failed(&state, bound, checkin, error).await,
             }
-            Err(error) => checkin_failed(&state, bound, checkin, error).await,
-        },
+        }
         CheckinRequest::GetToken(_) => {
             refuse(
                 &state,
@@ -472,6 +482,7 @@ async fn handle_checkin(
             let token = message.token.as_ref().to_vec();
             if let Some(user_id) = message.user_id.clone() {
                 match state
+                    .store
                     .depot
                     .apple_user_channel_upsert(
                         bound,
@@ -511,6 +522,7 @@ async fn handle_checkin(
                 }
             } else {
                 match state
+                    .store
                     .depot
                     .apple_device_token_update(
                         bound,
@@ -623,7 +635,7 @@ async fn manifest_or_empty(
         Ok(None) => {}
         Err(error) => return Err(internal_error(error)),
     }
-    let tenant_record = match state.depot.tenant_get(tenant).await {
+    let tenant_record = match state.store.depot.tenant_get(tenant).await {
         Ok(Some(record)) => record,
         Ok(None) => {
             return Err(problem(
@@ -881,6 +893,7 @@ async fn handle_command_results(
     };
     let errors = report.error_chain.iter().map(device_error).collect();
     let next = state
+        .store
         .depot
         .apple_command_report(
             bound,
@@ -960,6 +973,7 @@ fn command_pin(state: &ApiState, command: &DeviceActionRecord) -> Result<Option<
         return Ok(None);
     };
     state
+        .secrets
         .crypto
         .decrypt_string(&pin_purpose(&command.id), secret)
         .map(Some)
@@ -1074,6 +1088,7 @@ pub(super) async fn asset_response(
         return problem(StatusCode::NOT_FOUND, "not-found", "asset not found");
     };
     let bytes = match state
+        .store
         .storage
         .get(&crate::deploy::keys::apple_asset_key(
             &tenant,

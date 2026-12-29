@@ -341,6 +341,12 @@ pub fn account_access<'a>(
         .collect()
 }
 
+/// A tenant's record and compiled access, for a request.
+pub struct TenantContext {
+    pub tenant: Tenant,
+    pub access: Arc<CompiledAccess>,
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -564,10 +570,4 @@ mod tests {
         }
         assert!(answered.next().is_none());
     }
-}
-
-/// A tenant's record and compiled access, for a request.
-pub struct TenantContext {
-    pub tenant: Tenant,
-    pub access: Arc<CompiledAccess>,
 }

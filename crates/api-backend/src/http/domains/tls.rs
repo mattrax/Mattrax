@@ -59,13 +59,18 @@ pub async fn serves(state: &ApiState, host: &str) -> Result<bool, mttx_depot::Er
     match state.hosts().classify(&host) {
         HostKind::Public => return Ok(true),
         HostKind::Tenant(tenant) => {
-            if state.depot.tenant_get(&tenant).await?.is_some() {
+            if state.store.depot.tenant_get(&tenant).await?.is_some() {
                 return Ok(true);
             }
         }
         HostKind::Other(_) => {}
     }
-    Ok(state.depot.tenant_find_by_host(&host).await?.is_some())
+    Ok(state
+        .store
+        .depot
+        .tenant_find_by_host(&host)
+        .await?
+        .is_some())
 }
 
 /// The one hostname in the `domain` query parameter, normalised.

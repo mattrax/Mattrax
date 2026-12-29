@@ -57,7 +57,7 @@ fn display_code(code: &str) -> String {
 }
 
 fn random_id(state: &ApiState) -> String {
-    let bytes = crypto::random_bytes::<18>(&*state.entropy);
+    let bytes = crypto::random_bytes::<18>(&*state.time.entropy);
     SecretCrypto::base64url(&bytes)
 }
 
@@ -85,6 +85,7 @@ async fn load_open(state: &ApiState, id: &str) -> Result<(HandoffState, Vec<u8>)
 
 async fn load(state: &ApiState, id: &str) -> Result<Option<(HandoffState, Vec<u8>)>, Errors<()>> {
     let Some(raw) = state
+        .store
         .depot
         .ephemeral_get(KIND, id, state.now())
         .await
@@ -120,6 +121,7 @@ async fn apply_transition(
         None => None,
     };
     let written = state
+        .store
         .depot
         .ephemeral_put(
             KIND,
@@ -183,12 +185,12 @@ pub async fn create_cli(
         state.env().tenant_context(tenant, false).await?;
     }
     let id = random_id(state);
-    let device_secret = crate::identity::tokens::generate_secret(&*state.entropy);
+    let device_secret = crate::identity::tokens::generate_secret(&*state.time.entropy);
     let subject = Subject::Cli {
         device_secret_sha256: hash_hex(&device_secret),
         tenant,
     };
-    let entropy = HandoffEntropy(&*state.entropy);
+    let entropy = HandoffEntropy(&*state.time.entropy);
     let transition = run::<Handoff>(None, Event::Start { subject }, &cx(state, &entropy))
         .map_err(|error| internal(format!("handoff machine refused start: {error:?}")))?;
     let base = started(&transition)?;
@@ -260,8 +262,8 @@ pub async fn signed_in(
     origin: Option<RequestOrigin>,
 ) -> Result<String, Errors<()>> {
     let (handoff, raw) = load_open(state, id).await?;
-    let binding_secret = crate::identity::tokens::generate_secret(&*state.entropy);
-    let entropy = HandoffEntropy(&*state.entropy);
+    let binding_secret = crate::identity::tokens::generate_secret(&*state.time.entropy);
+    let entropy = HandoffEntropy(&*state.time.entropy);
     let transition = run::<Handoff>(
         Some(&handoff),
         Event::SignIn {
@@ -305,7 +307,7 @@ pub async fn decide(
         | HandoffState::Confirmed { .. }
         | HandoffState::Denied { .. } => Ok(None),
     };
-    let entropy = HandoffEntropy(&*state.entropy);
+    let entropy = HandoffEntropy(&*state.time.entropy);
     let transition = run::<Handoff>(
         Some(&handoff),
         Event::Decide {
@@ -368,7 +370,7 @@ pub async fn token(
     else {
         return Err(PostOAuthTokenError::ExpiredToken);
     };
-    let entropy = HandoffEntropy(&*state.entropy);
+    let entropy = HandoffEntropy(&*state.time.entropy);
     let transition = run::<Handoff>(
         Some(&handoff),
         Event::Take {
@@ -428,8 +430,8 @@ pub async fn create_android(
     tenant: &TenantId,
     device: AndroidDevice,
 ) -> Result<AndroidStart, Errors<()>> {
-    let id = EnrollmentSessionId::generate(&*state.clock, &*state.entropy);
-    let entropy = HandoffEntropy(&*state.entropy);
+    let id = EnrollmentSessionId::generate(&*state.time.clock, &*state.time.entropy);
+    let entropy = HandoffEntropy(&*state.time.entropy);
     let subject = Subject::Android {
         tenant: tenant.clone(),
         device,
@@ -475,7 +477,7 @@ pub async fn android_grant(
         .await
         .map_err(|_| GrantError::Failed("could not read the handoff".to_owned()))?
         .ok_or(GrantError::Gone)?;
-    let entropy = HandoffEntropy(&*state.entropy);
+    let entropy = HandoffEntropy(&*state.time.entropy);
     let transition = run::<Handoff>(
         Some(&handoff),
         Event::Grant {

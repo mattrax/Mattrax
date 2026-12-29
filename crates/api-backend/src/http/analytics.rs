@@ -78,6 +78,7 @@ async fn forward(
         }
     }
     let response = state
+        .net
         .egress
         .send(Policy::Trusted, upstream)
         .await

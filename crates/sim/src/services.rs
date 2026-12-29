@@ -1045,7 +1045,7 @@ impl World {
         };
         let replica = self.replica(replica);
         let state = Arc::clone(&self.replicas[replica].state);
-        if !state.services.status().connected {
+        if !state.cloud.services.status().connected {
             self.coverage.insert("usage-not-connected");
             return Ok(());
         }
@@ -1114,7 +1114,7 @@ impl World {
         let allowed = self.role_of(actor, index) == Some(Role::Administrator);
         let state = Arc::clone(&self.replicas[replica].state);
         let services_on = state.services_enabled();
-        let connected = state.services.status().connected;
+        let connected = state.cloud.services.status().connected;
         let left = self
             .services
             .server_key()

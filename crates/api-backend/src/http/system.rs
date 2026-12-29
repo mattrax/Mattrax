@@ -15,14 +15,14 @@ pub fn health(state: Arc<ApiState>) -> ErasedEndpoint {
         let state = Arc::clone(&state);
         async move {
             let version = Version::parse(mttx_version::version!()).unwrap_or_default();
-            let storage = match state.storage.health().await {
+            let storage = match state.store.storage.health().await {
                 Ok(()) => HealthStatus::Ok,
                 Err(error) => {
                     tracing::error!(%error, "health: storage is unavailable");
                     HealthStatus::Unavailable
                 }
             };
-            let depot = match state.depot.health().await {
+            let depot = match state.store.depot.health().await {
                 Ok(()) => HealthStatus::Ok,
                 Err(error) => {
                     tracing::error!(%error, "health: the depot is unavailable");
@@ -45,9 +45,9 @@ pub fn health(state: Arc<ApiState>) -> ErasedEndpoint {
                     key_id,
                 },
                 tenant_creation: TenantCreation {
-                    services: state.tenant_creators.accepts_services_grants(),
-                    any_account: state.tenant_creators.services,
-                    secret: !state.tenant_creators.secrets.is_empty(),
+                    services: state.server.tenant_creators.accepts_services_grants(),
+                    any_account: state.server.tenant_creators.services,
+                    secret: !state.server.tenant_creators.secrets.is_empty(),
                 },
             };
             if storage == HealthStatus::Ok && depot == HealthStatus::Ok {

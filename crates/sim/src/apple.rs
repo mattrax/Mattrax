@@ -1216,6 +1216,7 @@ impl World {
         let actor = grant.principal().actor.clone();
         let encrypted_key = self.replicas[0]
             .state
+            .secrets
             .crypto
             .encrypt_bytes(
                 &mttx_api_backend::jobs::apple_push::key_purpose(&tenant_id, id.as_str()),

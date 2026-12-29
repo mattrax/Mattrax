@@ -20,7 +20,7 @@ use ruse_openapi::OpenAPI;
 
 use crate::deploy::deployment_lint::{management_host_of, render_yaml};
 use crate::deploy::keys::object_key;
-use crate::http::deployments::deployment_prepare::{
+use crate::http::deployment_prepare::{
     Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
     store_config,
 };
@@ -65,7 +65,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let compiled = if missing.is_empty() {
                 let compilation = compile(
                     &state.deploy(),
-                    &state.apple_pki,
+                    &state.secrets.apple_pki,
                     &tenant,
                     &checked,
                     Stage::Existing,
@@ -87,6 +87,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 })
                 .collect();
             let result = state
+                .store
                 .depot
                 .deployment_draft_create(
                     grant,
@@ -132,6 +133,7 @@ fn refresh_deployment_uploads(state: Arc<ApiState>) -> Handled<Deployments> {
             let planned = plan_uploads(&state, &missing)?;
             let hashes: Vec<Sha256> = missing.iter().map(|file| file.sha256.clone()).collect();
             state
+                .store
                 .depot
                 .deployment_draft_mark_uploaded(grant, deployment, &hashes)
                 .await
@@ -154,12 +156,14 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let grant: &Grant<DeploymentsWrite> = req.provided.get();
             let DeploymentPath { tenant, deployment } = &req.path;
             let Some(draft) = state
+                .store
                 .depot
                 .deployment_draft(grant, deployment)
                 .await
                 .or_internal()?
             else {
                 let committed = state
+                    .store
                     .depot
                     .deployment_is_committed(grant, deployment)
                     .await
@@ -184,7 +188,7 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 let checked = check(&state.deploy(), tenant, config, Stage::Existing)?;
                 let compilation = compile(
                     &state.deploy(),
-                    &state.apple_pki,
+                    &state.secrets.apple_pki,
                     tenant,
                     &checked,
                     Stage::Existing,
@@ -192,6 +196,7 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .await?;
                 let bundles = store_bundles(&state.deploy(), tenant, &compilation).await?;
                 let recorded = state
+                    .store
                     .depot
                     .deployment_draft_compile(grant, deployment, compiled_of(bundles, &compilation))
                     .await
@@ -202,11 +207,13 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             }
 
             let objects = state
+                .store
                 .depot
                 .deployment_objects(grant, deployment)
                 .await
                 .or_internal()?;
             let pending = state
+                .store
                 .depot
                 .deployment_object_deletions_among(grant, &objects)
                 .await
@@ -217,6 +224,7 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             for (kind, sha256) in objects {
                 if kind != ObjectKind::File
                     && state
+                        .store
                         .storage
                         .head(&object_key(tenant, kind, &sha256))
                         .await
@@ -228,6 +236,7 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             }
 
             match state
+                .store
                 .depot
                 .deployment_commit(grant, deployment)
                 .await
@@ -254,6 +263,7 @@ fn create_deployment_downloads(state: Arc<ApiState>) -> Handled<Deployments> {
             let DeploymentPath { tenant, deployment } = &req.path;
             let request: CreateDeploymentDownloadsRequest = req.payload;
             let referenced = state
+                .store
                 .depot
                 .deployment_files(grant, deployment)
                 .await
@@ -289,6 +299,7 @@ fn create_deployment_downloads(state: Arc<ApiState>) -> Handled<Deployments> {
                 );
             }
             state
+                .store
                 .depot
                 .file_downloads_issued(grant, &request.sha256)
                 .await
@@ -358,6 +369,7 @@ async fn files_to_upload(
         .map(|file| (ObjectKind::File, file.sha256.clone()))
         .collect();
     let pending = state
+        .store
         .depot
         .deployment_object_deletions_among(grant, &objects)
         .await
@@ -411,6 +423,7 @@ async fn live_draft(
     deployment: &DeploymentId,
 ) -> Result<DraftRecord, Errors<()>> {
     state
+        .store
         .depot
         .deployment_draft(grant, deployment)
         .await
@@ -425,6 +438,7 @@ async fn stored_config(
     sha256: &Sha256,
 ) -> Result<ResolvedConfig, Errors<()>> {
     let bytes = state
+        .store
         .storage
         .get(&object_key(tenant, ObjectKind::Config, sha256))
         .await
@@ -462,6 +476,7 @@ fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
             let ListDeploymentsQuery { limit, cursor } = req.query;
             let limit = limit.unwrap_or(20).clamp(1, 100);
             let page = state
+                .store
                 .depot
                 .deployment_list(grant, Page { limit, cursor })
                 .await
@@ -482,6 +497,7 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let grant: &Grant<DeploymentsRead> = req.provided.get();
             let DeploymentPath { tenant, deployment } = &req.path;
             let record = state
+                .store
                 .depot
                 .deployment_get(grant, deployment)
                 .await
@@ -539,6 +555,7 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
                     )
                 })?;
             state
+                .store
                 .depot
                 .deployment_config_read(grant, deployment)
                 .await
@@ -593,7 +610,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let DeploymentPath { deployment, .. } = &req.path;
             let ApproveDeploymentRequest { force } = req.payload;
             let current = state
-                .depot
+                .store.depot
                 .tenant_get(tenant)
                 .await
                 .or_internal()?
@@ -627,12 +644,12 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let mut warnings = Vec::new();
             if current.management_host != management_host {
                 let enrolled = state
-                    .depot
+                    .store.depot
                     .tenant_enrolled_device_count(tenant)
                     .await
                     .or_internal()?;
                 if enrolled > 0 {
-                    warnings.push(crate::http::deployments::warnings::management_host_changed(enrolled));
+                    warnings.push(crate::http::warnings::management_host_changed(enrolled));
                 }
             }
             let access = state.env()
@@ -644,7 +661,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 || !access.permissions(&approver).contains(&Permission::DeploymentsApprove)
             {
                 state
-                    .depot
+                    .store.depot
                     .deployment_approval_refused(
                         grant,
                         deployment,
@@ -667,7 +684,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 verified_domain,
             };
             match state
-                .depot
+                .store.depot
                 .deployment_approve(grant, deployment.clone(), plan)
                 .await
                 .or_internal()?

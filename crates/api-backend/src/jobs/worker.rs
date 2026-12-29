@@ -23,22 +23,29 @@ pub async fn run(state: Arc<ApiState>) {
 /// Ensure the management key exists, finish stalled unenrolls and report usage.
 pub async fn run_once(state: &ApiState) {
     crate::jobs::services::report_all(state).await;
-    if let Err(error) = state.management_key.info().await {
+    if let Err(error) = state.secrets.management_key.info().await {
         tracing::error!(%error, "android management key: could not ensure key");
     }
     let now = state.now();
-    let unenroll_cutoff =
-        now.add_minutes(-(state.mdm.unenroll_unconfirmed_hours.clamp(1, 24 * 365) * 60));
+    let unenroll_cutoff = now.add_minutes(
+        -(state
+            .server
+            .mdm
+            .unenroll_unconfirmed_hours
+            .clamp(1, 24 * 365)
+            * 60),
+    );
     let cleanup = lease::while_held(
-        &state.depot,
-        &*state.clock,
-        &*state.entropy,
+        &state.store.depot,
+        &*state.time.clock,
+        &*state.time.entropy,
         "android-cleanup",
         ANDROID_CLEANUP_LEASE,
         ANDROID_CLEANUP_SECONDS,
         || async {
-            let grant = state.authority.background().system_server::<Sweep>();
+            let grant = state.server.authority.background().system_server::<Sweep>();
             state
+                .store
                 .depot
                 .android_cleanup(&grant, now, unenroll_cutoff)
                 .await

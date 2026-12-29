@@ -84,7 +84,7 @@ fn list_audit_events(state: Arc<ApiState>) -> Handled<Audit> {
             };
             let limit = req.query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
             let page = state
-                .depot
+                .store.depot
                 .audit_list(grant.tenant(), &filter, cursor, limit)
                 .await
                 .or_internal()?;
@@ -104,6 +104,7 @@ fn get_audit_event(state: Arc<ApiState>) -> Handled<Audit> {
             let grant: &Grant<AuditRead> = req.provided.get();
             let AuditEventPath { event, .. } = req.path;
             let found = state
+                .store
                 .depot
                 .audit_get(grant.tenant(), &event)
                 .await
@@ -135,7 +136,12 @@ fn stream_audit_events(state: Arc<ApiState>) -> Handled<Audit> {
                 None => Follow::start(now, Start::Now),
                 Some(value) => {
                     let found = match value.to_str().ok().map(AuditEventId::parse) {
-                        Some(Ok(id)) => state.depot.audit_get(&tenant, &id).await.or_internal()?,
+                        Some(Ok(id)) => state
+                            .store
+                            .depot
+                            .audit_get(&tenant, &id)
+                            .await
+                            .or_internal()?,
                         _ => None,
                     };
                     match found {
@@ -200,6 +206,7 @@ impl Tail {
             let after = read.after.map(|(at, id)| AuditCursor { at, id });
             let page = self
                 .state
+                .store
                 .depot
                 .audit_since(
                     &self.tenant,

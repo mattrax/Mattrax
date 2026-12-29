@@ -409,11 +409,13 @@ fn storage_backend(url: &str) -> Result<StorageBackend, Error> {
 async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> Result<(), Error> {
     // Fail before opening a socket if either backend is unreachable.
     state
+        .store
         .storage
         .health()
         .await
         .map_err(|error| format!("storage health check failed: {error}"))?;
     state
+        .store
         .depot
         .health()
         .await
@@ -491,14 +493,14 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         }
     });
     router = router.nest("/mdm/v1", android);
-    if state.settings.analytics {
+    if state.server.settings.analytics {
         router = router.nest(
             mttx_api_backend::http::analytics::PROXY_PREFIX,
             mttx_api_backend::http::analytics::proxy(Arc::clone(&state)),
         );
     }
     let assets = static_assets();
-    let document = ui_document(&assets, state.settings.analytics).await?;
+    let document = ui_document(&assets, state.server.settings.analytics).await?;
     let router = router.fallback(move |request| {
         let mut response = assets.serve(&request);
         if is_ui_document(&response) {
@@ -526,8 +528,8 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     println!(
         "Started Mattrax({}) using {} {}, listening on {address}",
         mttx_version::version!(),
-        state.storage.kind(),
-        state.depot.kind(),
+        state.store.storage.kind(),
+        state.store.depot.kind(),
     );
     println!("listening on http://{listen}");
     println!("docs: http://{listen}/api/docs");

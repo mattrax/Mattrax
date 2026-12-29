@@ -334,7 +334,7 @@ async fn admit_tenant(
         return Err(tenant_session_expired(&context, &caller));
     }
     let permissions = context.access.permissions(&caller);
-    let origin = client_origin(incoming.peer, &incoming.headers, &state.origin);
+    let origin = client_origin(incoming.peer, &incoming.headers, &state.server.origin);
     let identity = Identity::new(
         caller.identity.clone(),
         credential,
@@ -380,7 +380,12 @@ where
                 &refusal,
                 path,
             );
-            state.depot.audit_append(&event).await.map_err(internal)?;
+            state
+                .store
+                .depot
+                .audit_append(&event)
+                .await
+                .map_err(internal)?;
             if permissions.is_empty() {
                 Err(no_access(identity.session.is_some()))
             } else {
@@ -439,6 +444,7 @@ impl<R: Requirement> ruse::Layer for TenantLayer<R> {
             incoming.uri.path(),
             |identity, permissions| {
                 self.state
+                    .server
                     .authority
                     .tenant::<R>(identity, tenant.clone(), permissions)
             },
@@ -465,9 +471,11 @@ impl<R: Requirement> ruse::Layer for DeletedTenantLayer<R> {
             &tenant,
             incoming.uri.path(),
             |identity, permissions| {
-                self.state
-                    .authority
-                    .deleted_tenant::<R>(identity, tenant.clone(), permissions)
+                self.state.server.authority.deleted_tenant::<R>(
+                    identity,
+                    tenant.clone(),
+                    permissions,
+                )
             },
         )
         .await?;
@@ -482,7 +490,7 @@ fn denied(reason: &Denied) -> Errors<()> {
 
 /// A new audit event identifier, from the server's clock and entropy.
 pub fn new_event_id(state: &ApiState) -> AuditEventId {
-    AuditEventId::generate(&*state.clock, &*state.entropy)
+    AuditEventId::generate(&*state.time.clock, &*state.time.entropy)
 }
 
 /// The grant a device holds once it has authenticated over a device protocol: the device itself,
@@ -498,7 +506,7 @@ pub fn device_grant(
     tenant: TenantId,
     origin: Option<RequestOrigin>,
 ) -> DeviceGrant {
-    state.authority.device(
+    state.server.authority.device(
         mttx_authz::Device {
             device,
             platform,
@@ -523,6 +531,7 @@ where
         AuditData::AuthSessionUsed {},
     );
     state
+        .store
         .depot
         .audit_session_first_use(&first_use_hint(grant.principal()), &event)
         .await
@@ -561,7 +570,12 @@ pub async fn record(
         outcome,
         data,
     );
-    state.depot.audit_append(&event).await.map_err(internal)
+    state
+        .store
+        .depot
+        .audit_append(&event)
+        .await
+        .map_err(internal)
 }
 
 /// Records that a sign-in succeeded. The caller names the tenant the sign-in is for: a tenant
@@ -684,6 +698,7 @@ pub async fn stream_access<R: Requirement>(
     }
     let permissions = context.access.permissions(&caller);
     match state
+        .server
         .authority
         .tenant::<R>(identity.clone(), tenant.clone(), &permissions)
     {
@@ -698,6 +713,7 @@ pub async fn stream_access<R: Requirement>(
                 path,
             );
             state
+                .store
                 .depot
                 .audit_append(&event)
                 .await

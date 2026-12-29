@@ -118,6 +118,7 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         assert_eq!(
             server
                 .state
+                .secrets
                 .crypto
                 .decrypt(&tenant.id, &name, &envelope)
                 .unwrap(),

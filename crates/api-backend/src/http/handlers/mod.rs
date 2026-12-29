@@ -1,3 +1,4 @@
+pub mod branding;
 pub mod handlers_audit;
 pub mod handlers_auth;
 pub mod handlers_deployments;

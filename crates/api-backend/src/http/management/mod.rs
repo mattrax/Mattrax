@@ -95,7 +95,7 @@ pub async fn handle_request(
     let Some(route) = path.strip_prefix(MDM_PREFIX) else {
         return not_found();
     };
-    let origin = client_origin(peer, headers, &state.origin);
+    let origin = client_origin(peer, headers, &state.server.origin);
     let session_complete = route
         .strip_prefix(ROUTE_ENROLL_SESSIONS)
         .and_then(|rest| rest.strip_prefix('/'))

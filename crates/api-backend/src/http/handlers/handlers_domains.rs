@@ -236,6 +236,7 @@ fn get_domains(state: Arc<ApiState>) -> Handled<Domains> {
             let grant: &Grant<DeploymentsRead> = req.provided.get();
             let id = grant.tenant();
             let tenant = state
+                .store
                 .depot
                 .tenant_get(id)
                 .await
@@ -287,6 +288,7 @@ fn get_domain_status(state: Arc<ApiState>) -> Handled<Domains> {
                 },
             )?;
             let tenant = state
+                .store
                 .depot
                 .tenant_get(id)
                 .await

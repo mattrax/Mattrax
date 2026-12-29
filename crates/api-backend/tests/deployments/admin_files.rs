@@ -140,7 +140,7 @@ async fn blob_tokens_for_an_unknown_tenant_are_not_found() {
     let sha = Sha256::from_bytes(&bytes);
     let exp = server.state.now().add_minutes(15).unix_timestamp();
     let get = blob_token::sign(
-        &server.state.crypto,
+        &server.state.secrets.crypto,
         &Token::Get {
             tenant: ghost.clone(),
             sha256: sha.clone(),
@@ -149,7 +149,7 @@ async fn blob_tokens_for_an_unknown_tenant_are_not_found() {
     )
     .unwrap();
     let put = blob_token::sign(
-        &server.state.crypto,
+        &server.state.secrets.crypto,
         &Token::Put {
             tenant: ghost.clone(),
             sha256: sha.clone(),
@@ -159,7 +159,7 @@ async fn blob_tokens_for_an_unknown_tenant_are_not_found() {
     )
     .unwrap();
     let part = blob_token::sign(
-        &server.state.crypto,
+        &server.state.secrets.crypto,
         &Token::Part {
             tenant: ghost,
             sha256: sha,

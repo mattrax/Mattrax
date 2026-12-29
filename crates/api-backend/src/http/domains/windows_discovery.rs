@@ -374,15 +374,15 @@ async fn resolve(
     email: &str,
 ) -> Result<Option<Tenant>, mttx_depot::Error> {
     let by_host = match state.hosts().classify(&normalise_host(host)) {
-        HostKind::Tenant(id) => state.depot.tenant_get(&id).await?,
-        HostKind::Other(name) => state.depot.tenant_find_by_host(&name).await?,
+        HostKind::Tenant(id) => state.store.depot.tenant_get(&id).await?,
+        HostKind::Other(name) => state.store.depot.tenant_find_by_host(&name).await?,
         HostKind::Public => None,
     };
     if by_host.is_some() {
         return Ok(by_host);
     }
     match email_domain(email) {
-        Some(domain) => state.depot.tenant_find_by_domain(&domain).await,
+        Some(domain) => state.store.depot.tenant_find_by_domain(&domain).await,
         None => Ok(None),
     }
 }

@@ -106,6 +106,7 @@ pub(crate) async fn ensure_device_information_queued<R, P>(
     now: Timestamp,
 ) -> Result<bool, String> {
     let outcome = state
+        .store
         .depot
         .device_command_queue(
             grant,
@@ -214,6 +215,7 @@ pub(super) async fn append_checkin<S: TenantScoped>(
         },
     );
     state
+        .store
         .depot
         .audit_append(&event)
         .await
@@ -345,6 +347,7 @@ pub(super) async fn verify_mdm(
     })?;
     let now = state.now();
     let issuance = state
+        .store
         .depot
         .apple_certificate_find_by_serial(&certificate.serial())
         .await
@@ -363,6 +366,7 @@ pub(super) async fn verify_mdm(
             )
         })?;
     state
+        .secrets
         .apple_pki
         .verify_issued_certificate(&issuance.tenant_id, certificate.to_der(), now)
         .await
@@ -374,6 +378,7 @@ pub(super) async fn verify_mdm(
             )
         })?;
     let device = state
+        .store
         .depot
         .device_by_certificate(&issuance.id)
         .await

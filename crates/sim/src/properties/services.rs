@@ -169,7 +169,7 @@ impl World {
             if !replica.state.services_enabled() {
                 continue;
             }
-            if !replica.state.services.status().connected || !connected.contains(&index) {
+            if !replica.state.cloud.services.status().connected || !connected.contains(&index) {
                 return Err(fail(format!(
                     "replica {index} isn't connected to Cloud Services after healing (Cloud Services sees {connected:?})"
                 )));

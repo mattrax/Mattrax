@@ -70,10 +70,10 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
             }
             let now = state.now();
             let id = new_request_id(&state);
-            let key = apple_certs::PrivateKey::generate_rsa_2048(&mut EntropyRng::new(&*state.entropy))
+            let key = apple_certs::PrivateKey::generate_rsa_2048(&mut EntropyRng::new(&*state.time.entropy))
                 .map_err(|error| internal(format!("generate APNs key: {error}")))?;
             let organization = state
-                .depot
+                .store.depot
                 .tenant_get(&tenant)
                 .await
                 .or_internal()?
@@ -87,7 +87,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 .to_pkcs8_pem()
                 .map_err(|error| internal(error.to_string()))?;
             let encrypted_key = state
-                .crypto
+                .secrets.crypto
                 .encrypt_string(&key_purpose(&tenant, id.as_str()), &key_pem)
                 .or_internal()?;
 
@@ -111,7 +111,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 Err(CallError::Internal(error)) => return Err(internal(error)),
             };
             state
-                .depot
+                .store.depot
                 .apple_apns_request_create(
                     grant,
                     NewAppleApnsRequest {
@@ -143,7 +143,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
             let tenant = grant.tenant().clone();
             let now = state.now();
             let records = state
-                .depot
+                .store.depot
                 .apple_apns_request_list(&tenant)
                 .await
                 .or_internal()?;
@@ -172,7 +172,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                         ));
                     };
                     let key_pem = state
-                        .crypto
+                        .secrets.crypto
                         .decrypt_bytes(&key_purpose(&tenant, request.id.as_str()), &request.encrypted_key)
                         .map_err(|error| internal(format!("decrypt pending APNs key: {error}")))?;
                     let key_pem = String::from_utf8(key_pem)
@@ -259,7 +259,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                         .to_pkcs8_pem()
                         .map_err(|error| internal(error.to_string()))?;
                     let encrypted_key = state
-                        .crypto
+                        .secrets.crypto
                         .encrypt_string(&key_purpose(&tenant, id.as_str()), &key_pem)
                         .or_internal()?;
                     ApnsImportSource::OwnKey {
@@ -271,7 +271,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 }
             };
             let record = state
-                .depot
+                .store.depot
                 .apple_apns_import(grant, source, certificate)
                 .await
                 .or_internal()?
@@ -299,6 +299,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
             let tenant = grant.tenant().clone();
             let now = state.now();
             let records = state
+                .store
                 .depot
                 .apple_apns_request_list(&tenant)
                 .await
@@ -328,7 +329,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
             let mut warnings = Vec::new();
             if let Some(active) = certificates.first()
                 && let Some(warning) =
-                    crate::http::deployments::warnings::apns_expiry_warning(active.not_after, now)
+                    crate::http::warnings::apns_expiry_warning(active.not_after, now)
             {
                 warnings.push(Issue {
                     message: format!("{} (Apple ID {})", warning.message, active.apple_id),

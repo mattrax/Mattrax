@@ -86,6 +86,10 @@ pub fn verify(crypto: &SecretCrypto, token: &str, now: Timestamp) -> Result<Toke
     Ok(token)
 }
 
+/// How long a multipart upload's part URLs stay valid, and how long an unfinished
+/// upload is kept before the purge discards it.
+pub(crate) const UPLOAD_LIFETIME_DAYS: i64 = 1;
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -192,7 +196,3 @@ mod tests {
         }
     }
 }
-
-/// How long a multipart upload's part URLs stay valid, and how long an unfinished
-/// upload is kept before the purge discards it.
-pub(crate) const UPLOAD_LIFETIME_DAYS: i64 = 1;

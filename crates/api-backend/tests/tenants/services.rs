@@ -71,14 +71,14 @@ async fn the_server_proves_its_key_and_says_hello() {
     let (server, _cloud, mut socket) = connected().await;
 
     assert!(socket.url.ends_with(mttx_services_sdk::CONNECT_PATH));
-    assert_eq!(server.state.services.client_secret(), None);
+    assert_eq!(server.state.cloud.services.client_secret(), None);
     let hello = hello(&mut socket, greeting()).await;
     assert_eq!(hello.origin, server.public_url());
 
     let health = wait_connected(&server).await;
     assert_eq!(health.services.key_id, socket.key_id);
     assert_eq!(
-        server.state.services.client_secret(),
+        server.state.cloud.services.client_secret(),
         Some(greeting().client_secret)
     );
     assert_eq!(
@@ -249,6 +249,7 @@ async fn store(server: &TestServer, tenant: &mttx_domain::TenantId, allowance: A
     assert!(
         server
             .state
+            .store
             .depot
             .tenant_services_allowance_set(
                 &mttx_testkit::system_grant::<mttx_authz::AllowanceRefresh>(tenant),

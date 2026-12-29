@@ -21,7 +21,7 @@ pub(crate) async fn enrollment_tenant(
     let Ok(id) = TenantId::parse(tenant) else {
         return Ok(None);
     };
-    state.depot.tenant_get(&id).await
+    state.store.depot.tenant_get(&id).await
 }
 
 /// Whether Android and Apple enrollment are enabled in the tenant's active deployment.
@@ -64,7 +64,7 @@ pub fn tenant_enrollment(state: Arc<ApiState>) -> Handled<Tenants> {
             let TenantPath { tenant } = &req.path;
             let (android, apple) = enabled_platforms(&state, tenant).await?;
             let android_key_pin = if android {
-                let key = state.management_key.info().await.or_internal()?;
+                let key = state.secrets.management_key.info().await.or_internal()?;
                 Some(
                     android_dm_protocol::envelope::spki_pin_b64(&key.public_key_spki_b64)
                         .or_internal()?,

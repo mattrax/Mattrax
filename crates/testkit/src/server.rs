@@ -232,6 +232,7 @@ impl TestServerBuilder {
 
         if settings.services_url.is_some() && self.cloud.is_none() {
             state
+                .cloud
                 .services
                 .set_client_secret(crate::fakes::oidc::CLIENT_SECRET.to_owned());
         }
@@ -355,7 +356,7 @@ impl TestServer {
     }
 
     pub fn depot(&self) -> &Depot {
-        self.state.depot.as_ref()
+        self.state.store.depot.as_ref()
     }
 
     /// An unauthenticated request.
@@ -430,7 +431,7 @@ impl TestServer {
     pub async fn tenant_named(&self, name: &str) -> TestTenant {
         let owner = unique_email("owner");
         let id = crate::new_id::<TenantId>();
-        let mut config = match self.state.mattrax {
+        let mut config = match self.state.cloud.mattrax {
             Some(_) => minimal_config(&id, &owner),
             None => offline_config(&id, &owner),
         };
@@ -463,7 +464,7 @@ impl TestServer {
             matches!(created, mttx_depot::TenantCreate::Created(_)),
             "tenant was not created"
         );
-        let token = match self.state.mattrax {
+        let token = match self.state.cloud.mattrax {
             Some(_) => self.session_for(&owner).await,
             None => {
                 self.session_through(
@@ -534,6 +535,7 @@ impl TestServer {
             .collect();
         let sha = mttx_domain::Sha256::from_hex(hex).expect("sha256");
         self.state
+            .store
             .storage
             .put(
                 &mttx_api_backend::deploy::keys::object_key(tenant, ObjectKind::Config, &sha),
@@ -625,6 +627,7 @@ impl TestServer {
                 );
                 Some(
                     self.state
+                        .secrets
                         .crypto
                         .encrypt_string(identity::sign_in::SECRET_PURPOSE, &refresh)
                         .expect("seal the refresh token"),

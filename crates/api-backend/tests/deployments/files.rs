@@ -382,7 +382,7 @@ async fn blob_tokens_only_allow_the_operation_they_were_signed_for() {
         .assert_error(StatusCode::FORBIDDEN, "invalid-blob-token");
 
     let multipart = blob_token::sign(
-        &server.state.crypto,
+        &server.state.secrets.crypto,
         &Token::Part {
             tenant: tenant.id.clone(),
             sha256: Sha256::from_bytes(b"pending"),

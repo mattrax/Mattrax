@@ -55,6 +55,7 @@ pub(crate) fn management_host_changed(enrolled: u32) -> Issue {
 pub(crate) async fn warnings(state: &ApiState, tenant: &TenantId) -> Result<Vec<Issue>, String> {
     let mut warnings = Vec::new();
     let records = state
+        .store
         .depot
         .apple_apns_request_list(tenant)
         .await

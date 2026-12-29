@@ -956,6 +956,7 @@ impl World {
             None => Origin::Mattrax,
         };
         let sealed = state
+            .secrets
             .crypto
             .encrypt_string(sign_in::SECRET_PURPOSE, &refresh)
             .map_err(|error| Failure::new("sign-in", format!("{error:?}")))?;
@@ -1016,6 +1017,7 @@ impl World {
             || (self.config().provider == Provider::Mattrax
                 && self.replicas[self.replica(replica)]
                     .state
+                    .cloud
                     .services
                     .client_secret()
                     .is_none())
@@ -1235,7 +1237,8 @@ impl World {
             && (self.outage
                 || (self.idp_down_anywhere() && reply.code() == Some("idp-unavailable")));
         let ungreeted = self.replicas.iter().any(|replica| {
-            replica.state.services_enabled() && replica.state.services.client_secret().is_none()
+            replica.state.services_enabled()
+                && replica.state.cloud.services.client_secret().is_none()
         });
         let outage = outage
             || ((self.services.unverifiable() || ungreeted)
@@ -3252,7 +3255,7 @@ impl World {
             .await
             .map_err(|error| Failure::new("setup", error))?;
         let state = &self.replicas[self.replica(replica)].state;
-        let status = state.services.status();
+        let status = state.cloud.services.status();
         let reachable = state.services_enabled() && status.connected;
         let now = self.shared.clock.now().unix_timestamp();
         let counted = self.counted(tenant);

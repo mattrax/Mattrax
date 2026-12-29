@@ -764,6 +764,7 @@ async fn approval_is_refused_when_the_configuration_cannot_be_loaded() {
         .unwrap();
     server
         .state
+        .store
         .storage
         .delete(&mttx_api_backend::deploy::keys::object_key(
             &tenant.id,
@@ -1006,6 +1007,7 @@ async fn a_windows_policy_is_stored_as_commands_in_the_deployment_bundle() {
 
     let artefacts = server
         .state
+        .store
         .depot
         .deployment_artefacts(&tenant.id, &created.id)
         .await
@@ -1047,6 +1049,7 @@ async fn an_apple_yaml_profile_is_compiled_and_deployed_as_a_profile() {
 
     let artefacts = server
         .state
+        .store
         .depot
         .deployment_artefacts(&apple.tenant.id, &created.id)
         .await
@@ -1110,6 +1113,7 @@ async fn a_cached_catalogue_serves_only_tenants_that_store_its_bundle() {
     let stored = mttx_api_backend::deploy::keys::object_key(&other.id, ObjectKind::File, &sha);
     server
         .state
+        .store
         .storage
         .put(&stored, &vec![0; bundle.len()])
         .await

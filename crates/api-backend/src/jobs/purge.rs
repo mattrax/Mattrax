@@ -41,6 +41,7 @@ pub async fn run_once(state: &ApiState) {
     let now = state.now();
     purge_ephemeral(state, now).await;
     if let Err(error) = state
+        .store
         .storage
         .cleanup_pending(now.add_days(-UPLOAD_LIFETIME_DAYS))
         .await
@@ -56,15 +57,15 @@ pub async fn run_once(state: &ApiState) {
 /// inside the lease.
 async fn purge_ephemeral(state: &ApiState, now: Timestamp) {
     let purged = lease::while_held(
-        &state.depot,
-        &*state.clock,
-        &*state.entropy,
+        &state.store.depot,
+        &*state.time.clock,
+        &*state.time.entropy,
         "ephemeral-purge",
         EPHEMERAL_PURGE_LEASE,
         EPHEMERAL_PURGE_EVERY_SECONDS,
         || async {
-            let grant = state.authority.background().system_server::<Purge>();
-            state.depot.ephemeral_purge(&grant, now).await
+            let grant = state.server.authority.background().system_server::<Purge>();
+            state.store.depot.ephemeral_purge(&grant, now).await
         },
     )
     .await;
@@ -77,15 +78,16 @@ async fn purge_ephemeral(state: &ApiState, now: Timestamp) {
 /// a time. The purge grant is minted inside the lease, and purging records no event.
 async fn purge_audit(state: &ApiState, now: Timestamp) {
     let purged = lease::while_held(
-        &state.depot,
-        &*state.clock,
-        &*state.entropy,
+        &state.store.depot,
+        &*state.time.clock,
+        &*state.time.entropy,
         "audit-purge",
         AUDIT_PURGE_LEASE,
         AUDIT_PURGE_EVERY_SECONDS,
         || async {
-            let grant = state.authority.background().system_server::<Purge>();
+            let grant = state.server.authority.background().system_server::<Purge>();
             state
+                .store
                 .depot
                 .audit_purge_expired(&grant, now, AUDIT_PURGE_BATCH)
                 .await
@@ -102,9 +104,9 @@ async fn purge_audit(state: &ApiState, now: Timestamp) {
 /// pass are finished first, then each object freed here is deleted and its row cleared.
 pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
     match lease::try_acquire(
-        &state.depot,
-        &*state.clock,
-        &*state.entropy,
+        &state.store.depot,
+        &*state.time.clock,
+        &*state.time.entropy,
         "draft-expiry",
         DRAFT_EXPIRY_LEASE,
         DRAFT_EXPIRY_EVERY_SECONDS,
@@ -120,6 +122,7 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
     }
 
     match state
+        .store
         .depot
         .deployment_object_deletions_pending(DELETION_CLAIM_LIMIT)
         .await
@@ -136,6 +139,7 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
     }
 
     let drafts = match state
+        .store
         .depot
         .deployment_drafts_expired(now, DRAFT_CLAIM_LIMIT)
         .await
@@ -148,8 +152,13 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
     };
 
     for (tenant, deployment) in drafts {
-        let sweep = state.authority.background().system::<Sweep>(tenant.clone());
+        let sweep = state
+            .server
+            .authority
+            .background()
+            .system::<Sweep>(tenant.clone());
         match state
+            .store
             .depot
             .deployment_draft_expire(&sweep, &deployment)
             .await
@@ -172,16 +181,21 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
 async fn delete_recorded(state: &ApiState, tenant: &TenantId, kind: ObjectKind, sha256: &Sha256) {
     let key = object_key(tenant, kind, sha256);
     if kind == ObjectKind::File
-        && let Err(error) = state.storage.multipart_abort_pending(&key).await
+        && let Err(error) = state.store.storage.multipart_abort_pending(&key).await
     {
         tracing::error!(%tenant, %sha256, %error, "purge: could not abort a draft's upload");
     }
-    if let Err(error) = state.storage.delete(&key).await {
+    if let Err(error) = state.store.storage.delete(&key).await {
         tracing::error!(%tenant, key, %error, "purge: could not delete a pending object");
         return;
     }
-    let sweep = state.authority.background().system::<Sweep>(tenant.clone());
+    let sweep = state
+        .server
+        .authority
+        .background()
+        .system::<Sweep>(tenant.clone());
     if let Err(error) = state
+        .store
         .depot
         .deployment_object_deletion_clear(&sweep, kind, sha256)
         .await
@@ -196,9 +210,9 @@ async fn delete_recorded(state: &ApiState, tenant: &TenantId, kind: ObjectKind, 
 /// deleting its storage are both idempotent.
 pub async fn purge_due(state: &ApiState, now: Timestamp) {
     match lease::try_acquire(
-        &state.depot,
-        &*state.clock,
-        &*state.entropy,
+        &state.store.depot,
+        &*state.time.clock,
+        &*state.time.entropy,
         "tenant-purge",
         TENANT_PURGE_LEASE,
         TENANT_PURGE_EVERY_SECONDS,
@@ -213,7 +227,7 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
         }
     }
 
-    let tenants = match state.depot.tenant_purge_due(now, CLAIM_LIMIT).await {
+    let tenants = match state.store.depot.tenant_purge_due(now, CLAIM_LIMIT).await {
         Ok(tenants) => tenants,
         Err(error) => {
             tracing::error!(%error, "purge: could not list tenants due for purge");
@@ -222,8 +236,12 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     };
 
     for tenant in tenants {
-        let purge = state.authority.background().system::<Purge>(tenant.clone());
-        match state.depot.tenant_purge_begin(&purge, now).await {
+        let purge = state
+            .server
+            .authority
+            .background()
+            .system::<Purge>(tenant.clone());
+        match state.store.depot.tenant_purge_begin(&purge, now).await {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
                 tracing::error!(%tenant, ?error, "purge: machine refused to begin the purge");
@@ -235,11 +253,11 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
             }
         }
         let prefix = format!("tenants/{tenant}/");
-        if let Err(error) = state.storage.delete_prefix(&prefix).await {
+        if let Err(error) = state.store.storage.delete_prefix(&prefix).await {
             tracing::error!(%tenant, %error, "purge: could not delete storage");
             continue;
         }
-        match state.depot.tenant_purge_finish(&purge, now).await {
+        match state.store.depot.tenant_purge_finish(&purge, now).await {
             Ok(Ok(None)) => crate::jobs::services::purged(state, &tenant),
             Ok(Ok(Some(_))) => tracing::error!(%tenant, "purge: the tenant survived finishing"),
             Ok(Err(error)) => {

@@ -465,7 +465,7 @@ pub async fn bearer(
     let mut last = BearerError::Signature;
     for (audience, identity_key) in providers {
         match oidc::verify_token(
-            &env.issuers,
+            env.issuers,
             &*env.egress,
             now,
             mttx_egress::Policy::Safe,
@@ -519,7 +519,7 @@ pub async fn mattrax_token(env: &Env<'_>, token: &str, jkt: &str) -> Result<Call
     let mattrax = env.mattrax.ok_or_else(rejected)?;
     let oidc = mattrax.protocol.oidc().ok_or_else(rejected)?;
     let claims = oidc::verify_token(
-        &env.issuers,
+        env.issuers,
         &*env.egress,
         env.now(),
         mttx_egress::Policy::Trusted,

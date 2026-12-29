@@ -31,6 +31,7 @@ use crate::identity::providers::{ProviderRuntime, mattrax_runtime};
 use crate::net::fetch_cache::FetchCache;
 use crate::net::hosts::Hosts;
 use crate::settings::Settings;
+use crate::settings::origin::OriginSettings;
 
 /// Runs background work that a response started.
 ///
@@ -92,39 +93,71 @@ impl Seams {
     }
 }
 
-/// Everything a handler needs.
-pub struct ApiState {
-    pub settings: Settings,
-    pub storage: Arc<dyn Storage>,
+/// The database and the object store.
+pub struct Store {
     pub depot: Arc<Depot>,
+    pub storage: Arc<dyn Storage>,
+}
+
+/// The clock and the randomness that identifiers, secrets and expiries draw from.
+pub struct Time {
     pub clock: Arc<dyn Clock>,
     pub entropy: Arc<dyn Entropy>,
+}
+
+/// Outbound HTTP, and the runtime that background work and waits run on.
+pub struct Net {
     pub egress: Arc<dyn Egress>,
-    spawner: Arc<dyn Spawner>,
-    sleeper: Arc<dyn Sleeper>,
+    pub spawner: Arc<dyn Spawner>,
+    pub sleeper: Arc<dyn Sleeper>,
+}
+
+/// Secret encryption, the management key and the Apple device CA.
+pub struct Secrets {
     pub crypto: SecretCrypto,
-    public_url: String,
-    hosts: Hosts,
+    pub management_key: ManagementKey,
+    pub apple_pki: ApplePki,
+}
+
+/// Mattrax Cloud Services, and the identity providers whose documents the server fetches.
+pub struct Cloud {
+    /// This replica's connection to Mattrax Cloud Services.
+    pub services: crate::cloud_link::Services,
     /// Mattrax SSO, the built-in `mattrax` provider. `None` when Cloud Services is off.
     pub mattrax: Option<ProviderRuntime>,
-    /// Who may create tenants, `MATTRAX_TENANT_CREATORS`.
-    pub tenant_creators: TenantCreators,
     /// Discovery and JWKS documents, per issuer.
     pub issuers: Issuers,
     /// SAML metadata fetched from `metadata_url`s.
     pub saml_metadata: FetchCache<IdpDescriptor>,
-    pub management_key: ManagementKey,
-    pub apple_pki: ApplePki,
-    pub configs: ConfigCache,
-    pub catalogs: CatalogCache,
+}
+
+/// How this server is configured and the state it keeps for its own requests.
+pub struct Server {
+    pub settings: Settings,
+    /// The server's public origin, the only base for signed and absolute URLs.
+    pub public_url: String,
+    /// Which hostnames this server answers for, and the management origins it hands out.
+    pub hosts: Hosts,
+    /// The peers whose forwarding headers are believed, and the location headers they set.
+    pub origin: OriginSettings,
     pub apns_url: String,
     pub mdm: MdmConfig,
-    /// This replica's connection to Mattrax Cloud Services.
-    pub services: crate::cloud_link::Services,
-    /// The peers whose forwarding headers are believed, and the location headers they set.
-    pub origin: crate::settings::origin::OriginSettings,
+    /// Who may create tenants, `MATTRAX_TENANT_CREATORS`.
+    pub tenant_creators: TenantCreators,
+    pub configs: ConfigCache,
+    pub catalogs: CatalogCache,
     /// Mints the grants that tenant routes provide. Only the auth module uses it.
-    pub(crate) authority: Authority,
+    pub authority: Authority,
+}
+
+/// Everything a handler needs, as capability groups.
+pub struct ApiState {
+    pub store: Store,
+    pub time: Time,
+    pub net: Net,
+    pub secrets: Secrets,
+    pub cloud: Cloud,
+    pub server: Server,
 }
 
 /// Device-management timings.
@@ -185,30 +218,39 @@ impl ApiState {
             Arc::clone(&seams.entropy),
         );
         Ok(Arc::new(Self {
-            settings: settings.clone(),
-            storage,
-            depot,
-            clock: Arc::clone(&seams.clock),
-            entropy: seams.entropy,
-            egress: seams.egress,
-            spawner: seams.spawner,
-            sleeper: seams.sleeper,
-            crypto,
-            public_url: settings.public_url.clone(),
-            hosts: Hosts::from_settings(settings),
-            mattrax,
-            tenant_creators,
-            issuers: Issuers::default(),
-            saml_metadata: FetchCache::default(),
-            management_key,
-            apple_pki,
-            configs: ConfigCache::new(),
-            catalogs: CatalogCache::new(),
-            apns_url: settings.apns_url.clone(),
-            mdm: MdmConfig::default(),
-            services,
-            origin: settings.origin.clone(),
-            authority: Authority::new(),
+            store: Store { depot, storage },
+            time: Time {
+                clock: Arc::clone(&seams.clock),
+                entropy: seams.entropy,
+            },
+            net: Net {
+                egress: seams.egress,
+                spawner: seams.spawner,
+                sleeper: seams.sleeper,
+            },
+            secrets: Secrets {
+                crypto,
+                management_key,
+                apple_pki,
+            },
+            cloud: Cloud {
+                services,
+                mattrax,
+                issuers: Issuers::default(),
+                saml_metadata: FetchCache::default(),
+            },
+            server: Server {
+                settings: settings.clone(),
+                public_url: settings.public_url.clone(),
+                hosts: Hosts::from_settings(settings),
+                origin: settings.origin.clone(),
+                apns_url: settings.apns_url.clone(),
+                mdm: MdmConfig::default(),
+                tenant_creators,
+                configs: ConfigCache::new(),
+                catalogs: CatalogCache::new(),
+                authority: Authority::new(),
+            },
         }))
     }
 
@@ -220,39 +262,39 @@ impl ApiState {
     ) -> Result<(), String> {
         let inner =
             Arc::get_mut(state).ok_or_else(|| "server state is already shared".to_owned())?;
-        inner.apple_pki.trust_device_identity_ca(ca);
+        inner.secrets.apple_pki.trust_device_identity_ca(ca);
         Ok(())
     }
 
     /// The capabilities identity flows run with, for one request.
     pub fn env(&self) -> Env<'_> {
         Env {
-            depot: Arc::clone(&self.depot),
-            storage: Arc::clone(&self.storage),
-            crypto: self.crypto.clone(),
-            clock: Arc::clone(&self.clock),
-            entropy: Arc::clone(&self.entropy),
-            egress: Arc::clone(&self.egress),
-            configs: &self.configs,
-            issuers: &self.issuers,
-            saml_metadata: &self.saml_metadata,
-            mattrax: self.mattrax.as_ref(),
+            depot: Arc::clone(&self.store.depot),
+            storage: Arc::clone(&self.store.storage),
+            crypto: self.secrets.crypto.clone(),
+            clock: Arc::clone(&self.time.clock),
+            entropy: Arc::clone(&self.time.entropy),
+            egress: Arc::clone(&self.net.egress),
+            configs: &self.server.configs,
+            issuers: &self.cloud.issuers,
+            saml_metadata: &self.cloud.saml_metadata,
+            mattrax: self.cloud.mattrax.as_ref(),
             server: self.server_context(),
-            base_url: &self.public_url,
-            client_secret: self.services.client_secret(),
+            base_url: &self.server.public_url,
+            client_secret: self.cloud.services.client_secret(),
         }
     }
 
     /// What a deployment runs with, for one request.
     pub fn deploy(&self) -> Deploy<'_> {
         Deploy {
-            depot: &self.depot,
-            storage: &*self.storage,
-            clock: &*self.clock,
-            entropy: &*self.entropy,
-            crypto: &self.crypto,
-            catalogs: &self.catalogs,
-            hosts: &self.hosts,
+            depot: &self.store.depot,
+            storage: &*self.store.storage,
+            clock: &*self.time.clock,
+            entropy: &*self.time.entropy,
+            crypto: &self.secrets.crypto,
+            catalogs: &self.server.catalogs,
+            hosts: &self.server.hosts,
             server: self.server_context(),
         }
     }
@@ -260,26 +302,26 @@ impl ApiState {
     /// What a creation grant is checked against, for one request.
     pub fn creation_caps(&self) -> crate::identity::creation::Caps<'_> {
         crate::identity::creation::Caps {
-            creators: &self.tenant_creators,
+            creators: &self.server.tenant_creators,
             services_url: self.services_url(),
-            services: &self.services,
-            depot: &self.depot,
-            crypto: &self.crypto,
-            entropy: &*self.entropy,
-            clock: &*self.clock,
-            issuers: &self.issuers,
-            egress: &*self.egress,
+            services: &self.cloud.services,
+            depot: &self.store.depot,
+            crypto: &self.secrets.crypto,
+            entropy: &*self.time.entropy,
+            clock: &*self.time.clock,
+            issuers: &self.cloud.issuers,
+            egress: &*self.net.egress,
         }
     }
 
     /// The current time from the injected clock.
     pub fn now(&self) -> Timestamp {
-        self.clock.now()
+        self.time.clock.now()
     }
 
     /// A new typed identifier from the injected clock and entropy.
     pub fn new_id<T: Identifier>(&self) -> T {
-        T::generate(&*self.clock, &*self.entropy)
+        T::generate(&*self.time.clock, &*self.time.entropy)
     }
 
     /// Runs `task` in the background after the current request, through the
@@ -288,27 +330,27 @@ impl ApiState {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.spawner.spawn(Box::pin(task));
+        self.net.spawner.spawn(Box::pin(task));
     }
 
     /// Returns a future that completes after `duration`, on the injected sleeper.
     pub fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        self.sleeper.sleep(duration)
+        self.net.sleeper.sleep(duration)
     }
 
     /// The server's public origin, the only base for signed and absolute URLs.
     pub fn base_url(&self) -> &str {
-        &self.public_url
+        &self.server.public_url
     }
 
     /// Which hostnames this server answers for, and the management origins it hands out.
     pub fn hosts(&self) -> &Hosts {
-        &self.hosts
+        &self.server.hosts
     }
 
     /// The origin devices use to reach a tenant's management endpoints.
     pub fn management_url(&self, tenant: &Tenant) -> String {
-        self.hosts.management_origin(tenant)
+        self.server.hosts.management_origin(tenant)
     }
 
     /// Compiles a tenant's access rules for this server.
@@ -329,14 +371,15 @@ impl ApiState {
     /// The server as configuration validation sees it.
     pub fn server_context(&self) -> ServerContext {
         ServerContext::Known {
-            public_url: self.public_url.clone(),
+            public_url: self.server.public_url.clone(),
             mattrax: self.mattrax_sso(),
         }
     }
 
     /// Mattrax SSO as this server signs in with it, when Cloud Services is on.
     fn mattrax_sso(&self) -> Option<mttx_config_schema::MattraxSso> {
-        self.mattrax
+        self.cloud
+            .mattrax
             .as_ref()
             .and_then(|runtime| runtime.protocol.oidc())
             .map(|oidc| mttx_config_schema::MattraxSso {
@@ -347,7 +390,8 @@ impl ApiState {
 
     /// The identity key of the `mattrax` provider, when Cloud Services is on.
     pub fn mattrax_identity(&self) -> Option<String> {
-        self.mattrax
+        self.cloud
+            .mattrax
             .as_ref()
             .map(|runtime| runtime.identity.clone())
     }
@@ -359,11 +403,11 @@ impl ApiState {
 
     /// Whether this server uses Mattrax Cloud Services (`MATTRAX_SERVICES` is not `off`).
     pub fn services_enabled(&self) -> bool {
-        self.settings.services_url.is_some()
+        self.server.settings.services_url.is_some()
     }
 
     /// Mattrax Cloud Services' URL, when it is on.
     pub fn services_url(&self) -> Option<&str> {
-        self.settings.services_url.as_deref()
+        self.server.settings.services_url.as_deref()
     }
 }

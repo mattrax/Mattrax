@@ -378,6 +378,7 @@ async fn removing_a_provider_ends_the_sessions_through_it() {
 async fn session_is_stored(server: &TestServer, secret: &str) -> bool {
     server
         .state
+        .store
         .depot
         .ephemeral_get(
             "session",

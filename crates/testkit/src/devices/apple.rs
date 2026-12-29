@@ -135,6 +135,7 @@ impl TestServer {
         let actor = grant.principal().actor.clone();
         let encrypted_key = self
             .state
+            .secrets
             .crypto
             .encrypt_bytes(
                 &mttx_api_backend::jobs::apple_push::key_purpose(&tenant.id, id.as_str()),
@@ -168,6 +169,7 @@ impl TestServer {
     /// The tenant's current Apple CA certificate, creating the CA if needed.
     pub async fn apple_ca(&self, tenant: &TenantId) -> apple_certs::Certificate {
         self.state
+            .secrets
             .apple_pki
             .current_ca(tenant)
             .await

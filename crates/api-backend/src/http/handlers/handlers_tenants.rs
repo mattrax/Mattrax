@@ -19,7 +19,7 @@ use ruse::{Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::json;
 
-use crate::http::deployments::deployment_prepare::{Stage, persist, prepare};
+use crate::http::deployment_prepare::{Stage, persist, prepare};
 use crate::http::origin::client_origin;
 use crate::http::sign_in::auth::{DeletedTenantLayer, PublicLayer, SessionLayer, TenantLayer};
 use crate::http_util::OrInternal as _;
@@ -84,7 +84,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             let origin = client_origin(
                 req.peer_addr().map(|PeerAddr(addr)| addr.ip()),
                 &req.raw().headers,
-                &state.origin,
+                &state.server.origin,
             );
             let CreateTenantRequest {
                 tenant_id,
@@ -93,7 +93,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 setup_secret,
                 config,
             } = req.payload;
-            if state.tenant_creators.is_off() {
+            if state.server.tenant_creators.is_off() {
                 return Err(problem(
                     StatusCode::FORBIDDEN,
                     "tenant-creation-off",
@@ -133,7 +133,13 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             };
             let creator = grant.actor(&state.mattrax_identity().unwrap_or_default());
 
-            if let Some(record) = state.depot.tenant_record(&tenant_id).await.or_internal()? {
+            if let Some(record) = state
+                .store
+                .depot
+                .tenant_record(&tenant_id)
+                .await
+                .or_internal()?
+            {
                 return existing_tenant(&state, &tenant_id, &record.created_by, &creator).await;
             }
 
@@ -195,6 +201,7 @@ async fn existing_tenant(
         ));
     }
     let tenant = state
+        .store
         .depot
         .tenant_record(tenant)
         .await
@@ -244,7 +251,7 @@ pub(crate) async fn create_genesis(
     let id = grant.tenant();
     let (checked, compilation) = prepare(
         &state.deploy(),
-        &state.apple_pki,
+        &state.secrets.apple_pki,
         id,
         config,
         Stage::Genesis,
@@ -256,9 +263,11 @@ pub(crate) async fn create_genesis(
     let bundles = persist(&state.deploy(), id, &checked, &compilation).await?;
     let mattrax = state.mattrax_identity().unwrap_or_default();
     let creator = state
+        .server
         .authority
         .create_tenant(grant.identity(&mattrax, origin), id.clone());
     let created = state
+        .store
         .depot
         .tenant_create(
             &creator,
@@ -318,16 +327,18 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             let grant: &Grant<Admin> = req.provided.get();
             let tenant = grant.tenant();
             let record = state
+                .store
                 .depot
                 .tenant_get(tenant)
                 .await
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
-            let warnings = crate::http::deployments::warnings::warnings(&state, tenant)
+            let warnings = crate::http::warnings::warnings(&state, tenant)
                 .await
                 .or_internal()?;
             let services = mttx_api::TenantServices {
                 active_devices: state
+                    .store
                     .depot
                     .tenant_enrolled_device_count(tenant)
                     .await
@@ -384,7 +395,8 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
         let state = Arc::clone(&state);
         async move {
             let grant: &Grant<TenantsWrite> = req.provided.get();
-            let tenant = lifecycle_outcome(state.depot.tenant_delete(grant, state.now()).await)?;
+            let tenant =
+                lifecycle_outcome(state.store.depot.tenant_delete(grant, state.now()).await)?;
             Ok(Responses::new(tenant))
         }
     })
@@ -396,7 +408,8 @@ fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
         let state = Arc::clone(&state);
         async move {
             let grant: &Grant<TenantsWrite, DeletedTenant> = req.provided.get();
-            let tenant = lifecycle_outcome(state.depot.tenant_restore(grant, state.now()).await)?;
+            let tenant =
+                lifecycle_outcome(state.store.depot.tenant_restore(grant, state.now()).await)?;
             Ok(Responses::new(tenant))
         }
     })

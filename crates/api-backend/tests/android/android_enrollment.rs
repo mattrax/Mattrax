@@ -51,7 +51,7 @@ async fn the_enrollment_options_offer_android_and_its_key_pin_to_the_tenant_admi
         .json_value();
     assert_eq!(info["android"], json!(true));
     assert_eq!(info["apple"], json!(false));
-    let key = server.state.management_key.info().await.unwrap();
+    let key = server.state.secrets.management_key.info().await.unwrap();
     assert_eq!(
         info["android_key_pin"],
         json!(envelope::spki_pin_b64(&key.public_key_spki_b64).unwrap())

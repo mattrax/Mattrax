@@ -233,7 +233,7 @@ async fn desired_manifest_token<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
 ) -> Result<Option<mttx_domain::Sha256>, ruse::Errors<L>> {
-    let Some(tenant_record) = state.depot.tenant_get(tenant).await.or_internal()? else {
+    let Some(tenant_record) = state.store.depot.tenant_get(tenant).await.or_internal()? else {
         return Ok(None);
     };
     let Some(deployment) = tenant_record.active_deployment else {
@@ -252,6 +252,7 @@ async fn load_detail<L: ruse::ResponseSet>(
 ) -> Result<DeviceDetail, ruse::Errors<L>> {
     let tenant = grant.tenant();
     let counts = state
+        .store
         .depot
         .device_action_pending_counts(grant, std::slice::from_ref(&device.id))
         .await
@@ -263,6 +264,7 @@ async fn load_detail<L: ruse::ResponseSet>(
             Some(id) => (
                 None,
                 state
+                    .store
                     .depot
                     .apple_certificate_get(tenant, id)
                     .await
@@ -303,11 +305,17 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                 limit,
                 cursor,
             };
-            let page = state.depot.device_list(grant, filter).await.or_internal()?;
+            let page = state
+                .store
+                .depot
+                .device_list(grant, filter)
+                .await
+                .or_internal()?;
             let desired = desired_manifest_token(&state, grant.tenant()).await?;
             let device_ids: Vec<DeviceId> =
                 page.items.iter().map(|device| device.id.clone()).collect();
             let counts = state
+                .store
                 .depot
                 .device_action_pending_counts(grant, &device_ids)
                 .await
@@ -342,6 +350,7 @@ fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
             let device_id = req.path.device.clone();
             let query = req.query;
             let Some(bound) = state
+                .store
                 .depot
                 .device_bind(grant, &device_id)
                 .await
@@ -355,6 +364,7 @@ fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
                         problem(StatusCode::BAD_REQUEST, "invalid-cursor", error.to_string())
                     })?;
                     let Some(record) = state
+                        .store
                         .depot
                         .device_action_get(&bound, &action_id)
                         .await
@@ -374,6 +384,7 @@ fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
                 None => None,
             };
             let page = state
+                .store
                 .depot
                 .device_action_page(
                     &bound,
@@ -400,7 +411,13 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
         async move {
             let grant: &Grant<DevicesRead> = req.provided.get();
             let id = req.path.device.clone();
-            let Some(bound) = state.depot.device_bind(grant, &id).await.or_internal()? else {
+            let Some(bound) = state
+                .store
+                .depot
+                .device_bind(grant, &id)
+                .await
+                .or_internal()?
+            else {
                 return Err(device_not_found());
             };
             Ok(Responses::new(
@@ -452,6 +469,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             let parameters = action_parameters(&action_type).or_internal()?;
 
             let Some(bound) = state
+                .store
                 .depot
                 .device_bind(grant, &device_id)
                 .await
@@ -469,6 +487,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         problem(StatusCode::CONFLICT, "action-unsupported", why.to_string())
                     })?;
                     let outcome = state
+                        .store
                         .depot
                         .device_action_request(
                             &bound,
@@ -527,12 +546,14 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     }
                     let needs_pin = matches!(kind, DeviceActionKind::Lock | DeviceActionKind::Wipe)
                         && caps.os == Some(apple_dm_policy::Os::Macos);
-                    let pin = needs_pin
-                        .then(|| crate::identity::tokens::generate_login_code(&*state.entropy));
+                    let pin = needs_pin.then(|| {
+                        crate::identity::tokens::generate_login_code(&*state.time.entropy)
+                    });
                     let action_id = state.new_id::<CommandId>();
                     let encrypted_secret = match &pin {
                         Some(pin) => Some(
                             state
+                                .secrets
                                 .crypto
                                 .encrypt_string(&pin_purpose(&action_id), pin)
                                 .or_internal()?,
@@ -540,6 +561,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         None => None,
                     };
                     let outcome = state
+                        .store
                         .depot
                         .device_action_request(
                             &bound,
@@ -606,6 +628,7 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
             let grant: &Grant<DevicesManage> = req.provided.get();
             let device_id = req.path.device.clone();
             let Some(bound) = state
+                .store
                 .depot
                 .device_bind(grant, &device_id)
                 .await
@@ -614,6 +637,7 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
                 return Err(device_not_found());
             };
             let Some(record) = state
+                .store
                 .depot
                 .device_action_get(&bound, &req.path.action)
                 .await
@@ -624,6 +648,7 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
             let pin = match &record.encrypted_secret {
                 Some(secret) => Some(
                     state
+                        .secrets
                         .crypto
                         .decrypt_string(&pin_purpose(&record.id), secret)
                         .or_internal()?,
@@ -632,6 +657,7 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
             };
             if pin.is_some() {
                 state
+                    .store
                     .depot
                     .device_action_pin_read(&bound, &record.id)
                     .await
@@ -660,6 +686,7 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
             let action_id = req.path.action.clone();
             let now = state.now();
             let Some(bound) = state
+                .store
                 .depot
                 .device_bind(grant, &device_id)
                 .await
@@ -668,6 +695,7 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                 return Err(device_not_found());
             };
             match state
+                .store
                 .depot
                 .device_action_cancel(&bound, &action_id, now)
                 .await
@@ -715,6 +743,7 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
             let grant: &Grant<DevicesManage> = req.provided.get();
             let device_id = req.path.device.clone();
             let Some(bound) = state
+                .store
                 .depot
                 .device_bind(grant, &device_id)
                 .await
@@ -722,7 +751,13 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
             else {
                 return Err(device_not_found());
             };
-            match state.depot.device_delete(&bound).await.or_internal()? {
+            match state
+                .store
+                .depot
+                .device_delete(&bound)
+                .await
+                .or_internal()?
+            {
                 DeviceDeleteOutcome::Deleted => Ok(Responses::new(())),
                 DeviceDeleteOutcome::NotFound => Err(device_not_found()),
                 DeviceDeleteOutcome::StillManaged => Err(problem(

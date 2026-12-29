@@ -47,6 +47,7 @@ pub(super) async fn enrollment_config(
     tenant: &TenantId,
 ) -> Result<Arc<CachedConfig>, Response<Body>> {
     let record = state
+        .store
         .depot
         .tenant_get(tenant)
         .await
@@ -124,7 +125,14 @@ pub(super) fn tenant_max_devices(config: &mttx_config_schema::ResolvedConfig) ->
 }
 
 async fn apns_topic(state: &ApiState, tenant: &TenantId) -> Result<String, Response<Body>> {
-    match apple_push::active_credentials(&state.depot, &state.crypto, state.now(), tenant).await {
+    match apple_push::active_credentials(
+        &state.store.depot,
+        &state.secrets.crypto,
+        state.now(),
+        tenant,
+    )
+    .await
+    {
         Ok(Some(credentials)) => Ok(credentials.topic),
         Ok(None) => Err(problem(
             StatusCode::CONFLICT,
@@ -139,7 +147,7 @@ async fn tenant_record(
     state: &ApiState,
     tenant: &TenantId,
 ) -> Result<mttx_domain::Tenant, Response<Body>> {
-    match state.depot.tenant_get(tenant).await {
+    match state.store.depot.tenant_get(tenant).await {
         Ok(Some(record)) => Ok(record),
         _ => Err(problem(
             StatusCode::NOT_FOUND,
@@ -150,7 +158,7 @@ async fn tenant_record(
 }
 
 async fn signed_profile(state: &ApiState, tenant: &TenantId, plist: &[u8]) -> Response<Body> {
-    let (_, ca_cert, ca_key) = match state.apple_pki.current_ca(tenant).await {
+    let (_, ca_cert, ca_key) = match state.secrets.apple_pki.current_ca(tenant).await {
         Ok(ca) => ca,
         Err(error) => return internal_error(error),
     };
@@ -172,6 +180,7 @@ fn seal_profile_challenge(
 ) -> Result<String, String> {
     let json = serde_json::to_string(challenge).map_err(|error| error.to_string())?;
     state
+        .secrets
         .crypto
         .encrypt_string(PROFILE_CHALLENGE_PURPOSE, &json)
         .map_err(|error| error.to_string())
@@ -182,6 +191,7 @@ fn open_profile_challenge(
     sealed: &str,
 ) -> Result<ProfileChallenge, &'static str> {
     let json = state
+        .secrets
         .crypto
         .decrypt_string(PROFILE_CHALLENGE_PURPOSE, sealed)
         .map_err(|_| "the enrollment challenge is not valid")?;
@@ -330,7 +340,7 @@ pub(super) async fn enroll_device_response(
     if let Err(response) = apple_enrollment_config(state, &tenant_id).await {
         return response;
     }
-    let content = match state.apple_pki.verify_device_attributes(body) {
+    let content = match state.secrets.apple_pki.verify_device_attributes(body) {
         Ok(content) => content,
         Err(error) => {
             return problem(
@@ -369,7 +379,8 @@ pub(super) async fn enroll_device_response(
         Err(response) => return response,
     };
     let now = state.now();
-    let challenge = crypto::SecretCrypto::base64url(&crypto::random_bytes::<24>(&*state.entropy));
+    let challenge =
+        crypto::SecretCrypto::base64url(&crypto::random_bytes::<24>(&*state.time.entropy));
     let scep = ScepChallenge {
         tenant: tenant_id.to_string(),
         udid,
@@ -381,6 +392,7 @@ pub(super) async fn enroll_device_response(
         Err(error) => return internal_error(error),
     };
     match state
+        .store
         .depot
         .ephemeral_put(
             SCEP_CHALLENGE_KIND,
@@ -416,6 +428,7 @@ async fn take_scep_challenge(
     challenge: &str,
 ) -> Option<ScepChallenge> {
     let taken = state
+        .store
         .depot
         .ephemeral_take(SCEP_CHALLENGE_KIND, &scep_store_key(challenge), state.now())
         .await
@@ -444,7 +457,7 @@ pub(super) async fn scep_response(
         Ok(operation) => operation,
         Err(error) => return problem(StatusCode::BAD_REQUEST, "invalid-scep", error.to_string()),
     };
-    let (_, ca_cert, ca_key) = match state.apple_pki.current_ca(&tenant_id).await {
+    let (_, ca_cert, ca_key) = match state.secrets.apple_pki.current_ca(&tenant_id).await {
         Ok(ca) => ca,
         Err(error) => {
             return problem(
@@ -496,6 +509,7 @@ pub(super) async fn scep_response(
                     }
                 }
                 scep::MessageType::RenewalReq => state
+                    .secrets
                     .apple_pki
                     .verify_issued_certificate(&tenant_id, request.signer_certificate.to_der(), now)
                     .await
@@ -505,7 +519,7 @@ pub(super) async fn scep_response(
             };
             let Some(binding) = binding else {
                 let failure_response = scep::build_cert_rep_failure(
-                    &mut EntropyRng::new(&*state.entropy),
+                    &mut EntropyRng::new(&*state.time.entropy),
                     &ca_cert,
                     &ca_key,
                     &request.signer_certificate,
@@ -521,6 +535,7 @@ pub(super) async fn scep_response(
                 };
             };
             let issued = match state
+                .secrets
                 .apple_pki
                 .issue_certificate(&tenant_id, &csr, binding)
                 .await
@@ -546,7 +561,7 @@ pub(super) async fn scep_response(
                     }
                 };
             match scep::build_cert_rep_success(
-                &mut EntropyRng::new(&*state.entropy),
+                &mut EntropyRng::new(&*state.time.entropy),
                 &ca_cert,
                 &ca_key,
                 &chain[0],

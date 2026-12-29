@@ -99,6 +99,7 @@ async fn stored_sizes(
     futures_util::stream::iter(hashes)
         .map(|sha256| async move {
             state
+                .store
                 .storage
                 .head(&object_key(tenant, ObjectKind::File, &sha256))
                 .await
@@ -148,7 +149,7 @@ pub(crate) async fn finalize_uploads(
                     size: file.size,
                     sha256: file.sha256.as_hex().to_owned(),
                 };
-                let outcome = state.storage.multipart_finalize(&key, &expect).await;
+                let outcome = state.store.storage.multipart_finalize(&key, &expect).await;
                 (file, outcome)
             })
             .buffered(STORAGE_CHECKS)
@@ -198,8 +199,10 @@ async fn verified_blob<L: ruse::ResponseSet>(
     state: &ApiState,
     token: &str,
 ) -> Result<Token, Errors<L>> {
-    let token = blob_token::verify(&state.crypto, token, state.now()).map_err(blob_signature)?;
+    let token =
+        blob_token::verify(&state.secrets.crypto, token, state.now()).map_err(blob_signature)?;
     state
+        .store
         .depot
         .tenant_get(token.tenant())
         .await
@@ -238,7 +241,7 @@ pub(crate) fn plan_uploads(
     state: &ApiState,
     missing: &[FileInfo],
 ) -> Result<Vec<Missing>, Errors<()>> {
-    let s3 = state.storage.kind() == "s3";
+    let s3 = state.store.storage.kind() == "s3";
     missing
         .iter()
         .map(|file| {
@@ -344,11 +347,13 @@ async fn upload_target(
 
     let key = object_key(tenant, ObjectKind::File, &sha256);
     state
+        .store
         .storage
         .multipart_abort_pending(&key)
         .await
         .map_err(|error| format!("discard earlier upload: {error}"))?;
     let upload = state
+        .store
         .storage
         .multipart_create(
             &key,
@@ -398,6 +403,7 @@ async fn part_upload(
     part_len: u64,
 ) -> Result<PartUpload, String> {
     let presigned = state
+        .store
         .storage
         .presign_part(
             pending.upload,
@@ -413,7 +419,7 @@ async fn part_upload(
         Some(request) => (request.url, request.headers),
         None => {
             let token = blob_token::sign(
-                &state.crypto,
+                &state.secrets.crypto,
                 &Token::Part {
                     tenant: pending.tenant.clone(),
                     sha256: pending.sha256.clone(),
@@ -449,6 +455,7 @@ async fn single_target(
 ) -> Result<UploadTarget, String> {
     let expires_at = now.add_minutes(UPLOAD_URL_MINUTES);
     let presigned = state
+        .store
         .storage
         .presign(Presign::Put {
             key: object_key(tenant, ObjectKind::File, &sha256),
@@ -462,7 +469,7 @@ async fn single_target(
         Some(request) => (request.url, request.headers),
         None => {
             let token = blob_token::sign(
-                &state.crypto,
+                &state.secrets.crypto,
                 &Token::Put {
                     tenant: tenant.clone(),
                     sha256: sha256.clone(),
@@ -494,6 +501,7 @@ pub(crate) async fn download_url(
 ) -> Result<DownloadTarget, String> {
     let expires_at = state.now().add_minutes(DOWNLOAD_URL_MINUTES);
     let presigned = state
+        .store
         .storage
         .presign(Presign::Get {
             key: object_key(tenant, ObjectKind::File, sha256),
@@ -505,7 +513,7 @@ pub(crate) async fn download_url(
         Some(request) => request.url,
         None => {
             let token = blob_token::sign(
-                &state.crypto,
+                &state.secrets.crypto,
                 &Token::Get {
                     tenant: tenant.clone(),
                     sha256: sha256.clone(),
@@ -527,7 +535,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Internal> {
     UPLOAD_BLOB.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            if state.storage.kind() == "s3" {
+            if state.store.storage.kind() == "s3" {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
                     "blob-route-disabled",
@@ -554,6 +562,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Internal> {
                         sha256: sha256.as_hex().to_owned(),
                     };
                     state
+                        .store
                         .storage
                         .put_verified(
                             &object_key(&tenant, ObjectKind::File, &sha256),
@@ -589,6 +598,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Internal> {
                         sha256: String::new(),
                     };
                     state
+                        .store
                         .storage
                         .multipart_put_part(&upload, part, body.boxed())
                         .await
@@ -614,7 +624,7 @@ fn download_blob(state: Arc<ApiState>) -> Handled<Internal> {
     DOWNLOAD_BLOB.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            if state.storage.kind() == "s3" {
+            if state.store.storage.kind() == "s3" {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
                     "blob-route-disabled",
@@ -626,7 +636,7 @@ fn download_blob(state: Arc<ApiState>) -> Handled<Internal> {
                 return Err(blob_signature(blob_token::TokenError::Invalid));
             };
             let key = object_key(&tenant, ObjectKind::File, &sha256);
-            let Some(bytes) = state.storage.get(&key).await.or_internal()? else {
+            let Some(bytes) = state.store.storage.get(&key).await.or_internal()? else {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
                     "file-not-found",

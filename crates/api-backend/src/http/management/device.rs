@@ -38,11 +38,13 @@ pub(super) async fn authenticate_envelope(
         ));
     }
     let secret = state
+        .secrets
         .management_key
         .secret(&request.server_key_id)
         .await
         .map_err(|error| unauthorized("unknown-server-key", error))?;
     let Some(device) = state
+        .store
         .depot
         .device_get(&request.tenant_id, &request.device_id)
         .await
@@ -65,6 +67,7 @@ pub(super) async fn authenticate_envelope(
     let opened = envelope::open_device_request(&secret, &public_key, method, path, request)
         .map_err(|error| unauthorized("invalid-envelope", error.to_string()))?;
     let fresh = state
+        .store
         .depot
         .device_advance_request_sequence(&request.tenant_id, &device.id, request.sequence)
         .await
@@ -101,7 +104,7 @@ async fn seal_http_response(
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap_or_default();
     match envelope::seal_response(
-        &mut EntropyRng::new(&*state.entropy),
+        &mut EntropyRng::new(&*state.time.entropy),
         &opened.response_key,
         &opened.context_hash,
         &bytes,
@@ -143,6 +146,7 @@ pub(super) async fn load_manifest(
 ) -> Result<Option<Manifest>, String> {
     let key = format!("tenants/{tenant}/android/manifests/{}.json", token.as_hex());
     match state
+        .store
         .storage
         .get(&key)
         .await
@@ -165,6 +169,7 @@ pub(super) async fn load_declaration(
         reference.token.as_hex()
     );
     match state
+        .store
         .storage
         .get(&key)
         .await
@@ -190,6 +195,7 @@ pub(super) async fn desired_manifest(
     tenant: &mttx_domain::TenantId,
 ) -> Result<Option<Manifest>, String> {
     let Some(tenant_record) = state
+        .store
         .depot
         .tenant_get(tenant)
         .await
@@ -252,6 +258,7 @@ async fn check_in(
         },
     );
     state
+        .store
         .depot
         .audit_append(&event)
         .await
@@ -311,6 +318,7 @@ async fn sync_inner(state: &ApiState, grant: &DeviceGrant, body: &[u8]) -> ApiRe
         now,
     };
     let Some(outcome) = state
+        .store
         .depot
         .device_sync(grant, update)
         .await
@@ -361,6 +369,7 @@ pub(super) async fn unenroll_notice(
                 decode_json::<UnenrollNotice>(&payload)?.reason
             };
             let Some(unenrolled) = state
+                .store
                 .depot
                 .device_unenrolled(
                     &grant,
@@ -425,7 +434,7 @@ pub(super) async fn events(
     {
         return response;
     }
-    let depot = Arc::clone(&state.depot);
+    let depot = Arc::clone(&state.store.depot);
     let response_key = authenticated.opened.response_key;
     let context_hash = authenticated.opened.context_hash;
     let initial = match depot.device_wake_get(&grant).await {
@@ -433,7 +442,7 @@ pub(super) async fn events(
         Ok(None) => return not_found(),
         Err(error) => return internal_error(error),
     };
-    let entropy = Arc::clone(&state.entropy);
+    let entropy = Arc::clone(&state.time.entropy);
     let stream_state = (depot, grant, initial, tokio::time::Instant::now());
     let stream =
         futures_util::stream::unfold(stream_state, move |(depot, grant, last_seq, heartbeat)| {

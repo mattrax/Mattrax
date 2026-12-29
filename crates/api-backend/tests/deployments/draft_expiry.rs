@@ -54,6 +54,7 @@ async fn objects_present(
 ) -> bool {
     for (kind, sha256) in server
         .state
+        .store
         .depot
         .deployment_objects(
             &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(&tenant.id),
@@ -64,6 +65,7 @@ async fn objects_present(
     {
         if server
             .state
+            .store
             .storage
             .head(&object_key(&tenant.id, kind, &sha256))
             .await
@@ -80,6 +82,7 @@ async fn objects_present(
 async fn config_of(server: &TestServer, tenant: &TestTenant, deployment: &DeploymentId) -> Sha256 {
     server
         .state
+        .store
         .depot
         .deployment_objects(
             &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(&tenant.id),
@@ -99,6 +102,7 @@ async fn expire_without_purging(server: &TestServer, tenant: &TestTenant, draft:
     assert!(matches!(
         server
             .state
+            .store
             .depot
             .deployment_draft_expire(
                 &mttx_testkit::system_grant::<mttx_authz::Sweep>(&tenant.id),
@@ -187,7 +191,7 @@ async fn expiring_a_draft_frees_only_the_objects_nothing_else_uses() {
     server.advance_clock(&clock, &tenant.token, 23 * HOUR).await;
     purge::expire_drafts(&server.state, server.state.now()).await;
 
-    let storage = &server.state.storage;
+    let storage = &server.state.store.storage;
     let gone = |key: String| async move { storage.head(&key).await.unwrap().is_none() };
     assert!(
         gone(object_key(&tenant.id, ObjectKind::Config, &config_a)).await,
@@ -216,6 +220,7 @@ async fn expiring_a_draft_frees_only_the_objects_nothing_else_uses() {
     assert!(
         server
             .state
+            .store
             .depot
             .deployment_draft(
                 &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(&tenant.id),
@@ -272,6 +277,7 @@ async fn a_draft_created_while_its_file_is_being_freed_must_upload_it_again() {
     assert!(
         server
             .state
+            .store
             .storage
             .head(&object_key(&tenant.id, ObjectKind::File, &file.sha256))
             .await
@@ -335,10 +341,11 @@ async fn pending_deletions_left_by_a_crashed_pass_are_finished_by_the_next_pass(
         .await;
     server.upload_targets(&tenant, &draft.uploads).await;
     let config = config_of(&server, &tenant, &draft.id).await;
-    let storage = &server.state.storage;
+    let storage = &server.state.store.storage;
     let pending = || async {
         server
             .state
+            .store
             .depot
             .deployment_object_deletions_pending(100)
             .await

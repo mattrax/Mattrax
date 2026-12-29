@@ -66,7 +66,7 @@ pub async fn records(
     record_type: DnsRecordType,
 ) -> Result<Vec<String>, String> {
     let (type_name, _) = query(record_type);
-    let mut url = Url::parse(&state.settings.dns_url).map_err(|error| error.to_string())?;
+    let mut url = Url::parse(&state.server.settings.dns_url).map_err(|error| error.to_string())?;
     url.query_pairs_mut()
         .append_pair("name", name)
         .append_pair("type", type_name);
@@ -75,6 +75,7 @@ pub async fn records(
         .headers
         .insert(ACCEPT, HeaderValue::from_static("application/dns-json"));
     let response = state
+        .net
         .egress
         .send(Policy::Trusted, request)
         .await

@@ -50,6 +50,7 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
             let grant: &Grant<SecretsRead> = req.provided.get();
             let list_state = req.query.state.unwrap_or_default();
             let items = state
+                .store
                 .depot
                 .secret_list(grant, list_state != ListState::Active)
                 .await
@@ -74,6 +75,7 @@ fn get_secret(state: Arc<ApiState>) -> Handled<Secrets> {
             let grant: &Grant<SecretsRead> = req.provided.get();
             let name = req.path.name.clone();
             let detail = state
+                .store
                 .depot
                 .secret_detail(grant, &name)
                 .await
@@ -113,8 +115,13 @@ fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
                     ),
                 });
             }
-            let envelope = state.crypto.encrypt(&tenant, &name, &value).or_internal()?;
+            let envelope = state
+                .secrets
+                .crypto
+                .encrypt(&tenant, &name, &value)
+                .or_internal()?;
             let info = state
+                .store
                 .depot
                 .secret_create(grant, &name, &envelope)
                 .await
@@ -132,6 +139,7 @@ fn delete_secret(state: Arc<ApiState>) -> Handled<Secrets> {
             let grant: &Grant<SecretsWrite> = req.provided.get();
             let name = req.path.name.clone();
             let deleted = state
+                .store
                 .depot
                 .secret_delete(grant, &name)
                 .await

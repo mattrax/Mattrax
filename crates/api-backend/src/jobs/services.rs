@@ -38,8 +38,13 @@ pub async fn key_id(state: &ApiState) -> Result<Option<String>, String> {
         return Ok(None);
     }
     state
+        .cloud
         .services
-        .server_key(&state.depot, &state.crypto, &*state.entropy)
+        .server_key(
+            &state.store.depot,
+            &state.secrets.crypto,
+            &*state.time.entropy,
+        )
         .await
         .map(|key| Some(key.fingerprint()))
 }
@@ -48,7 +53,7 @@ pub async fn key_id(state: &ApiState) -> Result<Option<String>, String> {
 pub fn api_state(state: &ApiState) -> mttx_api::ServicesState {
     if !state.services_enabled() {
         mttx_api::ServicesState::Off
-    } else if state.services.status().connected {
+    } else if state.cloud.services.status().connected {
         mttx_api::ServicesState::Connected
     } else {
         mttx_api::ServicesState::Disconnected
@@ -87,12 +92,12 @@ async fn answer(answer: oneshot::Receiver<Outcome>) -> Result<serde_json::Value,
 }
 
 async fn call(state: &ApiState, request: ServerRequest) -> Result<serde_json::Value, CallError> {
-    answer(state.services.enqueue(request)?).await
+    answer(state.cloud.services.enqueue(request)?).await
 }
 
 /// Tells Cloud Services this server purged a tenant. Dropped when this replica isn't connected.
 pub fn purged(state: &ApiState, tenant: &TenantId) {
-    let Ok(waiting) = state.services.enqueue(ServerRequest::Purged(Purged {
+    let Ok(waiting) = state.cloud.services.enqueue(ServerRequest::Purged(Purged {
         tenant_id: tenant.clone(),
     })) else {
         return;
@@ -143,6 +148,7 @@ pub async fn access(state: &ApiState, request: &AccessRequest) -> Result<AccessR
 /// The allowance Cloud Services last answered for `tenant`: `None` until it answers.
 pub async fn allowance(state: &ApiState, tenant: &TenantId) -> Result<Option<Allowance>, String> {
     state
+        .store
         .depot
         .tenant_record(tenant)
         .await
@@ -157,6 +163,7 @@ pub async fn allowance(state: &ApiState, tenant: &TenantId) -> Result<Option<All
 pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<Allowance, CallError> {
     let internal = |error: String| CallError::Internal(error);
     let active_devices = state
+        .store
         .depot
         .tenant_enrolled_device_count(tenant)
         .await
@@ -170,10 +177,12 @@ pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<Allowan
         serde_json::from_value(body).map_err(|error| internal(error.to_string()))?;
     let stored = serde_json::to_string(&allowance).map_err(|error| internal(error.to_string()))?;
     let grant = state
+        .server
         .authority
         .background()
         .system::<AllowanceRefresh>(tenant.clone());
     state
+        .store
         .depot
         .tenant_services_allowance_set(&grant, &stored)
         .await
@@ -235,11 +244,17 @@ pub async fn device_limit(
     let now = state.now().unix_timestamp();
     let stored = allowance(state, tenant).await?;
     let active = state
+        .store
         .depot
         .tenant_enrolled_device_count(tenant)
         .await
         .map_err(|error| error.to_string())?;
-    let limit = match plan_limit(stored.as_ref(), active, now, state.services.status().hosted) {
+    let limit = match plan_limit(
+        stored.as_ref(),
+        active,
+        now,
+        state.cloud.services.status().hosted,
+    ) {
         LimitPlan::Use(limit) => limit,
         LimitPlan::Ask => match report_usage(state, tenant).await {
             Ok(allowance) => fresh_limit(allowance),
@@ -255,7 +270,7 @@ pub async fn device_limit(
 /// A device joined `tenant`: a hosted server reports its devices so Cloud Services
 /// meters them and answers a fresh allowance.
 pub async fn enrolled(state: &ApiState, tenant: &TenantId) {
-    let status = state.services.status();
+    let status = state.cloud.services.status();
     if !(status.connected && status.hosted) {
         return;
     }
@@ -266,14 +281,14 @@ pub async fn enrolled(state: &ApiState, tenant: &TenantId) {
 
 /// A hosted server reports every active tenant's devices, once an hour across replicas.
 pub async fn report_all(state: &ApiState) {
-    let status = state.services.status();
+    let status = state.cloud.services.status();
     if !(status.connected && status.hosted) {
         return;
     }
     match lease::try_acquire(
-        &state.depot,
-        &*state.clock,
-        &*state.entropy,
+        &state.store.depot,
+        &*state.time.clock,
+        &*state.time.entropy,
         "usage",
         USAGE_LEASE,
         USAGE_EVERY_SECONDS,
@@ -287,7 +302,7 @@ pub async fn report_all(state: &ApiState) {
             return;
         }
     }
-    let tenants = match state.depot.tenant_list(false).await {
+    let tenants = match state.store.depot.tenant_list(false).await {
         Ok(tenants) => tenants,
         Err(error) => {
             tracing::error!(%error, "services: could not list tenants for usage");
@@ -437,7 +452,7 @@ fn advance(
     connection: &mut Option<Connection>,
     event: ConnectionEvent,
 ) -> Option<ConnectionEffect> {
-    let entropy = DomainEntropy(&*state.entropy);
+    let entropy = DomainEntropy(&*state.time.entropy);
     let cx = Cx {
         now: state.now().to_offset_date_time(),
         entropy: &entropy,
@@ -450,18 +465,23 @@ fn advance(
 }
 
 fn closed(state: &ApiState, reason: &str) -> ConnectionEvent {
-    state.services.mark_disconnected();
+    state.cloud.services.mark_disconnected();
     tracing::warn!(%reason, "services: the connection to Cloud Services closed");
     ConnectionEvent::Closed
 }
 
 async fn connect(state: &ApiState, url: &url::Url, audience: &str) -> Result<WebSocket, String> {
     let key = state
+        .cloud
         .services
-        .server_key(&state.depot, &state.crypto, &*state.entropy)
+        .server_key(
+            &state.store.depot,
+            &state.secrets.crypto,
+            &*state.time.entropy,
+        )
         .await?;
     let connect = key
-        .connect(audience, state.now().unix_timestamp(), &*state.entropy)
+        .connect(audience, state.now().unix_timestamp(), &*state.time.entropy)
         .map_err(|error| error.to_string())?;
     let mut request = WebSocketRequest::new(url.clone());
     for (name, value) in connect.headers() {
@@ -471,7 +491,7 @@ async fn connect(state: &ApiState, url: &url::Url, audience: &str) -> Result<Web
         );
     }
     state
-        .egress
+        .net.egress
         .connect(Policy::Trusted, request)
         .await
         .map_err(|error| match error.status() {
@@ -553,8 +573,8 @@ async fn serve(
                         match hello_reply(outcome) {
                             Ok(reply) => {
                                 advance(state, connection, ConnectionEvent::HelloReplied);
-                                state.services.set_client_secret(reply.client_secret);
-                                state.services.set_status(Status {
+                                state.cloud.services.set_client_secret(reply.client_secret);
+                                state.cloud.services.set_status(Status {
                                     connected: true,
                                     hosted: reply.hosted,
                                 });
@@ -618,7 +638,7 @@ fn hello_reply(outcome: Outcome) -> Result<HelloReply, String> {
 /// both ways and reconnects with backoff when it closes. Returns at once when Cloud
 /// Services is off, or when another `run` already owns the connection.
 pub async fn run(state: Arc<ApiState>) {
-    let Some(services_url) = state.settings.services_url.clone() else {
+    let Some(services_url) = state.server.settings.services_url.clone() else {
         return;
     };
     let (url, audience) = match connect_url(&services_url) {
@@ -628,7 +648,7 @@ pub async fn run(state: Arc<ApiState>) {
             return;
         }
     };
-    let Some(mut calls) = state.services.take_calls().await else {
+    let Some(mut calls) = state.cloud.services.take_calls().await else {
         return;
     };
     let mut connection = None;

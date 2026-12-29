@@ -370,7 +370,7 @@ async fn saml_descriptor(
     match runtime {
         SamlRuntime::Inline(descriptor) => Ok((!refetch).then(|| (**descriptor).clone())),
         SamlRuntime::MetadataUrl(url) => metadata_descriptor(
-            &env.saml_metadata,
+            env.saml_metadata,
             &*env.egress,
             env.now(),
             policy,
@@ -693,7 +693,7 @@ async fn oidc_metadata(
     runtime: &OidcRuntime,
 ) -> Result<CoreProviderMetadata, BearerError> {
     oidc::provider_metadata(
-        &env.issuers,
+        env.issuers,
         &*env.egress,
         env.now(),
         provider.policy,
@@ -770,7 +770,7 @@ async fn verify_id_token(
     nonce: Option<&str>,
 ) -> Result<Value, BearerError> {
     oidc::verify_token(
-        &env.issuers,
+        env.issuers,
         &*env.egress,
         env.now(),
         provider.policy,

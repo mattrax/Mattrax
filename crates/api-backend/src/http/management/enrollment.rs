@@ -84,8 +84,8 @@ async fn enrollment_target_tenant(
     target: &EnrollmentTarget,
 ) -> Result<Tenant, Response<RespBody>> {
     let tenant = match target {
-        EnrollmentTarget::Tenant(id) => state.depot.tenant_get(id).await,
-        EnrollmentTarget::Domain(domain) => state.depot.tenant_find_by_domain(domain).await,
+        EnrollmentTarget::Tenant(id) => state.store.depot.tenant_get(id).await,
+        EnrollmentTarget::Domain(domain) => state.store.depot.tenant_find_by_domain(domain).await,
     }
     .map_err(internal_error)?;
     tenant.ok_or_else(|| {
@@ -136,7 +136,12 @@ pub(super) async fn discovery(state: &ApiState, query: &str) -> ApiResult {
         EnrollmentTarget::Tenant(_) => tenant.domain.clone(),
     };
     let mode = android_enrollment_mode(state, &tenant.id).await?;
-    let key = state.management_key.info().await.map_err(internal_error)?;
+    let key = state
+        .secrets
+        .management_key
+        .info()
+        .await
+        .map_err(internal_error)?;
     let server_url = state.management_url(&tenant);
     Ok(ok(&DiscoveryDocument {
         tenant_id: tenant.id,
@@ -202,7 +207,12 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
     let started = handoffs::create_android(state, &tenant.id, device)
         .await
         .map_err(|_| internal_error("could not record the enrollment handoff"))?;
-    let key = state.management_key.info().await.map_err(internal_error)?;
+    let key = state
+        .secrets
+        .management_key
+        .info()
+        .await
+        .map_err(internal_error)?;
     Ok(ok(&EnrollmentStartResponse {
         session_id: started.id.clone(),
         tenant_id: tenant.id.clone(),
@@ -241,12 +251,18 @@ pub(super) async fn enroll_complete(
         )
     })?;
     let tenant = state
+        .store
         .depot
         .tenant_get(&request.tenant_id)
         .await
         .map_err(internal_error)?
         .ok_or_else(|| problem(StatusCode::NOT_FOUND, "tenant-not-found", "no such tenant"))?;
-    let key = state.management_key.info().await.map_err(internal_error)?;
+    let key = state
+        .secrets
+        .management_key
+        .info()
+        .await
+        .map_err(internal_error)?;
     let server_url = state.management_url(&tenant);
     let response = |device: &Device, android: &Android| EnrollmentCompleteResponse {
         device_id: device.id.clone(),
@@ -259,6 +275,7 @@ pub(super) async fn enroll_complete(
     };
 
     if let Some(existing) = state
+        .store
         .depot
         .device_by_key(&tenant.id, &device_key)
         .await
@@ -317,12 +334,13 @@ pub(super) async fn enroll_complete(
 
     let enrolling = device_grant(
         state,
-        DeviceId::generate(&*state.clock, &*state.entropy),
+        DeviceId::generate(&*state.time.clock, &*state.time.entropy),
         DevicePlatform::Android,
         tenant.id.clone(),
         origin,
     );
     let outcome = state
+        .store
         .depot
         .device_enroll(
             &enrolling,

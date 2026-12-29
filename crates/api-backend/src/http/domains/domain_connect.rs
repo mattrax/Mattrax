@@ -152,6 +152,7 @@ async fn get(state: &ApiState, url: &str) -> Result<Value, String> {
         .headers
         .insert(ACCEPT, HeaderValue::from_static("application/json"));
     let response = state
+        .net
         .egress
         .send(Policy::Safe, request)
         .await

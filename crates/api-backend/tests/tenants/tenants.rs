@@ -678,6 +678,7 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
 async fn stored_keys(server: &TestServer, tenant: &TestTenant) -> Vec<String> {
     server
         .state
+        .store
         .storage
         .list(&format!("tenants/{}/", tenant.id))
         .await

@@ -19,7 +19,7 @@ use mttx_domain::audit::RequestOrigin;
 use ruse::{Body, Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::http::branding::tenant_branding;
+use crate::http::handlers::branding::tenant_branding;
 use crate::http::handlers::handlers_files;
 use crate::http::origin::client_origin;
 use crate::http::sign_in::auth::{
@@ -129,7 +129,11 @@ fn request_origin(
     peer: Option<PeerAddr>,
     headers: &http::HeaderMap,
 ) -> Option<RequestOrigin> {
-    client_origin(peer.map(|PeerAddr(addr)| addr.ip()), headers, &state.origin)
+    client_origin(
+        peer.map(|PeerAddr(addr)| addr.ip()),
+        headers,
+        &state.server.origin,
+    )
 }
 
 fn binding_secret(headers: &http::HeaderMap) -> Option<String> {
@@ -170,7 +174,7 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Internal> {
             require_origin(&state, &req.raw().headers)?;
             let body: SsoStartRequest = req.payload;
             let (provider, origin, tenant) = if body.provider == MATTRAX_PROVIDER {
-                let mattrax = state.mattrax.clone().ok_or_else(|| {
+                let mattrax = state.cloud.mattrax.clone().ok_or_else(|| {
                     problem(
                         StatusCode::NOT_FOUND,
                         "provider-not-found",
