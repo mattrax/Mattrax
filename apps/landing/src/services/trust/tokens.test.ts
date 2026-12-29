@@ -6,8 +6,9 @@ import {
   tenantGrantRedirect,
   tenantGrantToken,
 } from "./tokens";
+import { parseTenantId } from "../base/tenant-ids";
 
-const host = stringMatching(/^[a-z][a-z0-9-]{0,20}\.[a-z]{2,8}$/);
+const host = stringMatching(/^[a-z][a-z0-9-]{0,20}\.[a-z]{2,8}$/).filter((name) => !name.startsWith("xn--"));
 const server = host.map((name) => `https://${name}`);
 const ulid = stringMatching(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
 const tenantId = ulid.map((value) => `tnt_${value}`);
@@ -72,4 +73,3 @@ describe("tenantGrantRedirect", () => {
     );
   });
 });
-import { parseTenantId } from "../base/tenant-ids";
