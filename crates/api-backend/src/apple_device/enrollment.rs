@@ -251,7 +251,7 @@ pub(super) async fn enroll_profile_response(
             "only people who manage devices can enroll a shared device",
         );
     }
-    let actor = authenticated.actor();
+    let actor = &authenticated.identity().actor;
     let user = (!shared).then(|| EnrolledUser {
         provider: actor.provider.clone(),
         subject: actor.subject.clone(),

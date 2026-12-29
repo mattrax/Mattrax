@@ -169,7 +169,10 @@ pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<Allowan
     let allowance: Allowance =
         serde_json::from_value(body).map_err(|error| internal(error.to_string()))?;
     let stored = serde_json::to_string(&allowance).map_err(|error| internal(error.to_string()))?;
-    let grant = state.authority.system::<AllowanceRefresh>(tenant.clone());
+    let grant = state
+        .authority
+        .background()
+        .system::<AllowanceRefresh>(tenant.clone());
     state
         .depot
         .tenant_services_allowance_set(&grant, &stored)

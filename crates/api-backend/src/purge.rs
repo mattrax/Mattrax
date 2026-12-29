@@ -63,7 +63,7 @@ async fn purge_ephemeral(state: &ApiState, now: Timestamp) {
         EPHEMERAL_PURGE_LEASE,
         EPHEMERAL_PURGE_EVERY_SECONDS,
         || async {
-            let grant = state.authority.system_server::<Purge>();
+            let grant = state.authority.background().system_server::<Purge>();
             state.depot.ephemeral_purge(&grant, now).await
         },
     )
@@ -84,7 +84,7 @@ async fn purge_audit(state: &ApiState, now: Timestamp) {
         AUDIT_PURGE_LEASE,
         AUDIT_PURGE_EVERY_SECONDS,
         || async {
-            let grant = state.authority.system_server::<Purge>();
+            let grant = state.authority.background().system_server::<Purge>();
             state
                 .depot
                 .audit_purge_expired(&grant, now, AUDIT_PURGE_BATCH)
@@ -148,7 +148,7 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
     };
 
     for (tenant, deployment) in drafts {
-        let sweep = state.authority.system::<Sweep>(tenant.clone());
+        let sweep = state.authority.background().system::<Sweep>(tenant.clone());
         match state
             .depot
             .deployment_draft_expire(&sweep, &deployment)
@@ -180,7 +180,7 @@ async fn delete_recorded(state: &ApiState, tenant: &TenantId, kind: ObjectKind, 
         tracing::error!(%tenant, key, %error, "purge: could not delete a pending object");
         return;
     }
-    let sweep = state.authority.system::<Sweep>(tenant.clone());
+    let sweep = state.authority.background().system::<Sweep>(tenant.clone());
     if let Err(error) = state
         .depot
         .deployment_object_deletion_clear(&sweep, kind, sha256)
@@ -222,7 +222,7 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     };
 
     for tenant in tenants {
-        let purge = state.authority.system::<Purge>(tenant.clone());
+        let purge = state.authority.background().system::<Purge>(tenant.clone());
         match state.depot.tenant_purge_begin(&purge, now).await {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {

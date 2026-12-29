@@ -5,7 +5,7 @@
 //! loads, runs and applies it.
 
 use android_dm_policy::ManagementMode;
-use mttx_api::access::{Caller, Identity};
+use mttx_api::access::Identity;
 use mttx_api::{
     DeviceAuthorization, DeviceOwnership, HandoffContext, HandoffOutcome, HandoffSubject,
     HandoffTenant, PostOAuthTokenError, TokenResponse,
@@ -398,7 +398,7 @@ fn authorize_device_user(
     identity: &Identity,
     requested: Option<DeviceOwnership>,
 ) -> Result<Option<DeviceOwnership>, Refusal> {
-    let granted = access.permissions(&Caller::__new(identity.clone(), None));
+    let granted = access.permissions(&identity.clone().into_caller(None, None));
     let may_manage = granted
         .iter()
         .any(|permission| *permission == Permission::DevicesManage);

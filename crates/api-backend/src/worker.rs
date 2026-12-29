@@ -37,7 +37,7 @@ pub async fn run_once(state: &ApiState) {
         ANDROID_CLEANUP_LEASE,
         ANDROID_CLEANUP_SECONDS,
         || async {
-            let grant = state.authority.system_server::<Sweep>();
+            let grant = state.authority.background().system_server::<Sweep>();
             state
                 .depot
                 .android_cleanup(&grant, now, unenroll_cutoff)

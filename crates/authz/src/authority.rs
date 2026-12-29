@@ -92,14 +92,19 @@ impl Authority {
 
     /// Mints the grant for a system task acting on one tenant. The capability
     /// names its task, which the grant records as its audit actor.
-    pub fn system<C: SystemCapability>(&self, tenant: TenantId) -> Grant<C, Tenant, System> {
+    pub(crate) fn system<C: SystemCapability>(&self, tenant: TenantId) -> Grant<C, Tenant, System> {
         self.minter
             .mint(System { task: C::TASK }, Tenant { id: tenant })
     }
 
     /// Mints the grant for a system task that spans every tenant on the server.
-    pub fn system_server<C: SystemCapability>(&self) -> Grant<C, Server, System> {
+    pub(crate) fn system_server<C: SystemCapability>(&self) -> Grant<C, Server, System> {
         self.minter.mint(System { task: C::TASK }, Server)
+    }
+
+    /// The authority as background jobs hold it: it mints only system grants.
+    pub fn background(&self) -> Background<'_> {
+        Background { authority: self }
     }
 
     /// Re-checks an identity grant against `Q`, for a stronger requirement such as
@@ -112,5 +117,25 @@ impl Authority {
         Ok(self
             .minter
             .mint(grant.principal().clone(), grant.scope().clone()))
+    }
+}
+
+/// The authority as background jobs hold it. It mints only system grants, for a
+/// task acting on the server or on one tenant; it has no way to mint a grant for a
+/// person or a device.
+#[derive(Clone, Copy)]
+pub struct Background<'a> {
+    authority: &'a Authority,
+}
+
+impl Background<'_> {
+    /// Mints the grant for a system task acting on one tenant.
+    pub fn system<C: SystemCapability>(&self, tenant: TenantId) -> Grant<C, Tenant, System> {
+        self.authority.system::<C>(tenant)
+    }
+
+    /// Mints the grant for a system task that spans every tenant on the server.
+    pub fn system_server<C: SystemCapability>(&self) -> Grant<C, Server, System> {
+        self.authority.system_server::<C>()
     }
 }

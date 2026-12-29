@@ -338,7 +338,7 @@ fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
             unauthorized_code("session-required", "this endpoint needs a session")
         })?;
         Ok(Responses::new(SessionInfo {
-            actor: caller.actor().clone(),
+            actor: caller.identity().actor.clone(),
             claims_checked_at: session.claims_checked_at,
         }))
     })

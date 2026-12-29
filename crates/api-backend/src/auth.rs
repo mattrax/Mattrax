@@ -634,13 +634,11 @@ pub fn caller_of<R, S>(grant: &Grant<R, S>) -> Caller {
 }
 
 fn caller_of_identity(identity: &Identity) -> Caller {
-    Caller::__new(
-        CallerIdentity {
-            actor: identity.actor().clone(),
-            claims: identity.claims().clone(),
-        },
-        identity.session().cloned(),
-    )
+    CallerIdentity {
+        actor: identity.actor().clone(),
+        claims: identity.claims().clone(),
+    }
+    .into_caller(identity.session().cloned(), None)
 }
 
 /// Checks, on each poll of a stream, that the caller still holds `R` in `tenant`: the tenant is live, the

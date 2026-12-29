@@ -40,23 +40,19 @@ pub struct Caller {
     expires_at: Option<Timestamp>,
 }
 
-impl Caller {
-    /// Builds a caller from a verified identity and its session.
-    #[doc(hidden)]
-    pub fn __new(identity: CallerIdentity, session: Option<SessionRef>) -> Self {
-        Self {
-            identity,
+impl CallerIdentity {
+    /// The caller a provider's verified identity makes, through `session`, ending at
+    /// `expires_at`: a bearer or Mattrax SSO token's `exp`, when it has one.
+    pub fn into_caller(self, session: Option<SessionRef>, expires_at: Option<Timestamp>) -> Caller {
+        Caller {
+            identity: self,
             session,
-            expires_at: None,
+            expires_at,
         }
     }
+}
 
-    /// Ends the credential at `expires_at`: a bearer or Mattrax SSO token's `exp`.
-    pub fn with_expiry(mut self, expires_at: Option<Timestamp>) -> Self {
-        self.expires_at = expires_at;
-        self
-    }
-
+impl Caller {
     /// When the credential stops being valid, if it expires.
     pub fn expires_at(&self) -> Option<Timestamp> {
         self.expires_at
@@ -65,16 +61,6 @@ impl Caller {
     /// Who is calling: the identity the provider asserted.
     pub fn identity(&self) -> &CallerIdentity {
         &self.identity
-    }
-
-    /// Who is calling, as the audit trail records it.
-    pub fn actor(&self) -> &Actor {
-        &self.identity.actor
-    }
-
-    /// The verified email address, if the provider asserted one.
-    pub fn email(&self) -> Option<&Email> {
-        self.identity.actor.email.as_ref()
     }
 
     /// The session the request used. Absent for bearer tokens.

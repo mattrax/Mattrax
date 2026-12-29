@@ -319,7 +319,7 @@ pub fn account_access<'a>(
     account: &Account,
     tenants: impl IntoIterator<Item = (&'a TenantId, &'a str, &'a CompiledAccess)>,
 ) -> Vec<TenantAccess> {
-    let caller = Caller::__new(account_identity(mattrax_identity, account), None);
+    let caller = account_identity(mattrax_identity, account).into_caller(None, None);
     tenants
         .into_iter()
         .filter_map(|(tenant_id, name, access)| {
@@ -517,17 +517,15 @@ mod tests {
         } else {
             address
         };
-        let caller = Caller::__new(
-            Identity {
-                actor: Actor {
-                    provider: MATTRAX.to_owned(),
-                    subject: subject.to_owned(),
-                    email: verified.then(|| Email::parse(&address).unwrap()),
-                },
-                claims: BTreeMap::new(),
+        let caller = Identity {
+            actor: Actor {
+                provider: MATTRAX.to_owned(),
+                subject: subject.to_owned(),
+                email: verified.then(|| Email::parse(&address).unwrap()),
             },
-            None,
-        );
+            claims: BTreeMap::new(),
+        }
+        .into_caller(None, None);
         let account = Account {
             sub: subject.to_owned(),
             email: address,

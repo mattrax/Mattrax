@@ -218,12 +218,12 @@ pub async fn authenticate(
     }
     let key = held.key.clone();
     let session = check_origin(env, held).await?;
-    Ok(Caller::__new(
-        session.sign_in.identity,
+    Ok(session.sign_in.identity.into_caller(
         Some(SessionRef {
             key: Some(SessionKey(key)),
             claims_checked_at: session.claims_checked_at,
         }),
+        None,
     ))
 }
 
@@ -482,7 +482,7 @@ pub async fn bearer(
                     .ok_or_else(|| unauthorized("the bearer token has no subject"))?
                     .to_owned();
                 let identity = identity_from_claims(identity_key, &subject, &claims);
-                return Ok(Caller::__new(identity, None).with_expiry(token_expiry(&claims)));
+                return Ok(identity.into_caller(None, token_expiry(&claims)));
             }
             Err(BearerError::Unreachable(message)) => {
                 return Err(problem(
@@ -552,14 +552,15 @@ pub async fn mattrax_token(env: &Env<'_>, token: &str, jkt: &str) -> Result<Call
     let issued = time("iat")?;
     let expires = time("exp")?;
     let now = env.now();
-    Ok(Caller::__new(
-        identity_from_claims(&mattrax.identity, subject, &claims),
-        Some(SessionRef {
-            key: None,
-            claims_checked_at: issued.min(now),
-        }),
+    Ok(
+        identity_from_claims(&mattrax.identity, subject, &claims).into_caller(
+            Some(SessionRef {
+                key: None,
+                claims_checked_at: issued.min(now),
+            }),
+            Some(expires),
+        ),
     )
-    .with_expiry(Some(expires)))
 }
 
 /// The `exp` a verified token names, which ends its credential.
@@ -603,7 +604,7 @@ pub(crate) fn tenant_session_expired_problem(context: &TenantContext, caller: &C
             .find(|provider| {
                 provider
                     .sign_in()
-                    .is_some_and(|runtime| runtime.identity == caller.actor().provider)
+                    .is_some_and(|runtime| runtime.identity == caller.identity().actor.provider)
             })
             .map(|provider| provider.id().to_owned())
     });

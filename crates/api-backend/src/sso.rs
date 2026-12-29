@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
-use mttx_api::access::{Caller, Identity};
+use mttx_api::access::Identity;
 
 use crate::access::{CompiledAccess, CompiledProvider, TenantContext};
 use crate::crypto;
@@ -912,6 +912,6 @@ pub async fn refresh_claims(
 /// Whether an identity holds any permission in a tenant's access rules.
 pub fn accepts_identity(access: &CompiledAccess, identity: &Identity) -> bool {
     !access
-        .permissions(&Caller::__new(identity.clone(), None))
+        .permissions(&identity.clone().into_caller(None, None))
         .is_empty()
 }
