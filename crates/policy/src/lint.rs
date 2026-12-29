@@ -7,7 +7,7 @@ use mttx_definitions::{Availability, Definition, DefinitionKind, Setting};
 use mttx_source::{MapEntry, Node, NodeKind};
 use serde_json::Value;
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, Found};
 use crate::document::DocumentKind;
 use crate::target::Target;
 
@@ -118,8 +118,7 @@ impl Linter<'_> {
         let Some(entries) = as_map(root) else {
             return;
         };
-        if let Some(definition) = catalog.definition(DefinitionKind::ApplePayload, "Configuration")
-        {
+        if let Some(definition) = catalog.find(DefinitionKind::ApplePayload, "Configuration") {
             self.apple_payload(definition, "", "", Some(entries), PROFILE_KEYS);
         }
         let Some(payloads) = field(entries, "PayloadContent").and_then(as_seq) else {
@@ -133,7 +132,7 @@ impl Linter<'_> {
             let Some(ty) = field(payload_entries, "PayloadType").and_then(Node::as_string) else {
                 continue;
             };
-            match catalog.definition(DefinitionKind::ApplePayload, ty) {
+            match catalog.find(DefinitionKind::ApplePayload, ty) {
                 Some(definition) => self.apple_payload(
                     definition,
                     &pointer,
@@ -167,7 +166,7 @@ impl Linter<'_> {
             let Some(ty) = field(entries, "type").and_then(Node::as_string) else {
                 continue;
             };
-            match catalog.definition(DefinitionKind::ApplePayload, ty) {
+            match catalog.find(DefinitionKind::ApplePayload, ty) {
                 Some(definition) => {
                     let settings_pointer = child_pointer(&pointer, "settings");
                     let settings = field(entries, "settings").and_then(as_map);
@@ -191,7 +190,7 @@ impl Linter<'_> {
         let Some(ty) = field(entries, "Type").and_then(Node::as_string) else {
             return;
         };
-        match catalog.definition(DefinitionKind::AppleDeclaration, ty) {
+        match catalog.find(DefinitionKind::AppleDeclaration, ty) {
             Some(definition) => self.apple_payload(
                 definition,
                 "",
@@ -210,12 +209,13 @@ impl Linter<'_> {
 
     fn apple_payload(
         &mut self,
-        definition: &Definition,
+        found: Found<'_>,
         pointer: &str,
         entries_pointer: &str,
         entries: Option<&[MapEntry]>,
         ignored: &[&str],
     ) {
+        let definition = found.definition();
         self.check_availability(
             pointer,
             &quoted(&definition.title),
@@ -223,10 +223,10 @@ impl Linter<'_> {
             None,
         );
         self.settings_map(
-            &definition.settings,
+            Settings::Of(found),
             entries,
             entries_pointer,
-            &owner(definition),
+            Owner::Payload(definition),
             ignored,
             &definition.availability,
         );
@@ -337,17 +337,18 @@ impl Linter<'_> {
 
     fn settings_map(
         &mut self,
-        settings: &[Setting],
+        settings: Settings<'_>,
         entries: Option<&[MapEntry]>,
         pointer: &str,
-        owner: &str,
+        owner: Owner<'_>,
         ignored: &[&str],
         inherited: &Availability,
     ) {
-        if settings.is_empty() {
+        let list = settings.list();
+        if list.is_empty() {
             return;
         }
-        for setting in settings.iter().filter(|setting| setting.required) {
+        for setting in list.iter().filter(|setting| setting.required) {
             if entries.is_some_and(|entries| entries.iter().any(|entry| entry.key == setting.key)) {
                 continue;
             }
@@ -362,7 +363,7 @@ impl Linter<'_> {
             self.push(
                 "lint-required",
                 pointer.to_owned(),
-                format!("`{}` is required in {owner}", setting.key),
+                format!("`{}` is required in {}", setting.key, owner.describe()),
                 fix,
             );
         }
@@ -371,7 +372,7 @@ impl Linter<'_> {
         };
         for entry in entries {
             let child = child_pointer(pointer, &entry.key);
-            match settings.iter().find(|setting| setting.key == entry.key) {
+            match settings.find(&entry.key) {
                 Some(setting) => {
                     if !setting.availability.is_empty() {
                         self.check_availability(
@@ -387,8 +388,7 @@ impl Linter<'_> {
                 None => {
                     let fix = closest(
                         &entry.key,
-                        settings
-                            .iter()
+                        list.iter()
                             .map(|setting| setting.key.as_str())
                             .filter(|key| !key.is_empty()),
                     )
@@ -402,11 +402,51 @@ impl Linter<'_> {
                     self.push(
                         "lint-unknown-key",
                         child,
-                        format!("`{}` isn't a setting of {owner}", entry.key),
+                        format!("`{}` isn't a setting of {}", entry.key, owner.describe()),
                         fix,
                     );
                 }
             }
+        }
+    }
+}
+
+/// Where a setting list belongs: a definition, or the setting that holds a map.
+#[derive(Clone, Copy)]
+enum Owner<'a> {
+    Payload(&'a Definition),
+    Setting(&'a str),
+}
+
+impl Owner<'_> {
+    fn describe(self) -> String {
+        match self {
+            Self::Payload(definition) => owner(definition),
+            Self::Setting(name) => quoted(name),
+        }
+    }
+}
+
+/// The settings a map is checked against: a definition's, found by key, or
+/// the sub-settings of a setting.
+#[derive(Clone, Copy)]
+enum Settings<'a> {
+    Of(Found<'a>),
+    Nested(&'a [Setting]),
+}
+
+impl<'a> Settings<'a> {
+    fn list(self) -> &'a [Setting] {
+        match self {
+            Self::Of(found) => &found.definition().settings,
+            Self::Nested(settings) => settings,
+        }
+    }
+
+    fn find(self, key: &str) -> Option<&'a Setting> {
+        match self {
+            Self::Of(found) => found.setting(key),
+            Self::Nested(settings) => settings.iter().find(|setting| setting.key == key),
         }
     }
 }
