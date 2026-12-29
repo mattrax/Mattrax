@@ -6,9 +6,10 @@
 use crate::apple::AppleWorld;
 use crate::audit::AuditLedger;
 use crate::ci::CiWorld;
+use crate::config::EVIL_ORIGIN;
 use crate::env::Env;
+use crate::env::{CliModel, CliSession, MAX_SESSION_AGE, Replica, Session, SessionRef, Shared};
 use crate::lifecycle::{browser_confirm, check_in, enroll_android};
-use crate::model::{Tick, crashable, destination, tick};
 use crate::saml::SamlWorld;
 use crate::seams::Prng;
 use crate::services::ServicesWorld;
@@ -19,6 +20,10 @@ use crate::config::{
     config_json, sso_provider,
 };
 use crate::failure::{Auth, Failure, Reply, confirmed, expect, expect_code, refreshing};
+use crate::fake_services::ServicesFake;
+use crate::trace::{Job, crashable, destination};
+use mttx_domain::DevicePlatform;
+use serde::{Deserialize, Serialize};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -26,15 +31,11 @@ use std::time::Duration;
 use time::OffsetDateTime;
 
 use http::{Method, StatusCode};
-use mttx_api_backend::Authority;
-use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
-use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::{app_router, identity::sessions, install_tls_provider, validate_app_access};
+use mttx_api_backend::{identity::sessions, install_tls_provider};
 use mttx_depot::Depot;
 use mttx_domain::{Clock, Entropy, TenantId};
 use mttx_machine::sim::{CallFate, Delivery};
-use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey};
 use serde_json::{Value, json};
 
@@ -46,111 +47,20 @@ use crate::idp;
 use crate::idp::SimIdp;
 use crate::judge::genesis_of;
 use crate::net::Net;
-use crate::people::{Actor, Grant, Role};
+use crate::people::{Actor, Role};
 use crate::seams::{Background, SimEntropy, VirtualClock};
 use crate::tenant::CreatedBy;
-use crate::trace::Action;
+use crate::trace::{Action, Intent};
 use mttx_api_backend::identity::sign_in;
 use mttx_api_backend::identity::sign_in::Origin;
 use mttx_client::Context;
 
 const CLI_CREDENTIALS: &str = "/home/sim/.config/mattrax/credentials.json";
 
-const CRYPTO_KEY: [u8; 32] = [7; 32];
 /// The home tenant's administrator, who is none of the actors.
 const HOME_ADMIN: &str = "operator@example.test";
-pub(crate) const EVIL_ORIGIN: &str = "https://evil.example";
-pub(crate) const SESSION_COOKIE: &str = "__Host-mattrax_session";
-/// The server provider's `max_session_age` (the default, 12 hours).
-pub(crate) const MAX_SESSION_AGE: i64 = 12 * 3600;
-/// Claims older than this are refreshed with the IdP before a request uses them.
-pub(crate) const REFRESH_AFTER: i64 = sessions::REFRESH_AFTER_SECONDS;
-
-/// One sign-in: the credential the client holds and the IdP grant behind it.
-#[derive(Clone)]
-pub(crate) struct Session {
-    pub credential: Credential,
-    pub refresh: String,
-}
-
-impl Session {
-    pub(crate) fn view(&self) -> SessionRef<'_> {
-        SessionRef {
-            refresh: &self.refresh,
-            secret: &self.credential.secret,
-        }
-    }
-}
-
-/// What the server checks a session by: the IdP grant behind its claims and
-/// the secret the session was issued with.
-#[derive(Clone, Copy)]
-pub(crate) struct SessionRef<'a> {
-    pub refresh: &'a str,
-    pub secret: &'a str,
-}
-
-/// The longest single clock advance: two days, past every session lifetime.
-pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;
-
 /// The most days one `AgeDays` step moves the clock: past the 90-day default retention.
 pub const MAX_AGE_DAYS: u64 = 120;
-
-pub(crate) struct Replica {
-    pub state: Arc<ApiState>,
-    pub authority: Authority,
-    pub router: Arc<ruse::Router>,
-    /// Whether this replica runs with Cloud Services on.
-    pub services: bool,
-    /// The replica's connection to Cloud Services, as `mattrax serve` runs
-    /// it. It returns at once with Cloud Services off.
-    pub connection: tokio::task::JoinHandle<()>,
-}
-
-impl Replica {
-    pub(crate) fn new(state: Arc<ApiState>, authority: Authority, services: bool) -> Self {
-        validate_app_access(Arc::clone(&state), authority.clone())
-            .expect("the app declares its access control");
-        let router = Arc::new(app_router(Arc::clone(&state), authority.clone()));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the connection runs for the replica's life on the trial's runtime, as mattrax serve runs it; the world settles it after every step and aborts it with the replica"
-        )]
-        let connection = tokio::spawn(mttx_api_backend::jobs::services::run(Arc::clone(&state)));
-        Self {
-            state,
-            authority,
-            router,
-            services,
-            connection,
-        }
-    }
-}
-
-impl Drop for Replica {
-    fn drop(&mut self) {
-        self.connection.abort();
-    }
-}
-
-/// The session a CLI holds through the people's provider, as the world knows it.
-#[derive(Clone)]
-pub(crate) struct CliSession {
-    /// The IdP grant behind the session.
-    refresh: String,
-    /// The session token the CLI stored.
-    secret: String,
-    /// The tenant whose provider it came through (`None` for `mattrax`).
-    tenant: Option<TenantId>,
-}
-
-/// One person's CLI: its credentials file, the session it holds and whether
-/// it's signed in to the Mattrax account.
-pub(crate) struct CliModel {
-    files: Arc<MemFiles>,
-    session: Option<CliSession>,
-    account: bool,
-}
 
 /// The sessions a CLI stores for the world's server: each one's token, by
 /// provider identity.
@@ -188,62 +98,6 @@ fn judge_replacement(
     Ok(())
 }
 
-/// Everything the replicas share, kept so a replica can be rebuilt.
-pub(crate) struct Shared {
-    /// The settings with Cloud Services as the world's config says.
-    pub settings: Settings,
-    pub storage: Arc<dyn Storage>,
-    pub depot: Arc<Depot>,
-    pub clock: Arc<dyn Clock>,
-    pub entropy: Arc<dyn Entropy>,
-    pub background: Arc<Background>,
-    /// The people's IdP: the tenants' own, or Mattrax SSO.
-    pub idp: Arc<SimIdp>,
-    pub net: Arc<Net>,
-    pub config: WorldConfig,
-}
-
-impl Shared {
-    /// A replica's state. With `services` off, the replica runs with
-    /// `MATTRAX_SERVICES=off` whatever the world's config says.
-    pub(crate) async fn state(
-        &self,
-        replica: usize,
-        services: bool,
-    ) -> Result<(Arc<ApiState>, Authority), Failure> {
-        let seams = Seams {
-            clock: Arc::clone(&self.clock),
-            entropy: Arc::clone(&self.entropy),
-            egress: Arc::new(crate::net::ReplicaNet {
-                net: Arc::clone(&self.net),
-                replica,
-            }) as Arc<dyn mttx_egress::Egress>,
-            spawner: Arc::clone(&self.background) as Arc<dyn mttx_api_backend::state::Spawner>,
-            sleeper: Arc::new(mttx_api_backend::state::TokioSleeper),
-        };
-        let mut settings = self.settings.clone();
-        let services = services || self.config.provider == Provider::Mattrax;
-        if !services {
-            settings.services_url = None;
-        }
-        settings.tenant_creators = Some(crate::creators::creators_setting(
-            self.config.services,
-            services,
-        ));
-        let (mut state, authority) = ApiState::compose(
-            &settings,
-            Arc::clone(&self.storage),
-            Arc::clone(&self.depot),
-            SecretCrypto::new(CRYPTO_KEY, Arc::clone(&self.entropy)),
-            seams,
-        )
-        .await
-        .map_err(|error| Failure::new("setup", error))?;
-        crate::apple::trust_device_ca(&mut state)?;
-        Ok((state, authority))
-    }
-}
-
 /// One trial's world.
 pub struct World {
     pub(crate) env: Env,
@@ -254,6 +108,7 @@ pub struct World {
     pub(crate) saml: SamlWorld,
     /// What the audit log must hold, and the tailing clients.
     pub(crate) audit: AuditLedger,
+    in_flight: Option<Intent>,
 }
 
 impl World {
@@ -333,6 +188,7 @@ impl World {
             idp,
             net,
             config,
+            prepare: crate::apple::trust_device_ca,
         };
         let services_on = config.services != ServicesMode::Off;
         let mut built = Vec::new();
@@ -347,6 +203,7 @@ impl World {
             env: Env::new(shared, built, routers, seed, gate, observed, dns),
             _observer: observer,
             audit: AuditLedger::default(),
+            in_flight: None,
             services,
             apple,
             ci,
@@ -357,7 +214,7 @@ impl World {
             .settle_connections(&world.services.fake_handle())
             .await;
         if config.provider == Provider::Tenant {
-            world.env.create_home(&mut world.services).await?;
+            world.env.create_home(&world.services.fake_handle()).await?;
         }
         for actor in Actor::ALL {
             sign_in(&mut world.env, actor).await?;
@@ -424,6 +281,7 @@ impl World {
             &mut self.apple,
             &mut self.ci,
             &mut self.audit,
+            &mut self.in_flight,
             action,
         )
         .await?;
@@ -434,24 +292,10 @@ impl World {
     }
 }
 
-/// The access a deployment grants: the creator stays an administrator.
-pub(crate) fn deploy_access(creator: Actor, grants: &[Grant]) -> BTreeMap<Actor, Role> {
-    let mut access = BTreeMap::from([(creator, Role::Administrator)]);
-    for grant in grants {
-        if grant.actor != creator {
-            access.insert(grant.actor, grant.role);
-        }
-    }
-    access
-}
-
 impl Env {
     /// Creates the home tenant with the operator's setup secret: its genesis names the
     /// `sso` provider and makes someone who isn't an actor its administrator.
-    pub(crate) async fn create_home(
-        &mut self,
-        services: &mut ServicesWorld,
-    ) -> Result<(), Failure> {
+    pub(crate) async fn create_home(&mut self, fake: &Arc<ServicesFake>) -> Result<(), Failure> {
         let id = self.replica(0).state.new_id::<TenantId>();
         let mut config = json!({ "tenant": {
         "id": id,
@@ -459,7 +303,7 @@ impl Env {
         "access": [{ "provider": crate::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
     } });
         config["tenant"]["providers"] = json!([sso_provider()]);
-        let reply = self.browser(&services.fake_handle(),
+        let reply = self.browser(fake,
             0,
             Method::POST,
             "/api/v1/tenants",
@@ -472,15 +316,6 @@ impl Env {
         expect(&reply, "setup", |status| status == 201)?;
         self.sign_in_tenant = Some(id);
         Ok(())
-    }
-}
-
-/// The identity key of the people's provider, as sessions record it.
-/// The provider ID access entries for the people name.
-pub(crate) fn people_provider(env: &Env) -> &'static str {
-    match env.config().provider {
-        Provider::Tenant => crate::config::PROVIDER_ID,
-        Provider::Mattrax => mttx_config_schema::MATTRAX_PROVIDER,
     }
 }
 
@@ -580,37 +415,10 @@ pub(crate) fn cli(env: &mut Env, actor: Actor) -> &mut CliModel {
     })
 }
 
-/// Whether the actor's CLI holds a session through the people's provider
-/// that the server accepts now.
-pub(crate) fn cli_session_usable(env: &Env, actor: Actor) -> bool {
-    let Some(session) = cli_session(env, actor) else {
-        return false;
-    };
-    env.usable(
-        actor,
-        SessionRef {
-            refresh: &session.refresh,
-            secret: &session.secret,
-        },
-    ) && session.tenant.as_ref().is_none_or(|tenant| {
-        env.tenant_index_where(|model| &model.id == tenant && model.live())
-            .is_some()
-    })
-}
-
-pub(crate) fn cli_session(env: &Env, actor: Actor) -> Option<&CliSession> {
-    env.cli(actor)?.session.as_ref()
-}
-
-/// Whether the actor's CLI is signed in to the Mattrax account.
-pub(crate) fn cli_account(env: &Env, actor: Actor) -> bool {
-    env.cli(actor).is_some_and(|cli| cli.account)
-}
-
 /// Whether the actor's CLI holds a device-flow session another request is
 /// refreshing, which answers `503` until it's done.
 pub(crate) fn cli_refreshing(env: &Env, actor: Actor) -> bool {
-    cli_session(env, actor).is_some_and(|session| {
+    env.cli_session(actor).is_some_and(|session| {
         env.refreshing(SessionRef {
             refresh: &session.refresh,
             secret: &session.secret,
@@ -662,7 +470,7 @@ pub(crate) async fn cli_sign_in(
     if account {
         return cli_account_sign_in(env, services, actor, wrong_code).await;
     }
-    if cli_session_usable(env, actor) {
+    if env.cli_session_usable(actor) {
         return Ok(());
     }
     let tenant_id = match env.config().provider {
@@ -805,7 +613,7 @@ pub(crate) async fn cli_account_sign_in(
     wrong_code: bool,
 ) -> Result<(), Failure> {
     if env.config().services == ServicesMode::Off
-        || cli_account(env, actor)
+        || env.cli_account(actor)
         || services.fake_handle().is_down()
         || !services
             .fake_handle()
@@ -875,7 +683,7 @@ pub(crate) async fn cli_list_tenants(
         return Ok(());
     }
     let mattrax = env.config().provider == Provider::Mattrax;
-    let session_ok = cli_session_usable(env, actor);
+    let session_ok = env.cli_session_usable(actor);
     let sees = session_ok || (mattrax && account);
     let context = cli_context(env, services, actor, replica);
     let listed = mttx_client::tenants::list_all(&context, PUBLIC_URL, mttx_api::ListState::Active)
@@ -943,8 +751,8 @@ pub(crate) async fn cli_show_tenant(
         .iter()
         .any(|provider| provider.id == mttx_config_schema::MATTRAX_PROVIDER);
     let stored: BTreeSet<String> = stored_sessions(&context)?.into_keys().collect();
-    let account = cli_account(env, actor);
-    let session_ok = cli_session_usable(env, actor);
+    let account = env.cli_account(actor);
+    let session_ok = env.cli_session_usable(actor);
     let chosen = mttx_client::select::tenant_client(&context, PUBLIC_URL, &id).await;
     cli_errors(env)?;
     let client = match chosen {
@@ -1064,7 +872,7 @@ pub(crate) async fn cli_sign_out(
     account: bool,
 ) -> Result<(), Failure> {
     if account {
-        if !cli_account(env, actor) {
+        if !env.cli_account(actor) {
             return Ok(());
         }
         let context = cli_context(env, services, actor, replica);
@@ -1096,7 +904,7 @@ pub(crate) async fn cli_sign_out(
         env.cover("cli-account-sign-out");
         return Ok(());
     }
-    if !cli_session_usable(env, actor) {
+    if !env.cli_session_usable(actor) {
         return Ok(());
     }
     let context = cli_context(env, services, actor, replica);
@@ -1164,6 +972,7 @@ pub(crate) async fn act_step(
     apple: &mut AppleWorld,
     ci: &mut CiWorld,
     audit: &mut AuditLedger,
+    in_flight: &mut Option<Intent>,
     action: &Action,
 ) -> Result<(), Failure> {
     match action {
@@ -1212,16 +1021,24 @@ pub(crate) async fn act_step(
             )
             .await?
         }
-        Action::Deploy { .. } => env.solo(services, saml, action).await?,
-        Action::DeleteTenant { .. } => env.solo(services, saml, action).await?,
-        Action::RestoreTenant { .. } => env.solo(services, saml, action).await?,
+        Action::Deploy { .. } => crate::race::solo(env, services, saml, in_flight, action).await?,
+        Action::DeleteTenant { .. } => {
+            crate::race::solo(env, services, saml, in_flight, action).await?
+        }
+        Action::RestoreTenant { .. } => {
+            crate::race::solo(env, services, saml, in_flight, action).await?
+        }
         Action::EnrollByDomain {
             actor,
             replica,
             tenant,
         } => crate::lifecycle::enroll_by_domain(env, services, *actor, *replica, *tenant).await?,
-        Action::QueueDeviceAction { .. } => env.solo(services, saml, action).await?,
-        Action::CancelDeviceAction { .. } => env.solo(services, saml, action).await?,
+        Action::QueueDeviceAction { .. } => {
+            crate::race::solo(env, services, saml, in_flight, action).await?
+        }
+        Action::CancelDeviceAction { .. } => {
+            crate::race::solo(env, services, saml, in_flight, action).await?
+        }
         Action::RunJob { replica, job } => {
             crate::lifecycle::run_job(env, audit, *replica, *job).await?
         }
@@ -1260,7 +1077,7 @@ pub(crate) async fn act_step(
             )
             .await?
         }
-        Action::Approve { .. } => env.solo(services, saml, action).await?,
+        Action::Approve { .. } => crate::race::solo(env, services, saml, in_flight, action).await?,
         Action::ConcurrentApprove {
             tenant,
             first,
@@ -1285,7 +1102,8 @@ pub(crate) async fn act_step(
             wait,
         } => {
             if *wait > 0 {
-                tokio::time::advance(Duration::from_secs((*wait).min(MAX_ADVANCE))).await;
+                tokio::time::advance(Duration::from_secs((*wait).min(crate::config::MAX_ADVANCE)))
+                    .await;
                 env.load_refresh_claims().await?;
             }
             refresh_race(env, services, *actor, *index, *replicas).await?
@@ -1309,7 +1127,10 @@ pub(crate) async fn act_step(
             env.cover("aged-out");
         }
         Action::Advance { seconds } => {
-            tokio::time::advance(Duration::from_secs((*seconds).clamp(1, MAX_ADVANCE))).await;
+            tokio::time::advance(Duration::from_secs(
+                (*seconds).clamp(1, crate::config::MAX_ADVANCE),
+            ))
+            .await;
             env.load_refresh_claims().await?;
         }
     };
@@ -1627,7 +1448,7 @@ pub(crate) async fn concurrent_approve(
     let creator = model.creator;
     let (a, b) = (env.replica_slot(replicas.0), env.replica_slot(replicas.1));
     let (Some(first_request), Some(second_request)) = (
-        crate::race::request_for(
+        crate::dispatch::request_for(
             env,
             saml,
             services,
@@ -1639,7 +1460,7 @@ pub(crate) async fn concurrent_approve(
                 force: true,
             },
         )?,
-        crate::race::request_for(
+        crate::dispatch::request_for(
             env,
             saml,
             services,
@@ -1842,7 +1663,8 @@ impl World {
     }
 
     pub(crate) async fn heal(&mut self) -> Result<(), Failure> {
-        self.env.heal(&mut self.services);
+        self.env.heal_network();
+        self.services.heal_services();
         Ok(())
     }
 
@@ -1871,6 +1693,7 @@ impl World {
             &mut self.services,
             &mut self.saml,
             &mut self.audit,
+            &mut self.in_flight,
             &actions,
         )
         .await;
@@ -1912,7 +1735,8 @@ impl World {
         if report.crashed {
             self.env.cover("crash-after-commit");
             restart_replica(&mut self.env, destination(&msg).unwrap_or(0)).await?;
-            self.env.resync(&mut self.audit).await?;
+            let created = self.env.resync(self.in_flight.take()).await?;
+            self.audit.expect_resynced(&mut self.env, created);
             self.env.load_refresh_claims().await?;
             return Ok(true);
         }
@@ -1926,10 +1750,131 @@ impl World {
             Ok(_) => Ok(false),
             Err(_) if timed_out => {
                 self.env.cover("call-timed-out");
-                self.env.resync(&mut self.audit).await?;
+                let created = self.env.resync(self.in_flight.take()).await?;
+                self.audit.expect_resynced(&mut self.env, created);
                 Ok(true)
             }
             Err(failure) => Err(failure),
         }
     }
+}
+
+impl World {
+    /// The properties checked after every step. They read the world through the
+    /// same request path as any client, so the answers are the server's.
+    pub async fn check(&mut self) -> Result<(), Failure> {
+        let unknown = self.env.net().take_unknown();
+        if !unknown.is_empty() {
+            return Err(Failure::new(
+                "known-hosts",
+                format!("the server called hosts the world doesn't have: {unknown:?}"),
+            ));
+        }
+        self.env.load_refresh_claims().await?;
+        crate::properties::sessions::check_sessions(&mut self.env, &mut self.services).await?;
+        crate::properties::ci::check_ci(&mut self.env, &mut self.services, &mut self.ci).await?;
+        crate::properties::saml::check_saml(&mut self.env, &mut self.services, &mut self.saml)
+            .await?;
+        crate::properties::stored::check_core(&mut self.env).await?;
+        crate::properties::drafts::check_committed_objects(&self.env).await?;
+        crate::properties::drafts::check_drafts(&mut self.env, &mut self.services).await?;
+        crate::properties::creators::check_creators(&self.env).await?;
+        self.services.check_services(&mut self.env).await?;
+        let replica = self.env.steps() % self.env.replica_count();
+        crate::properties::devices::check_devices(
+            &mut self.env,
+            &mut self.services,
+            &mut self.apple,
+            replica,
+        )
+        .await?;
+        self.audit.check_audit(&mut self.env).await?;
+        crate::properties::access::check_access(&mut self.env, &mut self.services).await?;
+        crate::properties::sessions::check_signed_out(&self.env, &self.services).await
+    }
+}
+
+/// The world's periodic work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tick {
+    /// Every hour: purge tenants past their restore window.
+    Purge,
+    /// Every 15 minutes: re-run lost post-commit effects.
+    Sweep,
+    /// Every 30 minutes: the background worker.
+    Worker,
+    /// Every hour: each enrolled Android device syncs.
+    AndroidCheckIn,
+    /// Every 15 minutes: each enrolled Apple device checks in.
+    AppleCheckIn,
+}
+
+impl Tick {
+    pub(crate) const ALL: [Tick; 5] = [
+        Tick::Purge,
+        Tick::Sweep,
+        Tick::Worker,
+        Tick::AndroidCheckIn,
+        Tick::AppleCheckIn,
+    ];
+
+    pub(crate) fn every(self) -> time::Duration {
+        match self {
+            Tick::Purge | Tick::AndroidCheckIn => time::Duration::hours(1),
+            Tick::Sweep | Tick::AppleCheckIn => time::Duration::minutes(15),
+            Tick::Worker => time::Duration::minutes(30),
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Tick::Purge => "purge",
+            Tick::Sweep => "sweep",
+            Tick::Worker => "worker",
+            Tick::AndroidCheckIn => "android check-in",
+            Tick::AppleCheckIn => "apple check-in",
+        }
+    }
+}
+
+/// Runs one periodic job.
+pub(crate) async fn tick(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    apple: &mut AppleWorld,
+    audit: &mut AuditLedger,
+    tick: Tick,
+) -> Result<(), Failure> {
+    match tick {
+        Tick::Purge => {
+            crate::lifecycle::run_job(env, audit, 0, Job::Purge).await?;
+        }
+        Tick::Sweep => {
+            crate::lifecycle::run_job(env, audit, 0, Job::Sweep).await?;
+        }
+        Tick::Worker => {
+            crate::lifecycle::run_job(env, audit, 0, Job::Worker).await?;
+        }
+        Tick::AndroidCheckIn => {
+            for tenant in 0..env.tenant_count() {
+                for device in 0..env.tenant(tenant).platform_count(DevicePlatform::Android) {
+                    let Some(index) = env
+                        .tenant(tenant)
+                        .device_index(DevicePlatform::Android, device)
+                    else {
+                        continue;
+                    };
+                    let model = &env.tenant(tenant).devices[index];
+                    if model.unenrolled() || model.android().abandoned {
+                        continue;
+                    }
+                    check_in(env, services, 0, tenant, device, false).await?;
+                }
+            }
+        }
+        Tick::AppleCheckIn => apple.apple_tick(env).await?,
+    }
+    env.background().settle().await;
+    Ok(())
 }

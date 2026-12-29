@@ -10,9 +10,8 @@
 //! never matches a sign-in provider's entries, and a session never matches a
 //! token provider's.
 
-use crate::grants::{
-    AWS_ACCOUNT, CUSTOM_AUDIENCE, CiAudience, CiGrant, CiIssuer, CiRole, CiSubject, Permission,
-};
+use crate::grants::{AWS_ACCOUNT, CiAudience, CiGrant, CiIssuer, CiRole, CiSubject, Permission};
+use crate::grants::{AWS_NAMESPACE, CI_GROUP, REPOSITORY_ID};
 use crate::trace::CiAction;
 use crate::trace::{CiRoute, CiToken};
 
@@ -44,11 +43,8 @@ use crate::trace::Action;
 /// How long a minted token lives.
 const TOKEN_LIFETIME: i64 = 300;
 /// The GitHub repository ID a narrowing entry pins.
-const REPOSITORY_ID: i64 = 123_456_789;
 /// The AWS claim namespace.
-const AWS_NAMESPACE: &str = "https://sts.amazonaws.com/";
 /// The group a custom issuer's narrowing entry pins.
-const CI_GROUP: &str = "deployers";
 
 /// How an issuer signs.
 enum Signer {
@@ -354,70 +350,6 @@ pub(crate) fn generate_extras(prng: &mut Prng, _tenant: usize, extras: &mut Extr
             role: prng.pick(&CiRole::ALL),
         });
     }
-}
-
-/// The claim a narrowing entry on `issuer` requires, as configuration JSON.
-fn entry_claims(issuer: CiIssuer) -> Option<Value> {
-    match issuer {
-        CiIssuer::Github => Some(json!({ "repository_id": REPOSITORY_ID })),
-        CiIssuer::Aws => Some(json!({ AWS_NAMESPACE: { "aws_account": AWS_ACCOUNT } })),
-        CiIssuer::Custom => Some(json!({ "groups": CI_GROUP })),
-        CiIssuer::Unknown => None,
-    }
-}
-
-/// Adds this module's part of a generated configuration: one token provider
-/// per issuer and audience, the custom roles the entries use, and the entries.
-pub(crate) fn extend_config(grants: &[CiGrant], config: &mut Value) {
-    if grants.is_empty() {
-        return;
-    }
-    let tenant = &mut config["tenant"];
-    let mut providers = tenant
-        .get("providers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut roles = tenant
-        .get("roles")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let mut access = tenant
-        .get("access")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for grant in grants {
-        let id = grant.provider_id();
-        if !providers
-            .iter()
-            .any(|provider| provider.get("id").and_then(Value::as_str) == Some(id.as_str()))
-        {
-            let mut oidc = json!({ "issuer": grant.issuer.url() });
-            if grant.audience == CiAudience::Custom {
-                oidc["audience"] = json!(CUSTOM_AUDIENCE);
-            }
-            providers.push(json!({ "id": id, "oidc": oidc }));
-        }
-        if let Some(permissions) = grant.role.custom() {
-            roles.insert(grant.role.name().to_owned(), json!(permissions));
-        }
-        let mut entry = json!({
-            "provider": id,
-            "subject": grant.subject.value(),
-            "role": grant.role.name(),
-        });
-        if grant.claim
-            && let Some(claims) = entry_claims(grant.issuer)
-        {
-            entry["claims"] = claims;
-        }
-        access.push(entry);
-    }
-    tenant["providers"] = Value::Array(providers);
-    tenant["roles"] = Value::Object(roles);
-    tenant["access"] = Value::Array(access);
 }
 
 /// What a configuration's grants give a token: `None` when no token provider

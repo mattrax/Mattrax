@@ -29,14 +29,15 @@ use mttx_depot::CommandState;
 use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, EntropyRng};
 use serde_json::{Value, json};
 
+use crate::config::{EVIL_ORIGIN, SESSION_COOKIE};
 use crate::config::{PUBLIC_URL, ServicesMode};
+use crate::env::Replica;
 use crate::failure::{Auth, Failure, Reply, expect, expect_code, expect_denied};
 use crate::people::{Actor, Role};
 use crate::seams::Prng;
 use crate::tenant::ActionModel;
 use crate::trace::Prepared;
 use crate::trace::{Action, CsrfTarget, EnrollTwist, Job};
-use crate::world::{EVIL_ORIGIN, Replica, SESSION_COOKIE};
 
 /// The resolver's host.
 pub(crate) const DNS_HOST: &str = "dns.test";

@@ -775,7 +775,7 @@ impl ServicesWorld {
     }
 
     /// Healing: Cloud Services is reachable again from every replica.
-    pub(crate) fn heal_services(&mut self, _env: &mut Env) {
+    pub(crate) fn heal_services(&mut self) {
         self.fake.set_down(false);
         self.fake.cloud().heal_partitions();
     }

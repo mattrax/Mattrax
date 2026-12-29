@@ -140,3 +140,8 @@ pub const PROVIDER_ID: &str = "sso";
 pub(crate) const DOMAIN: &str = "example.test";
 
 pub(crate) const RESTORE_WINDOW: i64 = 30 * 24 * 3600;
+
+pub(crate) const SESSION_COOKIE: &str = "__Host-mattrax_session";
+pub(crate) const EVIL_ORIGIN: &str = "https://evil.example";
+/// The longest single clock advance: two days, past every session lifetime.
+pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;

@@ -8,18 +8,12 @@ use crate::apple::AppleWorld;
 use crate::env::Env;
 use crate::saml::SamlWorld;
 use crate::services::ServicesWorld;
-use std::collections::BTreeSet;
-
-use serde::Deserialize;
 
 use crate::creators::Creator;
-use crate::failure::Failure;
-use crate::model::{ActionRun, ChoiceRun, replay_choices, run_actions};
 use crate::people::{Actor, Grant, Role};
 use crate::seams::Prng;
 use crate::trace::{Action, EnrollTwist};
 use mttx_domain::DevicePlatform;
-use mttx_machine::sim::Trace as ChoiceTrace;
 
 /// What a generated creation carries: mostly a creator the world's server
 /// trusts, sometimes one it must refuse.
@@ -89,8 +83,8 @@ pub(crate) fn generate(
     if prng.chance(14) {
         let services = env.config().services != crate::config::ServicesMode::Off;
         let account = services && prng.chance(40);
-        return if (account && !crate::world::cli_account(env, actor))
-            || (!account && !crate::world::cli_session_usable(env, actor) && prng.chance(70))
+        return if (account && !env.cli_account(actor))
+            || (!account && !env.cli_session_usable(actor) && prng.chance(70))
         {
             Action::CliSignIn {
                 actor,
@@ -302,7 +296,7 @@ pub(crate) fn generate(
             seconds: match prng.below(10) {
                 0..=5 => 1 + prng.next_u64() % 240,
                 6..=8 => 240 + prng.next_u64() % 3600,
-                _ => 3600 + prng.next_u64() % crate::world::MAX_ADVANCE,
+                _ => 3600 + prng.next_u64() % crate::config::MAX_ADVANCE,
             },
         },
     }
@@ -325,93 +319,4 @@ fn generate_extras(
     crate::ci::generate_extras(prng, tenant, &mut extras);
     crate::saml::generate_extras(prng, saml, tenant, &mut extras);
     extras
-}
-
-/// A random trial of `steps` actions, taken from the state the world is in.
-/// Returns the actions it took, so a failure can be recorded and shrunk.
-pub fn explore(seed: u64, steps: usize) -> ActionRun {
-    let mut prng = Prng::new(seed);
-    let mut remaining = steps;
-    run_actions(seed, move |model| {
-        if remaining == 0 {
-            return None;
-        }
-        remaining -= 1;
-        Some(model.with_world(|world| world.generated_action(&mut prng)))
-    })
-}
-
-/// Replays `actions` from `seed`. Fails with the same property the recording did.
-pub fn replay(seed: u64, actions: &[Action]) -> Result<(), Failure> {
-    replay_run(seed, actions).result
-}
-
-/// Replays `actions` from `seed`, keeping the coverage the run reached.
-pub fn replay_run(seed: u64, actions: &[Action]) -> ActionRun {
-    let mut remaining = actions.iter();
-    run_actions(seed, move |_| remaining.next().cloned())
-}
-
-/// Removes steps while the trace still fails `property`, from the end back.
-pub fn shrink(seed: u64, actions: &[Action], property: &str) -> Vec<Action> {
-    let mut best = actions.to_vec();
-    let mut index = best.len();
-    while index > 0 {
-        index -= 1;
-        if index >= best.len() {
-            continue;
-        }
-        let mut candidate = best.clone();
-        candidate.remove(index);
-        if matches!(replay(seed, &candidate), Err(failure) if failure.property == property) {
-            best = candidate;
-        }
-    }
-    best
-}
-
-/// A trace saved under `regressions/`: a labelled choice trace through the
-/// machine simulator, or a seed and the actions it took.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
-pub enum Recorded {
-    Choices(ChoiceTrace),
-    Actions(crate::trace::Trace),
-}
-
-/// What replaying a recorded trace did.
-pub struct RecordedRun {
-    pub result: Result<(), String>,
-    pub coverage: BTreeSet<&'static str>,
-}
-
-impl Recorded {
-    /// Replays the trace, healing at the end of a choice trace.
-    pub fn replay(&self) -> RecordedRun {
-        match self {
-            Recorded::Choices(trace) => {
-                let run = replay_choices(trace);
-                RecordedRun {
-                    result: match run.result {
-                        Ok(outcome) if outcome.healed => Ok(()),
-                        Ok(_) => Err("the trace stopped before healing".to_owned()),
-                        Err(failure) => Err(failure.reason),
-                    },
-                    coverage: run.coverage.into_iter().collect(),
-                }
-            }
-            Recorded::Actions(trace) => {
-                let run = replay_run(trace.seed, &trace.actions);
-                RecordedRun {
-                    result: run.result.map_err(|failure| failure.to_string()),
-                    coverage: run.coverage.into_iter().collect(),
-                }
-            }
-        }
-    }
-}
-
-/// Random choices through the machine simulator, from `seed`, for `steps` steps.
-pub fn explore_choices(seed: u64, steps: u64) -> ChoiceRun {
-    crate::model::explore_choices(seed, steps, |prng, world| world.generated_action(prng))
 }

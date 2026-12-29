@@ -6,11 +6,11 @@ use mttx_testkit::TestRequest;
 use serde_json::Value;
 
 use crate::config::PUBLIC_URL;
+use crate::config::SESSION_COOKIE;
 use crate::env::Env;
 use crate::failure::{Auth, Failure, Reply};
 use crate::fake_services::ServicesFake;
 use crate::trace::Prepared;
-use crate::world::SESSION_COOKIE;
 
 impl Env {
     /// Sends one request to `replica`. Fails the trial on a 5xx or on any

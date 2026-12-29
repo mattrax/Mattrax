@@ -1,39 +1,15 @@
 //! Stored state is a machine state, and transitions are legal (14); deleted
 //! tenants are gone.
 
-use crate::env::Env;
+use crate::env::{Env, deployment_ids};
 use crate::failure::{Auth, Failure};
 use crate::people::Actor;
 use crate::services::ServicesWorld;
 use http::Method;
 use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
 use mttx_depot::ObjectKind;
-use mttx_depot::{Depot, Device, DeviceActionRecord, DeviceListFilter, Page, Platform};
-use mttx_domain::{CommandKind, DeploymentId, DeviceActionKind, TenantId};
-
-pub(crate) async fn deployment_ids(
-    depot: &Depot,
-    tenant: &TenantId,
-) -> Result<Vec<DeploymentId>, mttx_depot::Error> {
-    let mut ids = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page = depot
-            .deployment_list(
-                &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsRead>(tenant),
-                Page { limit: 100, cursor },
-            )
-            .await?;
-        ids.extend(page.items.iter().map(|deployment| deployment.id.clone()));
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => {
-                ids.sort();
-                return Ok(ids);
-            }
-        }
-    }
-}
+use mttx_depot::{Device, DeviceActionRecord, DeviceListFilter, Platform};
+use mttx_domain::{CommandKind, DeviceActionKind};
 
 /// Every action a device acknowledges was sent to it first, and its kind is one
 /// its platform is sent: a command, or for Apple a sync push.

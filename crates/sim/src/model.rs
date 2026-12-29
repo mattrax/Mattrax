@@ -10,28 +10,24 @@
 //! driver that injects each action as an input with default fates
 //! ([`run_actions`]).
 
-use crate::apple::AppleWorld;
-use crate::audit::AuditLedger;
-use crate::services::ServicesWorld;
+use mttx_machine::sim::Trace as ChoiceTrace;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Arc;
 
 use mttx_machine::sim::{
     self, CallFate, Choice, Config, Delivery, Driver, Env, FailureKind, FirstReady, Offer, Part,
     Picker, Replay, Scripted, Trace, Work,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use time::{Duration, OffsetDateTime};
 
 use crate::config::REPLICAS;
 use crate::failure::Failure;
 use crate::seams::Prng;
-use crate::tenant::{ActionModel, TenantModel};
-use crate::trace::{Action, Job};
+use crate::trace::{Action, crashable, destination};
+use crate::world::Tick;
 use crate::world::World;
-use android_dm_protocol::DeviceId;
-use mttx_domain::{CommandKind, DevicePlatform};
 
 /// How long healing runs.
 pub const HEAL_HORIZON_HOURS: i64 = 97;
@@ -39,50 +35,6 @@ pub const HEAL_HORIZON_HOURS: i64 = 97;
 /// How long one step may take in virtual time. A step that waits on a permit
 /// it already holds sits idle, so the runtime jumps here and the step fails.
 const STEP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
-
-/// The world's periodic work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Tick {
-    /// Every hour: purge tenants past their restore window.
-    Purge,
-    /// Every 15 minutes: re-run lost post-commit effects.
-    Sweep,
-    /// Every 30 minutes: the background worker.
-    Worker,
-    /// Every hour: each enrolled Android device syncs.
-    AndroidCheckIn,
-    /// Every 15 minutes: each enrolled Apple device checks in.
-    AppleCheckIn,
-}
-
-impl Tick {
-    const ALL: [Tick; 5] = [
-        Tick::Purge,
-        Tick::Sweep,
-        Tick::Worker,
-        Tick::AndroidCheckIn,
-        Tick::AppleCheckIn,
-    ];
-
-    fn every(self) -> Duration {
-        match self {
-            Tick::Purge | Tick::AndroidCheckIn => Duration::hours(1),
-            Tick::Sweep | Tick::AppleCheckIn => Duration::minutes(15),
-            Tick::Worker => Duration::minutes(30),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Tick::Purge => "purge",
-            Tick::Sweep => "sweep",
-            Tick::Worker => "worker",
-            Tick::AndroidCheckIn => "android check-in",
-            Tick::AppleCheckIn => "apple check-in",
-        }
-    }
-}
 
 /// What the driver may inject: one generated action, carried as its JSON.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,43 +55,6 @@ impl fmt::Display for Node {
             Node::Client => f.write_str("client"),
             Node::Replica(index) => write!(f, "replica-{index}"),
         }
-    }
-}
-
-/// Whether an action is a single request whose lost or crashed outcome the
-/// world can read back from the depot. Only these get crash and timeout fates.
-pub fn crashable(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::CreateTenant { .. }
-            | Action::Deploy { .. }
-            | Action::Approve { .. }
-            | Action::DeleteTenant { .. }
-            | Action::RestoreTenant { .. }
-            | Action::QueueDeviceAction { .. }
-            | Action::CancelDeviceAction { .. }
-    )
-}
-
-/// The replica a client action goes to, or `None` for an action the world
-/// applies at once (the clock, the IdP, restarts, periodic jobs, multi-request
-/// flows such as enrollment and the CLI).
-pub(crate) fn destination(action: &Action) -> Option<usize> {
-    match action {
-        Action::CreateTenant { replica, .. }
-        | Action::Deploy { replica, .. }
-        | Action::Approve { replica, .. }
-        | Action::DeleteTenant { replica, .. }
-        | Action::RestoreTenant { replica, .. }
-        | Action::QueueDeviceAction { replica, .. }
-        | Action::CancelDeviceAction { replica, .. }
-        | Action::SignOut { replica, .. }
-        | Action::CrossSiteWrite { replica, .. }
-        | Action::Csrf { replica, .. }
-        | Action::CheckIn { replica, .. }
-        | Action::EnrollByDomain { replica, .. } => Some(*replica),
-        Action::ConcurrentApprove { replicas, .. } => Some(replicas.0),
-        _ => None,
     }
 }
 
@@ -705,7 +620,7 @@ fn finish(
 }
 
 /// A random run of `steps` steps, then healing and the liveness check.
-pub fn explore_choices(seed: u64, steps: u64, generate: Generate) -> ChoiceRun {
+pub fn explore_choices_with(seed: u64, steps: u64, generate: Generate) -> ChoiceRun {
     finish(start(seed, steps), |world| {
         sim::run(world, &mut Explorer::new(seed, generate))
     })
@@ -933,180 +848,91 @@ pub fn shrink_choices(trace: &Trace, property: &str) -> Trace {
     best
 }
 
-impl crate::env::Env {
-    /// After a delivery crashed or timed out, reads back what the depot holds
-    /// for what the action touched.
-    pub(crate) async fn resync(&mut self, audit: &mut AuditLedger) -> Result<(), Failure> {
-        let intent = self.in_flight.take();
-        let depot = Arc::clone(&self.depot());
-        let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
-        let tenants = depot.tenant_list(true).await.map_err(fail)?;
-        let now = self.now_unix();
-        for row in tenants {
-            let id = row.id.clone();
-            if self.is_home(id.as_str()) {
-                continue;
-            }
-            let index = match self.tenant_index_where(|tenant| tenant.id == id && !tenant.purged) {
-                Some(index) => index,
-                None => {
-                    let Some(crate::trace::Intent::Creation {
-                        id: created,
-                        actor,
-                        created_by,
-                    }) = &intent
-                    else {
-                        continue;
-                    };
-                    if *created != id {
-                        continue;
-                    }
-                    let Some(created_by) = *created_by else {
-                        return Err(Failure::new(
-                            "tenant-creators",
-                            format!(
-                                "tenant {id} exists after a creation with a grant the server mustn't trust"
-                            ),
-                        ));
-                    };
-                    let genesis = crate::properties::stored::deployment_ids(&depot, &id)
-                        .await
-                        .map_err(fail)?
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| {
-                            Failure::new("resync", format!("tenant {id} has no deployment"))
-                        })?;
-                    let model = TenantModel::genesis(id.clone(), genesis, *actor, created_by);
-                    match self.tenant_index_where(|tenant| tenant.id == id) {
-                        Some(index) => *self.tenant_mut(index) = model,
-                        None => self.push_tenant(model),
-                    }
-                    audit.expect_created(self, &id, created_by);
-                    self.cover("crash-created-tenant");
-                    self.tenant_count() - 1
-                }
-            };
-            let mut ids = crate::properties::stored::deployment_ids(&depot, &row.id)
-                .await
-                .map_err(fail)?;
-            ids.retain(|id| self.tenant(index).deployment_by_id(id).is_none());
-            for id in ids {
-                match &intent {
-                    Some(crate::trace::Intent::Deployment { tenant, deployment })
-                        if *tenant == index =>
-                    {
-                        self.tenant_mut(index).record_deployment(id, deployment);
-                    }
-                    _ => {
-                        return Err(Failure::new(
-                            "resync",
-                            format!(
-                                "the depot holds {id} of {} that the model didn't send",
-                                row.id
-                            ),
-                        ));
-                    }
+/// A random trial of `steps` actions, taken from the state the world is in.
+/// Returns the actions it took, so a failure can be recorded and shrunk.
+pub fn explore(seed: u64, steps: usize) -> ActionRun {
+    let mut prng = Prng::new(seed);
+    let mut remaining = steps;
+    run_actions(seed, move |model| {
+        if remaining == 0 {
+            return None;
+        }
+        remaining -= 1;
+        Some(model.with_world(|world| world.generated_action(&mut prng)))
+    })
+}
+
+/// Replays `actions` from `seed`. Fails with the same property the recording did.
+pub fn replay(seed: u64, actions: &[Action]) -> Result<(), Failure> {
+    replay_run(seed, actions).result
+}
+
+/// Replays `actions` from `seed`, keeping the coverage the run reached.
+pub fn replay_run(seed: u64, actions: &[Action]) -> ActionRun {
+    let mut remaining = actions.iter();
+    run_actions(seed, move |_| remaining.next().cloned())
+}
+
+/// Removes steps while the trace still fails `property`, from the end back.
+pub fn shrink(seed: u64, actions: &[Action], property: &str) -> Vec<Action> {
+    let mut best = actions.to_vec();
+    let mut index = best.len();
+    while index > 0 {
+        index -= 1;
+        if index >= best.len() {
+            continue;
+        }
+        let mut candidate = best.clone();
+        candidate.remove(index);
+        if matches!(replay(seed, &candidate), Err(failure) if failure.property == property) {
+            best = candidate;
+        }
+    }
+    best
+}
+
+/// A trace saved under `regressions/`: a labelled choice trace through the
+/// machine simulator, or a seed and the actions it took.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Recorded {
+    Choices(ChoiceTrace),
+    Actions(crate::trace::Trace),
+}
+
+/// What replaying a recorded trace did.
+pub struct RecordedRun {
+    pub result: Result<(), String>,
+    pub coverage: BTreeSet<&'static str>,
+}
+
+impl Recorded {
+    /// Replays the trace, healing at the end of a choice trace.
+    pub fn replay(&self) -> RecordedRun {
+        match self {
+            Recorded::Choices(trace) => {
+                let run = replay_choices(trace);
+                RecordedRun {
+                    result: match run.result {
+                        Ok(outcome) if outcome.healed => Ok(()),
+                        Ok(_) => Err("the trace stopped before healing".to_owned()),
+                        Err(failure) => Err(failure.reason),
+                    },
+                    coverage: run.coverage.into_iter().collect(),
                 }
             }
-            let active = row
-                .active_deployment
-                .as_ref()
-                .and_then(|id| self.tenant(index).deployment_by_id(id))
-                .map(|deployment| deployment.version);
-            let tenant = self.tenant_mut(index);
-            tenant.active = active;
-            tenant.domain = row.domain.is_some();
-            match (row.deleted_at.is_some(), tenant.deleted_at.is_some()) {
-                (true, false) => tenant.deleted_at = Some(now),
-                (false, true) => tenant.deleted_at = None,
-                _ => {}
-            }
-            for device in tenant.devices.iter_mut() {
-                let Some(server_id) = device.server().map(|server| server.id.clone()) else {
-                    continue;
-                };
-                let device_id = DeviceId::parse(&server_id)
-                    .map_err(|error| Failure::new("resync", error.to_string()))?;
-                let reader = mttx_authz::testing::mint::<mttx_authz::DevicesRead, _, _>(
-                    mttx_authz::Identity::new(
-                        mttx_authz::CallerIdentity {
-                            actor: mttx_domain::Actor {
-                                provider: "sim".to_owned(),
-                                subject: "sim".to_owned(),
-                                email: None,
-                            },
-                            claims: std::collections::BTreeMap::new(),
-                        },
-                        mttx_domain::audit::Credential::Cookie,
-                        None,
-                        None,
-                        None,
-                    ),
-                    mttx_authz::Tenant { id: row.id.clone() },
-                );
-                let Some(bound) = depot.device_bind(&reader, &device_id).await.map_err(fail)?
-                else {
-                    continue;
-                };
-                let actions = depot.device_action_list(&bound).await.map_err(fail)?;
-                for action in actions {
-                    let CommandKind::Action(kind) = action.action_type else {
-                        continue;
-                    };
-                    let id = action.id.to_string();
-                    match device.actions.iter_mut().find(|known| known.id == id) {
-                        Some(known) => known.state = action.state,
-                        None => device.actions.push(ActionModel {
-                            id,
-                            kind,
-                            state: action.state,
-                        }),
-                    }
+            Recorded::Actions(trace) => {
+                let run = replay_run(trace.seed, &trace.actions);
+                RecordedRun {
+                    result: run.result.map_err(|failure| failure.to_string()),
+                    coverage: run.coverage.into_iter().collect(),
                 }
             }
         }
-        Ok(())
     }
 }
 
-/// Runs one periodic job.
-pub(crate) async fn tick(
-    env: &mut crate::env::Env,
-    services: &mut ServicesWorld,
-    apple: &mut AppleWorld,
-    audit: &mut AuditLedger,
-    tick: Tick,
-) -> Result<(), Failure> {
-    match tick {
-        Tick::Purge => {
-            crate::lifecycle::run_job(env, audit, 0, Job::Purge).await?;
-        }
-        Tick::Sweep => {
-            crate::lifecycle::run_job(env, audit, 0, Job::Sweep).await?;
-        }
-        Tick::Worker => {
-            crate::lifecycle::run_job(env, audit, 0, Job::Worker).await?;
-        }
-        Tick::AndroidCheckIn => {
-            for tenant in 0..env.tenant_count() {
-                for device in 0..env.tenant(tenant).platform_count(DevicePlatform::Android) {
-                    let Some(index) = env
-                        .tenant(tenant)
-                        .device_index(DevicePlatform::Android, device)
-                    else {
-                        continue;
-                    };
-                    let model = &env.tenant(tenant).devices[index];
-                    if model.unenrolled() || model.android().abandoned {
-                        continue;
-                    }
-                    crate::lifecycle::check_in(env, services, 0, tenant, device, false).await?;
-                }
-            }
-        }
-        Tick::AppleCheckIn => apple.apple_tick(env).await?,
-    }
-    env.background().settle().await;
-    Ok(())
+/// Random choices through the machine simulator, from `seed`, for `steps` steps.
+pub fn explore_choices(seed: u64, steps: u64) -> ChoiceRun {
+    explore_choices_with(seed, steps, |prng, world| world.generated_action(prng))
 }

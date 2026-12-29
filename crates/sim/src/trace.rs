@@ -563,3 +563,40 @@ impl Prepared {
             .expect("a tenant-scoped request names an existing tenant")
     }
 }
+
+/// Whether an action is a single request whose lost or crashed outcome the
+/// world can read back from the depot. Only these get crash and timeout fates.
+pub fn crashable(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::CreateTenant { .. }
+            | Action::Deploy { .. }
+            | Action::Approve { .. }
+            | Action::DeleteTenant { .. }
+            | Action::RestoreTenant { .. }
+            | Action::QueueDeviceAction { .. }
+            | Action::CancelDeviceAction { .. }
+    )
+}
+
+/// The replica a client action goes to, or `None` for an action the world
+/// applies at once (the clock, the IdP, restarts, periodic jobs, multi-request
+/// flows such as enrollment and the CLI).
+pub(crate) fn destination(action: &Action) -> Option<usize> {
+    match action {
+        Action::CreateTenant { replica, .. }
+        | Action::Deploy { replica, .. }
+        | Action::Approve { replica, .. }
+        | Action::DeleteTenant { replica, .. }
+        | Action::RestoreTenant { replica, .. }
+        | Action::QueueDeviceAction { replica, .. }
+        | Action::CancelDeviceAction { replica, .. }
+        | Action::SignOut { replica, .. }
+        | Action::CrossSiteWrite { replica, .. }
+        | Action::Csrf { replica, .. }
+        | Action::CheckIn { replica, .. }
+        | Action::EnrollByDomain { replica, .. } => Some(*replica),
+        Action::ConcurrentApprove { replicas, .. } => Some(replicas.0),
+        _ => None,
+    }
+}

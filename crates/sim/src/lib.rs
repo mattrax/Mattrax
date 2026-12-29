@@ -16,6 +16,7 @@ mod cloud;
 mod config;
 pub mod creators;
 mod ctx;
+mod dispatch;
 mod dns;
 mod drafts;
 mod env;
@@ -46,10 +47,12 @@ pub mod world;
 pub use config::{Provider, REPLICAS, ServicesMode, WorldConfig};
 pub use creators::Creator;
 pub use failure::Failure;
-pub use model::{ActionRun, ChoiceRun, property_of, replay_choices, shrink_choices};
+pub use model::{
+    ActionRun, ChoiceRun, Recorded, RecordedRun, explore, explore_choices, property_of, replay,
+    replay_choices, replay_run, shrink, shrink_choices,
+};
 pub use people::{Actor, Grant, Role};
 pub use trace::{Action, EnrollTwist, Trace};
-pub use trial::{Recorded, RecordedRun, explore, explore_choices, replay, replay_run, shrink};
 pub use world::World;
 
 /// The notable events every bounded run must reach, under tear and under

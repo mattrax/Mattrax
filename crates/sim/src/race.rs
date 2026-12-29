@@ -10,8 +10,7 @@ use crate::audit::AuditLedger;
 use crate::trace::Prepared;
 use std::collections::BTreeMap;
 
-use http::Method;
-
+use crate::dispatch::request_for;
 use crate::env::Env;
 use crate::failure::{Auth, Failure, Reply};
 use crate::faults::Task;
@@ -19,13 +18,14 @@ use crate::judge::{genesis_of, id_of};
 use crate::people::{Actor, Role};
 use crate::saml::SamlWorld;
 use crate::services::ServicesWorld;
-use crate::tenant::DeploymentModel;
 use crate::tenant::TenantModel;
+use crate::tenant::{ActionModel, CreatedBy};
 use crate::trace::Action;
 use crate::trace::Intent;
-use crate::world::deploy_access;
+use android_dm_protocol::DeviceId;
+use mttx_domain::{CommandKind, TenantId};
 use mttx_domain::{DeviceActionKind, DevicePlatform};
-use serde_json::json;
+use std::sync::Arc;
 
 /// One action's request, built from the model as it stood before anything was
 /// sent. A solo step and a racing round both send it through `send`, and
@@ -46,190 +46,6 @@ fn kind(action: &Action) -> &'static str {
 
 fn ok(reply: &Reply) -> bool {
     (200..300).contains(&reply.status)
-}
-
-/// Builds the request an action sends, from the model as it stands: the
-/// replica, the credential, and what the model should record if the server
-/// applies it. `None` when there is nothing to send.
-pub(crate) fn request_for(
-    env: &mut Env,
-    saml: &SamlWorld,
-    services: &mut ServicesWorld,
-    action: &Action,
-) -> Result<Option<Prepared>, Failure> {
-    let (actor, replica, tenant) = match action {
-        Action::CreateTenant {
-            actor,
-            replica,
-            tenant,
-            ..
-        }
-        | Action::Deploy {
-            actor,
-            replica,
-            tenant,
-            ..
-        }
-        | Action::Approve {
-            actor,
-            replica,
-            tenant,
-            ..
-        }
-        | Action::DeleteTenant {
-            actor,
-            replica,
-            tenant,
-        }
-        | Action::RestoreTenant {
-            actor,
-            replica,
-            tenant,
-        }
-        | Action::QueueDeviceAction {
-            actor,
-            replica,
-            tenant,
-            ..
-        }
-        | Action::CancelDeviceAction {
-            actor,
-            replica,
-            tenant,
-            ..
-        } => (*actor, *replica, *tenant),
-        _ => return Ok(None),
-    };
-    let Some(credential) = env.first_credential(actor).cloned() else {
-        return Ok(None);
-    };
-    let replica = env.replica_slot(replica);
-    let mut prepared = Prepared {
-        action: action.clone(),
-        replica,
-        method: Method::POST,
-        path: String::new(),
-        credential,
-        body: None,
-        actor,
-        tenant: env.tenant_slot(tenant),
-        intent: None,
-    };
-    if let Action::CreateTenant { creator, .. } = action {
-        let id = env.creation_id(tenant);
-        let Some((body, created_by)) =
-            services.creation(env, saml, actor, replica, *creator, &id)?
-        else {
-            return Ok(None);
-        };
-        prepared.path = "/api/v1/tenants".to_owned();
-        prepared.body = Some(body);
-        prepared.intent = Some(Intent::Creation {
-            id,
-            actor,
-            created_by,
-        });
-        return Ok(Some(prepared));
-    }
-    let Some(tenant) = env.tenant_slot(tenant) else {
-        return Ok(None);
-    };
-    let id = env.tenant(tenant).id.clone();
-    let base = format!("/api/v1/tenants/{id}");
-    match action {
-        Action::Deploy {
-            grants,
-            max_devices,
-            extras,
-            ..
-        } => {
-            let access = deploy_access(env.tenant(tenant).creator, grants);
-            if extras.domain {
-                env.publish_dns(id.as_str());
-            }
-            prepared.path = format!("{base}/deployments");
-            prepared.body = Some(json!({
-                "config": saml.config_with(env, &id, &access, *max_devices, true, extras),
-                "message": "simulation",
-            }));
-            prepared.intent = Some(Intent::Deployment {
-                tenant,
-                deployment: DeploymentModel {
-                    version: 0,
-                    id: None,
-                    access,
-                    android: true,
-                    max_devices: *max_devices,
-                    extras: extras.clone(),
-                },
-            });
-        }
-        Action::Approve { version, force, .. } => {
-            let id = env.tenant(tenant).approval_target(*version);
-            prepared.path = format!("{base}/deployments/{id}/approve");
-            prepared.body = Some(json!({ "force": force }));
-        }
-        Action::DeleteTenant { .. } => {
-            prepared.method = Method::DELETE;
-            prepared.path = base;
-        }
-        Action::RestoreTenant { .. } => prepared.path = format!("{base}/restore"),
-        Action::QueueDeviceAction { device, kind, .. } => {
-            let Some(index) = env
-                .tenant(tenant)
-                .device_index(DevicePlatform::Android, *device)
-            else {
-                return Ok(None);
-            };
-            if !env.tenant(tenant).live() {
-                return Ok(None);
-            }
-            let model = &env.tenant(tenant).devices[index];
-            let server = model.server().expect("an enrolled device has a server row");
-            let device_path = format!("{base}/devices/{}", server.id);
-            if *kind == DeviceActionKind::Unenroll && model.unenrolled() {
-                prepared.method = Method::DELETE;
-                prepared.path = device_path;
-            } else {
-                prepared.path = format!("{device_path}/actions");
-                prepared.body = Some(json!({ "type": kind.as_str() }));
-            }
-        }
-        Action::CancelDeviceAction { device, .. } => {
-            let Some(index) = env
-                .tenant(tenant)
-                .device_index(DevicePlatform::Android, *device)
-            else {
-                return Ok(None);
-            };
-            if !env.tenant(tenant).live() {
-                return Ok(None);
-            }
-            let model = &env.tenant(tenant).devices[index];
-            let Some(pending) = model.actions.iter().find(|action| action.pending()) else {
-                return Ok(None);
-            };
-            let server = model.server().expect("an enrolled device has a server row");
-            prepared.method = Method::DELETE;
-            prepared.path = format!("{base}/devices/{}/actions/{}", server.id, pending.id);
-        }
-        _ => return Ok(None),
-    }
-    Ok(Some(prepared))
-}
-
-/// Builds and sends the request for an action whose reply the caller
-/// judges itself.
-pub(crate) async fn send_once(
-    env: &mut Env,
-    saml: &SamlWorld,
-    services: &mut ServicesWorld,
-    action: &Action,
-) -> Result<Reply, Failure> {
-    let Some(request) = request_for(env, saml, services, action)? else {
-        return Err(Failure::new("setup", "the action has no request to send"));
-    };
-    services.send(env, &request).await
 }
 
 /// Whether `action` is one request whose effect the world reads back from
@@ -274,59 +90,55 @@ pub(crate) fn administers(env: &Env, action: &Action, actor: Actor, tenant: usiz
     access.and_then(|access| access.get(&actor)) == Some(&Role::Administrator)
 }
 
-impl Env {
-    /// Runs one action on its own: its request, then its strict judge. The
-    /// intent stays in flight until the judge has read the reply, so a call
-    /// that times out or a crash after a commit leaves it for `resync`.
-    pub(crate) async fn solo(
-        &mut self,
-        services: &mut ServicesWorld,
-        saml: &mut SamlWorld,
-        action: &Action,
-    ) -> Result<(), Failure> {
-        let Some(request) = request_for(self, saml, services, action)? else {
-            return Ok(());
-        };
-        self.in_flight = request.intent.clone();
-        let reply = services.send(self, &request).await?;
-        let reply = match action {
-            Action::Deploy { .. } => {
-                let deployments = format!(
-                    "/api/v1/tenants/{}/deployments",
-                    self.tenant(request.tenant_index()).id
-                );
-                self.commit_created(
-                    &services.fake_handle(),
-                    request.replica,
-                    &deployments,
-                    Auth::Bearer(&request.credential),
-                    reply,
-                )
-                .await?
-            }
-            _ => reply,
-        };
-        match action {
-            Action::Deploy { .. } => crate::drafts::judge_deploy(self, &request, &reply)?,
-            Action::Approve { version, force, .. } => {
-                crate::drafts::judge_approve(self, &request, &reply, *version, *force)?
-            }
-            Action::DeleteTenant { .. } => crate::lifecycle::judge_delete(self, &request, &reply)?,
-            Action::RestoreTenant { .. } => {
-                crate::lifecycle::judge_restore(self, &request, &reply)?
-            }
-            Action::QueueDeviceAction { device, kind, .. } => {
-                crate::lifecycle::judge_queue(self, services, &request, &reply, *device, *kind)
-                    .await?
-            }
-            Action::CancelDeviceAction { device, .. } => {
-                crate::lifecycle::judge_cancel(self, &request, &reply, *device)?
-            }
-            _ => return Err(Failure::new("setup", "only solo actions are judged alone")),
+/// Runs one action on its own: its request, then its strict judge. The
+/// intent stays in flight until the judge has read the reply, so a call
+/// that times out or a crash after a commit leaves it for `resync`.
+pub(crate) async fn solo(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    saml: &mut SamlWorld,
+    in_flight: &mut Option<Intent>,
+    action: &Action,
+) -> Result<(), Failure> {
+    let Some(request) = request_for(env, saml, services, action)? else {
+        return Ok(());
+    };
+    *in_flight = request.intent.clone();
+    let reply = services.send(env, &request).await?;
+    let reply = match action {
+        Action::Deploy { .. } => {
+            let deployments = format!(
+                "/api/v1/tenants/{}/deployments",
+                env.tenant(request.tenant_index()).id
+            );
+            env.commit_created(
+                &services.fake_handle(),
+                request.replica,
+                &deployments,
+                Auth::Bearer(&request.credential),
+                reply,
+            )
+            .await?
         }
-        self.in_flight = None;
-        Ok(())
+        _ => reply,
+    };
+    match action {
+        Action::Deploy { .. } => crate::drafts::judge_deploy(env, &request, &reply)?,
+        Action::Approve { version, force, .. } => {
+            crate::drafts::judge_approve(env, &request, &reply, *version, *force)?
+        }
+        Action::DeleteTenant { .. } => crate::lifecycle::judge_delete(env, &request, &reply)?,
+        Action::RestoreTenant { .. } => crate::lifecycle::judge_restore(env, &request, &reply)?,
+        Action::QueueDeviceAction { device, kind, .. } => {
+            crate::lifecycle::judge_queue(env, services, &request, &reply, *device, *kind).await?
+        }
+        Action::CancelDeviceAction { device, .. } => {
+            crate::lifecycle::judge_cancel(env, &request, &reply, *device)?
+        }
+        _ => return Err(Failure::new("setup", "only solo actions are judged alone")),
     }
+    *in_flight = None;
+    Ok(())
 }
 
 /// Runs `actions` as one concurrent step. Returns, for each, whether it
@@ -336,6 +148,7 @@ pub(crate) async fn race(
     services: &mut ServicesWorld,
     saml: &mut SamlWorld,
     audit: &mut AuditLedger,
+    in_flight: &mut Option<Intent>,
     actions: &[Action],
 ) -> Result<Vec<bool>, Failure> {
     let doers: Vec<crate::audit::Doer> = actions
@@ -357,7 +170,7 @@ pub(crate) async fn race(
         Some(_) => crate::audit::Doer::Unknown,
     };
     let marks = audit.audit_marks(env);
-    let applied = race_step(env, services, saml, audit, actions).await?;
+    let applied = race_step(env, services, saml, audit, in_flight, actions).await?;
     audit.expect_marked(env, &marks, &doer, &approver);
     audit.judge_step(env).await?;
     Ok(applied)
@@ -368,6 +181,7 @@ pub(crate) async fn race_step(
     services: &mut ServicesWorld,
     saml: &mut SamlWorld,
     audit: &mut AuditLedger,
+    in_flight: &mut Option<Intent>,
     actions: &[Action],
 ) -> Result<Vec<bool>, Failure> {
     let mut prepared = Vec::new();
@@ -424,7 +238,7 @@ pub(crate) async fn race_step(
         });
     }
     env.cover("concurrent-round");
-    reconcile(env, services, audit, &prepared, &answered).await?;
+    reconcile(env, services, audit, in_flight, &prepared, &answered).await?;
     for ((part, reply), before) in prepared.iter().zip(&answered).zip(&before) {
         let (Some(part), Some(reply)) = (part, reply) else {
             continue;
@@ -454,6 +268,7 @@ pub(crate) async fn reconcile(
     env: &mut Env,
     services: &mut ServicesWorld,
     audit: &mut AuditLedger,
+    in_flight: &mut Option<Intent>,
     prepared: &[Option<Prepared>],
     replies: &[Option<Reply>],
 ) -> Result<(), Failure> {
@@ -541,7 +356,9 @@ pub(crate) async fn reconcile(
             }
         }
     }
-    env.resync(audit).await
+    let created = env.resync(in_flight.take()).await?;
+    audit.expect_resynced(env, created);
+    Ok(())
 }
 
 /// A raced reply is wrong when no order of the race could have produced
@@ -605,4 +422,142 @@ pub(crate) fn judge_raced(
         _ => {}
     }
     Ok(())
+}
+
+impl Env {
+    /// After a delivery crashed or timed out, reads back what the depot holds
+    /// for what the action touched.
+    pub(crate) async fn resync(
+        &mut self,
+        intent: Option<Intent>,
+    ) -> Result<Vec<(TenantId, CreatedBy)>, Failure> {
+        let mut created_tenants = Vec::new();
+        let depot = Arc::clone(&self.depot());
+        let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
+        let tenants = depot.tenant_list(true).await.map_err(fail)?;
+        let now = self.now_unix();
+        for row in tenants {
+            let id = row.id.clone();
+            if self.is_home(id.as_str()) {
+                continue;
+            }
+            let index = match self.tenant_index_where(|tenant| tenant.id == id && !tenant.purged) {
+                Some(index) => index,
+                None => {
+                    let Some(Intent::Creation {
+                        id: created,
+                        actor,
+                        created_by,
+                    }) = &intent
+                    else {
+                        continue;
+                    };
+                    if *created != id {
+                        continue;
+                    }
+                    let Some(created_by) = *created_by else {
+                        return Err(Failure::new(
+                            "tenant-creators",
+                            format!(
+                                "tenant {id} exists after a creation with a grant the server mustn't trust"
+                            ),
+                        ));
+                    };
+                    let genesis = crate::env::deployment_ids(&depot, &id)
+                        .await
+                        .map_err(fail)?
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| {
+                            Failure::new("resync", format!("tenant {id} has no deployment"))
+                        })?;
+                    let model = TenantModel::genesis(id.clone(), genesis, *actor, created_by);
+                    match self.tenant_index_where(|tenant| tenant.id == id) {
+                        Some(index) => *self.tenant_mut(index) = model,
+                        None => self.push_tenant(model),
+                    }
+                    created_tenants.push((id.clone(), created_by));
+                    self.cover("crash-created-tenant");
+                    self.tenant_count() - 1
+                }
+            };
+            let mut ids = crate::env::deployment_ids(&depot, &row.id)
+                .await
+                .map_err(fail)?;
+            ids.retain(|id| self.tenant(index).deployment_by_id(id).is_none());
+            for id in ids {
+                match &intent {
+                    Some(Intent::Deployment { tenant, deployment }) if *tenant == index => {
+                        self.tenant_mut(index).record_deployment(id, deployment);
+                    }
+                    _ => {
+                        return Err(Failure::new(
+                            "resync",
+                            format!(
+                                "the depot holds {id} of {} that the model didn't send",
+                                row.id
+                            ),
+                        ));
+                    }
+                }
+            }
+            let active = row
+                .active_deployment
+                .as_ref()
+                .and_then(|id| self.tenant(index).deployment_by_id(id))
+                .map(|deployment| deployment.version);
+            let tenant = self.tenant_mut(index);
+            tenant.active = active;
+            tenant.domain = row.domain.is_some();
+            match (row.deleted_at.is_some(), tenant.deleted_at.is_some()) {
+                (true, false) => tenant.deleted_at = Some(now),
+                (false, true) => tenant.deleted_at = None,
+                _ => {}
+            }
+            for device in tenant.devices.iter_mut() {
+                let Some(server_id) = device.server().map(|server| server.id.clone()) else {
+                    continue;
+                };
+                let device_id = DeviceId::parse(&server_id)
+                    .map_err(|error| Failure::new("resync", error.to_string()))?;
+                let reader = mttx_authz::testing::mint::<mttx_authz::DevicesRead, _, _>(
+                    mttx_authz::Identity::new(
+                        mttx_authz::CallerIdentity {
+                            actor: mttx_domain::Actor {
+                                provider: "sim".to_owned(),
+                                subject: "sim".to_owned(),
+                                email: None,
+                            },
+                            claims: BTreeMap::new(),
+                        },
+                        mttx_domain::audit::Credential::Cookie,
+                        None,
+                        None,
+                        None,
+                    ),
+                    mttx_authz::Tenant { id: row.id.clone() },
+                );
+                let Some(bound) = depot.device_bind(&reader, &device_id).await.map_err(fail)?
+                else {
+                    continue;
+                };
+                let actions = depot.device_action_list(&bound).await.map_err(fail)?;
+                for action in actions {
+                    let CommandKind::Action(kind) = action.action_type else {
+                        continue;
+                    };
+                    let id = action.id.to_string();
+                    match device.actions.iter_mut().find(|known| known.id == id) {
+                        Some(known) => known.state = action.state,
+                        None => device.actions.push(ActionModel {
+                            id,
+                            kind,
+                            state: action.state,
+                        }),
+                    }
+                }
+            }
+        }
+        Ok(created_tenants)
+    }
 }

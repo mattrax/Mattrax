@@ -2,7 +2,6 @@
 //! model of tenants and what the trial records. Its fields are private, so the
 //! domains reach them through the operations below.
 
-use crate::trace::Intent;
 use mttx_machine::sim::CallFate;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,11 +10,13 @@ use std::sync::Arc;
 
 use mttx_api_backend::state::ApiState;
 use mttx_depot::Depot;
+use mttx_depot::Page;
+use mttx_domain::DeploymentId;
 use mttx_domain::{Clock, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::Credential;
 
-use crate::cli::Routers;
+use crate::cli::{MemFiles, Routers};
 use crate::config::Provider;
 use crate::config::WorldConfig;
 use crate::dns::Dns;
@@ -26,12 +27,13 @@ use crate::net::Net;
 use crate::people::Actor;
 use crate::people::Role;
 use crate::seams::Background;
-use crate::services::ServicesWorld;
 use crate::tenant::TenantModel;
-use crate::world::{
-    CliModel, MAX_SESSION_AGE, REFRESH_AFTER, Replica, Session, SessionRef, Shared,
-};
+use mttx_api_backend::app_router;
+use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::identity::sessions;
+use mttx_api_backend::settings::Settings;
+use mttx_api_backend::state::Seams;
+use mttx_api_backend::validate_app_access;
 use mttx_machine::sim::Picker;
 
 use mttx_api_backend::Authority;
@@ -73,8 +75,6 @@ pub(crate) struct Env {
     /// Counts commits and crashes a delivery after its k-th.
     gate: Arc<CrashGate>,
     /// The solo request in flight whose reply the model hasn't read back. A call
-    /// that times out, or a crash after a commit, leaves it for resync.
-    pub(crate) in_flight: Option<Intent>,
     /// Interleaves concurrent steps and records the picks.
     sched: Sched,
     /// Every transition a machine built, and whether its table allows it.
@@ -205,7 +205,6 @@ impl Env {
             shared,
             replicas,
             actors: BTreeMap::new(),
-            in_flight: None,
             signed_out: Vec::new(),
             ended: Vec::new(),
             secrets: Vec::new(),
@@ -308,9 +307,8 @@ impl Env {
         timed_out
     }
 
-    pub(crate) fn heal(&mut self, services: &mut ServicesWorld) {
+    pub(crate) fn heal_network(&mut self) {
         self.idp().set_down(false);
-        services.heal_services(self);
         self.outage_injected = false;
     }
 
@@ -567,6 +565,209 @@ impl Env {
         match self.tenant_slot(tenant) {
             Some(index) => self.tenant(index).id.clone(),
             None => self.replica(0).state.new_id::<TenantId>(),
+        }
+    }
+}
+
+/// The server provider's `max_session_age` (the default, 12 hours).
+pub(crate) const MAX_SESSION_AGE: i64 = 12 * 3600;
+
+/// Claims older than this are refreshed with the IdP before a request uses them.
+pub(crate) const REFRESH_AFTER: i64 = sessions::REFRESH_AFTER_SECONDS;
+
+const CRYPTO_KEY: [u8; 32] = [7; 32];
+
+/// One sign-in: the credential the client holds and the IdP grant behind it.
+#[derive(Clone)]
+pub(crate) struct Session {
+    pub credential: Credential,
+    pub refresh: String,
+}
+
+impl Session {
+    pub(crate) fn view(&self) -> SessionRef<'_> {
+        SessionRef {
+            refresh: &self.refresh,
+            secret: &self.credential.secret,
+        }
+    }
+}
+
+/// What the server checks a session by: the IdP grant behind its claims and
+/// the secret the session was issued with.
+#[derive(Clone, Copy)]
+pub(crate) struct SessionRef<'a> {
+    pub refresh: &'a str,
+    pub secret: &'a str,
+}
+
+pub(crate) struct Replica {
+    pub state: Arc<ApiState>,
+    pub authority: Authority,
+    pub router: Arc<ruse::Router>,
+    /// Whether this replica runs with Cloud Services on.
+    pub services: bool,
+    /// The replica's connection to Cloud Services, as `mattrax serve` runs
+    /// it. It returns at once with Cloud Services off.
+    pub connection: tokio::task::JoinHandle<()>,
+}
+
+impl Replica {
+    pub(crate) fn new(state: Arc<ApiState>, authority: Authority, services: bool) -> Self {
+        validate_app_access(Arc::clone(&state), authority.clone())
+            .expect("the app declares its access control");
+        let router = Arc::new(app_router(Arc::clone(&state), authority.clone()));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the connection runs for the replica's life on the trial's runtime, as mattrax serve runs it; the world settles it after every step and aborts it with the replica"
+        )]
+        let connection = tokio::spawn(mttx_api_backend::jobs::services::run(Arc::clone(&state)));
+        Self {
+            state,
+            authority,
+            router,
+            services,
+            connection,
+        }
+    }
+}
+
+impl Drop for Replica {
+    fn drop(&mut self) {
+        self.connection.abort();
+    }
+}
+
+/// The session a CLI holds through the people's provider, as the world knows it.
+#[derive(Clone)]
+pub(crate) struct CliSession {
+    /// The IdP grant behind the session.
+    pub(crate) refresh: String,
+    /// The session token the CLI stored.
+    pub(crate) secret: String,
+    /// The tenant whose provider it came through (`None` for `mattrax`).
+    pub(crate) tenant: Option<TenantId>,
+}
+
+/// One person's CLI: its credentials file, the session it holds and whether
+/// it's signed in to the Mattrax account.
+pub(crate) struct CliModel {
+    pub(crate) files: Arc<MemFiles>,
+    pub(crate) session: Option<CliSession>,
+    pub(crate) account: bool,
+}
+
+/// Everything the replicas share, kept so a replica can be rebuilt.
+pub(crate) struct Shared {
+    /// The settings with Cloud Services as the world's config says.
+    pub settings: Settings,
+    pub storage: Arc<dyn Storage>,
+    pub depot: Arc<Depot>,
+    pub clock: Arc<dyn Clock>,
+    pub entropy: Arc<dyn Entropy>,
+    pub background: Arc<Background>,
+    /// The people's IdP: the tenants' own, or Mattrax SSO.
+    pub idp: Arc<SimIdp>,
+    pub net: Arc<Net>,
+    pub config: WorldConfig,
+    /// Prepares a replica's state the way its app needs, such as trusting the device CA.
+    pub(crate) prepare: fn(&mut Arc<ApiState>) -> Result<(), Failure>,
+}
+
+impl Shared {
+    /// A replica's state. With `services` off, the replica runs with
+    /// `MATTRAX_SERVICES=off` whatever the world's config says.
+    pub(crate) async fn state(
+        &self,
+        replica: usize,
+        services: bool,
+    ) -> Result<(Arc<ApiState>, Authority), Failure> {
+        let seams = Seams {
+            clock: Arc::clone(&self.clock),
+            entropy: Arc::clone(&self.entropy),
+            egress: Arc::new(crate::net::ReplicaNet {
+                net: Arc::clone(&self.net),
+                replica,
+            }) as Arc<dyn mttx_egress::Egress>,
+            spawner: Arc::clone(&self.background) as Arc<dyn mttx_api_backend::state::Spawner>,
+            sleeper: Arc::new(mttx_api_backend::state::TokioSleeper),
+        };
+        let mut settings = self.settings.clone();
+        let services = services || self.config.provider == Provider::Mattrax;
+        if !services {
+            settings.services_url = None;
+        }
+        settings.tenant_creators = Some(crate::creators::creators_setting(
+            self.config.services,
+            services,
+        ));
+        let (mut state, authority) = ApiState::compose(
+            &settings,
+            Arc::clone(&self.storage),
+            Arc::clone(&self.depot),
+            SecretCrypto::new(CRYPTO_KEY, Arc::clone(&self.entropy)),
+            seams,
+        )
+        .await
+        .map_err(|error| Failure::new("setup", error))?;
+        (self.prepare)(&mut state)?;
+        Ok((state, authority))
+    }
+}
+
+impl Env {
+    pub(crate) fn people_provider(&self) -> &'static str {
+        match self.config().provider {
+            Provider::Tenant => crate::config::PROVIDER_ID,
+            Provider::Mattrax => mttx_config_schema::MATTRAX_PROVIDER,
+        }
+    }
+
+    pub(crate) fn cli_session(&self, actor: Actor) -> Option<&CliSession> {
+        self.cli(actor)?.session.as_ref()
+    }
+
+    pub(crate) fn cli_account(&self, actor: Actor) -> bool {
+        self.cli(actor).is_some_and(|cli| cli.account)
+    }
+
+    pub(crate) fn cli_session_usable(&self, actor: Actor) -> bool {
+        let Some(session) = self.cli_session(actor) else {
+            return false;
+        };
+        self.usable(
+            actor,
+            SessionRef {
+                refresh: &session.refresh,
+                secret: &session.secret,
+            },
+        ) && session.tenant.as_ref().is_none_or(|tenant| {
+            self.tenant_index_where(|model| &model.id == tenant && model.live())
+                .is_some()
+        })
+    }
+}
+
+pub(crate) async fn deployment_ids(
+    depot: &Depot,
+    tenant: &TenantId,
+) -> Result<Vec<DeploymentId>, mttx_depot::Error> {
+    let mut ids = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = depot
+            .deployment_list(
+                &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsRead>(tenant),
+                Page { limit: 100, cursor },
+            )
+            .await?;
+        ids.extend(page.items.iter().map(|deployment| deployment.id.clone()));
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => {
+                ids.sort();
+                return Ok(ids);
+            }
         }
     }
 }

@@ -1077,7 +1077,7 @@ impl AppleWorld {
             .deployment_by_id(&id)
             .map(|deployment| deployment.version)
             .ok_or_else(|| Failure::new("deploy", "the created deployment isn't recorded"))?;
-        let approved = crate::race::send_once(
+        let approved = crate::dispatch::send_once(
             env,
             saml,
             services,
@@ -2186,13 +2186,6 @@ fn expect_raw(reply: &Raw, property: &'static str) -> Result<(), Failure> {
             property,
             format!("status {}", reply.describe()),
         ))
-    }
-}
-
-/// Adds this module's part of a generated configuration.
-pub(crate) fn extend_config(enabled: bool, config: &mut Value) {
-    if enabled {
-        config["tenant"]["apple"] = json!({ "enrollment": {} });
     }
 }
 

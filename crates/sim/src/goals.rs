@@ -89,7 +89,7 @@ fn draft_expiry(env: &Env, replica: usize) -> Vec<Action> {
     };
     if !crate::drafts::draft_expired(env, draft) {
         return vec![Action::Advance {
-            seconds: crate::world::MAX_ADVANCE,
+            seconds: crate::config::MAX_ADVANCE,
         }];
     }
     vec![

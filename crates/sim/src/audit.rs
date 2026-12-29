@@ -544,6 +544,17 @@ impl AuditLedger {
         });
     }
 
+    /// Records the tenants a read-back of the depot found created.
+    pub(crate) fn expect_resynced(
+        &mut self,
+        env: &mut Env,
+        created: Vec<(TenantId, crate::tenant::CreatedBy)>,
+    ) {
+        for (tenant, created_by) in created {
+            self.expect_created(env, &tenant, created_by);
+        }
+    }
+
     /// Records the approval a racing request committed, by the tenant's creator, which is who the
     /// race sends.
     pub(crate) fn expect_approval(&mut self, env: &mut Env, tenant: usize, version: u32) {

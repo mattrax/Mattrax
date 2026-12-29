@@ -158,8 +158,7 @@ pub(crate) async fn check_access(
             .into_iter()
             .flatten()
             .filter(|entry| {
-                entry.get("provider").and_then(Value::as_str)
-                    == Some(crate::world::people_provider(env))
+                entry.get("provider").and_then(Value::as_str) == Some(env.people_provider())
             })
             .filter_map(|entry| {
                 let email = ["email", "subject"]

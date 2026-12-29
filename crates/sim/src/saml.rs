@@ -37,6 +37,7 @@ use saml::{
 use serde_json::{Value, json};
 
 use crate::config::PUBLIC_URL;
+use crate::config::SESSION_COOKIE;
 use crate::config::config_json;
 use crate::ctx::Ctx;
 use crate::env::Env;
@@ -49,7 +50,6 @@ use crate::seams::{SimEntropy, splitmix};
 use crate::tenant::TenantModel;
 use crate::trace::Action;
 use crate::util::lock;
-use crate::world::SESSION_COOKIE;
 use mttx_domain::TenantId;
 
 /// The IdP's entity ID, which every assertion's `Issuer` names.
@@ -450,8 +450,8 @@ impl SamlWorld {
         if extras.domain {
             config["tenant"]["domain"] = json!("example.test");
         }
-        crate::apple::extend_config(extras.apple, &mut config);
-        crate::ci::extend_config(&extras.ci, &mut config);
+        crate::grants::extend_apple(extras.apple, &mut config);
+        crate::grants::extend_ci(&extras.ci, &mut config);
         extend_config(self, extras.saml.as_ref(), &mut config);
         config
     }
