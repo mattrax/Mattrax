@@ -54,6 +54,25 @@ const LIVE_STATUSES: [&str; 3] = ["active", "trialing", "past_due"];
 /// The permission billing needs.
 pub(crate) const BILLING_PERMISSION: &str = "billing:manage";
 
+/// A fault injected into the connection between replicas and Cloud Services.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CloudFault {
+    DropReplica(usize),
+    Partition(usize),
+    Reconnect(usize),
+    Rehost(bool),
+    HealPartitions,
+}
+
+/// What Cloud Services holds for one tenant on one server.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TenantView {
+    pub(crate) subscribed: bool,
+    pub(crate) usage: Option<u32>,
+    pub(crate) answered: bool,
+    pub(crate) unlimited_until: Option<i64>,
+}
+
 /// One WebSocket the Durable Object accepted.
 #[derive(Debug)]
 struct Socket {
@@ -240,7 +259,7 @@ impl Cloud {
     /// Lists or unlists the world's key in `HOSTED_SERVER_KEYS`. Changing it
     /// deploys the Worker, which resets the Durable Object and closes every
     /// socket. Reports whether the status changed.
-    pub(crate) fn rehost(&mut self, hosted: bool) -> bool {
+    fn rehost(&mut self, hosted: bool) -> bool {
         if self.hosted_world == hosted {
             return false;
         }
@@ -253,7 +272,7 @@ impl Cloud {
     }
 
     /// Closes the open sockets `replica` opened.
-    pub(crate) fn drop_replica(&mut self, replica: usize) -> bool {
+    fn drop_replica(&mut self, replica: usize) -> bool {
         let mut dropped = false;
         while let Some(index) = self
             .sockets
@@ -349,8 +368,17 @@ impl Cloud {
             .and_then(|index| self.sockets[index].origin.clone())
     }
 
-    /// Whether the tenant has a live subscription on the server `key`.
-    pub(crate) fn subscribed(&self, key: &str, tenant: &str) -> bool {
+    /// What Cloud Services holds for the tenant on the server `key`.
+    pub(crate) fn view(&self, key: &str, tenant: &str) -> TenantView {
+        TenantView {
+            subscribed: self.subscribed(key, tenant),
+            usage: self.usage(key, tenant),
+            answered: self.answered(key, tenant),
+            unlimited_until: self.unlimited_until(key, tenant),
+        }
+    }
+
+    fn subscribed(&self, key: &str, tenant: &str) -> bool {
         self.tenants
             .get(&(key.to_owned(), tenant.to_owned()))
             .is_some_and(TenantRow::subscribed)
@@ -358,16 +386,19 @@ impl Cloud {
 }
 
 impl Cloud {
-    pub(crate) fn partition(&mut self, replica: usize) -> bool {
-        self.blocked.insert(replica)
-    }
-
-    pub(crate) fn reconnect(&mut self, replica: usize) -> bool {
-        self.blocked.remove(&replica)
-    }
-
-    pub(crate) fn heal_partitions(&mut self) {
-        self.blocked.clear();
+    /// Applies one fault to the connection, reporting whether it changed anything.
+    pub(crate) fn fault(&mut self, fault: CloudFault) -> bool {
+        match fault {
+            CloudFault::DropReplica(replica) => self.drop_replica(replica),
+            CloudFault::Partition(replica) => self.blocked.insert(replica),
+            CloudFault::Reconnect(replica) => self.blocked.remove(&replica),
+            CloudFault::Rehost(hosted) => self.rehost(hosted),
+            CloudFault::HealPartitions => {
+                let healed = !self.blocked.is_empty();
+                self.blocked.clear();
+                healed
+            }
+        }
     }
 
     pub(crate) fn rehost_target(&self) -> bool {
@@ -382,7 +413,7 @@ impl Cloud {
         self.requests.get(key).copied().unwrap_or(0)
     }
 
-    pub(crate) fn usage(&self, key: &str, tenant: &str) -> Option<u32> {
+    fn usage(&self, key: &str, tenant: &str) -> Option<u32> {
         self.usage
             .get(&(key.to_owned(), tenant.to_owned()))
             .copied()
@@ -392,11 +423,11 @@ impl Cloud {
         self.purges.remove(&(key.to_owned(), tenant.to_owned()))
     }
 
-    pub(crate) fn answered(&self, key: &str, tenant: &str) -> bool {
+    fn answered(&self, key: &str, tenant: &str) -> bool {
         self.answered.contains(&(key.to_owned(), tenant.to_owned()))
     }
 
-    pub(crate) fn unlimited_until(&self, key: &str, tenant: &str) -> Option<i64> {
+    fn unlimited_until(&self, key: &str, tenant: &str) -> Option<i64> {
         self.unlimited_until
             .get(&(key.to_owned(), tenant.to_owned()))
             .copied()

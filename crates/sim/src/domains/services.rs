@@ -31,6 +31,7 @@ use crate::access::PUBLIC_URL;
 use crate::access::ServicesMode;
 use crate::access::{Actor, Role};
 use crate::infra::cloud::BILLING_PERMISSION;
+use crate::infra::cloud::CloudFault;
 use crate::infra::cloud::FREE_DEVICES;
 use crate::infra::ctx::Ctx;
 use crate::infra::fake_services::{GrantRefused, ServicesFake, TENANTS_WRITE, account};
@@ -164,8 +165,8 @@ impl ServicesWorld {
             ServicesAction::Disconnect { replica, block } => {
                 let replica = env.replicas.slot(*replica);
                 let mut cloud = self.fake.cloud();
-                let dropped = cloud.drop_replica(replica);
-                let blocked = *block && cloud.partition(replica);
+                let dropped = cloud.fault(CloudFault::DropReplica(replica));
+                let blocked = *block && cloud.fault(CloudFault::Partition(replica));
                 drop(cloud);
                 if !dropped && !blocked {
                     return Ok(());
@@ -175,7 +176,7 @@ impl ServicesWorld {
             }
             ServicesAction::Reconnect { replica } => {
                 let replica = env.replicas.slot(*replica);
-                if !self.fake.cloud().reconnect(replica) {
+                if !self.fake.cloud().fault(CloudFault::Reconnect(replica)) {
                     return Ok(());
                 }
                 env.observe.cover("replica-unblocked");
@@ -192,7 +193,7 @@ impl ServicesWorld {
                 tenant,
             } => self.sign_apns(env, *actor, *replica, *tenant).await,
             ServicesAction::Rehost { hosted } => {
-                if !self.fake.cloud().rehost(*hosted) {
+                if !self.fake.cloud().fault(CloudFault::Rehost(*hosted)) {
                     return Ok(());
                 }
                 env.observe.cover("hosted-changed");
@@ -483,7 +484,7 @@ impl ServicesWorld {
             env.observe.cover("billing-not-hosted");
             return Ok(());
         }
-        let subscribed = self.fake.cloud().subscribed(&key, id.as_str());
+        let subscribed = self.fake.cloud().view(&key, id.as_str()).subscribed;
         let request = CloudRequest::Access(AccessRequest {
             account: account(actor.email().as_str()),
         });
@@ -607,7 +608,7 @@ impl ServicesWorld {
         let now = env.shared.clock.now().unix_timestamp();
         {
             let mut cloud = self.fake.cloud();
-            if !cloud.subscribed(&key, id.as_str()) {
+            if !cloud.view(&key, id.as_str()).subscribed {
                 return Ok(());
             }
             cloud.subscribe(&key, id.as_str(), "canceled", now);
@@ -641,7 +642,7 @@ impl ServicesWorld {
             let now = env.shared.clock.now().unix_timestamp();
             let cloud = self.fake.cloud();
             let expected = cloud.allowance(&key, id.as_str(), now);
-            let seen = cloud.usage(&key, id.as_str());
+            let seen = cloud.view(&key, id.as_str()).usage;
             drop(cloud);
             let allowance = reported.map_err(|error| {
                 Failure::new(
@@ -783,7 +784,7 @@ impl ServicesWorld {
     /// Healing: Cloud Services is reachable again from every replica.
     pub(crate) fn heal_services(&mut self) {
         self.fake.set_down(false);
-        self.fake.cloud().heal_partitions();
+        self.fake.cloud().fault(CloudFault::HealPartitions);
     }
 }
 
@@ -901,10 +902,11 @@ impl ServicesWorld {
             let cloud = self.fake.cloud();
             let tenant = (key.clone(), model.id.to_string());
             let hosted = cloud.hosted(&key);
-            let answered = hosted && cloud.answered(&key, &tenant.1);
-            let unlimited_until = cloud.unlimited_until(&key, &tenant.1);
+            let view = cloud.view(&key, &tenant.1);
+            let answered = hosted && view.answered;
+            let unlimited_until = view.unlimited_until;
             let offline = cloud.connected_replicas().is_empty();
-            let subscribed = cloud.subscribed(&key, model.id.as_str());
+            let subscribed = cloud.view(&key, model.id.as_str()).subscribed;
             drop(cloud);
             checked.insert(model.id.to_string(), (counted, answered));
             if answered && !subscribed && counted >= FREE_DEVICES {
