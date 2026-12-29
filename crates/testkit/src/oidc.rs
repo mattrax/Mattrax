@@ -202,6 +202,16 @@ impl OidcIssuer {
         self.keys.sign_es256(typ, claims)
     }
 
+    /// Signs the claims `claims` builds from the issuer's time, as an ES256 JWT with `typ`.
+    pub fn sign_es256_stamped(&self, typ: &str, claims: impl FnOnce(i64) -> Value) -> String {
+        self.sign_es256(typ, &claims(self.clock.now().unix_timestamp()))
+    }
+
+    /// Signs the claims `claims` builds from the issuer's time, as an RS256 JWT.
+    pub fn sign_stamped(&self, claims: impl FnOnce(i64) -> Value) -> String {
+        self.sign(&claims(self.clock.now().unix_timestamp()))
+    }
+
     /// A services grant for `tenant` on the server whose key ID is `server_key`,
     /// naming the Mattrax account `subject` with a verified `email`.
     pub fn services_grant(
@@ -211,10 +221,8 @@ impl OidcIssuer {
         subject: &str,
         email: &str,
     ) -> String {
-        let now = self.clock.now().unix_timestamp();
-        self.sign_es256(
-            crate::creator::GRANT_TYPE,
-            &json!({
+        self.sign_es256_stamped(crate::creator::GRANT_TYPE, |now| {
+            json!({
                 "iss": self.issuer(),
                 "aud": server_key,
                 "tenant_id": tenant.as_str(),
@@ -223,17 +231,15 @@ impl OidcIssuer {
                 "email_verified": true,
                 "iat": now,
                 "exp": now + 300,
-            }),
-        )
+            })
+        })
     }
 
     /// A Mattrax SSO ID token for the server whose key ID is `audience`, bound to the key
     /// whose thumbprint is `jkt`, as Cloud Services mints it for `mttx`.
     pub fn id_token(&self, audience: &str, subject: &str, email: &str, jkt: &str) -> String {
-        let now = self.clock.now().unix_timestamp();
-        self.sign_es256(
-            "JWT",
-            &json!({
+        self.sign_es256_stamped("JWT", |now| {
+            json!({
                 "iss": self.issuer(),
                 "aud": audience,
                 "sub": subject,
@@ -242,8 +248,8 @@ impl OidcIssuer {
                 "cnf": { "jkt": jkt },
                 "iat": now,
                 "exp": now + 300,
-            }),
-        )
+            })
+        })
     }
 
     /// The issuer identifier, which is also the base URL.
@@ -508,19 +514,20 @@ impl GithubActions {
 
     /// A signed OIDC token for `job`, as `mttx` requests it inside a workflow.
     pub fn token(&self, job: &GithubJob) -> String {
-        let now = self.issuer.clock.now().unix_timestamp();
-        self.issuer.sign(&json!({
-            "iss": "https://token.actions.githubusercontent.com",
-            "aud": PUBLIC_URL,
-            "iat": now,
-            "exp": now + 300,
-            "repository": job.repository,
-            "ref": job.git_ref,
-            "environment": job.environment,
-            "workflow": "Mattrax",
-            "run_id": "1",
-            "sha": "0000000000000000000000000000000000000000",
-        }))
+        self.issuer.sign_stamped(|now| {
+            json!({
+                "iss": "https://token.actions.githubusercontent.com",
+                "aud": PUBLIC_URL,
+                "iat": now,
+                "exp": now + 300,
+                "repository": job.repository,
+                "ref": job.git_ref,
+                "environment": job.environment,
+                "workflow": "Mattrax",
+                "run_id": "1",
+                "sha": "0000000000000000000000000000000000000000",
+            })
+        })
     }
 }
 
