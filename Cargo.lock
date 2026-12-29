@@ -2193,6 +2193,7 @@ dependencies = [
  "saphyr",
  "serde_json",
  "serde_path_to_error",
+ "tear-pbt",
 ]
 
 [[package]]
