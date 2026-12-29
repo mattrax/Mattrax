@@ -26,7 +26,41 @@ const CAPACITY: usize = 256;
 pub struct CachedConfig {
     pub config: ResolvedConfig,
     pub secrets: BTreeMap<SecretRef, String>,
-    access: Mutex<Option<Compiled>>,
+    pub compiled: AccessSlot,
+}
+
+/// The access rules compiled from a configuration, kept until they are stale.
+#[derive(Default)]
+pub struct AccessSlot {
+    slot: Mutex<Option<Compiled>>,
+}
+
+impl AccessSlot {
+    /// The access rules compiled against `server` (the `mattrax` provider's
+    /// identity key, empty when it's off). They are compiled on first use, and
+    /// again when it differs or `now` reaches the `validUntil` of inline
+    /// SAML metadata they used. Failures are not kept.
+    pub async fn access_for(
+        &self,
+        server: &str,
+        now: Timestamp,
+        compile: impl FnOnce() -> Result<CompiledAccess, Vec<Issue>>,
+    ) -> Result<Arc<CompiledAccess>, Vec<Issue>> {
+        let mut slot = self.slot.lock().await;
+        if let Some(found) = slot.as_ref()
+            && found.server == server
+            && found.until.is_none_or(|until| now < until)
+        {
+            return Ok(Arc::clone(&found.access));
+        }
+        let access = Arc::new(compile()?);
+        *slot = Some(Compiled {
+            server: server.to_owned(),
+            until: access.valid_until,
+            access: Arc::clone(&access),
+        });
+        Ok(access)
+    }
 }
 
 /// Access rules compiled against one `mattrax` identity. `until` is
@@ -43,34 +77,8 @@ impl CachedConfig {
         Self {
             config,
             secrets,
-            access: Mutex::new(None),
+            compiled: AccessSlot::default(),
         }
-    }
-
-    /// The access rules compiled against `server` (the `mattrax` provider's
-    /// identity key, empty when it's off). They are compiled on first use, and
-    /// again when it differs or `now` reaches the `validUntil` of inline
-    /// SAML metadata they used. Failures are not kept.
-    pub async fn access(
-        &self,
-        server: &str,
-        now: Timestamp,
-        compile: impl FnOnce() -> Result<CompiledAccess, Vec<Issue>>,
-    ) -> Result<Arc<CompiledAccess>, Vec<Issue>> {
-        let mut slot = self.access.lock().await;
-        if let Some(found) = slot.as_ref()
-            && found.server == server
-            && found.until.is_none_or(|until| now < until)
-        {
-            return Ok(Arc::clone(&found.access));
-        }
-        let access = Arc::new(compile()?);
-        *slot = Some(Compiled {
-            server: server.to_owned(),
-            until: access.valid_until,
-            access: Arc::clone(&access),
-        });
-        Ok(access)
     }
 }
 
@@ -172,30 +180,35 @@ mod tests {
         };
 
         let first = cached
-            .access("oidc:a", at(0), compile("oidc:a", Some(at(100))))
+            .compiled
+            .access_for("oidc:a", at(0), compile("oidc:a", Some(at(100))))
             .await
             .unwrap();
         let again = cached
-            .access("oidc:a", at(99), compile("oidc:a", Some(at(100))))
+            .compiled
+            .access_for("oidc:a", at(99), compile("oidc:a", Some(at(100))))
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&first, &again));
         assert_eq!(compiles.get(), 1);
 
         cached
-            .access("oidc:a", at(100), compile("oidc:a", None))
+            .compiled
+            .access_for("oidc:a", at(100), compile("oidc:a", None))
             .await
             .unwrap();
         assert_eq!(compiles.get(), 2, "recompiled at validUntil");
 
         cached
-            .access("oidc:b", at(101), compile("oidc:b", None))
+            .compiled
+            .access_for("oidc:b", at(101), compile("oidc:b", None))
             .await
             .unwrap();
         assert_eq!(compiles.get(), 3, "recompiled for another mattrax identity");
 
         cached
-            .access("oidc:b", at(10_000), compile("oidc:b", None))
+            .compiled
+            .access_for("oidc:b", at(10_000), compile("oidc:b", None))
             .await
             .unwrap();
         assert_eq!(compiles.get(), 3);
@@ -204,10 +217,14 @@ mod tests {
     #[tokio::test]
     async fn a_failed_compile_is_not_kept() {
         let cached = config();
-        let failed = cached.access("oidc:a", at(0), || Err(Vec::new())).await;
+        let failed = cached
+            .compiled
+            .access_for("oidc:a", at(0), || Err(Vec::new()))
+            .await;
         assert!(failed.is_err());
         let compiled = cached
-            .access("oidc:a", at(0), || Ok(CompiledAccess::empty()))
+            .compiled
+            .access_for("oidc:a", at(0), || Ok(CompiledAccess::empty()))
             .await;
         assert!(compiled.is_ok());
     }

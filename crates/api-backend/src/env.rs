@@ -140,7 +140,8 @@ impl Env<'_> {
             .map(|runtime| runtime.identity.clone())
             .unwrap_or_default();
         cached
-            .access(&identity, now, || {
+            .compiled
+            .access_for(&identity, now, || {
                 compile_for(
                     &cached.config,
                     &self.server,
