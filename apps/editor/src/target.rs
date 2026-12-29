@@ -299,6 +299,7 @@ fn select(s: &State, ctx: &mut Ctx, field: &str) -> El {
     let labels: Vec<String> = values.iter().map(|value| option_label(value)).collect();
     let current = option_label(s.target.value(&field));
     Select::new(field.clone(), labels.as_slice())
+        .label(label(&field))
         .current(Some(current.as_str()))
         .open(open)
         .on_toggle(move |s: &mut State| s.toggle_select(&toggle))

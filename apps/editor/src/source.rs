@@ -17,6 +17,7 @@ pub fn view(s: &State, ctx: &mut Ctx) -> El {
         .map_or("yaml", |kind| language(kind, &s.source.text));
     let fills = line_fills(k, s);
     let editor = CodeEditor::new(&s.source)
+        .label("Source")
         .on_edit(|s: &mut State| &mut s.source)
         .on_change(|s: &mut State, _tx: &mut Tx| s.set_source_text())
         .language(language)
