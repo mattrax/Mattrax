@@ -50,8 +50,7 @@ impl World {
         loop {
             let page = self
                 .env
-                .shared
-                .depot
+                .depot()
                 .audit_list(tenant, &AuditFilter::All, cursor, PAGE)
                 .await
                 .map_err(read_failure)?;
@@ -72,8 +71,8 @@ impl World {
             self.check_retention(purged_at).await?;
         }
         let mut logs: BTreeMap<TenantId, Vec<AuditEvent>> = BTreeMap::new();
-        for index in 0..self.env.tenants.len() {
-            let model = &self.env.tenants[index];
+        for index in 0..self.env.tenant_count() {
+            let model = &self.env.tenant(index);
             let id = model.id.clone();
             if model.purged {
                 self.audit.forget(&id);
@@ -146,9 +145,9 @@ impl World {
             .filter(|event| event.data.kind() == AuditKind::AuthAccessDenied)
             .collect();
         if !denials.is_empty() {
-            self.env.coverage.insert("audit-denied");
+            self.env.cover("audit-denied");
         }
-        let now = self.env.tenants[index].administrators();
+        let now = self.env.tenant(index).administrators();
         self.judge_forward(index, id, &denials, &now)?;
         let mut actual: Vec<String> = denials
             .iter()
@@ -183,7 +182,7 @@ impl World {
         let refused = self.take_refusals();
         let before = self.audit.before_step.borrow().clone();
         for id in refused {
-            let Some(index) = self.env.tenants.iter().position(|tenant| tenant.id == id) else {
+            let Some(index) = self.env.tenants().position(|tenant| tenant.id == id) else {
                 continue;
             };
             let events = self.audit_events(&id).await?;
@@ -251,15 +250,14 @@ impl World {
         logs: &BTreeMap<TenantId, Vec<AuditEvent>>,
         pairs: &[(TenantId, TenantId)],
     ) -> Result<(), Failure> {
-        let now = self.env.shared.clock.now();
+        let now = self.env.clock().now();
         for (id, other) in pairs {
             let Some(event) = logs.get(other).and_then(|events| events.first()) else {
                 continue;
             };
             let found = self
                 .env
-                .shared
-                .depot
+                .depot()
                 .audit_get(id, &event.id)
                 .await
                 .map_err(read_failure)?;
@@ -276,8 +274,7 @@ impl World {
                 .map_err(|error| Failure::new("audit-isolation", error.to_string()))?;
             let page = self
                 .env
-                .shared
-                .depot
+                .depot()
                 .audit_list(id, &filter, None, PAGE)
                 .await
                 .map_err(read_failure)?;
@@ -296,7 +293,7 @@ impl World {
 
     /// The retention of a tenant's active configuration, which the default when it sets none.
     async fn retention_days(&self, index: usize) -> Result<u32, Failure> {
-        let model = &self.env.tenants[index];
+        let model = &self.env.tenant(index);
         let Some(id) = model
             .active
             .and_then(|version| model.deployment_id(version))
@@ -306,8 +303,7 @@ impl World {
         let fail = |message: String| Failure::new("audit-retention", message);
         let artefacts = self
             .env
-            .shared
-            .depot
+            .depot()
             .deployment_artefacts(&model.id, &id)
             .await
             .map_err(read_failure)?
@@ -319,8 +315,7 @@ impl World {
         );
         let bytes = self
             .env
-            .shared
-            .storage
+            .storage()
             .get(&key)
             .await
             .map_err(|error| fail(error.to_string()))?
@@ -333,8 +328,8 @@ impl World {
     /// After a purge at `purged_at`, no event of a tenant is older than its retention, and the
     /// model stops expecting the events the purge removed.
     async fn check_retention(&mut self, purged_at: Timestamp) -> Result<(), Failure> {
-        for index in 0..self.env.tenants.len() {
-            let model = &self.env.tenants[index];
+        for index in 0..self.env.tenant_count() {
+            let model = &self.env.tenant(index);
             if model.purged {
                 continue;
             }
@@ -359,7 +354,7 @@ impl World {
                 .denials
                 .retain(|expected| expected.tenant != id || expected.at >= cutoff);
             if self.audit.committed.len() + self.audit.denials.len() < before {
-                self.env.coverage.insert("audit-purged");
+                self.env.cover("audit-purged");
             }
         }
         Ok(())
@@ -370,12 +365,12 @@ impl World {
     pub(crate) async fn converged_audit(&mut self) -> Result<(), Failure> {
         self.refresh_tails()?;
         self.audit.stop_poller();
-        poll_connections(&self.env.shared.depot, &self.audit.tails)
+        poll_connections(&self.env.depot(), &self.audit.tails)
             .await
             .map_err(|error| Failure::new("audit-read", error))?;
         let tails: BTreeMap<TenantId, _> = locked(&self.audit.tails).clone().into_iter().collect();
         let mut logs: BTreeMap<TenantId, Vec<AuditEvent>> = BTreeMap::new();
-        for tenant in self.env.tenants.iter().filter(|tenant| !tenant.purged) {
+        for tenant in self.env.tenants().filter(|tenant| !tenant.purged) {
             let events = self.audit_events(&tenant.id).await?;
             logs.insert(tenant.id.clone(), events);
         }
@@ -385,7 +380,7 @@ impl World {
             .values()
             .any(|connection| !connection.delivered.is_empty())
         {
-            self.env.coverage.insert("audit-tail-delivered");
+            self.env.cover("audit-tail-delivered");
         }
         for (id, connection) in tails {
             let events = self.audit_events(&id).await?;

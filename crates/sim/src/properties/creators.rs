@@ -16,16 +16,14 @@ impl World {
     pub(super) async fn check_creators(&self) -> Result<(), Failure> {
         let tenants = self
             .env
-            .shared
-            .depot
+            .depot()
             .tenant_list(true)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         let secret = operator_subject();
         let account = self
             .env
-            .replicas
-            .iter()
+            .replicas()
             .find_map(|replica| replica.state.mattrax_identity())
             .unwrap_or_default();
         for stored in tenants {
@@ -35,8 +33,7 @@ impl World {
             } else {
                 match self
                     .env
-                    .tenants
-                    .iter()
+                    .tenants()
                     .find(|tenant| tenant.id.as_str() == id && !tenant.purged)
                 {
                     Some(tenant) => tenant.created_by,
@@ -50,8 +47,7 @@ impl World {
             };
             let recorded = self
                 .env
-                .shared
-                .depot
+                .depot()
                 .tenant_record(&stored.id)
                 .await
                 .map_err(|error| Failure::new("setup", error.to_string()))?

@@ -15,7 +15,7 @@ impl World {
     /// still in use fails here.
     pub(crate) async fn check_committed_objects(&self) -> Result<(), Failure> {
         let fail = |message: String| Failure::new("committed-objects", message);
-        let depot = &self.env.shared.depot;
+        let depot = &self.env.depot();
         for tenant in depot
             .tenant_list(true)
             .await
@@ -36,8 +36,7 @@ impl World {
                     let key = mttx_api_backend::deploy::keys::object_key(&tenant.id, kind, &sha256);
                     let stored = self
                         .env
-                        .shared
-                        .storage
+                        .storage()
                         .head(&key)
                         .await
                         .map_err(|error| fail(error.to_string()))?;
@@ -57,16 +56,16 @@ impl World {
     /// read or approve of an abandoned draft answers not found, after every step,
     /// whether or not it has expired or been purged.
     pub(crate) async fn check_drafts(&mut self) -> Result<(), Failure> {
-        let replica = self.env.steps % self.env.replicas.len();
-        for tenant in 0..self.env.tenants.len() {
-            let model = self.env.tenants[tenant].clone();
+        let replica = self.env.steps % self.env.replica_count();
+        for tenant in 0..self.env.tenant_count() {
+            let model = self.env.tenant(tenant).clone();
             if !model.live() || model.drafts.is_empty() {
                 continue;
             }
             let Some(credential) = self.first_credential(model.creator).cloned() else {
                 continue;
             };
-            let committed = deployment_ids(&self.env.shared.depot, &model.id)
+            let committed = deployment_ids(&self.env.depot(), &model.id)
                 .await
                 .map_err(|error| Failure::new("draft-hidden", error.to_string()))?;
             let listed = self
@@ -102,9 +101,9 @@ impl World {
                 }
                 self.check_hidden(replica, &model.id, &draft.id, &credential)
                     .await?;
-                self.env.coverage.insert("draft-hidden");
+                self.env.cover("draft-hidden");
                 if self.check_purged(&model.id, &draft.id).await? {
-                    self.env.coverage.insert("draft-purged");
+                    self.env.cover("draft-purged");
                 }
             }
         }
@@ -158,8 +157,7 @@ impl World {
     ) -> Result<bool, Failure> {
         let objects = self
             .env
-            .shared
-            .depot
+            .depot()
             .deployment_objects(
                 &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(tenant),
                 id,

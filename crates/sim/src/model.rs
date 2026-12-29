@@ -193,8 +193,7 @@ impl SimModel {
             .borrow()
             .world
             .env
-            .shared
-            .clock
+            .clock()
             .now()
             .to_offset_date_time()
     }
@@ -255,7 +254,7 @@ impl SimModel {
         if inner.failure.is_some() {
             return None;
         }
-        let current = inner.world.env.shared.clock.now().to_offset_date_time();
+        let current = inner.world.env.clock().now().to_offset_date_time();
         let world = &mut inner.world;
         let result = self.rt.block_on(async {
             if env.now > current {
@@ -275,7 +274,7 @@ impl SimModel {
             world.quiet().await?;
             Ok(value)
         });
-        env.advance_to(inner.world.env.shared.clock.now().to_offset_date_time());
+        env.advance_to(inner.world.env.clock().now().to_offset_date_time());
         match result {
             Ok(value) => Some(value),
             Err(failure) => {
@@ -291,7 +290,7 @@ impl World {
     /// for what the action touched.
     pub(crate) async fn resync(&mut self) -> Result<(), Failure> {
         let intent = self.env.intent.take();
-        let depot = Arc::clone(&self.env.shared.depot);
+        let depot = Arc::clone(&self.env.depot());
         let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
         let tenants = depot.tenant_list(true).await.map_err(fail)?;
         let now = self.now_unix();
@@ -302,8 +301,7 @@ impl World {
             }
             let index = match self
                 .env
-                .tenants
-                .iter()
+                .tenants()
                 .position(|tenant| tenant.id == id && !tenant.purged)
             {
                 Some(index) => index,
@@ -336,25 +334,25 @@ impl World {
                             Failure::new("resync", format!("tenant {id} has no deployment"))
                         })?;
                     let model = TenantModel::genesis(id.clone(), genesis, *actor, created_by);
-                    match self.env.tenants.iter().position(|tenant| tenant.id == id) {
-                        Some(index) => self.env.tenants[index] = model,
-                        None => self.env.tenants.push(model),
+                    match self.env.tenants().position(|tenant| tenant.id == id) {
+                        Some(index) => *self.env.tenant_mut(index) = model,
+                        None => self.env.push_tenant(model),
                     }
                     self.expect_created(&id, created_by);
-                    self.env.coverage.insert("crash-created-tenant");
-                    self.env.tenants.len() - 1
+                    self.env.cover("crash-created-tenant");
+                    self.env.tenant_count() - 1
                 }
             };
             let mut ids = crate::properties::stored::deployment_ids(&depot, &row.id)
                 .await
                 .map_err(fail)?;
-            ids.retain(|id| self.env.tenants[index].deployment_by_id(id).is_none());
+            ids.retain(|id| self.env.tenant(index).deployment_by_id(id).is_none());
             for id in ids {
                 match &intent {
                     Some(crate::world::Intent::Deployment { tenant, deployment })
                         if *tenant == index =>
                     {
-                        self.env.tenants[index].record_deployment(id, deployment);
+                        self.env.tenant_mut(index).record_deployment(id, deployment);
                     }
                     _ => {
                         return Err(Failure::new(
@@ -370,9 +368,9 @@ impl World {
             let active = row
                 .active_deployment
                 .as_ref()
-                .and_then(|id| self.env.tenants[index].deployment_by_id(id))
+                .and_then(|id| self.env.tenant(index).deployment_by_id(id))
                 .map(|deployment| deployment.version);
-            let tenant = &mut self.env.tenants[index];
+            let tenant = self.env.tenant_mut(index);
             tenant.active = active;
             tenant.domain = row.domain.is_some();
             match (row.deleted_at.is_some(), tenant.deleted_at.is_some()) {
@@ -440,16 +438,20 @@ impl World {
                 self.run_job(0, Job::Worker).await?;
             }
             Tick::AndroidCheckIn => {
-                for tenant in 0..self.env.tenants.len() {
-                    for device in
-                        0..self.env.tenants[tenant].platform_count(DevicePlatform::Android)
+                for tenant in 0..self.env.tenant_count() {
+                    for device in 0..self
+                        .env
+                        .tenant(tenant)
+                        .platform_count(DevicePlatform::Android)
                     {
-                        let Some(index) =
-                            self.env.tenants[tenant].device_index(DevicePlatform::Android, device)
+                        let Some(index) = self
+                            .env
+                            .tenant(tenant)
+                            .device_index(DevicePlatform::Android, device)
                         else {
                             continue;
                         };
-                        let model = &self.env.tenants[tenant].devices[index];
+                        let model = &self.env.tenant(tenant).devices[index];
                         if model.unenrolled() || model.android().abandoned {
                             continue;
                         }
@@ -459,7 +461,7 @@ impl World {
             }
             Tick::AppleCheckIn => self.apple_tick().await?,
         }
-        self.env.shared.background.settle().await;
+        self.env.background().settle().await;
         Ok(())
     }
 }
@@ -535,7 +537,7 @@ impl sim::Model for SimModel {
         let actions: Vec<Action> = racing.iter().map(|(msg, _, _)| msg.clone()).collect();
         let retries = self.step(env, async |world: &mut World| {
             if racing.iter().any(|(_, _, copy)| *copy > 0) {
-                world.env.coverage.insert("duplicate-delivery");
+                world.env.cover("duplicate-delivery");
             }
             world.env.gate.arm(None);
             let raced = world.race(&actions).await;
@@ -545,7 +547,7 @@ impl sim::Model for SimModel {
             for ((_, delivery, _), applied) in racing.iter().zip(applied) {
                 let lost = applied && delivery.drop_response;
                 if lost && report.commits > 0 {
-                    world.env.coverage.insert("response-dropped-after-commit");
+                    world.env.cover("response-dropped-after-commit");
                 }
                 retry.push(lost);
             }
@@ -601,7 +603,7 @@ impl sim::Model for SimModel {
 
     fn heal(&mut self, env: &mut Env<'_, Self>) {
         self.step(env, async |world: &mut World| {
-            world.env.shared.idp.set_down(false);
+            world.env.idp().set_down(false);
             world.heal_services();
             world.env.outage = false;
             Ok(())
@@ -649,19 +651,19 @@ impl SimModel {
         };
         let retry = self.step(env, async |world: &mut World| {
             if copy > 0 {
-                world.env.coverage.insert("duplicate-delivery");
+                world.env.cover("duplicate-delivery");
             }
             let timeouts = delivery.calls.contains(&CallFate::TimeOut);
-            world.env.shared.net.set_fates(delivery.calls.clone());
+            world.env.net().set_fates(delivery.calls.clone());
             world.env.outage = timeouts;
             world.env.gate.arm(delivery.crash_after_commit);
             let acted = world.act(&msg).await;
             let report = world.env.gate.disarm();
-            world.env.shared.net.set_fates(Vec::new());
-            let timed_out = !world.env.shared.net.take_timed_out().is_empty();
+            world.env.net().set_fates(Vec::new());
+            let timed_out = !world.env.net().take_timed_out().is_empty();
             world.env.outage = false;
             if report.crashed {
-                world.env.coverage.insert("crash-after-commit");
+                world.env.cover("crash-after-commit");
                 world
                     .restart_replica(destination(&msg).unwrap_or(0))
                     .await?;
@@ -672,13 +674,13 @@ impl SimModel {
             match acted {
                 Ok(_) if delivery.drop_response => {
                     if report.commits > 0 {
-                        world.env.coverage.insert("response-dropped-after-commit");
+                        world.env.cover("response-dropped-after-commit");
                     }
                     Ok(true)
                 }
                 Ok(_) => Ok(false),
                 Err(_) if timed_out => {
-                    world.env.coverage.insert("call-timed-out");
+                    world.env.cover("call-timed-out");
                     world.resync().await?;
                     Ok(true)
                 }

@@ -279,8 +279,8 @@ impl Shared {
 /// The state every domain shares: the replicas, the people's sessions, the
 /// model of tenants, and what the trial records.
 pub(crate) struct Env {
-    pub(crate) shared: Shared,
-    pub(crate) replicas: Vec<Replica>,
+    shared: Shared,
+    replicas: Vec<Replica>,
     /// Each actor's sessions that haven't ended. Some may be unusable for now:
     /// stale while the IdP is down.
     pub(crate) actors: BTreeMap<Actor, Vec<Session>>,
@@ -290,7 +290,7 @@ pub(crate) struct Env {
     pub(crate) ended: Vec<(Actor, Credential)>,
     /// Every secret ever issued. No response may contain one.
     pub(crate) secrets: Vec<String>,
-    pub(crate) tenants: Vec<TenantModel>,
+    tenants: Vec<TenantModel>,
     /// In worlds whose people sign in through a tenant provider, the tenant
     /// their sessions come from. No action touches it, and no actor has
     /// access to it, as a tenant another team runs on the same server.
@@ -298,7 +298,7 @@ pub(crate) struct Env {
     /// The replicas' routers, as the CLI's network sees them.
     pub(crate) routers: Arc<Routers>,
     pub(crate) clis: BTreeMap<Actor, CliModel>,
-    pub(crate) coverage: BTreeSet<&'static str>,
+    coverage: BTreeSet<&'static str>,
     /// The seed the world was built from.
     pub(crate) seed: u64,
     /// The secret hashes of sessions the server will refresh on their next
@@ -323,6 +323,100 @@ pub(crate) struct Env {
     pub(crate) observed: std::rc::Rc<std::cell::RefCell<Vec<mttx_machine::observe::Observed>>>,
     /// The DNS resolver the server verifies domains with.
     pub(crate) dns: Arc<crate::lifecycle::Dns>,
+}
+
+impl Env {
+    pub(crate) fn cover(&mut self, label: &'static str) {
+        self.coverage.insert(label);
+    }
+
+    pub(crate) fn covered(&self) -> &BTreeSet<&'static str> {
+        &self.coverage
+    }
+
+    pub(crate) fn tenant(&self, index: usize) -> &TenantModel {
+        &self.tenants[index]
+    }
+
+    pub(crate) fn tenant_mut(&mut self, index: usize) -> &mut TenantModel {
+        &mut self.tenants[index]
+    }
+
+    pub(crate) fn tenant_get(&self, index: usize) -> Option<&TenantModel> {
+        self.tenants.get(index)
+    }
+
+    pub(crate) fn tenant_slice(&self) -> &[TenantModel] {
+        &self.tenants
+    }
+
+    pub(crate) fn tenant_count(&self) -> usize {
+        self.tenants.len()
+    }
+
+    pub(crate) fn tenants(&self) -> std::slice::Iter<'_, TenantModel> {
+        self.tenants.iter()
+    }
+
+    pub(crate) fn push_tenant(&mut self, tenant: TenantModel) {
+        self.tenants.push(tenant);
+    }
+
+    pub(crate) fn replica(&self, index: usize) -> &Replica {
+        &self.replicas[index]
+    }
+
+    pub(crate) fn replace_replica(&mut self, index: usize, replica: Replica) {
+        self.replicas[index] = replica;
+    }
+
+    pub(crate) fn replica_count(&self) -> usize {
+        self.replicas.len()
+    }
+
+    pub(crate) fn replicas(&self) -> std::slice::Iter<'_, Replica> {
+        self.replicas.iter()
+    }
+
+    pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
+        &self.shared.clock
+    }
+
+    pub(crate) fn entropy(&self) -> &Arc<dyn Entropy> {
+        &self.shared.entropy
+    }
+
+    pub(crate) fn idp(&self) -> &Arc<SimIdp> {
+        &self.shared.idp
+    }
+
+    pub(crate) fn depot(&self) -> &Arc<Depot> {
+        &self.shared.depot
+    }
+
+    pub(crate) fn storage(&self) -> &Arc<dyn Storage> {
+        &self.shared.storage
+    }
+
+    pub(crate) fn background(&self) -> &Arc<Background> {
+        &self.shared.background
+    }
+
+    pub(crate) fn net(&self) -> &Arc<Net> {
+        &self.shared.net
+    }
+
+    pub(crate) fn config(&self) -> &WorldConfig {
+        &self.shared.config
+    }
+
+    pub(crate) async fn state_for(
+        &self,
+        replica: usize,
+        services: bool,
+    ) -> Result<(Arc<ApiState>, Authority), Failure> {
+        self.shared.state(replica, services).await
+    }
 }
 
 /// One trial's world.
@@ -469,7 +563,7 @@ impl World {
     /// Creates the home tenant with the operator's setup secret: its genesis names the
     /// `sso` provider and makes someone who isn't an actor its administrator.
     async fn create_home(&mut self) -> Result<(), Failure> {
-        let id = self.env.replicas[0].state.new_id::<TenantId>();
+        let id = self.env.replica(0).state.new_id::<TenantId>();
         let mut config = json!({ "tenant": {
             "id": id,
             "name": "Home",
@@ -501,8 +595,7 @@ impl World {
             ),
             Provider::Mattrax => self
                 .env
-                .replicas
-                .iter()
+                .replicas()
                 .find_map(|replica| replica.state.mattrax_identity())
                 .unwrap_or_default(),
         }
@@ -539,29 +632,29 @@ impl World {
 
     /// The environment this world was built with.
     pub fn config(&self) -> WorldConfig {
-        self.env.shared.config
+        self.env.config().clone()
     }
 
     /// The requirements this world has reached so far, such as `cross-site-refused`.
     pub fn coverage(&self) -> &BTreeSet<&'static str> {
-        &self.env.coverage
+        self.env.covered()
     }
 
     /// Whether any replica has seen every `coverage` label the trial needs.
     pub fn replicas(&self) -> usize {
-        self.env.replicas.len()
+        self.env.replica_count()
     }
 
     /// Signs `actor` in at the IdP and creates a DPoP-bound session holding the
     /// IdP's refresh token, as the CLI's device flow does.
     pub(crate) async fn sign_in(&mut self, actor: Actor) -> Result<(), Failure> {
-        let Some(refresh) = self.env.shared.idp.sign_in(actor.email().as_str()) else {
-            self.env.coverage.insert("idp-refused-sign-in");
+        let Some(refresh) = self.env.idp().sign_in(actor.email().as_str()) else {
+            self.env.cover("idp-refused-sign-in");
             return Ok(());
         };
-        let key = DpopKey::generate_from(&*self.env.shared.entropy);
+        let key = DpopKey::generate_from(&**self.env.entropy());
         let email = actor.email();
-        let state = Arc::clone(&self.env.replicas[0].state);
+        let state = Arc::clone(&self.env.replica(0).state);
         let claims =
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity =
@@ -597,8 +690,7 @@ impl World {
 
     pub(crate) fn now_unix(&self) -> i64 {
         self.env
-            .shared
-            .clock
+            .clock()
             .now()
             .to_offset_date_time()
             .unix_timestamp()
@@ -610,8 +702,7 @@ impl World {
         self.now_unix()
             - self
                 .env
-                .shared
-                .idp
+                .idp()
                 .confirmed_at(session.refresh)
                 .unwrap_or(i64::MIN / 2)
     }
@@ -623,17 +714,18 @@ impl World {
         age <= MAX_SESSION_AGE
             && !self.refreshing(session)
             && (!self.needs_refresh(session)
-                || (!self.idp_down_anywhere()
-                    && self.env.shared.idp.is_active(actor.email().as_str())))
+                || (!self.idp_down_anywhere() && self.env.idp().is_active(actor.email().as_str())))
     }
 
     /// Whether `replica` can't reach the people's IdP: it is down, or the people sign
     /// in through Mattrax SSO and the replica hasn't had its client secret from Cloud
     /// Services' `hello` since it started.
     pub(crate) fn idp_down_for(&self, replica: usize) -> bool {
-        self.env.shared.idp.is_down()
+        self.env.idp().is_down()
             || (self.config().provider == Provider::Mattrax
-                && self.env.replicas[self.replica(replica)]
+                && self
+                    .env
+                    .replica(self.replica(replica))
                     .state
                     .cloud
                     .services
@@ -643,7 +735,7 @@ impl World {
 
     /// Whether some replica can't reach the people's IdP.
     pub(crate) fn idp_down_anywhere(&self) -> bool {
-        (0..self.env.replicas.len()).any(|replica| self.idp_down_for(replica))
+        (0..self.env.replica_count()).any(|replica| self.idp_down_for(replica))
     }
 
     /// Whether the server will refresh this session's claims on its next
@@ -669,8 +761,8 @@ impl World {
     /// Reads which sessions' claims the server holds as due for a refresh,
     /// and which of those another request has claimed to refresh.
     pub(crate) async fn load_refresh_claims(&mut self) -> Result<(), Failure> {
-        let now = self.env.shared.clock.now();
-        let stale = sessions::stale(&self.env.replicas[0].state.env(), now)
+        let now = self.env.clock().now();
+        let stale = sessions::stale(&self.env.replica(0).state.env(), now)
             .await
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         self.env.refresh_claims = stale.refreshing;
@@ -679,7 +771,7 @@ impl World {
     }
 
     pub(crate) fn replica(&self, index: usize) -> usize {
-        index % self.env.replicas.len()
+        index % self.env.replica_count()
     }
 
     /// The actor's sessions the server accepts right now.
@@ -699,14 +791,15 @@ impl World {
     }
 
     pub(crate) fn tenant(&self, index: usize) -> Option<usize> {
-        (index < self.env.tenants.len()).then_some(index)
+        (index < self.env.tenant_count()).then_some(index)
     }
 
     pub(crate) fn role_of(&self, actor: Actor, tenant: usize) -> Option<Role> {
-        if !self.env.tenants[tenant].live() {
+        if !self.env.tenant(tenant).live() {
             return None;
         }
-        self.env.tenants[tenant]
+        self.env
+            .tenant(tenant)
             .active_access()
             .and_then(|access| access.get(&actor))
             .copied()
@@ -715,8 +808,7 @@ impl World {
     /// The tenants that `actor` should see: those whose active configuration names them.
     pub(crate) fn visible(&self, actor: Actor) -> BTreeSet<TenantId> {
         self.env
-            .tenants
-            .iter()
+            .tenants()
             .filter(|tenant| tenant.live())
             .filter(|tenant| {
                 tenant
@@ -729,15 +821,14 @@ impl World {
 
     pub(crate) fn iat(&self) -> i64 {
         self.env
-            .shared
-            .clock
+            .clock()
             .now()
             .to_offset_date_time()
             .unix_timestamp()
     }
 
     pub(crate) fn jti(&self) -> String {
-        mttx_domain::new_ulid(&*self.env.shared.clock, &*self.env.shared.entropy).to_string()
+        mttx_domain::new_ulid(&**self.env.clock(), &**self.env.entropy()).to_string()
     }
 
     /// Sends one request to `replica`. Fails the trial on a 5xx or on any
@@ -778,7 +869,7 @@ impl World {
         let replica = self.replica(replica);
         let url = format!("{PUBLIC_URL}{path}");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&*self.env.replicas[replica].router, method.clone(), path);
+            TestRequest::new(&*self.env.replica(replica).router, method.clone(), path);
         let label = format!("{method} {path} on replica {replica}");
         match auth {
             Auth::Bearer(credential) => {
@@ -817,7 +908,7 @@ impl World {
         let replica = self.replica(replica);
         let label = format!("{method} {path} on replica {replica}");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&*self.env.replicas[replica].router, method, path);
+            TestRequest::new(&*self.env.replica(replica).router, method, path);
         for (name, value) in headers {
             request = request.header(name, value.clone());
         }
@@ -861,7 +952,7 @@ impl World {
         let outage = (status == 502 || status == 503)
             && (self.env.outage
                 || (self.idp_down_anywhere() && reply.code() == Some("idp-unavailable")));
-        let ungreeted = self.env.replicas.iter().any(|replica| {
+        let ungreeted = self.env.replicas().any(|replica| {
             replica.state.services_enabled()
                 && replica.state.cloud.services.client_secret().is_none()
         });
@@ -946,12 +1037,7 @@ impl World {
                 ),
             ));
         };
-        let Some(code) = self
-            .env
-            .shared
-            .idp
-            .authorize(actor.email().as_str(), &nonce)
-        else {
+        let Some(code) = self.env.idp().authorize(actor.email().as_str(), &nonce) else {
             return Ok(None);
         };
         let callback = self
@@ -1045,11 +1131,11 @@ impl World {
             .clis
             .get(&actor)
             .map(|cli| Arc::clone(&cli.files))
-            .unwrap_or_else(|| Arc::new(MemFiles::new(Arc::clone(&self.env.shared.clock))));
+            .unwrap_or_else(|| Arc::new(MemFiles::new(Arc::clone(&self.env.clock()))));
         let services_on = self.config().services != ServicesMode::Off;
         Context {
-            clock: Arc::clone(&self.env.shared.clock),
-            entropy: Arc::clone(&self.env.shared.entropy),
+            clock: Arc::clone(&self.env.clock()),
+            entropy: Arc::clone(&self.env.entropy()),
             egress: Arc::new(ReplicaEgress {
                 routers: Arc::clone(&self.env.routers),
                 replica: self.replica(replica),
@@ -1071,7 +1157,7 @@ impl World {
 
     /// The actor's CLI, made with an empty credentials file if it has none.
     fn cli(&mut self, actor: Actor) -> &mut CliModel {
-        let clock = Arc::clone(&self.env.shared.clock);
+        let clock = Arc::clone(&self.env.clock());
         self.env.clis.entry(actor).or_insert_with(|| CliModel {
             files: Arc::new(MemFiles::new(clock)),
             session: None,
@@ -1093,8 +1179,7 @@ impl World {
             },
         ) && session.tenant.as_ref().is_none_or(|tenant| {
             self.env
-                .tenants
-                .iter()
+                .tenants()
                 .any(|model| &model.id == tenant && model.live())
         })
     }
@@ -1124,12 +1209,12 @@ impl World {
     /// refreshing the CLI's session also makes the step fail with `503`.
     fn cli_disturbed(&mut self, actor: Actor) -> bool {
         if self.cli_refreshing(actor) {
-            self.env.coverage.insert("cli-session-refreshing");
+            self.env.cover("cli-session-refreshing");
             return true;
         }
         self.idp_down_anywhere()
             || self.services.is_down()
-            || !self.env.shared.idp.is_active(actor.email().as_str())
+            || !self.env.idp().is_active(actor.email().as_str())
     }
 
     /// Fails the step if the CLI saw a server error that no outage explains.
@@ -1230,7 +1315,7 @@ impl World {
         };
         self.cli_errors()?;
         let Some(reply) = decision? else {
-            self.env.coverage.insert("cli-sign-in-refused");
+            self.env.cover("cli-sign-in-refused");
             return Ok(());
         };
         let signed = signed.ok_or_else(|| {
@@ -1247,7 +1332,7 @@ impl World {
                 ));
             }
             judge_replacement(&before, &stored_sessions(&context)?, None)?;
-            self.env.coverage.insert("wrong-code");
+            self.env.cover("wrong-code");
             return Ok(());
         }
         if !confirmed(&reply) {
@@ -1280,8 +1365,7 @@ impl World {
         judge_replacement(&before, &after, Some((&identity, &credential.token)))?;
         let refresh = self
             .env
-            .shared
-            .idp
+            .idp()
             .latest_grant(actor.email().as_str())
             .ok_or_else(|| Failure::new("cli-sign-in", "the IdP granted nothing"))?;
         self.env.secrets.push(credential.token.clone());
@@ -1291,7 +1375,7 @@ impl World {
             secret: credential.token,
             tenant: tenant_id,
         });
-        self.env.coverage.insert("cli-sign-in");
+        self.env.cover("cli-sign-in");
         Ok(())
     }
 
@@ -1332,7 +1416,7 @@ impl World {
                     "the CLI signed in to the Mattrax account after the handoff was denied",
                 ));
             }
-            self.env.coverage.insert("cli-account-denied");
+            self.env.cover("cli-account-denied");
             return Ok(());
         }
         let stored = signed.map_err(|error| Failure::new("cli-account", error.to_string()))?;
@@ -1347,7 +1431,7 @@ impl World {
         }
         self.env.secrets.push(stored.token.clone());
         self.cli(actor).account = true;
-        self.env.coverage.insert("cli-account-sign-in");
+        self.env.cover("cli-account-sign-in");
         Ok(())
     }
 
@@ -1394,9 +1478,9 @@ impl World {
             ));
         }
         if mattrax && account {
-            self.env.coverage.insert("cli-account-token");
+            self.env.cover("cli-account-token");
         }
-        self.env.coverage.insert("cli-list");
+        self.env.cover("cli-list");
         Ok(())
     }
 
@@ -1414,10 +1498,10 @@ impl World {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(());
         };
-        if !self.env.tenants[tenant].live() || self.cli_disturbed(actor) {
+        if !self.env.tenant(tenant).live() || self.cli_disturbed(actor) {
             return Ok(());
         }
-        let id = self.env.tenants[tenant].id.clone();
+        let id = self.env.tenant(tenant).id.clone();
         self.cli(actor);
         let context = self.cli_context(actor, replica);
         let offered = mttx_client::Client::new(PUBLIC_URL, context.clone())
@@ -1452,7 +1536,7 @@ impl World {
                         ),
                     ));
                 }
-                self.env.coverage.insert("cli-sign-in-needed");
+                self.env.cover("cli-sign-in-needed");
                 return Ok(());
             }
             Err(error) => {
@@ -1476,7 +1560,7 @@ impl World {
         }
         let through_account = !stored.contains(&identity);
         if through_account {
-            self.env.coverage.insert("cli-account-token");
+            self.env.cover("cli-account-token");
         }
         let mut renewed = false;
         let mut answered_expired = false;
@@ -1526,7 +1610,7 @@ impl World {
                     format!("the CLI renewed through a Mattrax account it doesn't hold for {id}"),
                 ));
             }
-            self.env.coverage.insert("cli-account-renewed");
+            self.env.cover("cli-account-renewed");
         }
         let people = identity == self.people_identity();
         let reliable = through_account || (people && (session_ok || (mattrax && account)));
@@ -1541,7 +1625,7 @@ impl World {
                 ),
             ));
         }
-        self.env.coverage.insert("cli-tenant-credential");
+        self.env.cover("cli-tenant-credential");
         Ok(())
     }
 
@@ -1583,7 +1667,7 @@ impl World {
                 ));
             }
             self.cli(actor).account = false;
-            self.env.coverage.insert("cli-account-sign-out");
+            self.env.cover("cli-account-sign-out");
             return Ok(());
         }
         if !self.cli_session_usable(actor) {
@@ -1613,7 +1697,7 @@ impl World {
         }
         self.cli(actor).session = None;
         for (identity, credential) in stored {
-            for other in 0..self.env.replicas.len() {
+            for other in 0..self.env.replica_count() {
                 let client = mttx_client::Client::with_credential(
                     PUBLIC_URL,
                     self.cli_context(actor, other),
@@ -1643,7 +1727,7 @@ impl World {
             }
         }
         self.cli_errors()?;
-        self.env.coverage.insert("cli-sign-out");
+        self.env.cover("cli-sign-out");
         Ok(())
     }
     /// Applies one action, then drains the server's background work. A step
@@ -1683,13 +1767,13 @@ impl World {
                 account,
             } => self.cli_sign_out(*actor, *replica, *account).await?,
             Action::IdpRemove { actor } => {
-                self.env.shared.idp.remove(actor.email().as_str());
+                self.env.idp().remove(actor.email().as_str());
             }
             Action::IdpRestore { actor } => {
-                self.env.shared.idp.restore(actor.email().as_str());
+                self.env.idp().restore(actor.email().as_str());
             }
             Action::IdpOutage { down } => {
-                self.env.shared.idp.set_down(*down);
+                self.env.idp().set_down(*down);
             }
             Action::SignOut {
                 actor,
@@ -1779,28 +1863,28 @@ impl World {
             }
             Action::Restart { replica } => {
                 self.restart_replica(*replica).await?;
-                self.env.coverage.insert("restart");
+                self.env.cover("restart");
             }
             Action::OpenTail => {
                 self.open_tails()?;
-                self.env.coverage.insert("tail-open");
+                self.env.cover("tail-open");
             }
             Action::CloseTail => {
                 self.close_tails();
-                self.env.coverage.insert("tail-closed");
+                self.env.cover("tail-closed");
             }
             Action::AgeDays { days } => {
                 tokio::time::advance(Duration::from_secs((*days).clamp(1, MAX_AGE_DAYS) * 86_400))
                     .await;
                 self.load_refresh_claims().await?;
-                self.env.coverage.insert("aged-out");
+                self.env.cover("aged-out");
             }
             Action::Advance { seconds } => {
                 tokio::time::advance(Duration::from_secs((*seconds).clamp(1, MAX_ADVANCE))).await;
                 self.load_refresh_claims().await?;
             }
         };
-        self.env.shared.background.settle().await;
+        self.env.background().settle().await;
         self.env.steps += 1;
         Ok(())
     }
@@ -1808,11 +1892,13 @@ impl World {
     /// Rebuilds a replica with empty caches, on the same depot.
     pub(crate) async fn restart_replica(&mut self, replica: usize) -> Result<(), Failure> {
         let index = self.replica(replica);
-        let services = self.env.replicas[index].services;
-        let (state, authority) = self.env.shared.state(index, services).await?;
-        self.env.replicas[index] = Replica::new(state, authority, services);
-        self.env.routers
-            .set(index, Arc::clone(&self.env.replicas[index].router));
+        let services = self.env.replica(index).services;
+        let (state, authority) = self.env.state_for(index, services).await?;
+        self.env
+            .replace_replica(index, Replica::new(state, authority, services));
+        self.env
+            .routers
+            .set(index, Arc::clone(&self.env.replica(index).router));
         Ok(())
     }
 
@@ -1852,7 +1938,7 @@ impl World {
         let age = self.age(view);
         let refresh = self.needs_refresh(view);
         let held = self.refreshing(view);
-        let active = self.env.shared.idp.is_active(actor.email().as_str());
+        let active = self.env.idp().is_active(actor.email().as_str());
         let expected_on = |replica: usize| match (refresh, held, self.idp_down_for(replica), active)
         {
             (false, ..) => 200,
@@ -1895,7 +1981,7 @@ impl World {
             let reply = reply?;
             let lost = refresh && refreshing(&reply);
             if lost {
-                self.env.coverage.insert("session-refreshing");
+                self.env.cover("session-refreshing");
             }
             let wanted =
                 reply.status == expected && (expected != 503 || held == refreshing(&reply));
@@ -1919,7 +2005,7 @@ impl World {
             ));
         }
         if refresh && !down {
-            self.env.coverage.insert("refresh-race");
+            self.env.cover("refresh-race");
         }
         if expected.contains(&401)
             && !held
@@ -1968,7 +2054,7 @@ impl World {
             .await?;
         expect(&reply, "sign-out", |status| (200..300).contains(&status))?;
         self.env.signed_out.push((actor, credential));
-        self.env.coverage.insert("sign-out");
+        self.env.cover("sign-out");
         Ok(())
     }
 
@@ -2047,8 +2133,8 @@ impl World {
     /// a new one past the last.
     pub(crate) fn creation_id(&self, tenant: usize) -> TenantId {
         match self.tenant(tenant) {
-            Some(index) => self.env.tenants[index].id.clone(),
-            None => self.env.replicas[0].state.new_id::<TenantId>(),
+            Some(index) => self.env.tenant(index).id.clone(),
+            None => self.env.replica(0).state.new_id::<TenantId>(),
         }
     }
 
@@ -2094,7 +2180,7 @@ impl World {
                     format!("tenant {id} exists though its creation answered 503"),
                 ));
             }
-            self.env.coverage.insert("services-outage");
+            self.env.cover("services-outage");
             return Ok(());
         }
         let Some(created_by) = created_by else {
@@ -2106,47 +2192,47 @@ impl World {
                     format!("an untrusted grant created tenant {id}"),
                 ));
             }
-            self.env.coverage.insert("grant-refused");
+            self.env.cover("grant-refused");
             if code == "creator-not-allowed" {
-                self.env.coverage.insert("grant-not-allowed");
+                self.env.cover("grant-not-allowed");
             }
             return Ok(());
         };
         match existing {
             None => {
                 expect(reply, "tenant-create", |status| status == 201)?;
-                self.env.tenants.push(TenantModel::genesis(
+                self.env.push_tenant(TenantModel::genesis(
                     id.to_owned(),
                     genesis_of(reply)?,
                     actor,
                     created_by,
                 ));
-                self.env.coverage.insert(match created_by {
+                self.env.cover(match created_by {
                     CreatedBy::Secret => "created-with-secret",
                     CreatedBy::Account(_) => "created-with-services",
                 });
                 self.expect_created(id, created_by);
             }
-            Some(index) if self.env.tenants[index].purged => {
+            Some(index) if self.env.tenant(index).purged => {
                 expect(reply, "tenant-create", |status| status == 201)?;
                 if let Some(key) = self.services.server_key() {
                     self.services.fake.cloud().forget_purge(&key, id.as_str());
                 }
-                self.env.tenants[index] =
+                *self.env.tenant_mut(index) =
                     TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);
                 self.audit.forget(id);
                 self.expect_created(id, created_by);
-                self.env.coverage.insert("purged-id-reused");
+                self.env.cover("purged-id-reused");
             }
-            Some(index) if self.env.tenants[index].created_by == created_by => {
+            Some(index) if self.env.tenant(index).created_by == created_by => {
                 expect(reply, "tenant-create", |status| {
                     (200..300).contains(&status)
                 })?;
-                self.env.coverage.insert("tenant-retry");
+                self.env.cover("tenant-retry");
             }
             Some(_) => {
                 expect_code(reply, 409, "tenant-id-taken", "tenant-id-taken")?;
-                self.env.coverage.insert("tenant-id-taken");
+                self.env.cover("tenant-id-taken");
             }
         }
         Ok(())
@@ -2162,7 +2248,7 @@ impl World {
         let tenant = request.tenant_index();
         if self.role_of(request.actor, tenant) != Some(Role::Administrator) {
             expect_denied(reply, "effective-access")?;
-            self.env.coverage.insert("denied-write");
+            self.env.cover("denied-write");
             return Ok(());
         }
         expect(reply, "deploy", |status| (200..300).contains(&status))?;
@@ -2172,7 +2258,9 @@ impl World {
                 "a deployment request carries its deployment",
             ));
         };
-        self.env.tenants[tenant].record_deployment(id_of(reply)?, deployment);
+        self.env
+            .tenant_mut(tenant)
+            .record_deployment(id_of(reply)?, deployment);
         Ok(())
     }
 
@@ -2188,22 +2276,24 @@ impl World {
         let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
         if !allowed {
             expect_denied(reply, "effective-access")?;
-            self.env.coverage.insert("denied-approve");
+            self.env.cover("denied-approve");
             return Ok(());
         }
-        if self.env.tenants[tenant].deployment(version).is_none() {
+        if self.env.tenant(tenant).deployment(version).is_none() {
             expect(reply, "approve", |status| status == 404)?;
             return Ok(());
         }
         let code = reply.code();
-        let keeps_access = self.env.tenants[tenant]
+        let keeps_access = self
+            .env
+            .tenant(tenant)
             .deployment(version)
             .and_then(|deployment| deployment.access.get(&actor))
             == Some(&Role::Administrator);
         if !keeps_access {
             // The approver would lose `deployments:approve`, and `force` can't override that.
             if reply.status == 409 && code == Some("approver-locked-out") {
-                self.env.coverage.insert("lockout-refused");
+                self.env.cover("lockout-refused");
                 return Ok(());
             }
             return Err(Failure::new(
@@ -2214,13 +2304,14 @@ impl World {
                 ),
             ));
         }
-        let claims_domain = self.env.tenants[tenant]
+        let claims_domain = self
+            .env
+            .tenant(tenant)
             .deployment(version)
             .is_some_and(|deployment| deployment.extras.domain);
         let domain_held_elsewhere = self
             .env
-            .tenants
-            .iter()
+            .tenants()
             .enumerate()
             .any(|(index, other)| index != tenant && other.domain && !other.purged);
         if (200..300).contains(&reply.status) {
@@ -2229,13 +2320,13 @@ impl World {
                     "domains",
                     format!(
                         "v{version} of {} claimed a domain another tenant holds",
-                        self.env.tenants[tenant].id
+                        self.env.tenant(tenant).id
                     ),
                 ));
             }
-            self.env.tenants[tenant].active = Some(version);
-            self.env.tenants[tenant].domain = claims_domain;
-            self.env.coverage.insert("deployment-activated");
+            self.env.tenant_mut(tenant).active = Some(version);
+            self.env.tenant_mut(tenant).domain = claims_domain;
+            self.env.cover("deployment-activated");
         } else if reply.status == 409 && code == Some("domain-taken") {
             if !(claims_domain && domain_held_elsewhere) {
                 return Err(Failure::new(
@@ -2245,14 +2336,14 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("domain-taken");
+            self.env.cover("domain-taken");
         } else if reply.status == 409
-            && self.env.tenants[tenant].active == Some(version)
+            && self.env.tenant(tenant).active == Some(version)
             && code == Some("already-active")
         {
-            self.env.coverage.insert("already-active");
+            self.env.cover("already-active");
         } else if reply.status == 409 && !force && code == Some("unacknowledged-warnings") {
-            self.env.coverage.insert("warnings-need-force");
+            self.env.cover("warnings-need-force");
         } else {
             return Err(Failure::new(
                 "approve",
@@ -2275,7 +2366,7 @@ impl World {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(());
         };
-        let model = &self.env.tenants[tenant];
+        let model = &self.env.tenant(tenant);
         if !model.live()
             || first == second
             || model.deployment(first).is_none()
@@ -2327,11 +2418,10 @@ impl World {
                 self.expect_approval(tenant, version);
             }
         }
-        let active_before = self.env.tenants[tenant].active;
+        let active_before = self.env.tenant(tenant).active;
         let held_elsewhere = self
             .env
-            .tenants
-            .iter()
+            .tenants()
             .enumerate()
             .any(|(index, other)| index != tenant && other.domain && !other.purged);
         let mut possible = Vec::new();
@@ -2340,7 +2430,9 @@ impl World {
             let already = reply.status == 409
                 && active_before == Some(version)
                 && code == Some("already-active");
-            let claims = self.env.tenants[tenant]
+            let claims = self
+                .env
+                .tenant(tenant)
                 .deployment(version)
                 .is_some_and(|deployment| deployment.extras.domain);
             let taken = reply.status == 409 && code == Some("domain-taken");
@@ -2355,9 +2447,9 @@ impl World {
             if (200..300).contains(&reply.status) || already {
                 possible.push(Some(version));
             } else if taken {
-                self.env.coverage.insert("domain-taken");
+                self.env.cover("domain-taken");
             } else if refreshing(reply) {
-                self.env.coverage.insert("session-refreshing");
+                self.env.cover("session-refreshing");
             } else {
                 return Err(Failure::new(
                     "concurrent-approve",
@@ -2371,7 +2463,7 @@ impl World {
         if possible.is_empty() {
             possible.push(active_before);
         }
-        self.env.coverage.insert("concurrent-approve");
+        self.env.cover("concurrent-approve");
         let observed = self.observed_active(a, tenant).await?;
         if !possible.contains(&observed) {
             return Err(Failure::new(
@@ -2382,19 +2474,19 @@ impl World {
             ));
         }
         let claims = observed
-            .and_then(|version| self.env.tenants[tenant].deployment(version))
+            .and_then(|version| self.env.tenant(tenant).deployment(version))
             .is_some_and(|deployment| deployment.extras.domain);
         if claims && held_elsewhere {
             return Err(Failure::new(
                 "domains",
                 format!(
                     "racing approvals left {} on v{observed:?}, which claims a domain another tenant holds",
-                    self.env.tenants[tenant].id
+                    self.env.tenant(tenant).id
                 ),
             ));
         }
-        self.env.tenants[tenant].active = observed;
-        self.env.tenants[tenant].domain = claims;
+        self.env.tenant_mut(tenant).active = observed;
+        self.env.tenant_mut(tenant).domain = claims;
         Ok(())
     }
 
@@ -2403,11 +2495,11 @@ impl World {
         replica: usize,
         tenant: usize,
     ) -> Result<Option<u32>, Failure> {
-        let creator = self.env.tenants[tenant].creator;
+        let creator = self.env.tenant(tenant).creator;
         let Some(credential) = self.first_credential(creator) else {
             return Err(Failure::new("setup", "creator has no sessions"));
         };
-        let id = &self.env.tenants[tenant].id;
+        let id = &self.env.tenant(tenant).id;
         let reply = self
             .call(
                 replica,
@@ -2422,7 +2514,7 @@ impl World {
             .body
             .pointer("/active_deployment")
             .and_then(Value::as_str)
-            .and_then(|id| self.env.tenants[tenant].version_of(id)))
+            .and_then(|id| self.env.tenant(tenant).version_of(id)))
     }
 
     async fn cross_site_write(
@@ -2440,8 +2532,8 @@ impl World {
             return Ok(());
         }
         let credential = usable[index % usable.len()].clone();
-        let id = self.env.tenants[tenant].id.clone();
-        let access = BTreeMap::from([(self.env.tenants[tenant].creator, Role::Administrator)]);
+        let id = self.env.tenant(tenant).id.clone();
+        let access = BTreeMap::from([(self.env.tenant(tenant).creator, Role::Administrator)]);
         let reply = self
             .call(
                 replica,
@@ -2460,7 +2552,7 @@ impl World {
                 ),
             ));
         }
-        self.env.coverage.insert("cross-site-refused");
+        self.env.cover("cross-site-refused");
         Ok(())
     }
 }
@@ -2511,13 +2603,13 @@ impl World {
             http::HeaderValue::from_static("application/json"),
         );
         let response = mttx_api_backend::http::management::handle_request(
-            &self.env.replicas[replica].state,
+            &self.env.replica(replica).state,
             &method,
             &uri,
             &headers,
             None,
             body,
-            self.env.replicas[replica].authority.clone(),
+            self.env.replica(replica).authority.clone(),
         )
         .await;
         let status = response.status().as_u16();
@@ -2576,15 +2668,14 @@ impl World {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(());
         };
-        let model = &self.env.tenants[tenant];
+        let model = &self.env.tenant(tenant);
         if model.purged {
             return Ok(());
         }
         let id = model.id.clone();
         if self
             .env
-            .shared
-            .depot
+            .depot()
             .tenant_record(&id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
@@ -2605,7 +2696,7 @@ impl World {
         let live = model.live();
         let email = actor.email();
         let start = EnrollmentStart {
-            key: DeviceKey::generate_from(&*self.env.shared.entropy),
+            key: DeviceKey::generate_from(&**self.env.entropy()),
             mode: ManagementMode::DeviceOwner,
             tenant: (!by_email).then_some(id.clone()),
             email: by_email.then_some(email),
@@ -2629,7 +2720,7 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("enroll-deleted-refused");
+            self.env.cover("enroll-deleted-refused");
             return Ok(());
         }
         if by_email
@@ -2647,7 +2738,7 @@ impl World {
         }
         if !active.as_ref().is_some_and(|deployment| deployment.android) {
             expect_code(&started, 409, "android-enrollment-disabled", "enrollment")?;
-            self.env.coverage.insert("enrollment-disabled");
+            self.env.cover("enrollment-disabled");
             return Ok(());
         }
         expect(&started, "enrollment", |status| status == 200)?;
@@ -2671,7 +2762,7 @@ impl World {
         if twist == EnrollTwist::CompleteEarly {
             let early = self.complete(replica, &id, &session, &start.key).await?;
             expect_code(&early, 409, "handoff-pending", "single-use")?;
-            self.env.coverage.insert("complete-before-handoff");
+            self.env.cover("complete-before-handoff");
         }
         let role = active
             .as_ref()
@@ -2695,7 +2786,7 @@ impl World {
             )
             .await?
         else {
-            self.env.coverage.insert("enroll-sign-in-refused");
+            self.env.cover("enroll-sign-in-refused");
             return Ok(());
         };
         if !allowed {
@@ -2718,7 +2809,7 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("enroll-not-granted");
+            self.env.cover("enroll-not-granted");
             return Ok(());
         }
         if !confirmed(&decided) {
@@ -2734,7 +2825,7 @@ impl World {
             .as_ref()
             .and_then(|deployment| deployment.max_devices)
             .is_some_and(|max| enrolled >= max as usize);
-        let other = (replica + 1) % self.env.replicas.len();
+        let other = (replica + 1) % self.env.replica_count();
         let blocked = self.refused_by_allowance(tenant, replica).await?;
         let mixed = !full
             && matches!(
@@ -2760,19 +2851,19 @@ impl World {
                         ),
                     ])
                     .await?;
-                self.env.coverage.insert("concurrent-completion");
+                self.env.cover("concurrent-completion");
                 replies.into_iter().collect::<Result<Vec<_>, _>>()?
             }
             EnrollTwist::CompleteTwice => {
                 let one = self.complete(replica, &id, &session, &start.key).await?;
                 let two = self.complete(other, &id, &session, &start.key).await?;
-                self.env.coverage.insert("completion-retried");
+                self.env.cover("completion-retried");
                 vec![one, two]
             }
             EnrollTwist::AgentCrashAfterPersist => {
                 let lost = self.complete(replica, &id, &session, &start.key).await?;
-                self.env.coverage.insert("agent-crash-after-persist");
-                let fresh = DeviceKey::generate_from(&*self.env.shared.entropy);
+                self.env.cover("agent-crash-after-persist");
+                let fresh = DeviceKey::generate_from(&**self.env.entropy());
                 let again = self.complete(other, &id, &session, &fresh).await?;
                 if (200..300).contains(&again.status) {
                     return Err(Failure::new(
@@ -2794,14 +2885,14 @@ impl World {
             for reply in &replies {
                 expect_code(reply, 409, "device-limit-reached", "max-devices")?;
             }
-            self.env.coverage.insert("max-devices-reached");
+            self.env.cover("max-devices-reached");
             return Ok(());
         }
         if limited {
             for reply in &replies {
                 expect_code(reply, 409, "device-limit-reached", "free-devices")?;
             }
-            self.env.coverage.insert("enrollment-limit-reached");
+            self.env.cover("enrollment-limit-reached");
             return Ok(());
         }
         let replies: Vec<_> = if mixed {
@@ -2817,7 +2908,7 @@ impl World {
                     ));
                 }
             }
-            self.env.coverage.insert("allowance-differs-by-replica");
+            self.env.cover("allowance-differs-by-replica");
             replies
                 .into_iter()
                 .filter(|reply| reply.status == 200)
@@ -2854,7 +2945,7 @@ impl World {
                     format!("completion returned {}: {error}", replies[0].body),
                 )
             })?;
-        self.env.tenants[tenant].devices.push(DeviceModel {
+        self.env.tenant_mut(tenant).devices.push(DeviceModel {
             server: Some(ServerDevice {
                 id: device,
                 state: DeviceState::Enrolled,
@@ -2871,7 +2962,7 @@ impl World {
             }),
             actions: Vec::new(),
         });
-        self.env.coverage.insert(if shared {
+        self.env.cover(if shared {
             "enrolled-shared"
         } else {
             "enrolled-self"
@@ -2890,14 +2981,14 @@ impl World {
         tenant: usize,
         replica: usize,
     ) -> Result<bool, Failure> {
-        let id = self.env.tenants[tenant].id.clone();
-        let stored = mttx_api_backend::jobs::services::allowance(&self.env.replicas[0].state, &id)
+        let id = self.env.tenant(tenant).id.clone();
+        let stored = mttx_api_backend::jobs::services::allowance(&self.env.replica(0).state, &id)
             .await
             .map_err(|error| Failure::new("setup", error))?;
-        let state = &self.env.replicas[self.replica(replica)].state;
+        let state = &self.env.replica(self.replica(replica)).state;
         let status = state.cloud.services.status();
         let reachable = state.services_enabled() && status.connected;
-        let now = self.env.shared.clock.now().unix_timestamp();
+        let now = self.env.clock().now().unix_timestamp();
         let counted = self.counted(tenant);
         let limit = match stored {
             Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) && hosted.admits(counted) => {
@@ -2906,7 +2997,7 @@ impl World {
             Some(Allowance::Unlimited) | None if !status.hosted => None,
             _ => match self.services.server_key().filter(|_| reachable) {
                 Some(key) => {
-                    self.env.coverage.insert("allowance-refreshed-live");
+                    self.env.cover("allowance-refreshed-live");
                     match self.services.fake.cloud().allowance(&key, id.as_str(), now) {
                         Allowance::Unlimited => None,
                         Allowance::Hosted(fresh) => fresh.allowed_devices,
@@ -2917,7 +3008,7 @@ impl World {
                         hosted.allowed_devices
                     }
                     Some(Allowance::Hosted(hosted)) => {
-                        self.env.coverage.insert("allowance-expired-offline");
+                        self.env.cover("allowance-expired-offline");
                         Some(hosted.free_devices)
                     }
                     Some(Allowance::Unlimited) | None => Some(0),
@@ -2940,16 +3031,19 @@ impl World {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(());
         };
-        let Some(index) = self.env.tenants[tenant].device_index(DevicePlatform::Android, device)
+        let Some(index) = self
+            .env
+            .tenant(tenant)
+            .device_index(DevicePlatform::Android, device)
         else {
             return Ok(());
         };
-        let model = self.env.tenants[tenant].devices[index].clone();
+        let model = self.env.tenant(tenant).devices[index].clone();
         if model.unenrolled() || model.android().abandoned {
             return Ok(());
         }
         let android = model.android();
-        let live = self.env.tenants[tenant].live();
+        let live = self.env.tenant(tenant).live();
         let sequence = android.sequence + 1;
         let path = format!("{MDM_PREFIX}/sync");
         let request = SyncRequest {
@@ -2966,7 +3060,7 @@ impl World {
         };
         let plaintext = serde_json::to_vec(&request)
             .map_err(|error| Failure::new("setup", error.to_string()))?;
-        let mut rng = EntropyRng::new(&*self.env.shared.entropy);
+        let mut rng = EntropyRng::new(&**self.env.entropy());
         let mut prepared = envelope::prepare_device_request(
             &mut rng,
             &android.enrolled.server_public_key_spki_b64,
@@ -2975,7 +3069,7 @@ impl World {
             &android.enrolled.server_key_id,
             "POST",
             &path,
-            self.env.shared.clock.now(),
+            self.env.clock().now(),
             sequence,
             &plaintext,
         )
@@ -2994,14 +3088,14 @@ impl World {
                     "deleted-is-gone",
                     format!(
                         "a device of deleted tenant {} synced",
-                        self.env.tenants[tenant].id
+                        self.env.tenant(tenant).id
                     ),
                 ));
             }
-            self.env.tenants[tenant].devices[index]
+            self.env.tenant_mut(tenant).devices[index]
                 .android_mut()
                 .sequence = sequence;
-            self.env.coverage.insert("deleted-device-refused");
+            self.env.cover("deleted-device-refused");
             return Ok(());
         }
         if reply.status != 200 {
@@ -3021,7 +3115,7 @@ impl World {
                     format!("a replayed sync envelope was accepted: {}", again.body),
                 ));
             }
-            self.env.coverage.insert("replay-refused");
+            self.env.cover("replay-refused");
         }
         let response: android_dm_protocol::SyncResponse =
             serde_json::from_value(reply.body.clone()).map_err(|error| {
@@ -3033,7 +3127,7 @@ impl World {
         for command in &response.commands {
             self.judge_command(tenant, index, command.id().as_str())?;
         }
-        let stored = &mut self.env.tenants[tenant].devices[index];
+        let stored = &mut self.env.tenant_mut(tenant).devices[index];
         stored.android_mut().sequence = sequence;
         stored
             .server_mut()
@@ -3050,6 +3144,7 @@ impl World {
             }
         }
         let mut unenroll = false;
+        let mut redelivered = false;
         for command in &response.commands {
             let id = command.id().as_str().to_owned();
             let android = stored.android_mut();
@@ -3067,7 +3162,7 @@ impl World {
                 };
                 android.acks.push(ack);
             } else {
-                self.env.coverage.insert("command-redelivered");
+                redelivered = true;
             }
             if let Some(action) = stored.actions.iter_mut().find(|action| action.id == id)
                 && action.state == CommandState::Queued
@@ -3084,9 +3179,12 @@ impl World {
                 unenroll = true;
             }
         }
-        self.env.coverage.insert("check-in");
+        if redelivered {
+            self.env.cover("command-redelivered");
+        }
+        self.env.cover("check-in");
         if !response.commands.is_empty() {
-            self.env.coverage.insert("command-delivered");
+            self.env.cover("command-delivered");
         }
         if unenroll {
             self.device_leaves(replica, tenant, index).await?;

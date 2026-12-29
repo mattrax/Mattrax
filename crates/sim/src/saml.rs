@@ -375,12 +375,12 @@ fn active_grant(tenants: &[TenantModel], tenant: usize) -> Option<SamlGrant> {
 
 /// Picks one of this module's actions, or `None` when none applies now.
 pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
-    let tenants = world.env.tenants.len();
+    let tenants = world.env.tenant_count();
     if tenants == 0 {
         return None;
     }
     let granted: Vec<usize> = (0..tenants)
-        .filter(|&tenant| active_grant(&world.env.tenants, tenant).is_some())
+        .filter(|&tenant| active_grant(world.env.tenant_slice(), tenant).is_some())
         .collect();
     let actor = prng.pick(&Actor::ALL);
     let replica = prng.below(world.replicas());
@@ -543,7 +543,7 @@ impl World {
         }
         let index = self.replica(replica);
         let response = TestRequest::new(
-            &*self.env.replicas[index].router,
+            &*self.env.replica(index).router,
             Method::GET,
             "/auth/sso/metadata",
         )
@@ -570,16 +570,19 @@ impl World {
         binding: &str,
     ) -> Result<Reply, Failure> {
         let index = self.replica(replica);
-        let request =
-            TestRequest::new(&*self.env.replicas[index].router, Method::POST, "/auth/sso/acs")
-                .header(
-                    "cookie",
-                    format!(
-                        "{}={binding}",
-                        mttx_api_backend::identity::sso::BINDING_COOKIE
-                    ),
-                )
-                .form(&[("SAMLResponse", response), ("RelayState", relay_state)]);
+        let request = TestRequest::new(
+            &*self.env.replica(index).router,
+            Method::POST,
+            "/auth/sso/acs",
+        )
+        .header(
+            "cookie",
+            format!(
+                "{}={binding}",
+                mttx_api_backend::identity::sso::BINDING_COOKIE
+            ),
+        )
+        .form(&[("SAMLResponse", response), ("RelayState", relay_state)]);
         self.finish(
             "/auth/sso/acs",
             &format!("POST /auth/sso/acs on replica {index}"),
@@ -634,7 +637,7 @@ impl World {
             })
             .map_err(|error| idp_failure(format!("consuming the AuthnRequest: {error}")))?;
         let mut nonce = [0_u8; 8];
-        self.env.shared.entropy.fill_bytes(&mut nonce);
+        self.env.entropy().fill_bytes(&mut nonce);
         let nonce = u64::from_le_bytes(nonce);
         let name_id = match twist {
             SamlTwist::Transient => NameId::new(format!("_t{nonce:016x}"), NameIdFormat::Transient),
@@ -702,9 +705,9 @@ impl World {
         if twist == SamlTwist::ForeignKey && !self.saml.can_rotate() {
             return Ok(());
         }
-        let id = self.env.tenants[tenant].id.clone();
+        let id = self.env.tenant(tenant).id.clone();
         let deleted = self.tenant_deleted(tenant).await?;
-        let grant = active_grant(&self.env.tenants, tenant);
+        let grant = active_grant(self.env.tenant_slice(), tenant);
         let start = self
             .browser(
                 replica,
@@ -737,7 +740,7 @@ impl World {
             if start.status != 404 {
                 return fail("saml-sign-in", &start, "the tenant has no SAML provider");
             }
-            self.env.coverage.insert("saml-no-provider");
+            self.env.cover("saml-no-provider");
             return Ok(());
         };
         let (Some(location), Some(binding)) = (
@@ -752,7 +755,7 @@ impl World {
             return fail("saml-sign-in", &start, "expected a redirect to the IdP");
         }
         if self.saml.is_removed(actor) {
-            self.env.coverage.insert("saml-idp-refused");
+            self.env.cover("saml-idp-refused");
             return Ok(());
         }
         let sp = self.saml_sp(replica).await?;
@@ -776,7 +779,7 @@ impl World {
             if !rejected && !garbage {
                 return fail("saml-assertion", &reply, "the assertion must be refused");
             }
-            self.env.coverage.insert(label);
+            self.env.cover(label);
             return Ok(());
         }
         let groups = self.saml.groups_of(actor);
@@ -784,14 +787,14 @@ impl World {
             if reply.status != 403 || reply.code() != Some("not-granted") {
                 return fail("effective-access", &reply, "no entry grants this person");
             }
-            self.env.coverage.insert("saml-not-granted");
+            self.env.cover("saml-not-granted");
             return Ok(());
         }
         let Some(secret) = reply.cookie(SESSION_COOKIE).filter(|_| reply.status == 303) else {
             return fail("saml-sign-in", &reply, "the sign-in must create a session");
         };
         self.env.secrets.push(secret.clone());
-        self.env.coverage.insert("saml-signed-in");
+        self.env.cover("saml-signed-in");
         if twist == SamlTwist::Replay {
             let again = self
                 .post_acs(replica + 1, &response, &relay_state, &binding)
@@ -803,7 +806,7 @@ impl World {
                     "a SAML assertion was accepted a second time",
                 );
             }
-            self.env.coverage.insert("saml-replay-refused");
+            self.env.cover("saml-replay-refused");
         }
         self.saml.record_accepted(response, relay_state, binding);
         let signed_in_at = self.now_unix();
@@ -833,7 +836,7 @@ impl World {
                 ),
             ));
         }
-        self.env.coverage.insert("saml-replay-refused");
+        self.env.cover("saml-replay-refused");
         Ok(())
     }
 
@@ -851,7 +854,7 @@ impl World {
                     return Ok(());
                 }
                 self.saml.rotate();
-                self.env.coverage.insert("saml-key-rotated");
+                self.env.cover("saml-key-rotated");
                 Ok(())
             }
             SamlAction::RemoveUser { actor } => {
@@ -882,7 +885,7 @@ impl World {
         }
         let age = self.now_unix() - session.signed_in_at;
         let through = |tenant: usize| {
-            active_grant(&self.env.tenants, tenant)
+            active_grant(self.env.tenant_slice(), tenant)
                 .filter(|grant| grant.key == session.key && age <= grant.max_age.seconds())
         };
         if through(session.origin).is_none() {

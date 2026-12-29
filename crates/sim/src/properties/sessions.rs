@@ -10,7 +10,7 @@ impl World {
     /// old, or one the IdP refused, has ended for good; one that needs a refresh
     /// while the IdP is down is a `503` and survives the outage.
     pub(super) async fn check_sessions(&mut self) -> Result<(), Failure> {
-        let replica = self.env.steps % self.env.replicas.len();
+        let replica = self.env.steps % self.env.replica_count();
         let mut probes = Vec::new();
         for (actor, sessions) in &self.env.actors {
             for (position, session) in sessions.iter().enumerate() {
@@ -49,7 +49,7 @@ impl World {
                         ),
                     ));
                 }
-                self.env.coverage.insert("session-too-old");
+                self.env.cover("session-too-old");
                 ending.push((actor, position));
             } else if self.refreshing(session.view()) {
                 if reply.status != 503 || code != Some("session-refreshing") {
@@ -61,7 +61,7 @@ impl World {
                         ),
                     ));
                 }
-                self.env.coverage.insert("session-refreshing");
+                self.env.cover("session-refreshing");
             } else if self.idp_down_for(replica) {
                 if reply.status != 503 || code != Some("idp-unavailable") {
                     return Err(Failure::new(
@@ -72,8 +72,8 @@ impl World {
                         ),
                     ));
                 }
-                self.env.coverage.insert("idp-unavailable");
-            } else if self.env.shared.idp.is_active(actor.email().as_str()) {
+                self.env.cover("idp-unavailable");
+            } else if self.env.idp().is_active(actor.email().as_str()) {
                 if reply.status != 200 {
                     return Err(Failure::new(
                         "sessions-follow-idp",
@@ -93,16 +93,16 @@ impl World {
                         ),
                     ));
                 }
-                self.env.coverage.insert("idp-refused");
+                self.env.cover("idp-refused");
                 ending.push((actor, position));
             }
         }
-        let (refreshes, refusals) = self.env.shared.idp.counts();
+        let (refreshes, refusals) = self.env.idp().counts();
         if refreshes > 0 {
-            self.env.coverage.insert("session-refreshed");
+            self.env.cover("session-refreshed");
         }
         if refusals > 0 {
-            self.env.coverage.insert("refresh-refused");
+            self.env.cover("refresh-refused");
         }
         for (actor, position) in ending.into_iter().rev() {
             if let Some(sessions) = self.env.actors.get_mut(&actor) {
@@ -136,7 +136,7 @@ impl World {
     /// A signed-out session fails on every replica.
     pub(super) async fn check_signed_out(&self) -> Result<(), Failure> {
         for (actor, credential) in &self.env.signed_out {
-            for replica in 0..self.env.replicas.len() {
+            for replica in 0..self.env.replica_count() {
                 let reply = self
                     .call(
                         replica,

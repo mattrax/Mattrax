@@ -17,9 +17,9 @@ impl World {
         if !self.saml.has_sessions() {
             return Ok(());
         }
-        let replica = self.env.steps % self.env.replicas.len();
+        let replica = self.env.steps % self.env.replica_count();
         let mut deleted = Vec::new();
-        for tenant in 0..self.env.tenants.len() {
+        for tenant in 0..self.env.tenant_count() {
             deleted.push(self.tenant_deleted(tenant).await?);
         }
         let sessions = self.saml.sessions();
@@ -28,9 +28,9 @@ impl World {
             let cookie = [("cookie", format!("{SESSION_COOKIE}={}", session.secret))];
             let mut listed_expected = BTreeSet::new();
             let mut alive = false;
-            for tenant in 0..self.env.tenants.len() {
+            for tenant in 0..self.env.tenant_count() {
                 let expected = self.saml_expected(session, tenant, &deleted);
-                let id = self.env.tenants[tenant].id.clone();
+                let id = self.env.tenant(tenant).id.clone();
                 let reply = self
                     .browser(
                         replica,
@@ -61,14 +61,14 @@ impl World {
                             listed_expected.insert(id.to_string());
                         }
                         if expected == Expected::Allowed {
-                            self.env.coverage.insert("saml-session-allowed");
+                            self.env.cover("saml-session-allowed");
                         }
                         if tenant != session.origin {
-                            self.env.coverage.insert("saml-session-other-tenant");
+                            self.env.cover("saml-session-other-tenant");
                         }
                     }
                     Expected::Expired => {
-                        self.env.coverage.insert("saml-session-expired");
+                        self.env.cover("saml-session-expired");
                     }
                     Expected::NotFound => {}
                 }
@@ -95,7 +95,7 @@ impl World {
                         ),
                     ));
                 }
-                self.env.coverage.insert("saml-tenant-list");
+                self.env.cover("saml-tenant-list");
             } else if self.now_unix() - session.signed_in_at > SamlAge::Day.seconds() {
                 ended.push(position);
             }

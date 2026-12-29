@@ -45,7 +45,7 @@ pub(crate) fn creator(prng: &mut Prng, world: &World) -> Creator {
 pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
     let actor = prng.pick(&Actor::ALL);
     let replica = prng.below(world.replicas());
-    let tenants = world.env.tenants.len();
+    let tenants = world.env.tenant_count();
     let create = |prng: &mut Prng| {
         let tenant = if tenants == 0 || (tenants < 3 && prng.chance(60)) {
             tenants
@@ -107,7 +107,13 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         };
     }
     let enrolled: Vec<usize> = (0..tenants)
-        .filter(|&tenant| world.env.tenants[tenant].platform_count(DevicePlatform::Android) > 0)
+        .filter(|&tenant| {
+            world
+                .env
+                .tenant(tenant)
+                .platform_count(DevicePlatform::Android)
+                > 0
+        })
         .collect();
     if !enrolled.is_empty() && prng.chance(10) {
         return Action::CheckIn {
@@ -120,7 +126,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
     if tenants > 0 && prng.chance(12) {
         let enrollable: Vec<usize> = (0..tenants)
             .filter(|&tenant| {
-                let model = &world.env.tenants[tenant];
+                let model = &world.env.tenant(tenant);
                 model.live()
                     && model
                         .active_deployment()
@@ -133,7 +139,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
             prng.below(tenants)
         };
         let actor = if prng.chance(50) {
-            world.env.tenants[tenant].creator
+            world.env.tenant(tenant).creator
         } else {
             actor
         };
@@ -185,7 +191,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         16..=27 => create(prng),
         28..=49 => {
             let tenant = prng.below(tenants);
-            let creator = world.env.tenants[tenant].creator;
+            let creator = world.env.tenant(tenant).creator;
             let mut grants = Vec::new();
             for other in [Actor::Bob, Actor::Mallory] {
                 if other != creator && prng.chance(40) {
@@ -207,7 +213,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         50..=73 => {
             let waiting: Vec<usize> = (0..tenants)
                 .filter(|&tenant| {
-                    let model = &world.env.tenants[tenant];
+                    let model = &world.env.tenant(tenant);
                     model.live()
                         && model
                             .deployments
@@ -220,7 +226,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
             } else {
                 prng.below(tenants)
             };
-            let model = &world.env.tenants[tenant];
+            let model = &world.env.tenant(tenant);
             let versions: Vec<u32> = model
                 .deployments
                 .iter()
@@ -247,13 +253,15 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         }
         74..=79 => {
             let racing: Vec<usize> = (0..tenants)
-                .filter(|&tenant| world.env.tenants[tenant].deployments.len() >= 2)
+                .filter(|&tenant| world.env.tenant(tenant).deployments.len() >= 2)
                 .collect();
             if racing.is_empty() {
                 return create(prng);
             }
             let tenant = prng.pick(&racing);
-            let versions: Vec<u32> = world.env.tenants[tenant]
+            let versions: Vec<u32> = world
+                .env
+                .tenant(tenant)
                 .deployments
                 .iter()
                 .map(|deployment| deployment.version)

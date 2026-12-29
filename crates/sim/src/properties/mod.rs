@@ -26,7 +26,7 @@ impl World {
     /// The properties checked after every step. They read the world through the
     /// same request path as any client, so the answers are the server's.
     pub async fn check(&mut self) -> Result<(), Failure> {
-        let unknown = self.env.shared.net.take_unknown();
+        let unknown = self.env.net().take_unknown();
         if !unknown.is_empty() {
             return Err(Failure::new(
                 "known-hosts",
@@ -42,7 +42,7 @@ impl World {
         self.check_drafts().await?;
         self.check_creators().await?;
         self.check_services().await?;
-        self.check_devices(self.env.steps % self.env.replicas.len())
+        self.check_devices(self.env.steps % self.env.replica_count())
             .await?;
         self.check_audit().await?;
         self.check_access().await?;

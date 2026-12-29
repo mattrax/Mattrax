@@ -14,7 +14,7 @@ impl World {
     /// A deleted or purged tenant is gone for everyone: it answers no one and
     /// lists for no one.
     pub(crate) async fn check_gone(&self, replica: usize, tenant: usize) -> Result<(), Failure> {
-        let model = &self.env.tenants[tenant];
+        let model = &self.env.tenant(tenant);
         for actor in Actor::ALL {
             let Some(credential) = self.first_credential(actor) else {
                 continue;
@@ -53,7 +53,7 @@ impl World {
             ));
         }
         if !observed.is_empty() {
-            self.env.coverage.insert("transitions-observed");
+            self.env.cover("transitions-observed");
         }
         let devices = self.stored_devices().await?;
         check_acknowledged_actions(&devices)?;
@@ -63,7 +63,7 @@ impl World {
     /// Every device of every tenant with its actions, read through the depot's typed
     /// API. A stored row that doesn't read back as its record fails here.
     async fn stored_devices(&self) -> Result<Vec<(Device, Vec<DeviceActionRecord>)>, Failure> {
-        let depot = &self.env.shared.depot;
+        let depot = &self.env.depot();
         let fail =
             |error: mttx_depot::Error| Failure::new("stored-states-parse", error.to_string());
         let mut rows = Vec::new();
@@ -104,7 +104,7 @@ impl World {
     /// stored configuration has policies of that platform.
     async fn check_deployment_manifests(&self) -> Result<(), Failure> {
         let fail = |message: String| Failure::new("deployment-manifests", message);
-        let depot = &self.env.shared.depot;
+        let depot = &self.env.depot();
         for tenant in depot
             .tenant_list(true)
             .await
@@ -131,8 +131,7 @@ impl World {
                 );
                 let bytes = self
                     .env
-                    .shared
-                    .storage
+                    .storage()
                     .get(&key)
                     .await
                     .map_err(|error| fail(error.to_string()))?

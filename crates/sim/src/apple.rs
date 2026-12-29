@@ -414,7 +414,7 @@ pub(crate) fn generate_extras(prng: &mut Prng, world: &World, tenant: usize, ext
     if !world.apple.certified.contains(&tenant) {
         return;
     }
-    let model = &world.env.tenants[tenant];
+    let model = &world.env.tenant(tenant);
     let on = model
         .active
         .and_then(|version| model.deployment(version))
@@ -424,15 +424,15 @@ pub(crate) fn generate_extras(prng: &mut Prng, world: &World, tenant: usize, ext
 
 /// Picks one of this module's actions, or `None` when none applies now.
 pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
-    let live: Vec<usize> = (0..world.env.tenants.len())
-        .filter(|&tenant| world.env.tenants[tenant].live())
+    let live: Vec<usize> = (0..world.env.tenant_count())
+        .filter(|&tenant| world.env.tenant(tenant).live())
         .collect();
     if live.is_empty() {
         return None;
     }
     let tenant = prng.pick(&live);
     let replica = prng.below(world.replicas());
-    let model = &world.env.tenants[tenant];
+    let model = &world.env.tenant(tenant);
     let creator = model.creator;
     let apple_on = model
         .active
@@ -453,7 +453,10 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
     } else if !apple_on && prng.chance(70) {
         AppleAction::EnableApple { replica, tenant }
     } else {
-        let devices = world.env.tenants[tenant].platform_count(DevicePlatform::Apple);
+        let devices = world
+            .env
+            .tenant(tenant)
+            .platform_count(DevicePlatform::Apple);
         let device = prng.below(devices.max(1));
         match prng.below(100) {
             _ if devices == 0 => enroll(prng, actor, replica, tenant, None),
@@ -686,12 +689,12 @@ fn parse_command(body: &[u8]) -> Result<Command, Failure> {
 
 impl World {
     fn apple_rng(&self) -> EntropyRng<'_> {
-        EntropyRng::new(&*self.env.shared.entropy)
+        EntropyRng::new(&**self.env.entropy())
     }
 
     fn apple_random(&self) -> u64 {
         let mut bytes = [0_u8; 8];
-        self.env.shared.entropy.fill_bytes(&mut bytes);
+        self.env.entropy().fill_bytes(&mut bytes);
         u64::from_le_bytes(bytes)
     }
 
@@ -708,7 +711,7 @@ impl World {
         let replica = self.replica(replica);
         let label = format!("{method} {path} on replica {replica}");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&*self.env.replicas[replica].router, method, path);
+            TestRequest::new(&*self.env.replica(replica).router, method, path);
         for (name, value) in headers {
             request = request.header(name, value);
         }
@@ -924,7 +927,7 @@ impl World {
             apple_certs::cms_enveloped_encrypt(&mut self.apple_rng(), &csr, &profile.ca)
                 .map_err(|error| Failure::new("setup", format!("encrypting a CSR: {error}")))?;
         let mut nonce = [0_u8; 16];
-        self.env.shared.entropy.fill_bytes(&mut nonce);
+        self.env.entropy().fill_bytes(&mut nonce);
         let transaction = format!("tx-{:016x}", self.apple_random());
         let attributes = vec![
             (
@@ -990,12 +993,12 @@ impl World {
     /// The tenant at `index`, if it exists and is live.
     fn apple_tenant(&self, index: usize) -> Option<usize> {
         self.tenant(index)
-            .filter(|&tenant| self.env.tenants[tenant].live())
+            .filter(|&tenant| self.env.tenant(tenant).live())
     }
 
     /// The tenant's active deployment, if it has one.
     fn apple_active(&self, tenant: usize) -> Option<DeploymentModel> {
-        let model = &self.env.tenants[tenant];
+        let model = &self.env.tenant(tenant);
         model
             .active
             .and_then(|version| model.deployment(version))
@@ -1004,7 +1007,9 @@ impl World {
 
     /// The Apple device at `device` modulo the tenant's count, if it has any.
     fn apple_device(&self, tenant: usize, device: usize) -> Option<usize> {
-        self.env.tenants[tenant].device_index(DevicePlatform::Apple, device)
+        self.env
+            .tenant(tenant)
+            .device_index(DevicePlatform::Apple, device)
     }
 
     pub(crate) async fn act_apple(&mut self, action: &AppleAction) -> Result<(), Failure> {
@@ -1042,7 +1047,7 @@ impl World {
                 let Some(index) = self.apple_device(tenant, device) else {
                     return Ok(());
                 };
-                if self.env.tenants[tenant].devices[index].server().is_none() {
+                if self.env.tenant(tenant).devices[index].server().is_none() {
                     return Ok(());
                 }
                 self.apple_session(replica, tenant, index, answer).await?;
@@ -1079,7 +1084,7 @@ impl World {
         let Some(tenant) = self.apple_tenant(tenant) else {
             return Ok(());
         };
-        let creator = self.env.tenants[tenant].creator;
+        let creator = self.env.tenant(tenant).creator;
         let Some(active) = self.apple_active(tenant) else {
             return Ok(());
         };
@@ -1089,7 +1094,7 @@ impl World {
         let Some(credential) = self.first_credential(creator).cloned() else {
             return Ok(());
         };
-        let id = self.env.tenants[tenant].id.clone();
+        let id = self.env.tenant(tenant).id.clone();
         let mut extras = active.extras.clone();
         extras.apple = true;
         let config = self.config_with(
@@ -1118,12 +1123,12 @@ impl World {
             .await?;
         if !self.apple.certified.contains(&tenant) {
             expect_code(&reply, 422, "missing-apns", "apple-enrollment")?;
-            self.env.coverage.insert("apple-missing-apns");
+            self.env.cover("apple-missing-apns");
             return Ok(());
         }
         expect(&reply, "deploy", |status| (200..300).contains(&status))?;
         let id = id_of(&reply)?;
-        self.env.tenants[tenant].record_deployment(
+        self.env.tenant_mut(tenant).record_deployment(
             id.clone(),
             &DeploymentModel {
                 version: 0,
@@ -1134,7 +1139,9 @@ impl World {
                 extras,
             },
         );
-        let version = self.env.tenants[tenant]
+        let version = self
+            .env
+            .tenant(tenant)
             .deployment_by_id(&id)
             .map(|deployment| deployment.version)
             .ok_or_else(|| Failure::new("deploy", "the created deployment isn't recorded"))?;
@@ -1148,8 +1155,8 @@ impl World {
             })
             .await?;
         expect(&approved, "approve", |status| (200..300).contains(&status))?;
-        self.env.tenants[tenant].active = Some(version);
-        self.env.coverage.insert("apple-turned-on");
+        self.env.tenant_mut(tenant).active = Some(version);
+        self.env.cover("apple-turned-on");
         Ok(())
     }
 
@@ -1163,9 +1170,9 @@ impl World {
         if self.apple.certified.contains(&tenant) {
             return Ok(());
         }
-        let model = &self.env.tenants[tenant];
+        let model = &self.env.tenant(tenant);
         let tenant_id = model.id.clone();
-        let now = self.env.shared.clock.now();
+        let now = self.env.clock().now();
         let certificate = Certificate::self_signed_with_uid(
             &mut self.apple_rng(),
             &maker().apns_key,
@@ -1182,7 +1189,9 @@ impl World {
         let id = ApnsId::from_label(&format!("aar_{}", self.jti()));
         let grant = mttx_testkit::tenant_grant::<mttx_authz::ApnsWrite>(&tenant_id);
         let actor = grant.principal().actor.clone();
-        let encrypted_key = self.env.replicas[0]
+        let encrypted_key = self
+            .env
+            .replica(0)
             .state
             .secrets
             .crypto
@@ -1192,8 +1201,7 @@ impl World {
             )
             .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;
         self.env
-            .shared
-            .depot
+            .depot()
             .apple_apns_import(
                 &grant,
                 mttx_depot::ApnsImportSource::OwnKey {
@@ -1284,11 +1292,10 @@ impl World {
         let Some(credential) = self.first_credential(actor).cloned() else {
             return Ok(());
         };
-        let tenant_id = self.env.tenants[tenant].id.clone();
+        let tenant_id = self.env.tenant(tenant).id.clone();
         if self
             .env
-            .shared
-            .depot
+            .depot()
             .tenant_record(&tenant_id)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?
@@ -1326,7 +1333,7 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert(label);
+            self.env.cover(label);
             return Ok(());
         }
         if downloaded.status != 200 {
@@ -1340,7 +1347,7 @@ impl World {
         }
         let (service, challenge) = profile_service(&downloaded.body)?;
         let mut fake = match existing {
-            Some(index) => self.env.tenants[tenant].devices[index].clone(),
+            Some(index) => self.env.tenant(tenant).devices[index].clone(),
             None => self.apple_new_device()?,
         };
         let scep_key = fake.apple().scep_key.clone();
@@ -1378,7 +1385,7 @@ impl World {
             ));
         }
         let profile = enrollment_profile(&answered.body)?;
-        let now = unix(self.env.shared.clock.now());
+        let now = unix(self.env.clock().now());
         let temporary = Certificate::self_signed_ca(
             &mut self.apple_rng(),
             &scep_key,
@@ -1399,7 +1406,7 @@ impl World {
                     "SCEP issued a certificate for a made-up challenge",
                 ));
             }
-            self.env.coverage.insert("scep-wrong-challenge-refused");
+            self.env.cover("scep-wrong-challenge-refused");
         }
         let certificate = if twist == ScepTwist::Concurrent {
             let (one, two) = tokio::join!(
@@ -1416,7 +1423,7 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("scep-concurrent");
+            self.env.cover("scep-concurrent");
             issued.into_iter().next()
         } else {
             self.apple_scep(replica, &profile, &scep_key, &temporary, &profile.challenge)
@@ -1438,23 +1445,23 @@ impl World {
                     "SCEP accepted a challenge that was already used",
                 ));
             }
-            self.env.coverage.insert("scep-challenge-reused-refused");
+            self.env.cover("scep-challenge-reused-refused");
         }
         fake.apple_mut().certificate = certificate;
         let index = match existing {
             Some(index) => {
-                self.env.tenants[tenant].devices[index]
+                self.env.tenant_mut(tenant).devices[index]
                     .apple_mut()
                     .certificate = fake.apple().certificate.clone();
                 index
             }
             None => {
-                self.env.tenants[tenant].devices.push(fake);
-                self.env.tenants[tenant].devices.len() - 1
+                self.env.tenant_mut(tenant).devices.push(fake);
+                self.env.tenant(tenant).devices.len() - 1
             }
         };
         if stage == Stage::Certificate && existing.is_none() {
-            self.env.coverage.insert("apple-certified");
+            self.env.cover("apple-certified");
             return Ok(());
         }
         let user = (!shared).then_some(actor);
@@ -1470,7 +1477,7 @@ impl World {
         self.apple_token_update_at(replica, tenant, index).await?;
         self.apple_session(replica, tenant, index, Answer::Acknowledged)
             .await?;
-        self.env.coverage.insert(if shared {
+        self.env.cover(if shared {
             "apple-enrolled-shared"
         } else {
             "apple-enrolled"
@@ -1488,8 +1495,10 @@ impl World {
         user: Option<Actor>,
         max_devices: Option<u32>,
     ) -> Result<bool, Failure> {
-        let device = self.env.tenants[tenant].devices[index].clone();
-        let before = self.env.tenants[tenant]
+        let device = self.env.tenant(tenant).devices[index].clone();
+        let before = self
+            .env
+            .tenant(tenant)
             .devices
             .iter()
             .filter(|device| device.counted())
@@ -1524,7 +1533,7 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("apple-max-devices-reached");
+            self.env.cover("apple-max-devices-reached");
             return Ok(false);
         }
         if limited {
@@ -1537,7 +1546,7 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("enrollment-limit-reached");
+            self.env.cover("enrollment-limit-reached");
             return Ok(false);
         }
         if reply.status != 200 {
@@ -1549,11 +1558,10 @@ impl World {
                 ),
             ));
         }
-        let tenant_id = self.env.tenants[tenant].id.clone();
+        let tenant_id = self.env.tenant(tenant).id.clone();
         let record = self
             .env
-            .shared
-            .depot
+            .depot()
             .device_list_all(
                 &tenant_id,
                 DeviceListFilter {
@@ -1588,9 +1596,9 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("apple-reenrolled");
+            self.env.cover("apple-reenrolled");
         }
-        let stored = &mut self.env.tenants[tenant].devices[index];
+        let stored = &mut self.env.tenant_mut(tenant).devices[index];
         stored.server = Some(ServerDevice {
             id: record.id.to_string(),
             state: DeviceState::Enrolling,
@@ -1601,7 +1609,7 @@ impl World {
         apple.registered_push = false;
         apple.supervised = None;
         apple.checked_out = false;
-        self.env.coverage.insert("apple-authenticated");
+        self.env.cover("apple-authenticated");
         Ok(true)
     }
 
@@ -1629,7 +1637,7 @@ impl World {
         tenant: usize,
         index: usize,
     ) -> Result<(), Failure> {
-        let device = self.env.tenants[tenant].devices[index].clone();
+        let device = self.env.tenant(tenant).devices[index].clone();
         let reply = self
             .apple_checkin(
                 replica,
@@ -1662,7 +1670,7 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("apple-token-update-refused");
+            self.env.cover("apple-token-update-refused");
             return Ok(());
         }
         if reply.status != 200 {
@@ -1675,7 +1683,7 @@ impl World {
                 ),
             ));
         }
-        let stored = &mut self.env.tenants[tenant].devices[index];
+        let stored = &mut self.env.tenant_mut(tenant).devices[index];
         stored.apple_mut().registered_push = true;
         if let Some(server) = stored.server_mut() {
             server.checked_in = true;
@@ -1697,7 +1705,7 @@ impl World {
         index: usize,
         answer: Answer,
     ) -> Result<(), Failure> {
-        let device = self.env.tenants[tenant].devices[index].clone();
+        let device = self.env.tenant(tenant).devices[index].clone();
         let idle = plist_xml(vec![
             ("Status", text("Idle")),
             ("UDID", text(&device.apple().udid)),
@@ -1716,7 +1724,7 @@ impl World {
                         ),
                     ));
                 }
-                self.env.coverage.insert("apple-checked-out-refused");
+                self.env.cover("apple-checked-out-refused");
                 return Ok(());
             }
             if reply.status == 200 && !reply.body.is_empty() {
@@ -1735,7 +1743,7 @@ impl World {
                     ));
                 }
             }
-            self.env.coverage.insert("apple-zombie-check-in");
+            self.env.cover("apple-zombie-check-in");
             return Ok(());
         }
         if device.expired(self.now_unix()) {
@@ -1751,14 +1759,14 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("apple-certificate-expired");
+            self.env.cover("apple-certificate-expired");
             return Ok(());
         }
         let mut message = idle;
         let mut answered_first = false;
         let mut first_reply = true;
         for _ in 0..SESSION_LIMIT {
-            let device = self.env.tenants[tenant].devices[index].clone();
+            let device = self.env.tenant(tenant).devices[index].clone();
             let reply = self
                 .apple_mdm(replica, &device, RESULT_CONTENT_TYPE, message)
                 .await?;
@@ -1774,8 +1782,8 @@ impl World {
             }
             if first_reply {
                 first_reply = false;
-                complete_syncs(&mut self.env.tenants[tenant].devices[index]);
-                self.env.coverage.insert("apple-check-in");
+                complete_syncs(&mut self.env.tenant_mut(tenant).devices[index]);
+                self.env.cover("apple-check-in");
             }
             if reply.body.is_empty() {
                 return Ok(());
@@ -1783,7 +1791,7 @@ impl World {
             let command = parse_command(&reply.body)?;
             let synthetic = command.request_type == "DeclarativeManagement";
             if !synthetic && !answered_first && answer == Answer::Lost {
-                self.env.coverage.insert("apple-reply-lost");
+                self.env.cover("apple-reply-lost");
                 return Ok(());
             }
             let status = if synthetic || answered_first {
@@ -1842,7 +1850,7 @@ impl World {
                 ));
             }
             message = plist_xml(fields);
-            let stored = &mut self.env.tenants[tenant].devices[index];
+            let stored = &mut self.env.tenant_mut(tenant).devices[index];
             match status {
                 Answer::Acknowledged => {
                     let executed = stored
@@ -1864,18 +1872,18 @@ impl World {
                         stored.apple_mut().supervised = Some(device.apple().hardware_supervised);
                     }
                     if !synthetic {
-                        self.env.coverage.insert("apple-command-acknowledged");
+                        self.env.cover("apple-command-acknowledged");
                     }
                 }
                 Answer::Error => {
-                    self.env.coverage.insert("apple-command-error");
+                    self.env.cover("apple-command-error");
                 }
                 Answer::NotNow => {
-                    self.env.coverage.insert("apple-not-now");
+                    self.env.cover("apple-not-now");
                 }
                 Answer::Lost => {}
             }
-            let stored = &mut self.env.tenants[tenant].devices[index];
+            let stored = &mut self.env.tenant_mut(tenant).devices[index];
             if let Some(action) = &action
                 && status != Answer::NotNow
             {
@@ -1906,7 +1914,7 @@ impl World {
                     .apple_mdm(replica, &device, RESULT_CONTENT_TYPE, message)
                     .await?;
                 expect_raw(&reply, "apple-check-in")?;
-                self.env.coverage.insert("apple-unenrolled");
+                self.env.cover("apple-unenrolled");
                 return Ok(());
             }
         }
@@ -1930,7 +1938,7 @@ impl World {
         let Some(index) = self.apple_device(tenant, device) else {
             return Ok(());
         };
-        let model = self.env.tenants[tenant].devices[index].clone();
+        let model = self.env.tenant(tenant).devices[index].clone();
         let Some(device_id) = model.server().map(|server| server.id.clone()) else {
             return Ok(());
         };
@@ -1938,7 +1946,7 @@ impl World {
             return Ok(());
         };
         let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
-        let id = self.env.tenants[tenant].id.clone();
+        let id = self.env.tenant(tenant).id.clone();
         let reply = self
             .call(
                 replica,
@@ -1974,7 +1982,7 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("apple-action-refused");
+            self.env.cover("apple-action-refused");
             return Ok(());
         }
         if !(200..300).contains(&reply.status) {
@@ -1998,7 +2006,7 @@ impl World {
             .ok_or_else(|| {
                 Failure::new("apple-actions", format!("no action ID in {}", reply.body))
             })?;
-        let stored = &mut self.env.tenants[tenant].devices[index];
+        let stored = &mut self.env.tenant_mut(tenant).devices[index];
         stored.actions.push(ActionModel {
             id: action_id,
             kind,
@@ -2007,7 +2015,7 @@ impl World {
         if kind == DeviceActionKind::Unenroll {
             stored.set_state(DeviceState::Unenrolling);
         }
-        self.env.coverage.insert("apple-action-queued");
+        self.env.cover("apple-action-queued");
         Ok(())
     }
 
@@ -2027,7 +2035,7 @@ impl World {
         let Some(index) = self.apple_device(tenant, device) else {
             return Ok(());
         };
-        let model = self.env.tenants[tenant].devices[index].clone();
+        let model = self.env.tenant(tenant).devices[index].clone();
         let (Some(device_id), Some(action)) = (
             model.server().map(|server| server.id.clone()),
             model
@@ -2042,7 +2050,7 @@ impl World {
             return Ok(());
         };
         let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
-        let id = self.env.tenants[tenant].id.clone();
+        let id = self.env.tenant(tenant).id.clone();
         let path = format!(
             "/api/v1/tenants/{id}/devices/{device_id}/actions/{}",
             action.id
@@ -2084,7 +2092,7 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("apple-cancel-refused");
+            self.env.cover("apple-cancel-refused");
             return Ok(());
         }
         if !(200..300).contains(&reply.status) {
@@ -2098,7 +2106,7 @@ impl World {
                 ),
             ));
         }
-        let stored = &mut self.env.tenants[tenant].devices[index];
+        let stored = &mut self.env.tenant_mut(tenant).devices[index];
         if let Some(model) = stored
             .actions
             .iter_mut()
@@ -2110,9 +2118,9 @@ impl World {
             let resume = stored.before_unenroll();
             stored.set_state(resume);
         }
-        self.env.coverage.insert("apple-action-cancelled");
+        self.env.cover("apple-action-cancelled");
         if delivered {
-            self.env.coverage.insert("apple-delivered-cancelled");
+            self.env.cover("apple-delivered-cancelled");
         }
         Ok(())
     }
@@ -2131,7 +2139,7 @@ impl World {
         let Some(index) = self.apple_device(tenant, device) else {
             return Ok(());
         };
-        let device = self.env.tenants[tenant].devices[index].clone();
+        let device = self.env.tenant(tenant).devices[index].clone();
         if device.server().is_none() {
             return Ok(());
         }
@@ -2153,15 +2161,15 @@ impl World {
                     ),
                 ));
             }
-            self.env.coverage.insert("apple-checked-out-refused");
+            self.env.cover("apple-checked-out-refused");
             return Ok(());
         }
         expect_raw(&reply, "apple-check-in")?;
-        let stored = &mut self.env.tenants[tenant].devices[index];
+        let stored = &mut self.env.tenant_mut(tenant).devices[index];
         complete_syncs(stored);
         stored.set_state(DeviceState::Unenrolled);
         stored.apple_mut().checked_out = true;
-        self.env.coverage.insert("apple-checked-out");
+        self.env.cover("apple-checked-out");
         Ok(())
     }
 }
@@ -2199,7 +2207,7 @@ impl World {
     /// it receives, as a real device does when it's woken or on its own timer.
     pub(crate) async fn apple_tick(&mut self) -> Result<(), Failure> {
         let mut due = Vec::new();
-        for (tenant, model) in self.env.tenants.iter().enumerate() {
+        for (tenant, model) in self.env.tenants().enumerate() {
             if !model.live() {
                 continue;
             }
@@ -2219,7 +2227,7 @@ impl World {
             }
         }
         for (turn, (tenant, index)) in due.into_iter().enumerate() {
-            let replica = (self.env.steps + turn) % self.env.replicas.len();
+            let replica = (self.env.steps + turn) % self.env.replica_count();
             self.apple_session(replica, tenant, index, Answer::Acknowledged)
                 .await?;
         }

@@ -13,8 +13,7 @@ impl World {
         self.settle_connections().await;
         let connections = self
             .env
-            .replicas
-            .iter()
+            .replicas()
             .filter(|replica| !replica.connection.is_finished())
             .count();
         let alive = tokio::runtime::Handle::current()
@@ -40,7 +39,7 @@ impl World {
         let mut still = 0;
         let mut last = None;
         while still < 4 {
-            self.env.shared.background.settle().await;
+            self.env.background().settle().await;
             tokio::task::yield_now().await;
             let now = self.services.fake.cloud().settle_mark();
             if last == Some(now) {

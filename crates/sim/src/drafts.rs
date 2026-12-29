@@ -125,17 +125,17 @@ fn bytes_of(sha256: &Value) -> Option<&'static [u8]> {
 
 /// Picks a draft step: a new draft, or the commit of an abandoned one.
 pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
-    let tenants = world.env.tenants.len();
+    let tenants = world.env.tenant_count();
     if tenants == 0 {
         return None;
     }
     let replica = prng.below(world.replicas());
     let with_drafts: Vec<usize> = (0..tenants)
-        .filter(|&tenant| !world.env.tenants[tenant].drafts.is_empty())
+        .filter(|&tenant| !world.env.tenant(tenant).drafts.is_empty())
         .collect();
     if !with_drafts.is_empty() && prng.chance(35) {
         let tenant = prng.pick(&with_drafts);
-        let model = &world.env.tenants[tenant];
+        let model = &world.env.tenant(tenant);
         let actor = model.creator;
         let draft = prng.below(model.drafts.len());
         return Some(Action::Draft(if prng.chance(30) {
@@ -156,7 +156,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         }));
     }
     let tenant = prng.below(tenants);
-    let model = &world.env.tenants[tenant];
+    let model = &world.env.tenant(tenant);
     let actor = if prng.chance(80) {
         model.creator
     } else {
@@ -225,7 +225,7 @@ impl World {
         let Some(credential) = self.first_credential(actor).cloned() else {
             return Ok(());
         };
-        let model = self.env.tenants[tenant].clone();
+        let model = self.env.tenant(tenant).clone();
         let Some(active) = model.active_deployment().cloned() else {
             return Ok(());
         };
@@ -259,7 +259,7 @@ impl World {
         }
         if self.role_of(actor, tenant) != Some(Role::Administrator) {
             expect_denied(&created, "effective-access")?;
-            self.env.coverage.insert("denied-write");
+            self.env.cover("denied-write");
             return Ok(());
         }
         expect(&created, "draft-create", |status| status == 201)?;
@@ -279,8 +279,8 @@ impl World {
             self.upload_targets(replica, &created.body).await?;
         }
         if !commit {
-            self.env.coverage.insert("draft-abandoned");
-            self.env.tenants[tenant].drafts.push(draft);
+            self.env.cover("draft-abandoned");
+            self.env.tenant_mut(tenant).drafts.push(draft);
             return Ok(());
         }
         let outcome = self
@@ -300,14 +300,14 @@ impl World {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(());
         };
-        let Some(model) = self.env.tenants[tenant].drafts.get(draft).cloned() else {
+        let Some(model) = self.env.tenant(tenant).drafts.get(draft).cloned() else {
             return Ok(());
         };
         let Some(credential) = self.first_credential(actor).cloned() else {
             return Ok(());
         };
-        let tenant_id = self.env.tenants[tenant].id.clone();
-        if !self.env.tenants[tenant].live() {
+        let tenant_id = self.env.tenant(tenant).id.clone();
+        if !self.env.tenant(tenant).live() {
             let path = format!(
                 "/api/v1/tenants/{tenant_id}/deployments/{}/commit",
                 model.id
@@ -329,7 +329,7 @@ impl World {
             .commit_draft(replica, &tenant_id, &credential, &model.id)
             .await?;
         if self.settle(tenant, &model, expired, outcome)? {
-            self.env.tenants[tenant].drafts.remove(draft);
+            self.env.tenant_mut(tenant).drafts.remove(draft);
         }
         Ok(())
     }
@@ -347,19 +347,19 @@ impl World {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(());
         };
-        let Some(model) = self.env.tenants[tenant].drafts.get(draft).cloned() else {
+        let Some(model) = self.env.tenant(tenant).drafts.get(draft).cloned() else {
             return Ok(());
         };
         let Some(credential) = self.first_credential(actor).cloned() else {
             return Ok(());
         };
-        if !self.env.tenants[tenant].live() {
+        if !self.env.tenant(tenant).live() {
             return self.resume_draft(actor, replica, tenant, draft).await;
         }
-        let tenant_id = self.env.tenants[tenant].id.clone();
+        let tenant_id = self.env.tenant(tenant).id.clone();
         let expired = self.draft_expired(&model);
-        let purge_state = Arc::clone(&self.env.replicas[self.replica(purge)].state);
-        let purge_background = self.env.replicas[self.replica(purge)].authority.background();
+        let purge_state = Arc::clone(&self.env.replica(self.replica(purge)).state);
+        let purge_background = self.env.replica(self.replica(purge)).authority.background();
         let results: Vec<Option<Outcome>> = {
             let world: &World = self;
             let commit = Box::pin(async {
@@ -388,10 +388,10 @@ impl World {
             .flatten()
             .next()
             .ok_or_else(|| Failure::new("setup", "the racing commit never answered"))?;
-        self.env.coverage.insert("purge-racing-commit");
+        self.env.cover("purge-racing-commit");
         self.resync_purged(false).await?;
         if self.settle(tenant, &model, expired, outcome)? {
-            self.env.tenants[tenant].drafts.remove(draft);
+            self.env.tenant_mut(tenant).drafts.remove(draft);
         }
         Ok(())
     }
@@ -409,7 +409,7 @@ impl World {
         let label = outcome.label();
         match (expired, outcome) {
             (true, Outcome::NotFound) => {
-                self.env.coverage.insert("commit-after-expiry");
+                self.env.cover("commit-after-expiry");
                 Ok(true)
             }
             (false, Outcome::Committed { reply, rounds }) => {
@@ -420,10 +420,12 @@ impl World {
                     ));
                 }
                 if rounds > 1 {
-                    self.env.coverage.insert("missing-files-converged");
+                    self.env.cover("missing-files-converged");
                 }
-                self.env.coverage.insert("draft-committed");
-                self.env.tenants[tenant].record_deployment(draft.id.clone(), &draft.deployment);
+                self.env.cover("draft-committed");
+                self.env
+                    .tenant_mut(tenant)
+                    .record_deployment(draft.id.clone(), &draft.deployment);
                 Ok(true)
             }
             (false, Outcome::Missing) => Ok(false),
@@ -432,7 +434,7 @@ impl World {
                 format!(
                     "draft {} of tenant {} is {} but its commit was {label}",
                     draft.id,
-                    self.env.tenants[tenant].id,
+                    self.env.tenant(tenant).id,
                     if expired { "expired" } else { "live" },
                 ),
             )),
@@ -528,7 +530,7 @@ impl World {
             let replica = self.replica(replica);
             let label = format!("PUT {path} on replica {replica}");
             let request: TestRequest<'_> =
-                TestRequest::new(&*self.env.replicas[replica].router, Method::PUT, path)
+                TestRequest::new(&*self.env.replica(replica).router, Method::PUT, path)
                     .body(bytes.to_vec());
             let response = request.send().await;
             let text = response.text();
