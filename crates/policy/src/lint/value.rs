@@ -1,5 +1,7 @@
 //! Checking a policy value against the setting it is given for.
 
+use std::sync::LazyLock;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use mttx_definitions::{Availability, Setting, ValueType};
@@ -7,7 +9,7 @@ use mttx_source::{Node, NodeKind};
 use regex::Regex;
 use serde_json::{Number, Value};
 
-use super::{Edit, Fix, Linter, closest, quoted};
+use super::{Edit, Fix, Linter, Owner, Settings, closest};
 
 #[derive(Clone, Copy)]
 enum Shape<'a> {
@@ -87,10 +89,10 @@ impl Linter<'_> {
             Shape::Map(entries) => {
                 if !setting.settings.is_empty() {
                     self.settings_map(
-                        &setting.settings,
+                        Settings::Nested(&setting.settings),
                         Some(entries),
                         pointer,
-                        &quoted(name),
+                        Owner::Setting(name),
                         &[],
                         inherited,
                     );
@@ -163,7 +165,8 @@ impl Linter<'_> {
         let Some(pattern) = setting.pattern.as_deref() else {
             return;
         };
-        let Ok(regex) = Regex::new(pattern) else {
+        let catalog = self.catalog;
+        let Some(regex) = catalog.pattern(pattern) else {
             return;
         };
         if !regex.is_match(text) {
@@ -286,9 +289,13 @@ fn number_json(number: f64) -> Option<Value> {
     }
 }
 
-fn is_rfc3339(text: &str) -> bool {
+static RFC3339: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$")
-        .is_ok_and(|regex| regex.is_match(text))
+        .expect("the RFC 3339 pattern is valid")
+});
+
+fn is_rfc3339(text: &str) -> bool {
+    RFC3339.is_match(text)
 }
 
 fn type_label(value_type: ValueType) -> &'static str {
