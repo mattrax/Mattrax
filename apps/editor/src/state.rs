@@ -122,8 +122,6 @@ fn entry_target(entry: &PolicyEntry) -> Target {
     }
 }
 
-pub const INSPECTOR_SECTION: &str = "inspector:section";
-
 const WORDMARK: &[u8] = include_bytes!("../assets/mattrax-wordmark.png");
 
 /// How long the window waits, when it opens, for definitions preloaded from the command line.
@@ -215,7 +213,7 @@ impl State {
             open_select: None,
             extra: Vec::new(),
             open_popup: None,
-            collapsed: BTreeSet::from([INSPECTOR_SECTION.to_owned()]),
+            collapsed: BTreeSet::new(),
             show_all: BTreeSet::new(),
             problems_open: false,
             problems_height: 200.0,
@@ -548,10 +546,6 @@ impl State {
         shown_in(path, self.folder(), home.as_deref())
     }
 
-    fn opened_label(&self, path: &Path) -> String {
-        opened_in(path, self.folder())
-    }
-
     fn may_replace(&mut self) -> bool {
         if self.doc.as_ref().is_some_and(|doc| doc.dirty) {
             self.fail(format!(
@@ -649,7 +643,6 @@ impl State {
             Ok(bytes) => {
                 let doc = Doc::open(path.clone(), kind, bytes);
                 self.source = TextEdit::new(doc.text.clone());
-                self.inform(format!("Opened {}", self.opened_label(&path)));
                 self.target = self.entry_target_form(&path);
                 let saved_bytes = doc.pristine.clone();
                 self.doc = Some(doc);
@@ -1600,6 +1593,7 @@ fn shown_in(path: &Path, folder: Option<&Path>, home: Option<&Path>) -> String {
     }
 }
 
+#[cfg(test)]
 fn opened_in(path: &Path, folder: Option<&Path>) -> String {
     match folder.and_then(|folder| path.strip_prefix(folder).ok()) {
         Some(rest) if !rest.as_os_str().is_empty() => rest.display().to_string(),

@@ -2,14 +2,14 @@
 
 use std::fmt::Display;
 
-use mttx_definitions::{Availability, Setting};
+use mttx_definitions::{Availability, Setting, ValueType};
 use rune::{El, ScrollSpec, TextStyle, Transition, col, row, text};
-use rune_kit::{Badge, Collapsible, ControlSize, CopyButton, IconButton, IconButtonVariant, Kit};
+use rune_kit::{Badge, ControlSize, CopyButton, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons::XMARK_SMALL;
 
 use crate::edits::child;
-use crate::forms::{Section, label_of};
-use crate::state::{INSPECTOR_SECTION, State};
+use crate::forms::{Section, is_asset_setting, label_of};
+use crate::state::State;
 use crate::ui;
 use crate::ui::ctx::Ctx;
 
@@ -102,11 +102,15 @@ impl State {
         let Some(definition) = &section.definition else {
             return panel;
         };
-        let mut body = col().w_full().gap(12.0).child(s.inspector_fact(
-            k,
-            "Target",
-            s.inspector_mono_value(k, definition.target.clone()),
-        ));
+        let mut body = col()
+            .w_full()
+            .gap(12.0)
+            .child(s.mod_heading(k, format!("About {}", section.title)))
+            .child(s.inspector_fact(
+                k,
+                "Target",
+                s.inspector_mono_value(k, definition.target.clone()),
+            ));
         if let Some(description) = &definition.description {
             body = body.child(ui::docs_markdown(
                 k,
@@ -123,16 +127,10 @@ impl State {
                 .help(documentation.clone());
             body = body.child(s.inspector_fact(k, "Documentation", link));
         }
-        body = body.child(s.inspector_availability(k, &definition.availability));
-        panel.child(
-            Collapsible::new(
-                format!("About {}", section.title),
-                !s.collapsed.contains(INSPECTOR_SECTION),
-            )
-            .on_toggle(|s: &mut State| s.toggle_collapsed(INSPECTOR_SECTION))
-            .child(body)
-            .build(k),
-        )
+        if let Some(availability) = s.inspector_availability(k, &definition.availability) {
+            body = body.child(availability);
+        }
+        panel.child(body)
     }
 }
 
@@ -201,7 +199,7 @@ impl State {
         let mut facts = col().w_full().gap(8.0).child(s.inspector_fact(
             k,
             "Type",
-            s.mod_label(k, format!("{:?}", setting.value_type).to_lowercase()),
+            Badge::new(s.inspector_type(setting)).build(k),
         ));
         if let Some(default) = &setting.default {
             facts = facts.child(s.inspector_fact(
@@ -233,15 +231,62 @@ impl State {
             facts = facts.child(s.inspector_fact(k, "Values", badges));
         }
         panel = panel.child(facts);
-        panel.child(s.inspector_availability(k, &setting.availability))
+        if let Some(availability) = s.inspector_availability(k, &setting.availability) {
+            panel = panel.child(availability);
+        }
+        panel
     }
-    fn inspector_availability(&self, k: &Kit, availability: &Availability) -> El {
+    fn inspector_type(&self, setting: &Setting) -> String {
+        if is_asset_setting(setting) {
+            return "file".to_owned();
+        }
+        if !setting.values.is_empty() {
+            return "choice".to_owned();
+        }
+        match setting.value_type {
+            ValueType::String => "text".to_owned(),
+            ValueType::Int => "whole number".to_owned(),
+            ValueType::Real => "number".to_owned(),
+            ValueType::Bool => "boolean".to_owned(),
+            ValueType::Array => match setting.items.as_deref() {
+                Some(item) => format!("list of {}", self.inspector_type_name(item)),
+                None => "list".to_owned(),
+            },
+            ValueType::Dict if setting.settings.is_empty() => "key-value map".to_owned(),
+            ValueType::Dict => "object".to_owned(),
+            ValueType::Data => "data".to_owned(),
+            ValueType::Date => "date".to_owned(),
+            ValueType::Any => "any value".to_owned(),
+        }
+    }
+    fn inspector_type_name(&self, setting: &Setting) -> String {
+        if is_asset_setting(setting) {
+            return "file".to_owned();
+        }
+        match setting.value_type {
+            ValueType::String => "text".to_owned(),
+            ValueType::Int => "whole number".to_owned(),
+            ValueType::Real => "number".to_owned(),
+            ValueType::Bool => "boolean".to_owned(),
+            ValueType::Array => "list".to_owned(),
+            ValueType::Dict if setting.settings.is_empty() => "key-value map".to_owned(),
+            ValueType::Dict => "object".to_owned(),
+            ValueType::Data => "data".to_owned(),
+            ValueType::Date => "date".to_owned(),
+            ValueType::Any => "value".to_owned(),
+        }
+    }
+    fn inspector_availability(&self, k: &Kit, availability: &Availability) -> Option<El> {
         let s = self;
+        let rows = s.inspector_availability_rows(availability);
+        if rows.is_empty() {
+            return None;
+        }
         let mut block = col()
             .w_full()
             .gap(8.0)
             .child(s.mod_heading(k, "Availability"));
-        for (platform, facts) in s.inspector_availability_rows(availability) {
+        for (platform, facts) in rows {
             let badges = facts.into_iter().fold(s.inspector_wrap(), |wrapped, fact| {
                 wrapped.child(Badge::new(fact).build(k))
             });
@@ -259,7 +304,7 @@ impl State {
                     .child(badges.grow(1.0).min_w(0.0)),
             );
         }
-        block
+        Some(block)
     }
     fn inspector_fact(&self, k: &Kit, label: &str, value: El) -> El {
         row()

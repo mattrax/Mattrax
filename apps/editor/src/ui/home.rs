@@ -24,7 +24,9 @@ impl State {
         let home = recents::home_dir();
         let now = recents::now();
         let mut page = col()
-            .w(WIDTH)
+            .w_full()
+            .max_w(WIDTH)
+            .min_w(0.0)
             .gap(8.0)
             .items_center()
             .child(s.home_wordmark(k))
@@ -54,7 +56,9 @@ impl State {
             .grow(1.0)
             .min_h(0.0)
             .w_full()
+            .min_w(0.0)
             .items_center()
+            .px(20.0)
             .py(48.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
