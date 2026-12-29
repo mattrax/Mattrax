@@ -5,7 +5,7 @@ use std::path::Path;
 
 use apple_dm_policy::{
     ApplePolicyKind, CompiledAsset, CompiledDeclaration, DeclarationKind, DeviceFacts,
-    PolicyConditions,
+    ManagedPolicy, PolicyConditions,
 };
 use apple_dm_protocol::{
     DeclarationItemsResponse, DeclarationResponse, ManifestDeclaration, ManifestDeclarationItems,
@@ -418,53 +418,26 @@ pub fn build_manifest(
         })
         .collect();
 
-    let mut declarations = vec![
-        (
-            DeclarationKind::Activation,
-            apple_dm_policy::device_information_activation(),
-        ),
-        (
-            DeclarationKind::Configuration,
-            apple_dm_policy::device_information_configuration(),
-        ),
-    ];
-    let mut assets_by_identifier = BTreeMap::new();
-    let mut configurations = Vec::new();
-    for policy in &matched {
-        configurations.push(policy.declaration.clone());
-        declarations.push((DeclarationKind::Configuration, policy.declaration.clone()));
-        if let Some(asset) = &policy.asset {
-            if let Some(declaration) = &asset.declaration {
-                declarations.push((DeclarationKind::Asset, declaration.clone()));
-            }
-            assets_by_identifier.insert(asset.identifier.clone(), asset.clone());
-        }
-    }
-    if !configurations.is_empty() {
-        declarations.push((
-            DeclarationKind::Activation,
-            apple_dm_policy::policies_activation(&configurations),
-        ));
-    }
-    declarations.push((
-        DeclarationKind::Management,
-        apple_dm_policy::management_declaration(tenant_name, origin),
-    ));
-
-    let token = apple_dm_policy::manifest_token(
-        &declarations
-            .iter()
-            .map(|(_, declaration)| {
-                (
-                    declaration.identifier.clone(),
-                    declaration.server_token.clone(),
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
+    let policies: Vec<ManagedPolicy> = matched
+        .iter()
+        .map(|policy| ManagedPolicy {
+            configuration: policy.declaration.clone(),
+            asset: policy
+                .asset
+                .as_ref()
+                .and_then(|asset| asset.declaration.clone()),
+        })
+        .collect();
+    let assets_by_identifier: BTreeMap<_, _> = matched
+        .iter()
+        .filter_map(|policy| policy.asset.as_ref())
+        .map(|asset| (asset.identifier.clone(), asset.clone()))
+        .collect();
+    let set = apple_dm_policy::management_set(tenant_name, origin, &policies);
     BuiltManifest {
-        token,
-        declarations: declarations
+        token: set.token,
+        declarations: set
+            .declarations
             .iter()
             .map(|(kind, declaration)| (*kind, declaration_response(declaration)))
             .collect(),

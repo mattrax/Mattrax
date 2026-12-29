@@ -661,7 +661,7 @@ const POLICIES_ACTIVATION_ID: &str = "app.mattrax.activation";
 #[cfg(feature = "validation")]
 /// The activation every Apple device receives, which installs the device
 /// information configuration.
-pub fn device_information_activation() -> CompiledDeclaration {
+fn device_information_activation() -> CompiledDeclaration {
     CompiledDeclaration {
         identifier: DEVICE_INFORMATION_ACTIVATION_ID.to_owned(),
         server_token: DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN.to_owned(),
@@ -675,7 +675,7 @@ pub fn device_information_activation() -> CompiledDeclaration {
 #[cfg(feature = "validation")]
 /// The device information configuration, which subscribes to the status items
 /// Mattrax reads from every device.
-pub fn device_information_configuration() -> CompiledDeclaration {
+fn device_information_configuration() -> CompiledDeclaration {
     CompiledDeclaration {
         identifier: DEVICE_INFORMATION_CONFIGURATION_ID.to_owned(),
         server_token: DEVICE_INFORMATION_CONFIGURATION_SERVER_TOKEN.to_owned(),
@@ -692,7 +692,7 @@ pub fn device_information_configuration() -> CompiledDeclaration {
 #[cfg(feature = "validation")]
 /// The activation that installs the policy configurations, whose token covers
 /// exactly those configurations.
-pub fn policies_activation(configurations: &[CompiledDeclaration]) -> CompiledDeclaration {
+fn policies_activation(configurations: &[CompiledDeclaration]) -> CompiledDeclaration {
     let pairs: Vec<(String, String)> = configurations
         .iter()
         .map(|declaration| {
@@ -717,7 +717,7 @@ pub fn policies_activation(configurations: &[CompiledDeclaration]) -> CompiledDe
 
 #[cfg(feature = "validation")]
 /// The organisation information every managed device is given.
-pub fn management_declaration(tenant_name: &str, origin: &str) -> CompiledDeclaration {
+fn management_declaration(tenant_name: &str, origin: &str) -> CompiledDeclaration {
     make_declaration(
         MANAGEMENT_DECLARATION_ID.to_owned(),
         "com.apple.management.organization-info",
@@ -845,7 +845,7 @@ pub fn compile_policy(
 
 #[cfg(feature = "validation")]
 /// Compute the manifest token from declaration identifiers and server tokens.
-pub fn manifest_token(declarations: &[(String, String)]) -> Sha256 {
+fn manifest_token(declarations: &[(String, String)]) -> Sha256 {
     let mut entries: Vec<String> = declarations
         .iter()
         .map(|(identifier, token)| format!("{identifier}:{token}"))
@@ -853,6 +853,72 @@ pub fn manifest_token(declarations: &[(String, String)]) -> Sha256 {
     entries.sort();
     let joined = entries.join("|");
     Sha256::from_bytes(joined.as_bytes())
+}
+
+#[cfg(feature = "validation")]
+/// A policy a device matches: its configuration, and the declaration of its asset if it has one.
+pub struct ManagedPolicy {
+    pub configuration: CompiledDeclaration,
+    pub asset: Option<CompiledDeclaration>,
+}
+
+#[cfg(feature = "validation")]
+/// The declarations a device's management channel serves, in manifest order, and the token
+/// over them.
+pub struct ManagementSet {
+    pub declarations: Vec<(DeclarationKind, CompiledDeclaration)>,
+    pub token: Sha256,
+}
+
+#[cfg(feature = "validation")]
+/// The management set for a device that matches `policies`: device information, each
+/// policy's configuration and asset, an activation covering the configurations when there
+/// are any, and the organisation information.
+pub fn management_set(
+    tenant_name: &str,
+    origin: &str,
+    policies: &[ManagedPolicy],
+) -> ManagementSet {
+    let mut declarations = vec![
+        (DeclarationKind::Activation, device_information_activation()),
+        (
+            DeclarationKind::Configuration,
+            device_information_configuration(),
+        ),
+    ];
+    let mut configurations = Vec::new();
+    for policy in policies {
+        configurations.push(policy.configuration.clone());
+        declarations.push((DeclarationKind::Configuration, policy.configuration.clone()));
+        if let Some(asset) = &policy.asset {
+            declarations.push((DeclarationKind::Asset, asset.clone()));
+        }
+    }
+    if !configurations.is_empty() {
+        declarations.push((
+            DeclarationKind::Activation,
+            policies_activation(&configurations),
+        ));
+    }
+    declarations.push((
+        DeclarationKind::Management,
+        management_declaration(tenant_name, origin),
+    ));
+    let token = manifest_token(
+        &declarations
+            .iter()
+            .map(|(_, declaration)| {
+                (
+                    declaration.identifier.clone(),
+                    declaration.server_token.clone(),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    ManagementSet {
+        declarations,
+        token,
+    }
 }
 
 #[cfg(all(test, feature = "validation"))]
