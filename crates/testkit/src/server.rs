@@ -22,10 +22,8 @@ use sha2::Digest as _;
 use crate::auth::Credential;
 use crate::oidc::OidcIssuer;
 use crate::polls::PollGate;
-use crate::util::minimal_config;
+use crate::util::{PUBLIC_URL, minimal_config};
 use crate::web::{DNS_URL, FakeWeb, WebEgress};
-
-pub const PUBLIC_URL: &str = "http://mattrax.test";
 
 /// A fresh email address on `example.test`.
 pub fn unique_email(tag: &str) -> Email {

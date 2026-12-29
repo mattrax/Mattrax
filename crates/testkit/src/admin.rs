@@ -16,7 +16,8 @@ use mttx_domain::{
 };
 use serde_json::{Value, json};
 
-use crate::server::{PUBLIC_URL, TestServer, TestTenant};
+use crate::server::{TestServer, TestTenant};
+use crate::util::PUBLIC_URL;
 use http::StatusCode;
 
 /// The smallest valid resolved configuration for `tenant` as JSON, whose

@@ -24,7 +24,8 @@ use p256::pkcs8::EncodePublicKey as _;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::server::{PUBLIC_URL, TestServer, TestTenant};
+use crate::server::{TestServer, TestTenant};
+use crate::util::PUBLIC_URL;
 use mttx_api_backend::handoffs::HANDOFF_COOKIE;
 use mttx_api_backend::sso::BINDING_COOKIE;
 use ruse::test::TestResponse;

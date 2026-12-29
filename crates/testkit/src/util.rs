@@ -7,6 +7,8 @@ use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Clock, Email, Identifier, SystemClock, SystemEntropy, TenantId, Timestamp};
 use ulid::Ulid;
 
+pub const PUBLIC_URL: &str = "http://mattrax.test";
+
 /// The current time, read from the wall clock. Test code that needs a clock
 /// the test controls should use `TestServerBuilder::clock` instead.
 pub fn now() -> Timestamp {

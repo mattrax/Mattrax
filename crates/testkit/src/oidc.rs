@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use mttx_domain::{Clock, SystemClock};
 
 use crate::fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-use crate::server::PUBLIC_URL;
+use crate::util::PUBLIC_URL;
 
 const KID: &str = "test-key";
 /// The client secret a test server with the fake issuer as Mattrax SSO authenticates with.

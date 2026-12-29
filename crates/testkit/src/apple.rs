@@ -14,7 +14,8 @@ use mttx_domain::TenantId;
 use ruse::test::TestResponse;
 
 use crate::auth::Credential;
-use crate::server::{PUBLIC_URL, TestServer, TestTenant, tenant_grant};
+use crate::server::{TestServer, TestTenant, tenant_grant};
+use crate::util::PUBLIC_URL;
 use crate::util::minimal_config;
 
 /// The APNs topic of the certificate [`TestServer::apple_tenant`] installs.
