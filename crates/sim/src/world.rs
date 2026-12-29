@@ -89,6 +89,9 @@ pub(crate) struct SessionRef<'a> {
 /// The longest single clock advance: two days, past every session lifetime.
 pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;
 
+/// The most days one `AgeDays` step moves the clock: past the 90-day default retention.
+pub const MAX_AGE_DAYS: u64 = 120;
+
 /// A property that failed, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -716,6 +719,8 @@ pub struct World {
     pub(crate) apple: crate::apple::AppleWorld,
     pub(crate) ci: crate::ci::CiWorld,
     pub(crate) saml: crate::saml::SamlWorld,
+    /// What the audit log must hold, and the tailing clients.
+    pub(crate) audit: crate::audit::AuditLedger,
 }
 
 /// Cloud Services' base URL in every world.
@@ -832,6 +837,7 @@ impl World {
             sched: Sched::default(),
             observed,
             _observer: observer,
+            audit: crate::audit::AuditLedger::default(),
             dns,
             services,
             apple,
@@ -1168,7 +1174,7 @@ impl World {
         if let Some(body) = body {
             request = request.json(body);
         }
-        self.finish(&label, request).await
+        self.finish(path, &label, request).await
     }
 
     /// Sends a browser's request to `replica`, with the headers it carries.
@@ -1190,19 +1196,24 @@ impl World {
         if let Some(body) = body {
             request = request.json(body);
         }
-        self.finish(&label, request).await
+        self.finish(path, &label, request).await
     }
 
     /// Sends `request` and judges the response: no 5xx without an injected
     /// outage, and no secret the world issued echoed back.
+    /// Sends a request for \`path\` and judges the reply. Every refusal of a tenant route is noted,
+    /// whichever transport sent it, so the audit check can match each denial the server logged.
     pub(crate) async fn finish(
         &self,
+        path: &str,
         label: &str,
         request: TestRequest<'_>,
     ) -> Result<Reply, Failure> {
         let response = request.send().await;
         let text = response.text();
-        self.judge(label, response.status.as_u16(), response.headers, &text)
+        let reply = self.judge(label, response.status.as_u16(), response.headers, &text)?;
+        self.note_refusal(path, reply.status, reply.code());
+        Ok(reply)
     }
 
     /// Judges a response: no 5xx without an injected outage, and no secret the
@@ -2001,6 +2012,15 @@ impl World {
     /// Applies one action, then drains the server's background work. A step
     /// whose names point at nothing does nothing, which keeps shrunk traces valid.
     pub async fn act(&mut self, action: &Action) -> Result<(), Failure> {
+        let doer = self.doer_of(action);
+        let marks = self.audit_marks();
+        self.act_step(action).await?;
+        self.expect_marked(&marks, &doer, &doer);
+        self.judge_step().await?;
+        Ok(())
+    }
+
+    async fn act_step(&mut self, action: &Action) -> Result<(), Failure> {
         match action {
             Action::SignIn { actor } => self.sign_in(*actor).await?,
             Action::CliSignIn {
@@ -2123,6 +2143,20 @@ impl World {
             Action::Restart { replica } => {
                 self.restart_replica(*replica).await?;
                 self.coverage.insert("restart");
+            }
+            Action::OpenTail => {
+                self.open_tails()?;
+                self.coverage.insert("tail-open");
+            }
+            Action::CloseTail => {
+                self.close_tails();
+                self.coverage.insert("tail-closed");
+            }
+            Action::AgeDays { days } => {
+                tokio::time::advance(Duration::from_secs((*days).clamp(1, MAX_AGE_DAYS) * 86_400))
+                    .await;
+                self.load_refresh_claims().await?;
+                self.coverage.insert("aged-out");
             }
             Action::Advance { seconds } => {
                 tokio::time::advance(Duration::from_secs((*seconds).clamp(1, MAX_ADVANCE))).await;
@@ -2449,6 +2483,7 @@ impl World {
                     CreatedBy::Secret => "created-with-secret",
                     CreatedBy::Account(_) => "created-with-services",
                 });
+                self.expect_created(id, created_by);
             }
             Some(index) if self.tenants[index].purged => {
                 expect(reply, "tenant-create", |status| status == 201)?;
@@ -2461,6 +2496,8 @@ impl World {
                 }
                 self.tenants[index] =
                     TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);
+                self.audit.forget(id);
+                self.expect_created(id, created_by);
                 self.coverage.insert("purged-id-reused");
             }
             Some(index) if self.tenants[index].created_by == created_by => {
@@ -2645,6 +2682,11 @@ impl World {
             return Err(Failure::new("scheduler", "a racing handoff never finished"));
         };
         let (one, two) = (one?, two?);
+        for (version, reply) in [(first, &one), (second, &two)] {
+            if (200..300).contains(&reply.status) {
+                self.expect_approval(tenant, version);
+            }
+        }
         let active_before = self.tenants[tenant].active;
         let held_elsewhere = self
             .tenants

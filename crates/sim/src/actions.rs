@@ -134,6 +134,13 @@ pub enum Action {
     /// Move the clock forward, from seconds up to two days: past the claim
     /// refresh interval and past `max_session_age`.
     Advance { seconds: u64 },
+    /// Move the clock forward by whole days, past the per-step cap, so events age past their
+    /// retention window and the purge runs on them.
+    AgeDays { days: u64 },
+    /// A tailing client attaches to every tenant's audit stream, polling it as a stream does.
+    OpenTail,
+    /// The tailing client detaches.
+    CloseTail,
     /// `mttx auth login` on the actor's CLI: the server's device sign-in,
     /// confirmed in a browser through the IdP, after a wrong code first when
     /// `wrong_code`. With `account`, the Mattrax account's sign-in on Cloud

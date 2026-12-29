@@ -23,6 +23,8 @@ pub(crate) struct Routers {
     routers: Mutex<Vec<Arc<ruse::Router>>>,
     /// Server errors the CLI saw, as `status METHOD path`.
     errors: Mutex<Vec<String>>,
+    /// The routes the server refused with a 403, and the error code it gave.
+    refusals: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl Routers {
@@ -43,6 +45,11 @@ impl Routers {
     /// Takes the server errors the CLI saw since the last call.
     pub fn take_errors(&self) -> Vec<String> {
         std::mem::take(&mut *lock(&self.errors))
+    }
+
+    /// Takes the refusals the CLI saw since the last call: each route and the error code.
+    pub fn take_refusals(&self) -> Vec<(String, Option<String>)> {
+        std::mem::take(&mut *lock(&self.refusals))
     }
 }
 
@@ -90,6 +97,17 @@ impl Egress for ReplicaEgress {
                 .collect()
                 .await
                 .map_err(|error| mttx_egress::Error::new(error.to_string()))?;
+            if parts.status == http::StatusCode::FORBIDDEN {
+                let code = serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("code")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    });
+                lock(&self.routers.refusals).push((path.clone(), code));
+            }
             if parts.status.is_server_error() {
                 lock(&self.routers.errors).push(format!(
                     "{} {method} {path}: {}",

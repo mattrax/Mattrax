@@ -10,6 +10,7 @@
 
 pub mod actions;
 mod apple;
+mod audit;
 mod ci;
 mod cli;
 mod cloud;

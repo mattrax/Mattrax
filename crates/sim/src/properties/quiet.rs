@@ -18,13 +18,14 @@ impl World {
         let alive = tokio::runtime::Handle::current()
             .metrics()
             .num_alive_tasks();
-        if alive == connections {
+        let clients = connections + usize::from(self.audit.polling());
+        if alive == clients {
             Ok(())
         } else {
             Err(Failure::new(
                 "no-quiet",
                 format!(
-                    "{} tasks are still alive after the step settled, besides {connections} connections",
+                    "{} tasks are still alive after the step settled, besides {clients} clients",
                     alive.saturating_sub(connections)
                 ),
             ))

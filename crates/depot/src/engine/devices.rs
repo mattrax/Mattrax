@@ -418,6 +418,11 @@ where
     Ok(machine::step(device, event, now).is_ok())
 }
 
+/// Whether one change took a device out of management: it was managed and now is unenrolled.
+pub(super) fn leaves_management(before: DeviceState, after: DeviceState) -> bool {
+    before != DeviceState::Unenrolled && after == DeviceState::Unenrolled
+}
+
 /// Applies the lifecycle move of an action at `point` to its device, in the caller's transaction.
 pub(super) async fn move_for_action(
     tx: &mut Transaction,
@@ -740,6 +745,7 @@ impl Depot {
             else {
                 return Ok(None);
             };
+            let state_before = device.state;
             for ack in &update.command_acks {
                 let Some(record) = load_device_action(&mut tx, tenant, &device_id, &ack.id).await?
                 else {
@@ -872,6 +878,19 @@ impl Depot {
                         applied,
                         failures,
                         facts,
+                    },
+                )
+                .await?;
+            }
+            if leaves_management(state_before, device.state) {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DeviceUnenrolled {
+                        device: grant.principal().device.clone(),
+                        platform: DevicePlatform::Android,
+                        reason: None,
                     },
                 )
                 .await?;

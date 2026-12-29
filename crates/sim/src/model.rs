@@ -336,6 +336,7 @@ impl World {
                         Some(index) => self.tenants[index] = model,
                         None => self.tenants.push(model),
                     }
+                    self.expect_created(&id, created_by);
                     self.coverage.insert("crash-created-tenant");
                     self.tenants.len() - 1
                 }

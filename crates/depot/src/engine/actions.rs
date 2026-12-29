@@ -3,6 +3,7 @@ use mttx_authz::{DevicesManage, DevicesRead, Grant, Granted, On, Requirement, Te
 use mttx_domain::audit::{AuditData, Outcome};
 use mttx_domain::{CommandKind, DeviceActionKind, DeviceActionState, DevicePlatform};
 
+use super::devices::leaves_management;
 use super::*;
 use crate::AppleStatus;
 use crate::actions::{DeviceActionRequest, NewDeviceCommand};
@@ -735,6 +736,9 @@ impl Depot {
                     .and_then(|record| apple_request_type(record.action_type))
                     .map(str::to_owned);
                 if let Some(record) = record {
+                    let before = load_device(&mut tx, tenant, &device_id)
+                        .await?
+                        .map(|device| device.state);
                     answer_command(
                         &mut tx,
                         tenant,
@@ -745,6 +749,24 @@ impl Depot {
                         now,
                     )
                     .await?;
+                    let after = load_device(&mut tx, tenant, &device_id)
+                        .await?
+                        .map(|device| device.state);
+                    if let (Some(before), Some(after)) = (before, after)
+                        && leaves_management(before, after)
+                    {
+                        self.record(
+                            &mut tx,
+                            grant,
+                            Outcome::Success,
+                            AuditData::DeviceUnenrolled {
+                                device: device_id.clone(),
+                                platform: DevicePlatform::Apple,
+                                reason: None,
+                            },
+                        )
+                        .await?;
+                    }
                 }
                 self.record(
                     &mut tx,

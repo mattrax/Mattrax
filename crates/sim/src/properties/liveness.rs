@@ -86,6 +86,7 @@ impl World {
             ));
         }
         self.converged_services().await?;
+        self.converged_audit().await?;
         self.coverage.insert("healed");
         Ok(())
     }
