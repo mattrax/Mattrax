@@ -10,6 +10,7 @@ use crate::config::EVIL_ORIGIN;
 use crate::env::Env;
 use crate::env::{CliModel, CliSession, MAX_SESSION_AGE, Replica, Session, SessionRef, Shared};
 use crate::lifecycle::{browser_confirm, check_in, enroll_android};
+use crate::properties;
 use crate::saml::SamlWorld;
 use crate::seams::Prng;
 use crate::services::ServicesWorld;
@@ -1645,11 +1646,11 @@ impl World {
     }
 
     pub(crate) async fn quiet(&self) -> Result<(), Failure> {
-        crate::properties::quiet::quiet(&self.env, &self.services, &self.audit).await
+        properties::quiet::quiet(&self.env, &self.services, &self.audit).await
     }
 
     pub(crate) async fn converged(&mut self) -> Result<(), Failure> {
-        crate::properties::liveness::converged(
+        properties::liveness::converged(
             &mut self.env,
             &mut self.services,
             &mut self.apple,
@@ -1763,34 +1764,15 @@ impl World {
     /// The properties checked after every step. They read the world through the
     /// same request path as any client, so the answers are the server's.
     pub async fn check(&mut self) -> Result<(), Failure> {
-        let unknown = self.env.net().take_unknown();
-        if !unknown.is_empty() {
-            return Err(Failure::new(
-                "known-hosts",
-                format!("the server called hosts the world doesn't have: {unknown:?}"),
-            ));
-        }
-        self.env.load_refresh_claims().await?;
-        crate::properties::sessions::check_sessions(&mut self.env, &mut self.services).await?;
-        crate::properties::ci::check_ci(&mut self.env, &mut self.services, &mut self.ci).await?;
-        crate::properties::saml::check_saml(&mut self.env, &mut self.services, &mut self.saml)
-            .await?;
-        crate::properties::stored::check_core(&mut self.env).await?;
-        crate::properties::drafts::check_committed_objects(&self.env).await?;
-        crate::properties::drafts::check_drafts(&mut self.env, &mut self.services).await?;
-        crate::properties::creators::check_creators(&self.env).await?;
-        self.services.check_services(&mut self.env).await?;
-        let replica = self.env.steps() % self.env.replica_count();
-        crate::properties::devices::check_devices(
+        properties::check_all(
             &mut self.env,
             &mut self.services,
             &mut self.apple,
-            replica,
+            &mut self.ci,
+            &mut self.saml,
+            &mut self.audit,
         )
-        .await?;
-        self.audit.check_audit(&mut self.env).await?;
-        crate::properties::access::check_access(&mut self.env, &mut self.services).await?;
-        crate::properties::sessions::check_signed_out(&self.env, &self.services).await
+        .await
     }
 }
 
