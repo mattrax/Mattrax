@@ -10,8 +10,8 @@
 
 use std::sync::OnceLock;
 
-use http::header::AUTHORIZATION;
-use http::{Method, StatusCode};
+use http::header::{ACCEPT, AUTHORIZATION};
+use http::{HeaderName, HeaderValue, Method};
 use mttx_api::*;
 use mttx_config::ResolvedConfig;
 use mttx_config_schema::ProviderIdentity;
@@ -22,20 +22,25 @@ use mttx_domain::{
 use mttx_egress::{Policy, Request, Response};
 use ruse::client::{Args, ClientError};
 use serde::de::DeserializeOwned;
+use url::Url;
 
-use crate::audit::AuditStream;
+use crate::audit::{AuditStream, OpenFuture, Opened, Source};
 use crate::context::{Context, GithubOidc};
 use crate::credentials::StoredCredential;
 use crate::dpop::DpopKey;
-use crate::error::{ApiFailure, CallError, Error};
+use crate::error::{CallError, Error, typed_failure};
 use crate::machines::CreationCredential;
-use crate::transport::{Auth, RuseTransport, header_value, json_request, normalise_server};
+use crate::transport::{
+    Auth, RuseTransport, apply_auth, header_value, json_request, normalise_server,
+};
 
 pub use mttx_api::DeviceAuthorization as DeviceAuthorizationResponse;
 pub use mttx_api::SessionInfo as Session;
 
 /// Default server URL used when no server is configured (Mattrax Cloud).
 pub const CLOUD_URL: &str = "https://manage.mattrax.app";
+
+const LAST_EVENT_ID: HeaderName = HeaderName::from_static("last-event-id");
 
 /// A Mattrax API client bound to one server.
 pub struct Client {
@@ -863,45 +868,46 @@ fn map_ruse_error<E: EndpointError + DeserializeOwned, L: ruse::ResponseSet>(
 
 /// A failed response as the endpoint's typed error. A body that isn't one of
 /// its errors becomes the endpoint's HTTP error, with the body as its detail.
-/// A failed stream request or stream failure, as the stream's typed error. A
-/// session that expired is an expired session; a problem the endpoint doesn't
-/// declare is reported by its code and detail.
-pub(crate) fn stream_failure(status: StatusCode, body: &[u8]) -> CallError<StreamAuditEventsError> {
-    if let Ok(error) = serde_json::from_slice::<StreamAuditEventsError>(body) {
-        return CallError::Api(Box::new(ApiFailure { status, error }));
-    }
-    match serde_json::from_slice::<Problem>(body) {
-        Ok(problem) if problem.code == "session-expired" => {
-            CallError::Other(Error::SessionExpired {
-                detail: problem.detail,
-            })
-        }
-        Ok(problem) => CallError::Other(Error::Other(format!(
-            "{}: {}",
-            problem.code, problem.detail
-        ))),
-        Err(_) => typed_failure(status, body),
-    }
-}
-
-fn typed_failure<E: EndpointError + DeserializeOwned>(
-    status: StatusCode,
-    body: &[u8],
-) -> CallError<E> {
-    let error = serde_json::from_slice::<E>(body)
-        .unwrap_or_else(|_| E::http_error(body_detail(status, body)));
-    CallError::Api(Box::new(ApiFailure { status, error }))
-}
-
-fn body_detail(status: StatusCode, body: &[u8]) -> String {
-    let text = String::from_utf8_lossy(body).trim().to_owned();
-    if text.is_empty() {
-        status
-            .canonical_reason()
-            .unwrap_or("request failed")
-            .to_owned()
-    } else {
-        text
+impl Source for Client {
+    fn open<'a>(
+        &'a self,
+        tenant: &'a TenantId,
+        query: Option<&'a str>,
+        last_event_id: Option<&'a str>,
+    ) -> OpenFuture<'a> {
+        Box::pin(async move {
+            let auth = self.current_auth().await?;
+            let mut url = Url::parse(&format!(
+                "{}/tenants/{}/audit/stream",
+                self.api_base(),
+                tenant
+            ))
+            .map_err(|error| Error::Other(error.to_string()))?;
+            if let Some(query) = query {
+                url.query_pairs_mut().append_pair("q", query);
+            }
+            let mut request = Request::new(Method::GET, url);
+            request
+                .headers
+                .insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+            if let Some(id) = last_event_id
+                && let Ok(value) = HeaderValue::from_str(id)
+            {
+                request.headers.insert(LAST_EVENT_ID, value);
+            }
+            apply_auth(&mut request, &auth, self.context())?;
+            Ok(
+                match self
+                    .context
+                    .egress
+                    .send_streaming(Policy::Trusted, request)
+                    .await
+                {
+                    Ok(response) => Opened::Answered(response),
+                    Err(_) => Opened::Unreachable,
+                },
+            )
+        })
     }
 }
 
@@ -924,6 +930,8 @@ fn parse_json<T: DeserializeOwned>(response: &Response) -> Result<T, Error> {
 
 #[cfg(test)]
 mod tests {
+    use http::StatusCode;
+
     use super::*;
     use mttx_api::CommonError;
 

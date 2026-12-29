@@ -6,24 +6,23 @@
 //! after [`sse::reconnect_delay`], resuming after the last event returned. The
 //! backoff restarts once a connection has delivered an event. Any other refusal,
 //! and a failure event from the server, ends the stream with the problem.
+//!
+//! Connections come from a [`Source`], which makes the requests. This module
+//! decides what each answer means.
 
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 
 use futures_util::StreamExt as _;
-use http::header::ACCEPT;
-use http::{HeaderName, HeaderValue, Method, StatusCode};
-use mttx_api::StreamAuditEventsError;
+use http::StatusCode;
+use mttx_api::{Problem, StreamAuditEventsError};
 use mttx_domain::TenantId;
 use mttx_domain::audit::AuditEvent;
-use mttx_egress::{BodyStream, Policy, Request};
-use url::Url;
+use mttx_egress::{BodyStream, StreamingResponse};
 
-use crate::client::{Client, stream_failure};
-use crate::error::{CallError, Error};
+use crate::error::{ApiFailure, CallError, Error, typed_failure};
 use crate::sse::{self, Frame, Item, Reader};
-use crate::transport::apply_auth;
-
-const LAST_EVENT_ID: HeaderName = HeaderName::from_static("last-event-id");
 
 /// Whether a refused connection is worth trying again: the server or the
 /// network failed, or the server asked for fewer requests.
@@ -31,9 +30,32 @@ pub fn is_transient(status: StatusCode) -> bool {
     status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS
 }
 
+/// Opens connections to a tenant's audit stream.
+pub(crate) trait Source: Send + Sync {
+    /// Opens a connection to the tenant's stream, resuming after `last_event_id`
+    /// when one is given. An `Err` is not a connection attempt (credentials that
+    /// can't be used, a request that can't be built) and ends the stream.
+    fn open<'a>(
+        &'a self,
+        tenant: &'a TenantId,
+        query: Option<&'a str>,
+        last_event_id: Option<&'a str>,
+    ) -> OpenFuture<'a>;
+}
+
+pub(crate) type OpenFuture<'a> = Pin<Box<dyn Future<Output = Result<Opened, Error>> + Send + 'a>>;
+
+/// What opening a connection got back.
+pub(crate) enum Opened {
+    /// The server answered. Its status decides whether the body is read, retried or refused.
+    Answered(StreamingResponse),
+    /// No answer came, so the connection is retried.
+    Unreachable,
+}
+
 /// The tenant's audit events as they are committed. Connects when first read.
 pub struct AuditStream<'a> {
-    client: &'a Client,
+    source: &'a dyn Source,
     tenant: TenantId,
     query: Option<String>,
     /// The ID of the last event returned, sent as `Last-Event-ID` on a reconnect.
@@ -60,13 +82,13 @@ enum Refused {
 
 impl<'a> AuditStream<'a> {
     pub(crate) fn new(
-        client: &'a Client,
+        source: &'a dyn Source,
         tenant: TenantId,
         query: Option<String>,
         last_event_id: Option<String>,
     ) -> Self {
         Self {
-            client,
+            source,
             tenant,
             query,
             last_event_id,
@@ -146,39 +168,19 @@ impl<'a> AuditStream<'a> {
     }
 
     async fn connect(&self) -> Result<Connection, Refused> {
-        let auth = self
-            .client
-            .current_auth()
+        let opened = self
+            .source
+            .open(
+                &self.tenant,
+                self.query.as_deref(),
+                self.last_event_id.as_deref(),
+            )
             .await
             .map_err(|error| Refused::Stop(CallError::Other(error)))?;
-        let mut url = Url::parse(&format!(
-            "{}/tenants/{}/audit/stream",
-            self.client.api_base(),
-            self.tenant
-        ))
-        .map_err(|error| Refused::Stop(CallError::Other(Error::Other(error.to_string()))))?;
-        if let Some(query) = &self.query {
-            url.query_pairs_mut().append_pair("q", query);
-        }
-        let mut request = Request::new(Method::GET, url);
-        request
-            .headers
-            .insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
-        if let Some(id) = &self.last_event_id
-            && let Ok(value) = HeaderValue::from_str(id)
-        {
-            request.headers.insert(LAST_EVENT_ID, value);
-        }
-        apply_auth(&mut request, &auth, self.client.context())
-            .map_err(|error| Refused::Stop(CallError::Other(error)))?;
-
-        let response = self
-            .client
-            .context()
-            .egress
-            .send_streaming(Policy::Trusted, request)
-            .await
-            .map_err(|_| Refused::Retry)?;
+        let response = match opened {
+            Opened::Answered(response) => response,
+            Opened::Unreachable => return Err(Refused::Retry),
+        };
         if response.status.is_success() {
             return Ok(Connection {
                 body: response.body,
@@ -190,9 +192,29 @@ impl<'a> AuditStream<'a> {
         if is_transient(response.status) {
             return Err(Refused::Retry);
         }
-        let status = response.status;
         let body = read_all(response.body).await;
-        Err(Refused::Stop(stream_failure(status, &body)))
+        Err(Refused::Stop(stream_failure(response.status, &body)))
+    }
+}
+
+/// A failed stream request or stream failure, as the stream's typed error. A
+/// session that expired is an expired session; a problem the endpoint doesn't
+/// declare is reported by its code and detail.
+fn stream_failure(status: StatusCode, body: &[u8]) -> CallError<StreamAuditEventsError> {
+    if let Ok(error) = serde_json::from_slice::<StreamAuditEventsError>(body) {
+        return CallError::Api(Box::new(ApiFailure { status, error }));
+    }
+    match serde_json::from_slice::<Problem>(body) {
+        Ok(problem) if problem.code == "session-expired" => {
+            CallError::Other(Error::SessionExpired {
+                detail: problem.detail,
+            })
+        }
+        Ok(problem) => CallError::Other(Error::Other(format!(
+            "{}: {}",
+            problem.code, problem.detail
+        ))),
+        Err(_) => typed_failure(status, body),
     }
 }
 
@@ -205,10 +227,24 @@ async fn read_all(mut body: BodyStream) -> Vec<u8> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_types,
+    reason = "the scripted source keeps its connections in memory"
+)]
 mod tests {
-    use http::StatusCode;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
 
-    use super::is_transient;
+    use bytes::Bytes;
+    use futures_util::stream;
+    use http::{HeaderMap, StatusCode};
+    use mttx_domain::audit::{AuditActor, AuditData, AuditEvent, Outcome, SystemTask};
+    use mttx_domain::{TenantId, Timestamp};
+    use mttx_egress::StreamingResponse;
+
+    use super::{AuditStream, OpenFuture, Opened, Source, is_transient};
+
+    const TENANT: &str = "tnt_01K00000000000000000000000";
 
     #[tear_pbt::test]
     fn only_server_errors_and_rate_limits_are_retried(code: u16) {
@@ -220,5 +256,93 @@ mod tests {
         if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS {
             assert!(!is_transient(status), "{status} must not be retried");
         }
+    }
+
+    struct Scripted {
+        answers: Mutex<VecDeque<Opened>>,
+        opens: Mutex<Vec<Option<String>>>,
+    }
+
+    impl Source for Scripted {
+        fn open<'a>(
+            &'a self,
+            _tenant: &'a TenantId,
+            _query: Option<&'a str>,
+            last_event_id: Option<&'a str>,
+        ) -> OpenFuture<'a> {
+            self.opens
+                .lock()
+                .expect("the opens")
+                .push(last_event_id.map(str::to_owned));
+            let answer = self
+                .answers
+                .lock()
+                .expect("the answers")
+                .pop_front()
+                .expect("an answer for every open");
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    fn event(id: &str) -> String {
+        let event = AuditEvent::new(
+            id.parse().expect("an audit event id"),
+            TENANT.parse().expect("a tenant id"),
+            Timestamp::from_unix_timestamp(0).expect("a timestamp"),
+            AuditActor::System {
+                task: SystemTask::Purge,
+            },
+            None,
+            Outcome::Success,
+            AuditData::TenantCreated {
+                name: "Acme".to_owned(),
+            },
+        );
+        let json = serde_json::to_string(&event).expect("an event");
+        format!("id: {id}\ndata: {json}\n\n")
+    }
+
+    fn answer(status: StatusCode, text: String) -> Opened {
+        Opened::Answered(StreamingResponse {
+            status,
+            headers: HeaderMap::new(),
+            body: Box::pin(stream::iter(vec![Ok::<Bytes, mttx_egress::Error>(
+                Bytes::from(text),
+            )])),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_connection_resumes_after_its_last_event_and_restarts_the_backoff() {
+        const FIRST: &str = "aud_01K00000000000000000000001";
+        const SECOND: &str = "aud_01K00000000000000000000002";
+        let source = Scripted {
+            answers: Mutex::new(VecDeque::from(vec![
+                Opened::Unreachable,
+                Opened::Unreachable,
+                answer(StatusCode::OK, event(FIRST)),
+                answer(StatusCode::OK, event(SECOND)),
+            ])),
+            opens: Mutex::new(Vec::new()),
+        };
+        let tenant = TENANT.parse().expect("a tenant id");
+        let mut stream = AuditStream::new(&source, tenant, None, None);
+
+        let first = stream.next().await.expect("the first event");
+        assert_eq!(first.id.to_string(), FIRST);
+        assert_eq!(
+            stream.attempts, 2,
+            "two refused connections were waited out"
+        );
+
+        let second = stream.next().await.expect("the event after the drop");
+        assert_eq!(second.id.to_string(), SECOND);
+        assert_eq!(
+            stream.attempts, 1,
+            "the drop after a delivered event restarts the backoff, so only the wait after it counts"
+        );
+
+        let opened = source.opens.into_inner().expect("the opens");
+        assert_eq!(opened, [None, None, None, Some(FIRST.to_owned())]);
     }
 }

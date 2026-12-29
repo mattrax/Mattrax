@@ -5,6 +5,7 @@ use std::fmt;
 use http::StatusCode;
 use mttx_api::EndpointError;
 use mttx_config::Diagnostics;
+use serde::de::DeserializeOwned;
 
 /// A typed error response: the endpoint's error, and the status it was sent with.
 #[derive(Debug)]
@@ -156,5 +157,26 @@ impl From<serde_json::Error> for Error {
 impl From<Diagnostics> for Error {
     fn from(diagnostics: Diagnostics) -> Self {
         Self::Config(diagnostics)
+    }
+}
+
+pub(crate) fn typed_failure<E: EndpointError + DeserializeOwned>(
+    status: StatusCode,
+    body: &[u8],
+) -> CallError<E> {
+    let error = serde_json::from_slice::<E>(body)
+        .unwrap_or_else(|_| E::http_error(body_detail(status, body)));
+    CallError::Api(Box::new(ApiFailure { status, error }))
+}
+
+fn body_detail(status: StatusCode, body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body).trim().to_owned();
+    if text.is_empty() {
+        status
+            .canonical_reason()
+            .unwrap_or("request failed")
+            .to_owned()
+    } else {
+        text
     }
 }
