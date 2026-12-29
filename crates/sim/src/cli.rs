@@ -42,6 +42,33 @@ impl Routers {
         (!routers.is_empty()).then(|| Arc::clone(&routers[index % routers.len()]))
     }
 
+    /// Records what the CLI saw of one response: a refusal for a 403, an error for a 5xx.
+    pub fn observe(
+        &self,
+        status: http::StatusCode,
+        method: &http::Method,
+        path: &str,
+        body: &[u8],
+    ) {
+        if status == http::StatusCode::FORBIDDEN {
+            let code = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("code")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                });
+            lock(&self.refusals).push((path.to_owned(), code));
+        }
+        if status.is_server_error() {
+            lock(&self.errors).push(format!(
+                "{status} {method} {path}: {}",
+                String::from_utf8_lossy(body)
+            ));
+        }
+    }
+
     /// Takes the server errors the CLI saw since the last call.
     pub fn take_errors(&self) -> Vec<String> {
         std::mem::take(&mut *lock(&self.errors))
@@ -97,24 +124,7 @@ impl Egress for ReplicaEgress {
                 .collect()
                 .await
                 .map_err(|error| mttx_egress::Error::new(error.to_string()))?;
-            if parts.status == http::StatusCode::FORBIDDEN {
-                let code = serde_json::from_slice::<serde_json::Value>(&body)
-                    .ok()
-                    .and_then(|value| {
-                        value
-                            .get("code")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_owned)
-                    });
-                lock(&self.routers.refusals).push((path.clone(), code));
-            }
-            if parts.status.is_server_error() {
-                lock(&self.routers.errors).push(format!(
-                    "{} {method} {path}: {}",
-                    parts.status,
-                    String::from_utf8_lossy(&body)
-                ));
-            }
+            self.routers.observe(parts.status, &method, &path, &body);
             Ok(Response {
                 status: parts.status,
                 headers: parts.headers,
