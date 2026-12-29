@@ -18,11 +18,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use tokio::task::JoinHandle;
 
 use mttx_depot::CommandState;
-use mttx_depot::Depot;
+use mttx_depot::{AuditCursor, Depot};
 use mttx_domain::audit::{
-    AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind, Subjects, SystemTask, tail,
+    AuditActor, AuditData, AuditEvent, AuditFilter, AuditKind, Subjects, SystemTask,
+    follow::{Follow, Start},
 };
-use mttx_domain::{AuditEventId, Clock, DeviceState, TenantId, Timestamp};
+use mttx_domain::{AuditEventId, DeviceState, TenantId, Timestamp};
 
 use crate::Failure;
 use crate::actions::Actor;
@@ -86,39 +87,51 @@ impl Names {
 /// How often a tailing client polls: within the overlap, so no commit's window passes unread.
 pub(crate) const TAIL_INTERVAL: Duration = Duration::from_secs(5);
 
-/// The most events one poll reads. A poll that fills the page could have left events behind.
+/// The most events one page reads.
 const TAIL_PAGE: u32 = 500;
+
+/// The most pages one poll reads, as the stream bounds a poll. A pass with more continues on the next poll.
+const TAIL_PAGES_PER_POLL: usize = 8;
 
 pub(crate) fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Polls every connection once, as its stream does: reads from the overlap window before its
-/// last poll and delivers what the connection hasn't seen. Returns the failure of the first read.
+/// Polls every connection once, as its stream does, with the stream's own follow rules: reads a
+/// pass page by page from where the connection's follow says, and records what it delivers.
+/// Returns the failure of the first read, or of an event delivered twice on one connection.
 pub(crate) async fn poll_connections(
     depot: &Depot,
-    clock: &dyn Clock,
     tails: &Mutex<BTreeMap<TenantId, Tail>>,
 ) -> Result<(), String> {
-    let now = clock.now();
-    let due: Vec<(TenantId, Timestamp)> = locked(tails)
+    let due: Vec<(TenantId, Follow)> = locked(tails)
         .iter()
-        .map(|(id, connection)| (id.clone(), tail::poll_from(connection.last_poll)))
+        .map(|(id, connection)| (id.clone(), connection.follow.clone()))
         .collect();
-    for (id, from) in due {
-        let events = depot
-            .audit_since(&id, &AuditFilter::All, from, TAIL_PAGE)
-            .await
-            .map_err(|error| error.to_string())?;
-        if events.len() == TAIL_PAGE as usize {
-            return Err(format!(
-                "a poll of tenant {id} filled its page of {TAIL_PAGE} events"
-            ));
+    for (id, mut follow) in due {
+        let mut fresh = Vec::new();
+        for _ in 0..TAIL_PAGES_PER_POLL {
+            let read = follow.next_read();
+            let after = read.after.map(|(at, id)| AuditCursor { at, id });
+            let page = depot
+                .audit_since(&id, &AuditFilter::All, read.from, after.as_ref(), TAIL_PAGE)
+                .await
+                .map_err(|error| error.to_string())?;
+            let step = follow.accept(&page, page.len() == TAIL_PAGE as usize);
+            fresh.extend(step.fresh);
+            if !step.more {
+                break;
+            }
         }
         if let Some(connection) = locked(tails).get_mut(&id) {
-            tail::undelivered(&mut connection.delivered, events);
-            if now > connection.last_poll {
-                connection.last_poll = now;
+            connection.follow = follow;
+            for event in fresh {
+                if !connection.delivered.insert(event.id.clone()) {
+                    return Err(format!(
+                        "a tail of tenant {id} delivered event {} twice",
+                        event.id
+                    ));
+                }
             }
         }
     }
@@ -214,7 +227,7 @@ pub(crate) struct Expected {
 #[derive(Clone, Debug)]
 pub(crate) struct Tail {
     pub(crate) connected_at: Timestamp,
-    pub(crate) last_poll: Timestamp,
+    pub(crate) follow: Follow,
     pub(crate) delivered: BTreeSet<AuditEventId>,
 }
 
@@ -568,7 +581,7 @@ impl World {
         for model in self.tenants.iter().filter(|model| !model.purged) {
             tails.entry(model.id.clone()).or_insert_with(|| Tail {
                 connected_at: now,
-                last_poll: now,
+                follow: Follow::start(now, Start::Now),
                 delivered: BTreeSet::new(),
             });
         }
@@ -590,13 +603,12 @@ impl World {
     )]
     fn start_poller(&mut self) {
         let depot = Arc::clone(&self.shared.depot);
-        let clock = Arc::clone(&self.shared.clock);
         let tails = Arc::clone(&self.audit.tails);
         let errors = Arc::clone(&self.audit.errors);
         self.audit.poller = Some(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(TAIL_INTERVAL).await;
-                if let Err(error) = poll_connections(&depot, &*clock, &tails).await {
+                if let Err(error) = poll_connections(&depot, &tails).await {
                     locked(&errors).push(error);
                 }
             }

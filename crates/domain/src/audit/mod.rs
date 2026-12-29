@@ -7,7 +7,6 @@
 pub mod follow;
 mod net;
 pub mod query;
-pub mod tail;
 
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

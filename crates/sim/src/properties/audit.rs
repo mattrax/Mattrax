@@ -367,7 +367,7 @@ impl World {
     pub(crate) async fn converged_audit(&mut self) -> Result<(), Failure> {
         self.refresh_tails()?;
         self.audit.stop_poller();
-        poll_connections(&self.shared.depot, &*self.shared.clock, &self.audit.tails)
+        poll_connections(&self.shared.depot, &self.audit.tails)
             .await
             .map_err(|error| Failure::new("audit-read", error))?;
         let tails: BTreeMap<TenantId, _> = locked(&self.audit.tails).clone().into_iter().collect();
