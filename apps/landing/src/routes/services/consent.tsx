@@ -4,7 +4,7 @@ import { For, Show } from "solid-js";
 import { AuthShell, ErrorAlert, ServerIdentity, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
-import { hostOf, isServerOrigin, MATTRAX_CLOUD_ORIGIN, originOf } from "~/lib/server-origin";
+import { hostOf, isServerOrigin, MATTRAX_CLOUD_ORIGIN, originOf } from "~/site/server-origin";
 import { authClient, authError } from "~/services/auth-client";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");

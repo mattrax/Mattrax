@@ -11,7 +11,7 @@ import {
 } from "~/components/services";
 import { ServicesShell, signedIn } from "~/components/services/shell";
 import { createLoader } from "~/lib/loader";
-import { hostOf, shortKey } from "~/lib/server-origin";
+import { hostOf, shortKey } from "~/site/server-origin";
 import { errorMessage, listServers } from "~/services/client";
 import type { ConnectedServer, Server, Tenant } from "~/services/client";
 import { tenantPagePath } from "~/services/paths";

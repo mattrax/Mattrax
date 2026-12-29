@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { createSequence, onReducedMotionChange } from "~/lib/motion";
+import { createSequence, onReducedMotionChange } from "~/motion/motion";
 
 type DiffKind = " " | "-" | "+";
 

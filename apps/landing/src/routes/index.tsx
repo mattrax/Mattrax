@@ -4,8 +4,8 @@ import Cta from "~/components/cta";
 import Hero from "~/components/hero";
 import PlatformStrip from "~/components/platform-strip";
 import Seo from "~/components/seo";
-import { DISCORD_URL, GITHUB_URL, SITE_URL, X_URL } from "~/lib/links";
-import { revealOnScroll } from "~/lib/motion";
+import { DISCORD_URL, GITHUB_URL, SITE_URL, X_URL } from "~/site/links";
+import { revealOnScroll } from "~/motion/motion";
 
 /** Leads with the category terms people search for; the tagline is for link previews. */
 const TITLE = "Mattrax: Open-source MDM for Windows, Apple & Android";

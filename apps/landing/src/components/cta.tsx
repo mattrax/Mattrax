@@ -1,5 +1,5 @@
 import { onCleanup, onSettled } from "solid-js";
-import { BOOK_CALL_URL, GET_STARTED_URL } from "~/lib/links";
+import { BOOK_CALL_URL, GET_STARTED_URL } from "~/site/links";
 import watermark from "~/assets/mattrax-white.webp";
 import { PillButton } from "./button";
 

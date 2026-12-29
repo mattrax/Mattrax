@@ -1,5 +1,5 @@
 import { createSignal, onSettled } from "solid-js";
-import { inView, onDocumentVisibility, onReducedMotionChange } from "~/lib/motion";
+import { inView, onDocumentVisibility, onReducedMotionChange } from "~/motion/motion";
 
 export interface TilePlayer {
   ref: (element: HTMLElement) => void;

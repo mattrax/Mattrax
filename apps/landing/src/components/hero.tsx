@@ -1,5 +1,5 @@
-import { GET_STARTED_URL } from "~/lib/links";
-import { prefersReducedMotion } from "~/lib/motion";
+import { GET_STARTED_URL } from "~/site/links";
+import { prefersReducedMotion } from "~/motion/motion";
 import { PillButton } from "./button";
 import CommitFlow from "./commit-flow";
 

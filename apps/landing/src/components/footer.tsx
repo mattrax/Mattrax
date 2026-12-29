@@ -4,7 +4,7 @@ import {
   DOCS_URL,
   GITHUB_URL,
   LEGAL_URL,
-} from "~/lib/links";
+} from "~/site/links";
 import { BookOpenIcon, DiscordIcon, GithubIcon, ScaleIcon } from "./icons";
 
 const linkClass =

@@ -14,10 +14,15 @@ import {
 } from "~/components/services";
 import { ServicesShell, signedIn } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
-import { openTenantBilling } from "~/lib/billing";
 import { createLoader } from "~/lib/loader";
-import { errorMessage, getTenant } from "~/services/client";
+import { errorMessage, getTenant, servicesFetch } from "~/services/client";
+import { tenantBillingPath } from "~/services/paths";
 import type { ConnectedServer, Tenant } from "~/services/client";
+
+async function openTenantBilling(server: string, tenant: string) {
+  const session = await servicesFetch<{ kind: "checkout" | "portal"; url: string }>(tenantBillingPath(server, tenant), { method: "POST" });
+  window.location.assign(session.url);
+}
 
 const DetailRowSkeleton = () => (
   <div class="grid min-h-12 gap-1 py-2.5 first:pt-0 last:pb-0 sm:grid-cols-[10rem_1fr] sm:items-center sm:gap-4">
