@@ -15,7 +15,7 @@ use crate::state::{Defs, Popup, State, Template, Workspace};
 use crate::ui::{self, ROW_H, Tone};
 use crate::view::Ctx;
 
-const ACTION_H: f32 = 32.0;
+const ACTION_H: f32 = 28.0;
 const RADIUS: f32 = 6.0;
 
 pub fn view(s: &State, ctx: &mut Ctx) -> El {
@@ -80,8 +80,13 @@ fn action(k: &Kit, key: &str, glyph: &'static Icon, label: &str, shortcut: &str)
         .press(k.c.pressed)
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .child(icon(glyph, 16.0).color(k.c.icon_base))
-        .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_base))
+        .child(icon(glyph, 16.0).color(k.c.icon_muted).group_color(k.c.icon_base))
+        .child(
+            text(label.to_owned())
+                .font(k.ty.text_small_medium)
+                .color(k.c.text_weak)
+                .group_color(k.c.text_base),
+        )
         .child(ui::spacer());
     if !shortcut.is_empty() {
         item = item.child(ui::faint(k, shortcut.to_owned()).group_opacity(0.0, 1.0));
@@ -170,7 +175,7 @@ fn file_row(s: &State, k: &Kit, path: &Path, kind: Option<Kind>) -> El {
     item = item.child(ui::badge(k, letter, open).key("badge")).child(
         text(name)
             .key("name")
-            .font(k.ty.ui)
+            .font(k.ty.text_small)
             .color(if open { k.c.text_strong } else { k.c.text_base })
             .truncate()
             .grow(1.0)
@@ -208,6 +213,7 @@ fn disclosure(k: &Kit, key: String, title: El, count: Option<usize>, collapsed: 
     };
     let mut item = row()
         .key(key)
+        .hover_group()
         .w_full()
         .h(ROW_H)
         .px(6.0)
@@ -270,7 +276,15 @@ fn library_section(s: &State, k: &Kit) -> El {
     )
 }
 
+fn quiet_palette(k: &Kit) -> Kit {
+    let mut quiet = k.clone();
+    quiet.c.text_base = k.c.text_weak;
+    quiet.c.icon_muted = k.c.icon_faint;
+    quiet
+}
+
 fn filter_field(s: &State, k: &Kit) -> El {
+    let quiet = quiet_palette(k);
     let mut field = TextInput::new(&s.library_query)
         .placeholder("Filter definitions")
         .leading_icon(&MAGNIFYING_GLASS)
@@ -281,7 +295,7 @@ fn filter_field(s: &State, k: &Kit) -> El {
     if !s.library_query.text.is_empty() {
         field = field.trailing(clear_filter(k));
     }
-    field.build(k)
+    field.build(&quiet)
 }
 
 fn clear_filter(k: &Kit) -> El {
@@ -306,8 +320,9 @@ fn library_groups(s: &State, k: &Kit, groups: Vec<library::Group>, filtering: bo
             k,
             key,
             text(group.header)
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
+                .font(k.ty.text_small_medium)
+                .color(k.c.text_weak)
+                .group_color(k.c.text_base),
             Some(count),
             collapsed,
         ));
@@ -343,8 +358,9 @@ fn entry_row(k: &Kit, entry: library::Entry) -> El {
         .on_press(move |s: &mut State| s.pick_library(&press_target, &press_title))
         .child(
             text(title)
-                .font(k.ty.ui)
-                .color(k.c.text_base)
+                .font(k.ty.text_small)
+                .color(k.c.text_weak)
+                .group_color(k.c.text_base)
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),

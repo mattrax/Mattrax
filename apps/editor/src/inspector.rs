@@ -3,8 +3,9 @@
 use std::fmt::Display;
 
 use mttx_definitions::{Availability, Setting};
-use rune::{El, ScrollSpec, TextStyle, col, row, text};
-use rune_kit::{Badge, Collapsible, ControlSize, CopyButton, Kit};
+use rune::{Anim, Color, Curve, Cursor, Drag, Easing, El, Phase, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune_kit::{Badge, Collapsible, ControlSize, CopyButton, IconButton, IconButtonVariant, Kit};
+use rune_theme_opencode::icons::XMARK_SMALL;
 
 use crate::edits::child;
 use crate::form::{Section, label_of};
@@ -14,7 +15,115 @@ use crate::view::Ctx;
 
 pub const SECTION_KEY: &str = "inspector:section";
 
-pub fn view(s: &State, ctx: &mut Ctx) -> El {
+const GAP: f32 = 8.0;
+const GRIP_W: f32 = 8.0;
+const OPEN_FADE: Anim = Anim::new(Curve::tween(
+    0.0325,
+    Easing::Piecewise(&[
+        [0.0, 0.0],
+        [0.23, 0.074],
+        [0.46, 0.267],
+        [0.69, 0.545],
+        [0.92, 0.875],
+        [1.0, 1.0],
+    ]),
+));
+const CLOSE_FADE: Anim = Anim::new(Curve::tween(
+    0.4,
+    Easing::Piecewise(&[
+        [0.0, 0.0],
+        [0.4035, 0.0],
+        [0.45, 0.267],
+        [0.5, 0.475],
+        [0.55, 0.627],
+        [0.6, 0.736],
+        [0.65, 0.814],
+        [0.7, 0.87],
+        [0.75, 0.909],
+        [0.8, 0.937],
+        [0.9, 0.97],
+        [1.0, 1.0],
+    ]),
+));
+
+pub fn panel(s: &State, ctx: &mut Ctx, top: f32) -> El {
+    let open = s.inspector.is_open();
+    let width = s.inspector.width();
+    let body = col()
+        .key("inspector-body")
+        .w(width)
+        .h_full()
+        .min_h(0.0)
+        .pt(top)
+        .pb(GAP)
+        .opacity(if open { 1.0 } else { 0.0 })
+        .opacity_motion(if open { OPEN_FADE } else { CLOSE_FADE })
+        .child(card(s, ctx));
+    let mut slot = col()
+        .key("inspector-slot")
+        .role("region")
+        .label("Inspector")
+        .w(if open { width + GAP } else { 0.0 })
+        .h_full()
+        .min_h(0.0)
+        .motion(ui::SIDE_SPRING)
+        .clip_soft(0.0)
+        .child(body);
+    if open {
+        slot = slot.child(grip());
+    } else {
+        slot = slot.a11y_hidden();
+    }
+    slot
+}
+
+fn card(s: &State, ctx: &mut Ctx) -> El {
+    let k = ctx.k;
+    let close = IconButton::new(&XMARK_SMALL)
+        .variant(IconButtonVariant::GhostMuted)
+        .help("Hide details")
+        .on_press(|s: &mut State| s.inspector.toggle())
+        .build(k);
+    let header = ui::panel_header(
+        k,
+        "inspector-header",
+        text("Details").font(k.ty.text_small_medium).color(k.c.text_muted),
+        close,
+    );
+    col()
+        .key("inspector-card")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .radius(k.radius.lg)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_muted)
+        .clip_rounded(k.radius.lg)
+        .child(header)
+        .child(content(s, ctx))
+}
+
+fn grip() -> El {
+    el()
+        .key("inspector-grip")
+        .absolute(0.0, 0.0)
+        .w(GRIP_W)
+        .h_full()
+        .hit()
+        .fill(Color::TRANSPARENT)
+        .cursor(Cursor::ResizeColumn)
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+            Phase::Down => d.data = s.inspector.width(),
+            Phase::Move => {
+                s.inspector.set_width(d.data - d.dx);
+                tx.instant();
+            }
+            Phase::Up => {}
+        })
+        .on_double_press(|s: &mut State| s.inspector.reset_width())
+}
+
+fn content(s: &State, ctx: &mut Ctx) -> El {
     let k = ctx.k;
     let mut panel = col().w_full().gap(16.0).padding(16.0);
     match s.focus.as_deref() {

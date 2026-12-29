@@ -5,17 +5,19 @@
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use mttx_client::definitions::attach;
 use mttx_client::{Context, Files, Mode};
 use mttx_config::{
-    ConfigFiles, DefinitionSourceSpec, DefinitionSpecSite, Resolved, ResolvedConfig, TenantConfig,
+    ConfigFiles, DefinitionSourceSpec, DefinitionSpecSite, DiskFiles, Resolved, ResolvedConfig,
+    TenantConfig, discover, resolve,
 };
 use mttx_definitions::Source;
 use mttx_domain::{SystemClock, SystemEntropy};
-use mttx_egress::ReqwestEgress;
+use mttx_egress::{Egress, Error as EgressError, Policy, ReqwestEgress, Request, SendFuture};
 use rune::{AppHandle, Tx};
 
 use crate::state::State;
@@ -100,52 +102,107 @@ fn load(mut resolved: Resolved) -> Result<Vec<Source>, String> {
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
-    let egress = ReqwestEgress::new(concat!("mattrax-editor/", env!("CARGO_PKG_VERSION")))
-        .map_err(|error| error.to_string())?;
     let context = Context {
         clock: Arc::new(SystemClock),
         entropy: Arc::new(SystemEntropy),
-        egress: Arc::new(egress),
+        egress: Arc::new(LazyEgress::default()),
         files: Arc::new(FsFiles),
         credentials_path: PathBuf::new(),
         oidc_token: None,
         github_oidc: None,
         services_url: None,
     };
-    let cache = cache_dir()?;
+    let cache = mttx_client::definitions::cache_dir()?;
     runtime
         .block_on(attach(&context, &mut resolved, &cache, false))
         .map_err(|error| error.to_string())
 }
 
-/// The definitions directory `mttx` uses: `XDG_CACHE_HOME` or `~/.cache`, then `mattrax/definitions`.
-fn cache_dir() -> Result<PathBuf, String> {
-    if let Some(xdg) = non_empty_env("XDG_CACHE_HOME") {
-        return Ok(PathBuf::from(xdg).join("mattrax/definitions"));
+/// The definitions of `origin`, loaded on the calling thread.
+fn run(origin: Origin) -> Result<Vec<Source>, String> {
+    match origin {
+        Origin::Standalone => standalone_resolved().and_then(load),
+        Origin::Folder(resolved) => load(*resolved),
     }
-    let home = non_empty_env("HOME")
-        .ok_or_else(|| "HOME is not set; cannot locate the definitions cache".to_owned())?;
-    Ok(PathBuf::from(home).join(".cache/mattrax/definitions"))
 }
 
-fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+/// The resolved configuration in `dir`, found the way the window finds it when it opens a folder.
+fn resolve_folder(dir: &Path) -> Result<Resolved, String> {
+    let config = discover(&DiskFiles, dir)
+        .ok_or_else(|| format!("No mattrax.yaml in {}", dir.display()))?;
+    resolve(&config, &Overlay::new(&config, None)).map_err(|_| {
+        "mattrax.yaml has errors, so its definitions were not loaded".to_owned()
+    })
+}
+
+/// A definition load started before the window exists: for the standalone session, or the folder
+/// the editor was started with.
+pub struct Preload {
+    pub standalone: bool,
+    pub receiver: Receiver<Result<Vec<Source>, String>>,
+}
+
+/// Starts loading the definitions of `initial` on a background thread, when the command line alone
+/// says which they are: no path, or a folder. Other paths load once the window has opened.
+pub fn preload(initial: Option<&Path>) -> Option<Preload> {
+    let (standalone, folder) = match initial {
+        None => (true, None),
+        Some(dir) if dir.is_dir() => (false, Some(dir.to_path_buf())),
+        Some(_) => return None,
+    };
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let result = match folder {
+            None => run(Origin::Standalone),
+            Some(dir) => resolve_folder(&dir).and_then(load),
+        };
+        let _ = sender.send(result);
+    });
+    Some(Preload { standalone, receiver })
 }
 
 /// Loads `origin`'s definitions on a background thread and hands the result to `finish_definitions`.
-pub fn spawn(handle: AppHandle<State>, generation: u64, origin: Origin) {
+/// A `preloaded` load is awaited first; if it failed to report, `origin` is loaded instead.
+pub fn spawn(
+    handle: AppHandle<State>,
+    generation: u64,
+    origin: Origin,
+    preloaded: Option<Receiver<Result<Vec<Source>, String>>>,
+) {
     thread::spawn(move || {
-        let result = match origin {
-            Origin::Standalone => standalone_resolved().and_then(load),
-            Origin::Folder(resolved) => load(*resolved),
+        let result = match preloaded.map(|receiver| receiver.recv()) {
+            Some(Ok(result)) => result,
+            Some(Err(_)) | None => run(origin),
         };
         handle.update(move |state: &mut State, _tx: &mut Tx| {
             state.finish_definitions(generation, result);
         });
     });
+}
+
+/// The network seam, built on first use: a cached definition source never sends a request, so the
+/// HTTP clients (and their TLS roots) are only paid for when one is fetched.
+#[derive(Default)]
+struct LazyEgress(OnceLock<Result<ReqwestEgress, String>>);
+
+impl LazyEgress {
+    fn client(&self) -> Result<&ReqwestEgress, EgressError> {
+        match self.0.get_or_init(|| {
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            ReqwestEgress::new(concat!("mattrax-editor/", env!("CARGO_PKG_VERSION")))
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(egress) => Ok(egress),
+            Err(error) => Err(EgressError::new(error.clone())),
+        }
+    }
+}
+
+impl Egress for LazyEgress {
+    fn send(&self, policy: Policy, request: Request) -> SendFuture<'_> {
+        Box::pin(async move { self.client()?.send(policy, request).await })
+    }
 }
 
 /// `mttx`'s files seam on the local disk.

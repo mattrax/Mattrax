@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mttx_config::{DiskFiles, PolicyEntry, Resolved, discover, resolve};
 use mttx_definitions::{Scope, Setting, Source};
@@ -14,7 +15,7 @@ use rune::{AppHandle, FileDialogOptions, FileDialogResult, TextEdit, Tx};
 use rune_kit::shell::PaneState;
 use serde_json::{Map, Value};
 
-use crate::definitions::{self, Origin, Overlay};
+use crate::definitions::{self, Origin, Overlay, Preload};
 use crate::document::{self, Doc, Kind, Problem};
 use crate::edits;
 use crate::form::{self, Section};
@@ -31,6 +32,7 @@ pub enum Popup {
     Target,
     Signature,
     New,
+    AppMenu,
 }
 
 #[derive(Clone, Copy)]
@@ -99,8 +101,19 @@ fn entry_target(entry: &PolicyEntry) -> Target {
     }
 }
 
+/// How long the window waits, when it opens, for definitions preloaded from the command line.
+const PRELOAD_WAIT: Duration = Duration::from_millis(250);
+
+struct PendingDefinitions {
+    generation: u64,
+    origin: Origin,
+    receiver: Receiver<Result<Vec<Source>, String>>,
+}
+
 pub struct State {
     pub handle: Option<AppHandle<State>>,
+    pub preload: Option<Preload>,
+    pending: Option<PendingDefinitions>,
     pub sidebar: PaneState,
     pub inspector: PaneState,
     pub view: View,
@@ -135,6 +148,8 @@ impl State {
     pub fn blank() -> Self {
         Self {
             handle: None,
+            preload: None,
+            pending: None,
             sidebar: PaneState::new(248.0).range(200.0, 380.0),
             inspector: PaneState::new(320.0).range(260.0, 520.0).collapsed(),
             view: View::Form,
@@ -165,15 +180,44 @@ impl State {
         }
     }
 
-    pub fn start(handle: AppHandle<State>, initial: Option<PathBuf>) -> Self {
+    pub fn start(
+        handle: AppHandle<State>,
+        initial: Option<PathBuf>,
+        preload: Option<Preload>,
+    ) -> Self {
         let mut state = Self::blank();
         state.handle = Some(handle);
+        state.preload = preload;
         match initial {
             Some(path) if path.is_dir() => state.open_folder(path),
             Some(path) => state.open_standalone(path, false),
             None => state.set_standalone(),
         }
+        state.settle_definitions();
         state
+    }
+
+    /// Waits briefly for preloaded definitions, so the first frame already has them. Past the
+    /// deadline the wait moves to a background thread, which reports back like any other load.
+    fn settle_definitions(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        match pending.receiver.recv_timeout(PRELOAD_WAIT) {
+            Ok(result) => self.finish_definitions(pending.generation, result),
+            Err(RecvTimeoutError::Timeout) => definitions::spawn(
+                handle,
+                pending.generation,
+                pending.origin,
+                Some(pending.receiver),
+            ),
+            Err(RecvTimeoutError::Disconnected) => {
+                definitions::spawn(handle, pending.generation, pending.origin, None);
+            }
+        }
     }
 
     pub fn document_kind(&self) -> Option<Kind> {
@@ -210,6 +254,7 @@ impl State {
     fn load_definitions(&mut self, root: Option<PathBuf>) {
         self.generation += 1;
         self.definitions_root = root.clone();
+        let standalone = root.is_none();
         let origin = match root {
             None => Origin::Standalone,
             Some(_) => match self
@@ -228,8 +273,19 @@ impl State {
             },
         };
         self.defs = Defs::Loading;
-        if let Some(handle) = self.handle.clone() {
-            definitions::spawn(handle, self.generation, origin);
+        match self.preload.take().filter(|preload| preload.standalone == standalone) {
+            Some(preload) => {
+                self.pending = Some(PendingDefinitions {
+                    generation: self.generation,
+                    origin,
+                    receiver: preload.receiver,
+                });
+            }
+            None => {
+                if let Some(handle) = self.handle.clone() {
+                    definitions::spawn(handle, self.generation, origin, None);
+                }
+            }
         }
     }
 

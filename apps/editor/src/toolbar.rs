@@ -1,17 +1,22 @@
 //! The main panel's header: the document's breadcrumb and its controls.
 
 use mttx_policy::DocumentKind;
-use rune::{El, Tx, row};
-use rune_kit::{Button, ButtonVariant, IconButton, Kit, SegmentedControl};
+use rune::{El, Tx, el, icon, row};
+use rune_kit::shell::Toolbar;
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, SegmentedControl};
 use rune_theme_opencode::icons;
 
 use crate::document::Kind;
 use crate::state::{State, View};
 use crate::view::Ctx;
 use crate::{signature, target, ui};
+use crate::ui::SIDE_SPRING;
 
-pub fn header(s: &State, ctx: &mut Ctx) -> El {
+pub fn bar(s: &State, ctx: &mut Ctx) -> Toolbar {
     let k = ctx.k;
+    if s.doc.is_none() {
+        return Toolbar::new();
+    }
     let mut trailing = row().gap(8.0).items_center();
     if let Some(Kind::Policy(kind)) = s.document_kind() {
         trailing = trailing.child(target::control(s, ctx, kind));
@@ -30,7 +35,7 @@ pub fn header(s: &State, ctx: &mut Ctx) -> El {
     trailing = trailing
         .child(segmented(s, k))
         .child(inspector_toggle(s, k));
-    ui::panel_header(k, "header", breadcrumb(s, k), trailing)
+    Toolbar::new().leading(breadcrumb(s, k)).trailing(trailing)
 }
 
 fn breadcrumb(s: &State, k: &Kit) -> El {
@@ -54,7 +59,7 @@ fn breadcrumb(s: &State, k: &Kit) -> El {
         .gap(6.0)
         .items_center()
         .help(path.unwrap_or_else(|| "Untitled".to_owned()))
-        .child(ui::badge(k, platform.letter, true).help(platform.name));
+        .child(ui::badge(k, platform.letter, false).help(platform.name));
     if let Some(folder) = folder {
         crumb = crumb
             .child(ui::muted(k, folder))
@@ -84,14 +89,28 @@ fn segmented(s: &State, k: &Kit) -> El {
 }
 
 fn inspector_toggle(s: &State, k: &Kit) -> El {
-    let glyph = if s.inspector.is_open() {
-        &icons::LAYOUT_RIGHT_FULL
-    } else {
-        &icons::LAYOUT_RIGHT
-    };
-    IconButton::new(glyph)
-        .help("Toggle inspector")
-        .shortcut("⌘I")
-        .on_press(|s: &mut State| s.inspector.toggle())
-        .build(k)
+    let open = s.inspector.is_open();
+    IconButton::from_el_with(move |ink| {
+        el().size(16.0, 16.0)
+            .child(
+                icon(&icons::LAYOUT_RIGHT_FULL, 16.0)
+                    .color(ink)
+                    .absolute(0.0, 0.0)
+                    .opacity(if open { 1.0 } else { 0.0 })
+                    .opacity_motion(SIDE_SPRING),
+            )
+            .child(
+                icon(&icons::LAYOUT_RIGHT, 16.0)
+                    .color(ink)
+                    .absolute(0.0, 0.0)
+                    .opacity(if open { 0.0 } else { 1.0 })
+                    .opacity_motion(SIDE_SPRING),
+            )
+    })
+    .variant(IconButtonVariant::GhostMuted)
+    .help("Toggle details")
+    .shortcut("⌘I")
+    .on_press(|s: &mut State| s.inspector.toggle())
+    .build(k)
+    .key("inspector-toggle")
 }

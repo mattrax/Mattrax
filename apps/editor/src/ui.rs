@@ -1,4 +1,4 @@
-use rune::{Color, El, TextStyle, col, el, row, text};
+use rune::{Color, El, Spring, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::document::Kind;
@@ -6,6 +6,7 @@ use mttx_policy::DocumentKind;
 
 pub const BAR_H: f32 = 48.0;
 pub const ROW_H: f32 = 28.0;
+pub const SIDE_SPRING: Spring = Spring::new(0.3, 0.0);
 
 pub fn label(k: &Kit, value: impl Into<String>) -> El {
     text(value.into()).font(k.ty.ui).color(k.c.text_base)
