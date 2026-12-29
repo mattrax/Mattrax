@@ -3,13 +3,13 @@
 //! step's background work has drained; the request wrapper (`World::finish`)
 //! judges every response as it arrives; liveness runs once after healing.
 
-use crate::apple::AppleWorld;
-use crate::audit::AuditLedger;
-use crate::ci::CiWorld;
-use crate::env::Env;
-use crate::failure::Failure;
-use crate::saml::SamlWorld;
-use crate::services::ServicesWorld;
+use crate::base::failure::Failure;
+use crate::domains::apple::AppleWorld;
+use crate::domains::audit::AuditLedger;
+use crate::domains::ci::CiWorld;
+use crate::domains::saml::SamlWorld;
+use crate::domains::services::ServicesWorld;
+use crate::state::env::Env;
 
 pub(crate) mod access;
 

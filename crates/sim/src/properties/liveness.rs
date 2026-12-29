@@ -1,15 +1,15 @@
 //! Healing and liveness: after the faults stop and the timers run, every
 //! "eventually" holds.
 
-use crate::apple::AppleWorld;
-use crate::audit::AuditLedger;
-use crate::env::Env;
-use crate::services::ServicesWorld;
+use crate::domains::apple::AppleWorld;
+use crate::domains::audit::AuditLedger;
+use crate::domains::services::ServicesWorld;
+use crate::state::env::Env;
 use mttx_authz::{Server, Sweep, System};
 use mttx_domain::audit::SystemTask;
 
-use crate::apple::REPUSH_SECONDS;
-use crate::failure::Failure;
+use crate::base::failure::Failure;
+use crate::domains::apple::REPUSH_SECONDS;
 
 /// Liveness after healing: every action on a device the server can still
 /// reach finished. Every Apple device with a due command was pushed within
@@ -82,7 +82,7 @@ pub(crate) async fn converged(
             !tenant.purged
                 && tenant
                     .deleted_at
-                    .is_some_and(|at| now - at > crate::config::RESTORE_WINDOW + 3600)
+                    .is_some_and(|at| now - at > crate::base::config::RESTORE_WINDOW + 3600)
         })
         .next()
     {

@@ -1,9 +1,9 @@
 //! Sessions follow the IdP and the clock, and sign-out is immediate (02).
 
-use crate::env::Env;
-use crate::env::MAX_SESSION_AGE;
-use crate::failure::{Auth, Failure};
-use crate::services::ServicesWorld;
+use crate::base::failure::{Auth, Failure};
+use crate::domains::services::ServicesWorld;
+use crate::state::env::Env;
+use crate::state::env::MAX_SESSION_AGE;
 use http::Method;
 
 /// Sessions the server shouldn't accept as they stand: each is probed once,

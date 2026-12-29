@@ -1,0 +1,719 @@
+//! CI workloads: bearer tokens from GitHub Actions, AWS, a configured custom
+//! issuer and an issuer no configuration names. Each
+//! issuer is an in-process fake served through `Net`, with discovery, a JWKS
+//! and its own signing key (RS256, ES384 or ES256).
+//!
+//! The oracle is the tenant's active configuration: a token is accepted
+//! exactly when one of the tenant's token providers names its issuer and
+//! audience and its signature and expiry verify, and it then holds the union
+//! of the roles of the entries that match its subject and claims. A token
+//! never matches a sign-in provider's entries, and a session never matches a
+//! token provider's.
+
+use crate::base::grants::{
+    AWS_ACCOUNT, CiAudience, CiGrant, CiIssuer, CiRole, CiSubject, Permission,
+};
+use crate::base::grants::{AWS_NAMESPACE, CI_GROUP, REPOSITORY_ID};
+use crate::base::trace::CiAction;
+use crate::base::trace::{CiRoute, CiToken};
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bytes::Bytes;
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use mttx_domain::{DeploymentId, EntropyRng};
+use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
+use mttx_testkit::TestRequest;
+use p256::ecdsa::signature::Signer as _;
+use p256::elliptic_curve::Generate as _;
+use serde_json::{Value, json};
+
+use crate::base::failure::{Failure, Reply};
+use crate::base::grants::Extras;
+use crate::base::seams::Prng;
+use crate::base::tenant::{DeploymentModel, TenantModel};
+use crate::base::trace::Action;
+use crate::domains::saml::SamlWorld;
+use crate::infra::ctx::Ctx;
+use crate::infra::fake_services::ServicesFake;
+use crate::state::env::Env;
+
+/// How long a minted token lives.
+const TOKEN_LIFETIME: i64 = 300;
+/// The GitHub repository ID a narrowing entry pins.
+/// The AWS claim namespace.
+/// The group a custom issuer's narrowing entry pins.
+
+/// How an issuer signs.
+enum Signer {
+    /// The testkit's RSA key, which the world's own IdP signs with too.
+    Rs256,
+    Es256(p256::ecdsa::SigningKey),
+    Es384(p384::ecdsa::SigningKey),
+}
+
+/// One fake issuer: discovery and a JWKS on its host, and the key behind them.
+struct FakeIssuer {
+    issuer: String,
+    signer: Signer,
+    kid: &'static str,
+    jwks: Value,
+    fetches: AtomicU64,
+}
+
+impl FakeIssuer {
+    fn new(issuer: String, signer: Signer, kid: &'static str) -> Self {
+        let jwks = match &signer {
+            Signer::Rs256 => mttx_testkit::test_jwks(),
+            Signer::Es256(key) => {
+                let point = key.verifying_key().to_sec1_point(false);
+                ec_jwks(
+                    kid,
+                    "P-256",
+                    "ES256",
+                    point.x().map(|x| x.as_slice()),
+                    point.y().map(|y| y.as_slice()),
+                )
+            }
+            Signer::Es384(key) => {
+                let point = key.verifying_key().to_sec1_point(false);
+                ec_jwks(
+                    kid,
+                    "P-384",
+                    "ES384",
+                    point.x().map(|x| x.as_slice()),
+                    point.y().map(|y| y.as_slice()),
+                )
+            }
+        };
+        Self {
+            issuer,
+            signer,
+            kid,
+            jwks,
+            fetches: AtomicU64::new(0),
+        }
+    }
+
+    fn sign(&self, claims: &Value) -> String {
+        let alg = match self.signer {
+            Signer::Rs256 => return mttx_testkit::sign_test_token(claims),
+            Signer::Es256(_) => "ES256",
+            Signer::Es384(_) => "ES384",
+        };
+        let header = json!({ "alg": alg, "typ": "JWT", "kid": self.kid });
+        let input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let signature = match &self.signer {
+            Signer::Rs256 => Vec::new(),
+            Signer::Es256(key) => {
+                let signature: p256::ecdsa::Signature = key.sign(input.as_bytes());
+                signature.to_bytes().to_vec()
+            }
+            Signer::Es384(key) => {
+                let signature: p384::ecdsa::Signature = key.sign(input.as_bytes());
+                signature.to_bytes().to_vec()
+            }
+        };
+        format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+
+    fn answer(&self, request: &Request) -> (StatusCode, Value) {
+        self.fetches.fetch_add(1, Ordering::Relaxed);
+        match (&request.method, request.url.path()) {
+            (&Method::GET, "/.well-known/openid-configuration") => (
+                StatusCode::OK,
+                json!({
+                    "issuer": self.issuer,
+                    "jwks_uri": format!("{}/.well-known/jwks", self.issuer),
+                    "response_types_supported": ["id_token"],
+                    "subject_types_supported": ["public"],
+                    "id_token_signing_alg_values_supported": ["RS256", "ES256", "ES384"],
+                }),
+            ),
+            (&Method::GET, "/.well-known/jwks") => (StatusCode::OK, self.jwks.clone()),
+            _ => (StatusCode::NOT_FOUND, json!({ "error": "not_found" })),
+        }
+    }
+}
+
+fn ec_jwks(kid: &str, curve: &str, alg: &str, x: Option<&[u8]>, y: Option<&[u8]>) -> Value {
+    json!({ "keys": [{
+        "kty": "EC",
+        "use": "sig",
+        "alg": alg,
+        "kid": kid,
+        "crv": curve,
+        "x": URL_SAFE_NO_PAD.encode(x.unwrap_or_default()),
+        "y": URL_SAFE_NO_PAD.encode(y.unwrap_or_default()),
+    }] })
+}
+
+impl Egress for FakeIssuer {
+    fn send(&self, _policy: Policy, request: Request) -> SendFuture<'_> {
+        let (status, body) = self.answer(&request);
+        Box::pin(async move {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            Ok(Response {
+                status,
+                headers,
+                body: Bytes::from(body.to_string()),
+            })
+        })
+    }
+}
+
+/// This module's part of a world: the fake issuers, by kind.
+pub(crate) struct CiWorld {
+    issuers: BTreeMap<CiIssuer, Arc<FakeIssuer>>,
+}
+
+impl CiWorld {
+    pub(crate) fn new(ctx: &Ctx<'_>) -> Self {
+        let mut rng = EntropyRng::new(&**ctx.entropy);
+        let url = |issuer: CiIssuer| format!("https://{}", issuer.host());
+        let issuers: BTreeMap<CiIssuer, Arc<FakeIssuer>> = [
+            (
+                CiIssuer::Github,
+                FakeIssuer::new(url(CiIssuer::Github), Signer::Rs256, "test-key"),
+            ),
+            (
+                CiIssuer::Aws,
+                FakeIssuer::new(
+                    url(CiIssuer::Aws),
+                    Signer::Es384(p384::ecdsa::SigningKey::generate_from_rng(&mut rng)),
+                    "aws-1",
+                ),
+            ),
+            (
+                CiIssuer::Custom,
+                FakeIssuer::new(
+                    url(CiIssuer::Custom),
+                    Signer::Es256(p256::ecdsa::SigningKey::generate_from_rng(&mut rng)),
+                    "custom-1",
+                ),
+            ),
+            (
+                CiIssuer::Unknown,
+                FakeIssuer::new(
+                    url(CiIssuer::Unknown),
+                    Signer::Es256(p256::ecdsa::SigningKey::generate_from_rng(&mut rng)),
+                    "rogue-1",
+                ),
+            ),
+        ]
+        .into_iter()
+        .map(|(kind, issuer)| (kind, Arc::new(issuer)))
+        .collect();
+        for (kind, issuer) in &issuers {
+            ctx.net
+                .register(kind.host(), Arc::clone(issuer) as Arc<dyn Egress>);
+        }
+        Self { issuers }
+    }
+
+    pub(crate) fn fetches(&self, issuer: CiIssuer) -> u64 {
+        self.issuers
+            .get(&issuer)
+            .map_or(0, |issuer| issuer.fetches.load(Ordering::Relaxed))
+    }
+}
+
+/// Labels a bounded run must reach.
+pub(crate) const REQUIRED: &[&str] = &[
+    "ci-allowed",
+    "ci-denied",
+    "ci-unknown-issuer-refused",
+    "ci-wrong-audience-refused",
+];
+
+/// The CI grants of a tenant's active configuration.
+fn active_grants(tenants: &[TenantModel], tenant: usize) -> Vec<CiGrant> {
+    let model = &tenants[tenant];
+    model
+        .active
+        .and_then(|version| model.deployment(version))
+        .map(|deployment| deployment.extras.ci.clone())
+        .unwrap_or_default()
+}
+
+impl Env {
+    pub(crate) fn ci_grants(&self, tenant: usize) -> Vec<CiGrant> {
+        active_grants(&self.tenant_models, tenant)
+    }
+}
+
+/// Picks one of this module's actions, or `None` when none applies now.
+pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
+    let tenants = env.tenant_count();
+    if tenants == 0 {
+        return None;
+    }
+    let granted: Vec<usize> = (0..tenants)
+        .filter(|&tenant| !env.ci_grants(tenant).is_empty())
+        .collect();
+    let tenant = if !granted.is_empty() && prng.chance(75) {
+        prng.pick(&granted)
+    } else {
+        prng.below(tenants)
+    };
+    let grants = env.ci_grants(tenant);
+    let issuers = CiIssuer::CONFIGURABLE;
+    let mut token = if !grants.is_empty() && prng.chance(75) {
+        let grant = &grants[prng.below(grants.len())];
+        CiToken {
+            issuer: grant.issuer,
+            audience: grant.audience,
+            subject: grant.subject,
+            claim: true,
+            expired: false,
+            tampered: false,
+        }
+    } else {
+        let issuer = if prng.chance(20) {
+            CiIssuer::Unknown
+        } else {
+            prng.pick(&issuers)
+        };
+        CiToken {
+            issuer,
+            audience: prng.pick(&[CiAudience::Default, CiAudience::Default, CiAudience::Custom]),
+            subject: prng.pick(&CiSubject::pool(issuer)),
+            claim: prng.chance(60),
+            expired: false,
+            tampered: false,
+        }
+    };
+    match prng.below(100) {
+        0..=11 => token.audience = prng.pick(&[CiAudience::Wrong, CiAudience::SignIn]),
+        12..=21 => token.subject = prng.pick(&CiSubject::pool(token.issuer)),
+        22..=29 => token.expired = true,
+        30..=35 => token.tampered = true,
+        36..=43 => token.claim = false,
+        44..=51 => token.issuer = CiIssuer::Unknown,
+        _ => {}
+    }
+    let model = env.tenant(tenant);
+    let route = match prng.below(100) {
+        0..=44 => CiRoute::Read,
+        45..=69 => CiRoute::Write,
+        _ => {
+            let versions: Vec<u32> = model
+                .deployments
+                .iter()
+                .map(|deployment| deployment.version)
+                .collect();
+            let version = if versions.is_empty() || prng.chance(10) {
+                versions.iter().max().copied().unwrap_or(0) + 1
+            } else {
+                prng.pick(&versions)
+            };
+            CiRoute::Approve {
+                version,
+                force: prng.chance(60),
+            }
+        }
+    };
+    Some(Action::Ci(CiAction::Call {
+        tenant,
+        replica: prng.below(env.replica_count()),
+        route,
+        token,
+    }))
+}
+
+/// Draws the CI part of a generated configuration for `tenant`.
+pub(crate) fn generate_extras(prng: &mut Prng, _tenant: usize, extras: &mut Extras) {
+    if !prng.chance(25) {
+        return;
+    }
+    for _ in 0..1 + prng.below(2) {
+        let issuer = prng.pick(&CiIssuer::CONFIGURABLE);
+        extras.ci.push(CiGrant {
+            issuer,
+            audience: if prng.chance(75) {
+                CiAudience::Default
+            } else {
+                CiAudience::Custom
+            },
+            subject: prng.pick(&CiSubject::pool(issuer)),
+            claim: prng.chance(40),
+            role: prng.pick(&CiRole::ALL),
+        });
+    }
+}
+
+/// What a configuration's grants give a token: `None` when no token provider
+/// accepts it (a `401`), otherwise the union of the matching entries' permissions.
+fn token_permissions(grants: &[CiGrant], token: &CiToken) -> Option<BTreeSet<Permission>> {
+    let providers: BTreeSet<CiAudience> = grants
+        .iter()
+        .filter(|grant| grant.issuer == token.issuer)
+        .map(|grant| grant.audience)
+        .collect();
+    if token.issuer == CiIssuer::Unknown
+        || token.expired
+        || token.tampered
+        || !providers.contains(&token.audience)
+    {
+        return None;
+    }
+    Some(
+        grants
+            .iter()
+            .filter(|grant| {
+                grant.issuer == token.issuer
+                    && grant.audience == token.audience
+                    && grant.subject == token.subject
+                    && (!grant.claim || token.claim)
+            })
+            .flat_map(|grant| grant.role.permissions())
+            .collect(),
+    )
+}
+
+/// Why the oracle expects a `401`, as a coverage label.
+fn refusal_label(grants: &[CiGrant], token: &CiToken) -> &'static str {
+    if token.issuer == CiIssuer::Unknown {
+        "ci-unknown-issuer-refused"
+    } else if !grants.iter().any(|grant| grant.issuer == token.issuer) {
+        "ci-unconfigured-issuer-refused"
+    } else if !grants
+        .iter()
+        .any(|grant| grant.issuer == token.issuer && grant.audience == token.audience)
+    {
+        if token.audience == CiAudience::SignIn {
+            "ci-sign-in-token-refused"
+        } else {
+            "ci-wrong-audience-refused"
+        }
+    } else if token.tampered {
+        "ci-tampered-refused"
+    } else {
+        "ci-expired-refused"
+    }
+}
+
+impl CiWorld {
+    /// Signs a token as its issuer would, then breaks it as the token asks.
+    fn mint(&self, env: &Env, token: &CiToken) -> String {
+        let now = env.now_unix();
+        let exp = if token.expired {
+            now - 30
+        } else {
+            now + TOKEN_LIFETIME
+        };
+        let subject = token.subject.value();
+        let mut claims = json!({
+            "iss": token.issuer.url(),
+            "aud": token.audience.value(),
+            "sub": subject,
+            "iat": now - 1,
+            "nbf": now - 1,
+            "exp": exp,
+        });
+        if let CiSubject::Person(actor) = token.subject {
+            claims["email"] = json!(actor.email());
+            claims["email_verified"] = json!(true);
+        }
+        match token.issuer {
+            CiIssuer::Github => {
+                claims["repository"] = json!("acme/fleet");
+                claims["repository_id"] = json!(if token.claim {
+                    REPOSITORY_ID.to_string()
+                } else {
+                    "987654321".to_owned()
+                });
+            }
+            CiIssuer::Aws => {
+                claims[AWS_NAMESPACE] = json!({
+                    "aws_account": if token.claim { AWS_ACCOUNT } else { "210987654321" },
+                    "source_region": "us-east-1",
+                });
+            }
+            CiIssuer::Custom | CiIssuer::Unknown => {
+                claims["groups"] = if token.claim {
+                    json!([CI_GROUP, "staff"])
+                } else {
+                    json!(["staff"])
+                };
+            }
+        }
+        let sign = |claims: &Value| match self.issuers.get(&token.issuer) {
+            Some(issuer) => issuer.sign(claims),
+            None => mttx_testkit::sign_test_token(claims),
+        };
+        let signed = sign(&claims);
+        if !token.tampered {
+            return signed;
+        }
+        claims["sub"] = json!(format!("{subject}-forged"));
+        let forged = sign(&claims);
+        let mut parts: Vec<&str> = signed.split('.').collect();
+        let payload = forged.split('.').nth(1).unwrap_or_default();
+        if parts.len() == 3 {
+            parts[1] = payload;
+        }
+        parts.join(".")
+    }
+
+    async fn bearer_call(
+        &self,
+        env: &Env,
+        cloud: &ServicesFake,
+        replica: usize,
+        method: Method,
+        path: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> Result<Reply, Failure> {
+        let replica = env.replica_slot(replica);
+        let label = format!("{method} {path} on replica {replica} (CI bearer)");
+        let mut request: TestRequest<'_> =
+            TestRequest::new(&*env.replica(replica).router, method, path).bearer(token);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        env.finish(cloud, path, &label, request).await
+    }
+
+    pub(crate) async fn act_ci(
+        &mut self,
+        env: &mut Env,
+        cloud: &ServicesFake,
+        saml: &SamlWorld,
+        action: &CiAction,
+    ) -> Result<(), Failure> {
+        let CiAction::Call {
+            tenant,
+            replica,
+            route,
+            token,
+        } = action;
+        let Some(tenant) = env.tenant_slot(*tenant) else {
+            return Ok(());
+        };
+        let deleted = env.tenant_deleted(tenant).await?;
+        let model = env.tenant(tenant).clone();
+        let active = model
+            .active
+            .and_then(|version| model.deployment(version))
+            .cloned();
+        let grants = active
+            .as_ref()
+            .map(|deployment| deployment.extras.ci.clone())
+            .unwrap_or_default();
+        let minted = self.mint(env, token);
+        env.remember_secret(minted.clone());
+        let id = &model.id;
+        let approve_id = match route {
+            CiRoute::Approve { version, .. } => Some(model.approval_target(*version)),
+            _ => None,
+        };
+        let reply = match route {
+            CiRoute::Read => {
+                self.bearer_call(
+                    env,
+                    cloud,
+                    *replica,
+                    Method::GET,
+                    &format!("/api/v1/tenants/{id}/deployments"),
+                    &minted,
+                    None,
+                )
+                .await?
+            }
+            CiRoute::Write => {
+                let Some(active) = &active else {
+                    return Ok(());
+                };
+                let extras = Extras {
+                    apple: false,
+                    ..active.extras.clone()
+                };
+                let config = saml.config_with(
+                    env,
+                    id,
+                    &active.access,
+                    active.max_devices,
+                    active.android,
+                    &extras,
+                );
+                let created = self
+                    .bearer_call(
+                        env,
+                        cloud,
+                        *replica,
+                        Method::POST,
+                        &format!("/api/v1/tenants/{id}/deployments"),
+                        &minted,
+                        Some(json!({ "config": config, "message": "ci" })),
+                    )
+                    .await?;
+                match created.body.get("id").and_then(Value::as_str) {
+                    Some(draft) if (200..300).contains(&created.status) => {
+                        self.bearer_call(
+                            env,
+                            cloud,
+                            *replica,
+                            Method::POST,
+                            &format!("/api/v1/tenants/{id}/deployments/{draft}/commit"),
+                            &minted,
+                            None,
+                        )
+                        .await?
+                    }
+                    _ => created,
+                }
+            }
+            CiRoute::Approve { force, .. } => {
+                let Some(approve_id) = &approve_id else {
+                    return Ok(());
+                };
+                self.bearer_call(
+                    env,
+                    cloud,
+                    *replica,
+                    Method::POST,
+                    &format!("/api/v1/tenants/{id}/deployments/{approve_id}/approve"),
+                    &minted,
+                    Some(json!({ "force": force })),
+                )
+                .await?
+            }
+        };
+        let fail = |detail: String| {
+            Err(Failure::new(
+                "effective-access",
+                format!(
+                    "CI {route:?} with {token:?} in tenant {tenant} returned {} {}: {detail}",
+                    reply.status, reply.body
+                ),
+            ))
+        };
+        if deleted {
+            if reply.status != 404 {
+                return fail("the tenant is deleted".to_owned());
+            }
+            env.cover("ci-deleted-tenant");
+            return Ok(());
+        }
+        let Some(permissions) = token_permissions(&grants, token) else {
+            if reply.status != 401 {
+                return fail("no token provider accepts this token".to_owned());
+            }
+            env.cover(refusal_label(&grants, token));
+            return Ok(());
+        };
+        if permissions.is_empty() {
+            if reply.status != 403 || reply.code() != Some("not-allowed") {
+                return fail("no entry matches this token".to_owned());
+            }
+            env.cover("ci-denied");
+            if let CiSubject::Person(actor) = token.subject
+                && env.role_of(actor, tenant).is_some()
+            {
+                env.cover("ci-person-subject-refused");
+            }
+            return Ok(());
+        }
+        let needed = match route {
+            CiRoute::Read => Permission::DeploymentsRead,
+            CiRoute::Write => Permission::DeploymentsWrite,
+            CiRoute::Approve { .. } => Permission::DeploymentsApprove,
+        };
+        if !permissions.contains(&needed) {
+            if reply.status != 403 || reply.code() != Some("insufficient-permission") {
+                return fail(format!("the token holds {permissions:?}, not {needed:?}"));
+            }
+            env.cover("ci-denied");
+            return Ok(());
+        }
+        match route {
+            CiRoute::Read => {
+                let listed = reply
+                    .body
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(Vec::len);
+                if reply.status != 200 || listed != Some(model.deployments.len()) {
+                    return fail(format!(
+                        "the token may read, and the model has {} deployments",
+                        model.deployments.len()
+                    ));
+                }
+                env.cover("ci-allowed");
+            }
+            CiRoute::Write => {
+                let Some(active) = active else {
+                    return Ok(());
+                };
+                let id = reply
+                    .body
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| DeploymentId::parse(id).ok());
+                let (true, Some(id)) = ((200..300).contains(&reply.status), id) else {
+                    return fail("the token may write".to_owned());
+                };
+                env.tenant_mut(tenant).record_deployment(
+                    id,
+                    &DeploymentModel {
+                        extras: Extras {
+                            apple: false,
+                            ..active.extras.clone()
+                        },
+                        ..active
+                    },
+                );
+                env.cover("ci-allowed");
+                env.cover("ci-deployed");
+            }
+            CiRoute::Approve { version, force } => {
+                let Some(target) = model.deployment(*version) else {
+                    if reply.status != 404 || reply.code() != Some("deployment-not-found") {
+                        return fail("the version doesn't exist".to_owned());
+                    }
+                    env.cover("ci-allowed");
+                    return Ok(());
+                };
+                let keeps = token_permissions(&target.extras.ci, token)
+                    .is_some_and(|after| after.contains(&Permission::DeploymentsApprove));
+                if !keeps {
+                    if reply.status != 409 || reply.code() != Some("approver-locked-out") {
+                        return fail("the token would lose deployments:approve".to_owned());
+                    }
+                    env.cover("ci-approver-locked-out");
+                    return Ok(());
+                }
+                let explained = match reply.code() {
+                    _ if (200..300).contains(&reply.status) => {
+                        env.tenant_mut(tenant).active = Some(*version);
+                        env.cover("ci-approved");
+                        true
+                    }
+                    Some("already-active") => model.active == Some(*version),
+                    Some("unacknowledged-warnings") => !force,
+                    Some(_) if target.extras.domain => reply.status == 409 || reply.status == 422,
+                    _ => false,
+                };
+                if !explained {
+                    return fail("the token may approve".to_owned());
+                }
+                env.cover("ci-allowed");
+            }
+        }
+        Ok(())
+    }
+}

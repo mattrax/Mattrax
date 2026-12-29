@@ -4,10 +4,10 @@
 //! connections, such as a stream or timer nobody cancelled, fails the step as
 //! `no-quiet`.
 
-use crate::audit::AuditLedger;
-use crate::env::Env;
-use crate::failure::Failure;
-use crate::services::ServicesWorld;
+use crate::base::failure::Failure;
+use crate::domains::audit::AuditLedger;
+use crate::domains::services::ServicesWorld;
+use crate::state::env::Env;
 
 /// Drains background work and checks that nothing else is still running.
 pub(crate) async fn quiet(

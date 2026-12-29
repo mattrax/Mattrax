@@ -8,52 +8,28 @@
 //!
 //! See `plans/refactor/13-testing.md`.
 
-mod apple;
-mod audit;
-mod ci;
-mod cli;
-mod cloud;
-mod config;
-pub mod creators;
-mod ctx;
-mod dispatch;
-mod dns;
-mod drafts;
-mod env;
-mod failure;
-mod fake_services;
-mod faults;
-mod goals;
-mod grants;
-mod idp;
-mod judge;
-mod lifecycle;
-pub mod model;
-mod net;
-mod people;
+mod actions;
+mod base;
+mod domains;
+mod drive;
+mod infra;
 mod properties;
-mod race;
-mod request;
-mod saml;
-mod seams;
-mod services;
-pub mod tear;
-mod tenant;
-pub mod trace;
-pub mod trial;
-mod util;
-pub mod world;
+mod state;
 
-pub use config::{Provider, REPLICAS, ServicesMode, WorldConfig};
-pub use creators::Creator;
-pub use failure::Failure;
-pub use model::{
+pub use actions::trial;
+pub use base::{creators, trace};
+pub use drive::{model, tear, world};
+
+pub use base::config::{Provider, REPLICAS, ServicesMode, WorldConfig};
+pub use base::creators::Creator;
+pub use base::failure::Failure;
+pub use base::people::{Actor, Grant, Role};
+pub use base::trace::{Action, EnrollTwist, Trace};
+pub use drive::model::{
     ActionRun, ChoiceRun, Recorded, RecordedRun, explore, explore_choices, property_of, replay,
     replay_choices, replay_run, shrink, shrink_choices,
 };
-pub use people::{Actor, Grant, Role};
-pub use trace::{Action, EnrollTwist, Trace};
-pub use world::World;
+pub use drive::world::World;
 
 /// The notable events every bounded run must reach, under tear and under
 /// `cargo test` (the random trials, the choice trials and the recorded
@@ -108,12 +84,12 @@ pub const REQUIRED: &[&str] = &[
 /// The coverage labels each module requires of a bounded run.
 pub fn module_required() -> Vec<&'static str> {
     [
-        services::REQUIRED,
-        apple::REQUIRED,
-        ci::REQUIRED,
-        drafts::REQUIRED,
-        saml::REQUIRED,
-        lifecycle::REQUIRED,
+        domains::services::REQUIRED,
+        domains::apple::REQUIRED,
+        domains::ci::REQUIRED,
+        domains::drafts::REQUIRED,
+        domains::saml::REQUIRED,
+        domains::lifecycle::REQUIRED,
     ]
     .concat()
 }

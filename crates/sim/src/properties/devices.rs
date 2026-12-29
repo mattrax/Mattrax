@@ -2,13 +2,13 @@
 //! platforms, in the states the model expects and recorded against the
 //! the person who confirmed it or nobody; every device's actions finished as it carried them out.
 
-use crate::apple::AppleWorld;
-use crate::env::Env;
-use crate::services::ServicesWorld;
+use crate::domains::apple::AppleWorld;
+use crate::domains::services::ServicesWorld;
+use crate::state::env::Env;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::failure::{Auth, Failure, expect};
-use crate::people::Role;
+use crate::base::failure::{Auth, Failure, expect};
+use crate::base::people::Role;
 use http::Method;
 use mttx_depot::CommandState;
 use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, still_managed};
