@@ -27,49 +27,44 @@
 )]
 
 mod admin;
-mod android;
-mod apple;
 mod auth;
-mod cloud;
-mod fake_http;
+mod devices;
+mod fakes;
 mod keys;
-mod oidc;
 mod polls;
 mod response;
-mod saml;
 mod server;
 mod util;
-mod web;
 
 pub use admin::{config_json, file_ref, secret_ref};
-pub use android::{
+pub use auth::Browser;
+pub use devices::android::{
     AndroidDevice, DeviceKey, EnrollmentStart, MdmRequest, MdmResponse, android_config,
     android_domain, android_policy, camera_policy,
 };
-pub use apple::{
+pub use devices::apple::{
     APPLE_TOPIC, ApnsIdentity, AppleCommand, AppleDevice, AppleDeviceIdentity, AppleTenant,
     CHECKIN_CONTENT_TYPE, EnrollmentProfile, MDM_PATH, ProfileService, RESULT_CONTENT_TYPE,
     ScepClient, ScepReply, mdm_signature, plist_xml, pstr,
 };
-pub use auth::Browser;
-pub use cloud::{CloudSocket, FakeCloud};
-pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-pub use keys::fake_apple_device_ca;
-pub use keys::{Credential, DpopKey, GRANT_TYPE, TestSetupSecret, sign_es256};
-pub use oidc::{
+pub use fakes::cloud::{CloudSocket, FakeCloud};
+pub use fakes::fake_http::{FakeHttp, FakeResponse, RecordedRequest};
+pub use fakes::oidc::{
     CLIENT_SECRET, GithubActions, GithubJob, IssuerKeys, OidcIssuer, discovery, sign_test_token,
     test_jwks,
 };
+pub use fakes::saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};
+pub use fakes::web::{DNS_URL, FakeWeb};
+pub use keys::fake_apple_device_ca;
+pub use keys::{Credential, DpopKey, GRANT_TYPE, TestSetupSecret, sign_es256};
 pub use polls::PollGate;
 pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
-pub use saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};
 pub use server::{
     TestServer, TestServerBuilder, TestTenant, system_grant, tenant_grant, unique_email,
 };
 pub use util::{
     PUBLIC_URL, TestClock, eventually, minimal_config, new_id, new_ulid, now, test_rng,
 };
-pub use web::{DNS_URL, FakeWeb};
 
 pub use http::{Method, StatusCode};

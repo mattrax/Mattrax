@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use mttx_domain::{Clock, SystemClock};
 
-use crate::fake_http::{FakeHttp, FakeResponse, RecordedRequest};
+use crate::fakes::fake_http::{FakeHttp, FakeResponse, RecordedRequest};
 use crate::util::PUBLIC_URL;
 
 const KID: &str = "test-key";

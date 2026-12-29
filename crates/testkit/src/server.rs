@@ -19,11 +19,11 @@ use mttx_storage::{MemoryStorage, Storage};
 use ruse::test::TestRequest;
 use sha2::Digest as _;
 
+use crate::fakes::oidc::OidcIssuer;
+use crate::fakes::web::{DNS_URL, FakeWeb, WebEgress};
 use crate::keys::Credential;
-use crate::oidc::OidcIssuer;
 use crate::polls::PollGate;
 use crate::util::{PUBLIC_URL, minimal_config};
-use crate::web::{DNS_URL, FakeWeb, WebEgress};
 
 /// A fresh email address on `example.test`.
 pub fn unique_email(tag: &str) -> Email {
@@ -226,7 +226,7 @@ impl TestServerBuilder {
         if settings.services_url.is_some() && self.cloud.is_none() {
             state
                 .services
-                .set_client_secret(crate::oidc::CLIENT_SECRET.to_owned());
+                .set_client_secret(crate::fakes::oidc::CLIENT_SECRET.to_owned());
         }
         ApiState::trust_apple_device_identity_ca(
             &mut state,
