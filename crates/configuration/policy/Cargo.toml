@@ -9,8 +9,8 @@ publish = false
 workspace = true
 
 [dependencies]
-apple-certs = { path = "../apple-certs" }
-apple-dm-policy = { path = "../apple-dm-policy" }
+apple-certs = { path = "../../protocols/apple-certs" }
+apple-dm-policy = { path = "../../protocols/apple-dm-policy" }
 base64 = "0.23"
 mttx-definitions = { workspace = true }
 mttx-source = { workspace = true }

@@ -130,7 +130,7 @@ fn shares(label: &str) -> bool {
 pub struct MattraxHost;
 
 /// A tear failure naming the property, with the labelled choice trace to save
-/// under `crates/sim/regressions/` once the bug is fixed.
+/// under `crates/testing/sim/regressions/` once the bug is fixed.
 fn failure(failure: &sim::Failure) -> Failure {
     let trace = serde_json::to_string(&failure.trace).unwrap_or_default();
     Failure::assert(

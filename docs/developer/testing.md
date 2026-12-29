@@ -1,7 +1,7 @@
 ---
 title: "Testing Mattrax"
 titleSuffix: "Mattrax Docs"
-description: "How Mattrax is tested: property tests, the simulated Mattrax world in crates/sim, recorded choice traces, and how to add a property or replay a failure."
+description: "How Mattrax is tested: property tests, the simulated Mattrax world in crates/testing/sim, recorded choice traces, and how to add a property or replay a failure."
 ---
 
 # Testing
@@ -18,13 +18,13 @@ exactly.
 | --- | --- | --- | --- |
 | Unit and example tests | One function or one scenario, and pinned regressions, including replayed choice traces. | `cargo test` | Every PR |
 | Property tests | A rule over every generated input to one function or type, with no history. | `tear-pbt` (`#[tear_pbt::test]`) under `cargo test`. The landing site uses `fast-check` under `vp test`. | Every PR |
-| System model tests | System rules after every step of generated action sequences across replicas, CLIs, browsers, devices, identity providers and Cloud Services, including concurrent steps, network faults and crashes. | `crates/sim`, served by `tear`. Recorded traces replay under `cargo test` without `tear`. | Every PR (bounded), nightly (deep) |
+| System model tests | System rules after every step of generated action sequences across replicas, CLIs, browsers, devices, identity providers and Cloud Services, including concurrent steps, network faults and crashes. | `crates/testing/sim`, served by `tear`. Recorded traces replay under `cargo test` without `tear`. | Every PR (bounded), nightly (deep) |
 | Journeys | Real-process flows: the `mattrax` binary against Keycloak (OIDC and SAML) and against Mattrax Cloud Services run from the landing dev server, with the web UI and `mttx`, driven by Playwright. They catch wiring, not logic. | `pnpm --filter @mattrax/journeys test` (`tests/journeys`; Keycloak from `tests/journeys/compose.yaml`) | Nightly, and before release |
 | Mutation testing | Whether the suites above notice when logic changes. A surviving mutant is a missing property. | `cargo-mutants` | Nightly |
 
 Each layer has its own job. A rule about one function is a property test beside
 that function. A rule about the whole system over time is a property in
-`crates/sim`. A bug fix leaves behind a regression that `cargo test` runs.
+`crates/testing/sim`. A bug fix leaves behind a regression that `cargo test` runs.
 
 ## Property tests
 
@@ -35,9 +35,9 @@ the same file as the code it tests, next to the other tests in that module.
 Prefer properties to examples. Don't write tests that only restate the
 implementation, or that check an external library's behaviour.
 
-## The simulated world: `crates/sim`
+## The simulated world: `crates/testing/sim`
 
-`crates/sim` runs the whole system in one process, from one seed:
+`crates/testing/sim` runs the whole system in one process, from one seed:
 
 - **Executor.** One current-thread runtime with paused time. Nothing in the
   world starts threads, so "nothing is ready" really means the system is idle.
@@ -88,7 +88,7 @@ generates the next action toward it from the current state.
 
 1. Write the rule as one sentence, and decide whether it's judged on the request
    path or in `check`.
-2. Add it under `crates/sim/src/properties/`, named after the rule. Read only the
+2. Add it under `crates/testing/sim/src/properties/`, named after the rule. Read only the
    reply or the snapshot. Don't call the world from inside a property.
 3. If the rule needs an action the generator doesn't offer yet, add it to the
    choices for the states where it's valid.
@@ -102,7 +102,7 @@ generates the next action toward it from the current state.
 5. Run `cargo test`, then the bounded model run:
 
    ```sh
-   tear test crates/sim --test mattrax --runs 200
+   tear test crates/testing/sim --test mattrax --runs 200
    ```
 
    To check a run is deterministic, replay its token with `--twice`, which
@@ -114,7 +114,7 @@ generates the next action toward it from the current state.
 A failure prints the property that broke and a replay token. Replay it with:
 
 ```sh
-tear test crates/sim --test mattrax --replay tpbt1_…
+tear test crates/testing/sim --test mattrax --replay tpbt1_…
 ```
 
 Use `tear view` on the same run to step through the recording. Tokens are for
@@ -129,7 +129,7 @@ token. A trace is the list of choices in the run, recorded by label, such as
 rather than indices keep a trace valid when the model later offers new choices.
 
 1. After fixing the bug, copy the labelled choices from the shrunk run into
-   `crates/sim/regressions/<bug-name>.json`. A `tear` failure prints them after
+   `crates/testing/sim/regressions/<bug-name>.json`. A `tear` failure prints them after
    `choice trace:`, including the offers of each concurrent step and the
    scheduler's picks.
 2. `cargo test` replays every trace through `machine::sim`, then heals and
@@ -144,7 +144,7 @@ The minimal input also becomes a pinned example.
 ## State machines
 
 Flows with more than one stored state, or that wait, are sans-IO machines in
-`crates/machine`. Each machine's `Event` type is `Arbitrary`, so a property test
+`crates/core/machine`. Each machine's `Event` type is `Arbitrary`, so a property test
 runs arbitrary event sequences through its `step` under `cargo test`. The
 simulator logs every transition the depot applies and checks it against the
 machine's `transitions!` table, so an illegal transition fails the run.
@@ -172,8 +172,8 @@ honest:
 | Command | When |
 | --- | --- |
 | `cargo nextest run` | Unit, example, property and choice-trace tests. Every PR. |
-| `tear test crates/sim --test mattrax --runs 100`, then its last trial replayed with `--twice` (both from `sim/tests/bounded.rs` when `tear` is on `PATH`; `MTTX_SIM_TEAR_RUNS` deepens it, `MTTX_SIM_HOST` selects an optimised host binary) | Every PR. |
-| `tear test crates/sim --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3` | Nightly (`.github/workflows/sim.yaml`). |
+| `tear test crates/testing/sim --test mattrax --runs 100`, then its last trial replayed with `--twice` (both from `sim/tests/bounded.rs` when `tear` is on `PATH`; `MTTX_SIM_TEAR_RUNS` deepens it, `MTTX_SIM_HOST` selects an optimised host binary) | Every PR. |
+| `tear test crates/testing/sim --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3` | Nightly (`.github/workflows/sim.yaml`). |
 | `vp test` (in `apps/landing`) | Every PR. |
 | `cargo mutants` (on the modules listed above) | Nightly. |
 | Journeys (`pnpm --filter @mattrax/journeys test`) | Nightly and before release. |

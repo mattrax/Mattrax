@@ -29,7 +29,7 @@ docs/        This documentation site
 | [`apps/mattrax/web`](https://github.com/mattrax/Mattrax/tree/main/apps/mattrax/web) | The server's web UI (SolidJS and Tailwind). Debug builds of the server serve it from `dist/` on disk. Release builds embed it. |
 | [`apps/mttx`](https://github.com/mattrax/Mattrax/tree/main/apps/mttx) | The `mttx` CLI that people and agents use to sign in, validate configuration and create deployments. |
 | [`apps/mattraxd`](https://github.com/mattrax/Mattrax/tree/main/apps/mattraxd) | The daemon that will run on managed devices. It is in an early stage. |
-| [`apps/android`](https://github.com/mattrax/Mattrax/tree/main/apps/android) | The Android device management app. It is a Kotlin shell around the Rust engine in `crates/android-dm-engine`. |
+| [`apps/android`](https://github.com/mattrax/Mattrax/tree/main/apps/android) | The Android device management app. It is a Kotlin shell around the Rust engine in `crates/protocols/android-dm-engine`. |
 | [`apps/landing`](https://github.com/mattrax/Mattrax/tree/main/apps/landing) | The mattrax.app Cloudflare Worker. It serves the marketing site, these docs under `/docs/` and Mattrax Cloud Services under `/services/`. |
 
 ### Crates
@@ -40,52 +40,52 @@ The crates fall into a few groups. Crates prefixed `mttx-` are shared by the ser
 
 | Crate | What it is |
 | --- | --- |
-| [`crates/api`](https://github.com/mattrax/Mattrax/tree/main/crates/api) | Definitions for the Mattrax OpenAPI. |
-| [`crates/api-backend`](https://github.com/mattrax/Mattrax/tree/main/crates/api-backend) | Server implementations of the API. Most server behaviour lives here. |
-| [`crates/client`](https://github.com/mattrax/Mattrax/tree/main/crates/client) | Client library and shared operations used by `mttx`. |
-| [`crates/services-sdk`](https://github.com/mattrax/Mattrax/tree/main/crates/services-sdk) | Generated client for Mattrax Cloud Services, with request signing. |
+| [`crates/api/api`](https://github.com/mattrax/Mattrax/tree/main/crates/api/api) | Definitions for the Mattrax OpenAPI. |
+| [`crates/server/api-backend`](https://github.com/mattrax/Mattrax/tree/main/crates/server/api-backend) | Server implementations of the API. Most server behaviour lives here. |
+| [`crates/api/client`](https://github.com/mattrax/Mattrax/tree/main/crates/api/client) | Client library and shared operations used by `mttx`. |
+| [`crates/server/services-sdk`](https://github.com/mattrax/Mattrax/tree/main/crates/server/services-sdk) | Generated client for Mattrax Cloud Services, with request signing. |
 
 **Configuration and domain**
 
 | Crate | What it is |
 | --- | --- |
-| [`crates/config`](https://github.com/mattrax/Mattrax/tree/main/crates/config) | Parsing and resolution of a tenant's configuration files. |
-| [`crates/config-schema`](https://github.com/mattrax/Mattrax/tree/main/crates/config-schema) | Schema for resolved configuration, shared by the server and clients. |
-| [`crates/domain`](https://github.com/mattrax/Mattrax/tree/main/crates/domain) | Shared identifiers, records and values. |
-| [`crates/version`](https://github.com/mattrax/Mattrax/tree/main/crates/version) | Compile-time version resolution for the binaries. |
+| [`crates/configuration/config`](https://github.com/mattrax/Mattrax/tree/main/crates/configuration/config) | Parsing and resolution of a tenant's configuration files. |
+| [`crates/configuration/config-schema`](https://github.com/mattrax/Mattrax/tree/main/crates/configuration/config-schema) | Schema for resolved configuration, shared by the server and clients. |
+| [`crates/core/domain`](https://github.com/mattrax/Mattrax/tree/main/crates/core/domain) | Shared identifiers, records and values. |
+| [`crates/core/version`](https://github.com/mattrax/Mattrax/tree/main/crates/core/version) | Compile-time version resolution for the binaries. |
 
 **Storage**
 
 | Crate | What it is |
 | --- | --- |
-| [`crates/depot`](https://github.com/mattrax/Mattrax/tree/main/crates/depot) | The metadata store: one SQL engine over SQLite (default) and MySQL. |
-| [`crates/storage`](https://github.com/mattrax/Mattrax/tree/main/crates/storage) | The file storage contract. |
-| [`crates/storage-fs`](https://github.com/mattrax/Mattrax/tree/main/crates/storage-fs), [`crates/storage-s3`](https://github.com/mattrax/Mattrax/tree/main/crates/storage-s3) | Filesystem (default) and S3 implementations of file storage. |
+| [`crates/server/depot`](https://github.com/mattrax/Mattrax/tree/main/crates/server/depot) | The metadata store: one SQL engine over SQLite (default) and MySQL. |
+| [`crates/ports/storage`](https://github.com/mattrax/Mattrax/tree/main/crates/ports/storage) | The file storage contract. |
+| [`crates/ports/storage-fs`](https://github.com/mattrax/Mattrax/tree/main/crates/ports/storage-fs), [`crates/ports/storage-s3`](https://github.com/mattrax/Mattrax/tree/main/crates/ports/storage-s3) | Filesystem (default) and S3 implementations of file storage. |
 
 **Apple**
 
 | Crate | What it is |
 | --- | --- |
-| [`crates/apple-dm-protocol`](https://github.com/mattrax/Mattrax/tree/main/crates/apple-dm-protocol) | Wire protocol types for Apple MDM. |
-| [`crates/apple-dm-policy`](https://github.com/mattrax/Mattrax/tree/main/crates/apple-dm-policy) | Profile validation, conditions and declaration compilation. |
-| [`crates/apple-certs`](https://github.com/mattrax/Mattrax/tree/main/crates/apple-certs) | Certificate, CSR, APNs and CMS helpers. |
-| [`crates/scep`](https://github.com/mattrax/Mattrax/tree/main/crates/scep) | SCEP server used to issue device identity certificates. |
+| [`crates/protocols/apple-dm-protocol`](https://github.com/mattrax/Mattrax/tree/main/crates/protocols/apple-dm-protocol) | Wire protocol types for Apple MDM. |
+| [`crates/protocols/apple-dm-policy`](https://github.com/mattrax/Mattrax/tree/main/crates/protocols/apple-dm-policy) | Profile validation, conditions and declaration compilation. |
+| [`crates/protocols/apple-certs`](https://github.com/mattrax/Mattrax/tree/main/crates/protocols/apple-certs) | Certificate, CSR, APNs and CMS helpers. |
+| [`crates/protocols/scep`](https://github.com/mattrax/Mattrax/tree/main/crates/protocols/scep) | SCEP server used to issue device identity certificates. |
 
 **Android**
 
 | Crate | What it is |
 | --- | --- |
-| [`crates/android-dm-protocol`](https://github.com/mattrax/Mattrax/tree/main/crates/android-dm-protocol) | Wire protocol between the server and the Android app. |
-| [`crates/android-dm-policy`](https://github.com/mattrax/Mattrax/tree/main/crates/android-dm-policy) | Policy types, validation and the setting registry. |
-| [`crates/android-dm-declarations`](https://github.com/mattrax/Mattrax/tree/main/crates/android-dm-declarations) | Declarations, manifests, status and compilation. |
-| [`crates/android-dm-engine`](https://github.com/mattrax/Mattrax/tree/main/crates/android-dm-engine) | The on-device runtime: enrollment, sync and policy evaluation. |
-| [`crates/android-dm-jni`](https://github.com/mattrax/Mattrax/tree/main/crates/android-dm-jni) | JNI bridge that loads the engine into the Android app. |
+| [`crates/protocols/android-dm-protocol`](https://github.com/mattrax/Mattrax/tree/main/crates/protocols/android-dm-protocol) | Wire protocol between the server and the Android app. |
+| [`crates/protocols/android-dm-policy`](https://github.com/mattrax/Mattrax/tree/main/crates/protocols/android-dm-policy) | Policy types, validation and the setting registry. |
+| [`crates/protocols/android-dm-declarations`](https://github.com/mattrax/Mattrax/tree/main/crates/protocols/android-dm-declarations) | Declarations, manifests, status and compilation. |
+| [`crates/protocols/android-dm-engine`](https://github.com/mattrax/Mattrax/tree/main/crates/protocols/android-dm-engine) | The on-device runtime: enrollment, sync and policy evaluation. |
+| [`crates/protocols/android-dm-jni`](https://github.com/mattrax/Mattrax/tree/main/crates/protocols/android-dm-jni) | JNI bridge that loads the engine into the Android app. |
 
 **Testing**
 
 | Crate | What it is |
 | --- | --- |
-| [`crates/testkit`](https://github.com/mattrax/Mattrax/tree/main/crates/testkit) | Shared fixtures for integration tests. |
+| [`crates/testing/testkit`](https://github.com/mattrax/Mattrax/tree/main/crates/testing/testkit) | Shared fixtures for integration tests. |
 
 ### Packages
 
@@ -136,7 +136,7 @@ The Android app needs a JDK, the Android SDK and NDK, and `cargo-ndk`. See [`app
 
 ## Testing
 
-See [Testing](./testing.md) for the test layers, how to add a property to `crates/sim`, and how to replay a failure or record a choice trace.
+See [Testing](./testing.md) for the test layers, how to add a property to `crates/testing/sim`, and how to replay a failure or record a choice trace.
 
 ## Landing site and docs
 

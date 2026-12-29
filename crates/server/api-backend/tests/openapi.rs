@@ -18,7 +18,7 @@ const DECODE_DEFAULT: &str = "The request could not be decoded.";
 
 const COMMITTED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../packages/api/openapi.json"
+    "/../../../packages/api/openapi.json"
 );
 
 #[tokio::test]

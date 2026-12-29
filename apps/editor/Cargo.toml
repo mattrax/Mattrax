@@ -10,14 +10,14 @@ publish = false
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81", default-features = false, features = ["embedded-fonts", "metal-backend", "accessibility", "native-file-dialog", "tooling"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
-mttx-client = { path = "../../crates/client" }
-mttx-config = { path = "../../crates/config" }
-mttx-config-schema = { path = "../../crates/config-schema", features = ["schema"] }
-mttx-definitions = { path = "../../crates/definitions" }
-mttx-domain = { path = "../../crates/domain" }
-mttx-egress = { path = "../../crates/egress" }
-mttx-policy = { path = "../../crates/policy" }
-mttx-source = { path = "../../crates/source" }
+mttx-client = { path = "../../crates/api/client" }
+mttx-config = { path = "../../crates/configuration/config" }
+mttx-config-schema = { path = "../../crates/configuration/config-schema", features = ["schema"] }
+mttx-definitions = { path = "../../crates/configuration/definitions" }
+mttx-domain = { path = "../../crates/core/domain" }
+mttx-egress = { path = "../../crates/ports/egress" }
+mttx-policy = { path = "../../crates/configuration/policy" }
+mttx-source = { path = "../../crates/configuration/source" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 plist = "1.11"
 serde = { version = "1", features = ["derive"] }

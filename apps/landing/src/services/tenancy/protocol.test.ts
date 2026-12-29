@@ -19,7 +19,7 @@ import {
   requestFrame,
 } from "./protocol";
 
-const FIXTURES = fileURLToPath(new URL("../../../../../crates/services-sdk/fixtures/", import.meta.url));
+const FIXTURES = fileURLToPath(new URL("../../../../../crates/server/services-sdk/fixtures/", import.meta.url));
 
 const fixture = (name: string): Json => JSON.parse(readFileSync(`${FIXTURES}${name}`, "utf8")) as Json;
 const text = (name: string) => readFileSync(`${FIXTURES}${name}`, "utf8");

@@ -22,13 +22,13 @@ http = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 openidconnect = { version = "4.1", default-features = false }
 chrono = { version = "0.4", default-features = false }
-android-dm-declarations = { path = "../android-dm-declarations" }
-android-dm-policy = { path = "../android-dm-policy", default-features = false }
-android-dm-protocol = { path = "../android-dm-protocol" }
-apple-certs = { path = "../apple-certs" }
-apple-dm-policy = { path = "../apple-dm-policy" }
-apple-dm-protocol = { path = "../apple-dm-protocol" }
-scep = { path = "../scep" }
+android-dm-declarations = { path = "../../protocols/android-dm-declarations" }
+android-dm-policy = { path = "../../protocols/android-dm-policy", default-features = false }
+android-dm-protocol = { path = "../../protocols/android-dm-protocol" }
+apple-certs = { path = "../../protocols/apple-certs" }
+apple-dm-policy = { path = "../../protocols/apple-dm-policy" }
+apple-dm-protocol = { path = "../../protocols/apple-dm-protocol" }
+scep = { path = "../../protocols/scep" }
 plist = "1.11"
 specta = { version = "2.0.0-rc.29", features = ["derive"] }
 mttx-api.workspace = true
@@ -75,7 +75,7 @@ trybuild = "1"
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
 pkcs1 = "0.8"
 spki = "0.8"
-mttx-storage-fs = { path = "../storage-fs" }
+mttx-storage-fs = { path = "../../ports/storage-fs" }
 mttx-testkit.workspace = true
 serde_json = "1"
 serde_norway = "0.9"

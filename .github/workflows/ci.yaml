@@ -101,7 +101,7 @@ jobs:
                 Cargo.lock)
                   rust=true
                   ;;
-                crates/*)
+                crates/*/*)
                   rust=true
                   ;;
                 apps/mattrax/Cargo.toml|apps/mattrax/build.rs|apps/mattrax/src/*|apps/mattrax/tests/*|apps/mattraxd/*|apps/mttx/*)
@@ -420,8 +420,8 @@ jobs:
       - parallel:
           - name: Format
             run: cargo fmt --all --check
-          # crates/sim/tests/bounded.rs runs the bounded model search when tear is
-          # on PATH. Same commit as the tear-host dependency in crates/sim/Cargo.toml.
+          # crates/testing/sim/tests/bounded.rs runs the bounded model search when tear is
+          # on PATH. Same commit as the tear-host dependency in crates/testing/sim/Cargo.toml.
           - name: Install tear
             env:
               TEAR_REV: 130c9586b2a34d8070b599afb9b180dac6d25307
@@ -453,10 +453,10 @@ jobs:
           set -euo pipefail
           offenders=$(git grep -n 'Authority::new' -- '*.rs' \
             | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*//' \
-            | grep -v -E '^(crates/api-backend/src/state\.rs|([^:]*/)?tests?\.rs|[^:]*/tests/[^:]*|[^:]*/testing\.rs):' || true)
+            | grep -v -E '^(crates/server/api-backend/src/state\.rs|([^:]*/)?tests?\.rs|[^:]*/tests/[^:]*|[^:]*/testing\.rs):' || true)
           if [ -n "$offenders" ]; then
             echo "$offenders"
-            echo 'Authority::new may only be called from crates/api-backend/src/state.rs and test code' >&2
+            echo 'Authority::new may only be called from crates/server/api-backend/src/state.rs and test code' >&2
             exit 1
           fi
 

@@ -1,34 +1,34 @@
 # Nightly mutation testing (plans/refactor/13-testing.md, "Proving the model can fail").
 # A surviving mutant is a missing property or dead code.
 #
-# The depot's ephemeral_* and activation SQL live in crates/depot/src/engine/.
+# The depot's ephemeral_* and activation SQL live in crates/server/depot/src/engine/.
 
 examine_globs = [
-  "crates/api-backend/src/access.rs",
-  "crates/api-backend/src/sessions.rs",
-  "crates/api-backend/src/approvals.rs",
-  "crates/api-backend/src/approval_machine.rs",
-  "crates/api-backend/src/handlers_deployments.rs",
-  "crates/api-backend/src/handlers_services.rs",
-  "crates/api-backend/src/services.rs",
-  "crates/depot/src/engine/*.rs",
+  "crates/server/api-backend/src/access.rs",
+  "crates/server/api-backend/src/sessions.rs",
+  "crates/server/api-backend/src/approvals.rs",
+  "crates/server/api-backend/src/approval_machine.rs",
+  "crates/server/api-backend/src/handlers_deployments.rs",
+  "crates/server/api-backend/src/handlers_services.rs",
+  "crates/server/api-backend/src/services.rs",
+  "crates/server/depot/src/engine/*.rs",
 ]
 
 examine_re = [
   # Access evaluation.
-  '^crates/api-backend/src/access\.rs:',
+  '^crates/server/api-backend/src/access\.rs:',
   # Session acceptance and refresh.
-  '^crates/api-backend/src/sessions\.rs:',
+  '^crates/server/api-backend/src/sessions\.rs:',
   # Approvals.
-  '^crates/api-backend/src/approvals\.rs:',
-  '^crates/api-backend/src/approval_machine\.rs:',
+  '^crates/server/api-backend/src/approvals\.rs:',
+  '^crates/server/api-backend/src/approval_machine\.rs:',
   # Activation and the domain check before it.
-  '^crates/api-backend/src/handlers_deployments\.rs:.*\b(approve_deployment|verify_domain)\b',
+  '^crates/server/api-backend/src/handlers_deployments\.rs:.*\b(approve_deployment|verify_domain)\b',
   # Link callback and the Services flow it drives.
-  '^crates/api-backend/src/handlers_services\.rs:.*\blink_callback\b',
-  '^crates/api-backend/src/services\.rs:.*\b(finish|open|complete|refuse|same_origin_path)\b',
+  '^crates/server/api-backend/src/handlers_services\.rs:.*\blink_callback\b',
+  '^crates/server/api-backend/src/services\.rs:.*\b(finish|open|complete|refuse|same_origin_path)\b',
   # Depot ephemeral_* and activation SQL.
-  '^crates/depot/src/engine/[a-z_]+\.rs:.*\b(ephemeral_(insert|get|update|take|take_if|purge)|append_activation|activations_of|deployment_approve)\b',
+  '^crates/server/depot/src/engine/[a-z_]+\.rs:.*\b(ephemeral_(insert|get|update|take|take_if|purge)|append_activation|activations_of|deployment_approve)\b',
 ]
 
 test_workspace = false

@@ -4,7 +4,7 @@ import android.app.Application
 import android.content.Context
 import org.json.JSONObject
 
-/** JNI surface implemented by crates/android-dm-jni. All state lives in the Rust engine. */
+/** JNI surface implemented by crates/protocols/android-dm-jni. All state lives in the Rust engine. */
 object Engine {
     init {
         try { System.loadLibrary("android_dm_jni") } catch (_: Throwable) {

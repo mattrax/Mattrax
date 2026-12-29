@@ -12,7 +12,7 @@
 use mttx_sim::Trace;
 
 /// Writes a trial's trace to `MTTX_SIM_RECORD`. Run it deliberately:
-/// `MTTX_SIM_RECORD=crates/sim/regressions/name.json cargo test -p mttx-sim --test regressions -- --ignored record`.
+/// `MTTX_SIM_RECORD=crates/testing/sim/regressions/name.json cargo test -p mttx-sim --test regressions -- --ignored record`.
 #[test]
 #[ignore = "records a trace on demand"]
 fn record() {

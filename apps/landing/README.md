@@ -120,7 +120,7 @@ to that key's `ServerConnection` Durable Object (`server-connection.ts`, logic i
 nonce it hasn't seen. Requests go to the socket that opened or pinged last, as
 JSON frames correlated by ID with a 10-second timeout (`protocol.ts`); a socket
 silent for 75 seconds is closed when found. The shapes are the fixtures in
-`crates/services-sdk/fixtures/`, which `protocol.test.ts` parses and produces
+`crates/server/services-sdk/fixtures/`, which `protocol.test.ts` parses and produces
 exactly.
 
 Prerendering imports the built Worker in Node, which has no
@@ -267,7 +267,7 @@ routes: the signed upgrade and correlation, the wire fixtures, route recording,
 the `/me/tenants` fan-out, grants and billing against a Stripe stand-in at its
 HTTP boundary. Rules that hold for every input are property tests
 (`fast-check`). The server side of the protocol is checked by the system model
-in `crates/sim`.
+in `crates/testing/sim`.
 
 Apply migrations to production before deploying code that needs them:
 `pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id>`.

@@ -14,8 +14,8 @@ schema = ["dep:schemars", "dep:mttx-definitions"]
 [dependencies]
 mttx-definitions = { workspace = true, optional = true }
 schemars = { version = "1", optional = true }
-android-dm-policy = { path = "../android-dm-policy", default-features = false }
-apple-dm-policy = { path = "../apple-dm-policy", default-features = false, features = ["specta"] }
+android-dm-policy = { path = "../../protocols/android-dm-policy", default-features = false }
+apple-dm-policy = { path = "../../protocols/apple-dm-policy", default-features = false, features = ["specta"] }
 base64 = "0.23"
 mttx-domain.workspace = true
 semver = "1"
