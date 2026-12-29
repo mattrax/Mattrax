@@ -405,7 +405,7 @@ impl World {
             )
             .await?;
         expect(&reply, "setup", |status| status == 201)?;
-        self.env.set_home(id);
+        self.env.make_home(id);
         Ok(())
     }
 
@@ -422,9 +422,10 @@ impl World {
     /// `mattrax`, or the `sso` provider of `tenant` (the home tenant when none
     /// is given).
     pub(crate) fn sso_start_body(&self, tenant: Option<&str>, handoff: Option<&str>) -> Value {
+        let home = self.env.home_tenant();
         let mut body = match (
             self.config().provider,
-            tenant.or(self.env.home().map(TenantId::as_str)),
+            tenant.or(home.as_ref().map(TenantId::as_str)),
         ) {
             (Provider::Tenant, Some(tenant)) => json!({
                 "provider": crate::base::config::PROVIDER_ID,
@@ -450,27 +451,27 @@ impl World {
     }
 
     pub(crate) fn set_outage(&mut self, outage: bool) {
-        self.env.set_outage(outage);
+        self.env.inject_outage(outage);
     }
 
     pub(crate) fn arm_crash(&self, after: Option<u32>) {
-        self.env.gate().arm(after);
+        self.env.arm_crash(after);
     }
 
     pub(crate) fn disarm_crash(&self) -> crate::faults::GateReport {
-        self.env.gate().disarm()
+        self.env.disarm_crash()
     }
 
     pub(crate) fn set_picker(&self, picker: Box<dyn mttx_machine::sim::Picker>) {
-        self.env.sched().set(picker);
+        self.env.set_picker(picker);
     }
 
     pub(crate) fn take_schedule_log(&self) -> Vec<(String, usize)> {
-        self.env.sched().take_log()
+        self.env.take_schedule_log()
     }
 
-    pub fn coverage(&self) -> &BTreeSet<&'static str> {
-        self.env.covered()
+    pub fn coverage(&self) -> BTreeSet<&'static str> {
+        self.env.covered_labels()
     }
 
     /// Whether any replica has seen every `coverage` label the trial needs.
@@ -492,8 +493,8 @@ impl World {
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity =
             sign_in::identity_from_claims(&self.env.people_identity(), email.as_str(), &claims);
-        let origin = match self.env.home() {
-            Some(home) => Origin::Tenant(home.clone(), crate::base::config::PROVIDER_ID.to_owned()),
+        let origin = match self.env.home_tenant() {
+            Some(home) => Origin::Tenant(home, crate::base::config::PROVIDER_ID.to_owned()),
             None => Origin::Mattrax,
         };
         let sealed = state
@@ -734,8 +735,8 @@ impl World {
             },
         ) && session.tenant.as_ref().is_none_or(|tenant| {
             self.env
-                .tenants()
-                .any(|model| &model.id == tenant && model.live())
+                .tenant_index_where(|model| &model.id == tenant && model.live())
+                .is_some()
         })
     }
 
@@ -1522,8 +1523,7 @@ impl World {
         let down = self.env.idp_down_for(a) || self.env.idp_down_for(b);
         let replies = self
             .env
-            .sched()
-            .run(vec![
+            .run_tasks(vec![
                 (
                     format!("list tenants on replica-{a}"),
                     Box::pin(self.env.call(
@@ -1814,9 +1814,9 @@ impl World {
             .is_some_and(|deployment| deployment.extras.domain);
         let domain_held_elsewhere = self
             .env
-            .tenants()
-            .enumerate()
-            .any(|(index, other)| index != tenant && other.domain && !other.purged);
+            .tenant_indices_where(|other| other.domain && !other.purged)
+            .into_iter()
+            .any(|index| index != tenant);
         if (200..300).contains(&reply.status) {
             if claims_domain && domain_held_elsewhere {
                 return Err(Failure::new(
@@ -1912,8 +1912,7 @@ impl World {
         };
         let replies = self
             .env
-            .sched()
-            .run(vec![
+            .run_tasks(vec![
                 (
                     format!("approve v{first} on replica {a}"),
                     Box::pin(self.env.send(&self.services.fake, &first_request))
@@ -1938,9 +1937,9 @@ impl World {
         let active_before = self.env.tenant(tenant).active;
         let held_elsewhere = self
             .env
-            .tenants()
-            .enumerate()
-            .any(|(index, other)| index != tenant && other.domain && !other.purged);
+            .tenant_indices_where(|other| other.domain && !other.purged)
+            .into_iter()
+            .any(|index| index != tenant);
         let mut possible = Vec::new();
         for (reply, version) in [(&one, first), (&two, second)] {
             let code = reply.code();
@@ -2364,8 +2363,7 @@ impl World {
             EnrollTwist::ConcurrentComplete => {
                 let replies = self
                     .env
-                    .sched()
-                    .run(vec![
+                    .run_tasks(vec![
                         (
                             format!("complete on replica {replica}"),
                             Box::pin(self.complete(replica, &id, &session, &start.key))

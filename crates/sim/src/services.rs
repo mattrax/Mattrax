@@ -311,8 +311,7 @@ impl ServicesWorld {
         if env.config().provider != Provider::Mattrax {
             return BTreeMap::new();
         }
-        env.tenants()
-            .filter(|tenant| tenant.live())
+        env.tenants_where(|tenant| tenant.live())
             .filter_map(|tenant| {
                 tenant
                     .active_access()
@@ -727,8 +726,7 @@ impl ServicesWorld {
             .fake
             .server_key()
             .map_or(0, |key| self.fake.cloud().apns_left(&key));
-        let outage = env.outage();
-        env.set_outage(outage || !services_on || !connected || left == 0);
+        let prior = env.raise_outage(!services_on || !connected || left == 0);
         let reply = env
             .call(
                 &self.fake,
@@ -739,7 +737,7 @@ impl ServicesWorld {
                 Some(json!({ "apple_id": "it@example.test" })),
             )
             .await;
-        env.set_outage(outage);
+        env.restore_outage(prior);
         let reply = reply?;
         let code = reply.code();
         let refused = |expected: &str| -> Result<(), Failure> {
@@ -906,11 +904,8 @@ impl ServicesWorld {
         let now = env.clock().now().unix_timestamp();
         let previous = self.allowance.take();
         let mut checked = BTreeMap::new();
-        let live: Vec<crate::state::tenant::TenantModel> = env
-            .tenants()
-            .filter(|tenant| tenant.live())
-            .cloned()
-            .collect();
+        let live: Vec<crate::state::tenant::TenantModel> =
+            env.tenants_where(|tenant| tenant.live()).cloned().collect();
         for model in live {
             let id = model.id.clone();
             let counted = env

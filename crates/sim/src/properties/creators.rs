@@ -2,7 +2,6 @@
 //! created it, and the server records that creator.
 
 use mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER;
-use mttx_domain::TenantId;
 
 use crate::base::failure::Failure;
 use crate::creators::operator_subject;
@@ -28,15 +27,14 @@ impl World {
             .unwrap_or_default();
         for stored in tenants {
             let id = stored.id.as_str();
-            let expected = if self.env.home().map(TenantId::as_str) == Some(id) {
+            let expected = if self.env.is_home(id) {
                 CreatedBy::Secret
             } else {
                 match self
                     .env
-                    .tenants()
-                    .find(|tenant| tenant.id.as_str() == id && !tenant.purged)
+                    .tenant_index_where(|tenant| tenant.id.as_str() == id && !tenant.purged)
                 {
-                    Some(tenant) => tenant.created_by,
+                    Some(index) => self.env.tenant(index).created_by,
                     None => {
                         return Err(Failure::new(
                             "tenant-creators",

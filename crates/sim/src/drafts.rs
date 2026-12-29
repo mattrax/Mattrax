@@ -383,8 +383,7 @@ impl World {
             }) as Task<'_, Result<Option<Outcome>, Failure>>;
             world
                 .env
-                .sched()
-                .run(vec![
+                .run_tasks(vec![
                     ("commit draft".to_owned(), commit),
                     ("purge".to_owned(), sweep),
                 ])

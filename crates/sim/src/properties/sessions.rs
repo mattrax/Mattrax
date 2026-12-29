@@ -111,7 +111,7 @@ impl World {
                 self.env.end_session(actor, session.credential);
             }
         }
-        for (actor, credential) in self.env.ended() {
+        for (actor, credential) in self.env.ended_sessions() {
             let reply = self
                 .env
                 .call(
@@ -119,7 +119,7 @@ impl World {
                     replica,
                     Method::GET,
                     "/api/v1/tenants",
-                    Auth::Bearer(credential),
+                    Auth::Bearer(&credential),
                     None,
                 )
                 .await?;
@@ -138,7 +138,7 @@ impl World {
 
     /// A signed-out session fails on every replica.
     pub(super) async fn check_signed_out(&self) -> Result<(), Failure> {
-        for (actor, credential) in self.env.signed_out() {
+        for (actor, credential) in self.env.signed_out_sessions() {
             for replica in 0..self.env.replica_count() {
                 let reply = self
                     .env
@@ -147,7 +147,7 @@ impl World {
                         replica,
                         Method::GET,
                         "/api/v1/tenants",
-                        Auth::Bearer(credential),
+                        Auth::Bearer(&credential),
                         None,
                     )
                     .await?;

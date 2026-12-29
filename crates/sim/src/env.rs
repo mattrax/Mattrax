@@ -21,7 +21,7 @@ use crate::base::people::Role;
 use crate::base::seams::Background;
 use crate::cli::Routers;
 use crate::fakes::dns::Dns;
-use crate::faults::{CrashGate, Sched};
+use crate::faults::{CrashGate, GateReport, Sched, Task};
 use crate::idp::SimIdp;
 use crate::net::Net;
 use crate::state::tenant::TenantModel;
@@ -29,6 +29,7 @@ use crate::world::{
     CliModel, Intent, MAX_SESSION_AGE, REFRESH_AFTER, Replica, Session, SessionRef, Shared,
 };
 use mttx_api_backend::identity::sessions;
+use mttx_machine::sim::Picker;
 
 use mttx_api_backend::Authority;
 
@@ -86,8 +87,8 @@ impl Env {
         self.coverage.insert(label);
     }
 
-    pub(crate) fn covered(&self) -> &BTreeSet<&'static str> {
-        &self.coverage
+    pub(crate) fn covered_labels(&self) -> BTreeSet<&'static str> {
+        self.coverage.clone()
     }
 
     pub(crate) fn tenant(&self, index: usize) -> &TenantModel {
@@ -110,8 +111,24 @@ impl Env {
         self.tenants.len()
     }
 
-    pub(crate) fn tenants(&self) -> std::slice::Iter<'_, TenantModel> {
-        self.tenants.iter()
+    pub(crate) fn tenants_where(
+        &self,
+        keep: impl Fn(&TenantModel) -> bool,
+    ) -> impl Iterator<Item = &TenantModel> {
+        self.tenants.iter().filter(move |tenant| keep(tenant))
+    }
+
+    pub(crate) fn tenant_index_where(&self, keep: impl Fn(&TenantModel) -> bool) -> Option<usize> {
+        self.tenants.iter().position(keep)
+    }
+
+    pub(crate) fn tenant_indices_where(&self, keep: impl Fn(&TenantModel) -> bool) -> Vec<usize> {
+        self.tenants
+            .iter()
+            .enumerate()
+            .filter(|(_, tenant)| keep(tenant))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     pub(crate) fn push_tenant(&mut self, tenant: TenantModel) {
@@ -261,47 +278,80 @@ impl Env {
         self.steps += 1;
     }
 
-    pub(crate) fn outage(&self) -> bool {
-        self.outage
+    pub(crate) fn inject_outage(&mut self, outage: bool) {
+        self.outage = outage;
     }
 
-    pub(crate) fn set_outage(&mut self, outage: bool) {
-        self.outage = outage;
+    /// Injects an outage while a call is in flight when `on`, returning what was set before.
+    pub(crate) fn raise_outage(&mut self, on: bool) -> bool {
+        let prior = self.outage;
+        self.outage = prior || on;
+        prior
+    }
+
+    pub(crate) fn restore_outage(&mut self, prior: bool) {
+        self.outage = prior;
+    }
+
+    /// Whether a response with `status` and error `code` is an outage the world injected,
+    /// or one the IdP's outage explains.
+    pub(crate) fn outage_refusal(&self, status: u16, code: Option<&str>) -> bool {
+        (status == 502 || status == 503)
+            && (self.outage || (self.idp_down_anywhere() && code == Some("idp-unavailable")))
     }
 
     pub(crate) fn seed(&self) -> u64 {
         self.seed
     }
 
-    pub(crate) fn gate(&self) -> &CrashGate {
-        &self.gate
+    pub(crate) fn arm_crash(&self, after: Option<u32>) {
+        self.gate.arm(after);
     }
 
-    pub(crate) fn sched(&self) -> &Sched {
-        &self.sched
+    pub(crate) fn disarm_crash(&self) -> GateReport {
+        self.gate.disarm()
+    }
+
+    pub(crate) fn set_picker(&self, picker: Box<dyn Picker>) {
+        self.sched.set(picker);
+    }
+
+    pub(crate) async fn run_tasks<'a, T>(
+        &self,
+        tasks: Vec<(String, Task<'a, T>)>,
+    ) -> Result<Vec<T>, Failure> {
+        self.sched.run(tasks).await
+    }
+
+    pub(crate) fn take_schedule_log(&self) -> Vec<(String, usize)> {
+        self.sched.take_log()
     }
 
     pub(crate) fn take_observed(&self) -> Vec<mttx_machine::observe::Observed> {
         std::mem::take(&mut *self.observed.borrow_mut())
     }
 
-    pub(crate) fn dns(&self) -> &Arc<Dns> {
-        &self.dns
+    pub(crate) fn publish_dns(&self, tenant: &str) {
+        self.dns.publish(tenant);
     }
 
-    pub(crate) fn home(&self) -> Option<&TenantId> {
-        self.home.as_ref()
+    pub(crate) fn is_home(&self, id: &str) -> bool {
+        self.home.as_ref().is_some_and(|home| home.as_str() == id)
     }
 
-    pub(crate) fn set_home(&mut self, id: TenantId) {
+    pub(crate) fn home_tenant(&self) -> Option<TenantId> {
+        self.home.clone()
+    }
+
+    pub(crate) fn make_home(&mut self, id: TenantId) {
         self.home = Some(id);
     }
 
-    pub(crate) fn set_intent(&mut self, intent: Option<Intent>) {
+    pub(crate) fn begin_solo(&mut self, intent: Option<Intent>) {
         self.intent = intent;
     }
 
-    pub(crate) fn take_intent(&mut self) -> Option<Intent> {
+    pub(crate) fn end_solo(&mut self) -> Option<Intent> {
         self.intent.take()
     }
 
@@ -345,12 +395,12 @@ impl Env {
         self.signed_out.push((actor, credential));
     }
 
-    pub(crate) fn ended(&self) -> &[(Actor, Credential)] {
-        &self.ended
+    pub(crate) fn ended_sessions(&self) -> Vec<(Actor, Credential)> {
+        self.ended.clone()
     }
 
-    pub(crate) fn signed_out(&self) -> &[(Actor, Credential)] {
-        &self.signed_out
+    pub(crate) fn signed_out_sessions(&self) -> Vec<(Actor, Credential)> {
+        self.signed_out.clone()
     }
 
     pub(crate) fn cli(&self, actor: Actor) -> Option<&CliModel> {
@@ -476,7 +526,8 @@ impl Env {
 
     /// The tenants that `actor` should see: those whose active configuration names them.
     pub(crate) fn visible(&self, actor: Actor) -> BTreeSet<TenantId> {
-        self.tenants()
+        self.tenants
+            .iter()
             .filter(|tenant| tenant.live())
             .filter(|tenant| {
                 tenant

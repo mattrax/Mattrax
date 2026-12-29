@@ -134,7 +134,7 @@ impl World {
                 }
             }
         }
-        for tenant in self.env.tenants().filter(|tenant| tenant.live()) {
+        for tenant in self.env.tenants_where(|tenant| tenant.live()) {
             let (Some(id), Some(credential), Some(access)) = (
                 tenant
                     .active

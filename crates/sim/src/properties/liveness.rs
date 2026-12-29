@@ -39,7 +39,7 @@ impl World {
                 ),
             ));
         }
-        for tenant in self.env.tenants().filter(|tenant| tenant.live()) {
+        for tenant in self.env.tenants_where(|tenant| tenant.live()) {
             for device in tenant.devices.iter().filter(|device| device.reachable(now)) {
                 if let Some(action) = device.actions.iter().find(|action| action.pending()) {
                     return Err(Failure::new(
@@ -72,12 +72,16 @@ impl World {
                 }
             }
         }
-        if let Some(tenant) = self.env.tenants().find(|tenant| {
-            !tenant.purged
-                && tenant
-                    .deleted_at
-                    .is_some_and(|at| now - at > crate::lifecycle::RESTORE_WINDOW + 3600)
-        }) {
+        if let Some(tenant) = self
+            .env
+            .tenants_where(|tenant| {
+                !tenant.purged
+                    && tenant
+                        .deleted_at
+                        .is_some_and(|at| now - at > crate::lifecycle::RESTORE_WINDOW + 3600)
+            })
+            .next()
+        {
             return Err(Failure::new(
                 "no-convergence",
                 format!(

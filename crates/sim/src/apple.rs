@@ -2311,7 +2311,7 @@ impl AppleWorld {
     /// it receives, as a real device does when it's woken or on its own timer.
     pub(crate) async fn apple_tick(&mut self, env: &mut Env) -> Result<(), Failure> {
         let mut due = Vec::new();
-        for (tenant, model) in env.tenants().enumerate() {
+        for (tenant, model) in (0..env.tenant_count()).map(|index| (index, env.tenant(index))) {
             if !model.live() {
                 continue;
             }

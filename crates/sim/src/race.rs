@@ -121,7 +121,7 @@ impl World {
         else {
             return Ok(());
         };
-        self.env.set_intent(request.intent.clone());
+        self.env.begin_solo(request.intent.clone());
         let reply = self.env.send(&self.services.fake, &request).await?;
         let reply = match action {
             Action::Deploy { .. } => {
@@ -156,7 +156,7 @@ impl World {
             }
             _ => return Err(Failure::new("setup", "only solo actions are judged alone")),
         }
-        self.env.set_intent(None);
+        self.env.end_solo();
         Ok(())
     }
 
@@ -219,8 +219,7 @@ impl World {
             .collect();
         let replies = self
             .env
-            .sched()
-            .run(
+            .run_tasks(
                 racing
                     .iter()
                     .map(|(index, part)| {
@@ -301,7 +300,7 @@ impl World {
                             ),
                         ));
                     };
-                    match self.env.tenants().position(|tenant| &tenant.id == id) {
+                    match self.env.tenant_index_where(|tenant| &tenant.id == id) {
                         Some(index) if self.env.tenant(index).purged => {
                             *self.env.tenant_mut(index) = TenantModel::genesis(
                                 id.clone(),
@@ -537,7 +536,7 @@ pub(crate) fn request_for(
         } => {
             let access = deploy_access(env.tenant(tenant).creator, grants);
             if extras.domain {
-                env.dns().publish(id.as_str());
+                env.publish_dns(id.as_str());
             }
             prepared.path = format!("{base}/deployments");
             prepared.body = Some(json!({

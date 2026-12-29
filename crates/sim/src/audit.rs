@@ -360,7 +360,9 @@ impl AuditLedger {
             .map(|index| env.tenant(index).administrators())
             .collect();
         self.approvals_recorded.set(false);
-        env.tenants().map(Mark::of).collect()
+        (0..env.tenant_count())
+            .map(|index| Mark::of(env.tenant(index)))
+            .collect()
     }
 
     /// Records the changes each tenant made since `marks`, all by `doer`.
@@ -586,7 +588,7 @@ impl AuditLedger {
         }
         let now = env.clock().now();
         let mut tails = locked(&self.tails);
-        for model in env.tenants().filter(|model| !model.purged) {
+        for model in env.tenants_where(|model| !model.purged) {
             tails.entry(model.id.clone()).or_insert_with(|| Tail {
                 connected_at: now,
                 follow: Follow::start(now, Start::Now),
@@ -786,7 +788,7 @@ impl AuditLedger {
         let refused = self.take_refusals(&env);
         let before = self.before_step.borrow().clone();
         for id in refused {
-            let Some(index) = env.tenants().position(|tenant| tenant.id == id) else {
+            let Some(index) = env.tenant_index_where(|tenant| tenant.id == id) else {
                 continue;
             };
             let events = self.audit_events(env, &id).await?;
@@ -973,7 +975,7 @@ impl AuditLedger {
             .map_err(|error| Failure::new("audit-read", error))?;
         let tails: BTreeMap<TenantId, _> = locked(&self.tails).clone().into_iter().collect();
         let mut logs: BTreeMap<TenantId, Vec<AuditEvent>> = BTreeMap::new();
-        for tenant in env.tenants().filter(|tenant| !tenant.purged) {
+        for tenant in env.tenants_where(|tenant| !tenant.purged) {
             let events = self.audit_events(env, &tenant.id).await?;
             logs.insert(tenant.id.clone(), events);
         }

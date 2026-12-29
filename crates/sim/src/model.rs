@@ -14,7 +14,6 @@ use std::cell::RefCell;
 use std::fmt;
 use std::sync::Arc;
 
-use mttx_domain::TenantId;
 use mttx_machine::sim::{
     self, CallFate, Choice, Config, Delivery, Driver, Env, FailureKind, FirstReady, Offer, Part,
     Picker, Replay, Scripted, Trace, Work,
@@ -234,13 +233,7 @@ impl SimModel {
 
     /// The coverage the run reached.
     pub fn coverage(&self) -> Vec<&'static str> {
-        self.inner
-            .borrow()
-            .world
-            .coverage()
-            .iter()
-            .copied()
-            .collect()
+        self.inner.borrow().world.coverage().into_iter().collect()
     }
 
     /// Moves the world's clock up to `now`, then runs `f`, records its failure
@@ -289,20 +282,19 @@ impl World {
     /// After a delivery crashed or timed out, reads back what the depot holds
     /// for what the action touched.
     pub(crate) async fn resync(&mut self) -> Result<(), Failure> {
-        let intent = self.env.take_intent();
+        let intent = self.env.end_solo();
         let depot = Arc::clone(&self.env.depot());
         let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
         let tenants = depot.tenant_list(true).await.map_err(fail)?;
         let now = self.env.now_unix();
         for row in tenants {
             let id = row.id.clone();
-            if self.env.home().map(TenantId::as_str) == Some(id.as_str()) {
+            if self.env.is_home(id.as_str()) {
                 continue;
             }
             let index = match self
                 .env
-                .tenants()
-                .position(|tenant| tenant.id == id && !tenant.purged)
+                .tenant_index_where(|tenant| tenant.id == id && !tenant.purged)
             {
                 Some(index) => index,
                 None => {
@@ -334,7 +326,7 @@ impl World {
                             Failure::new("resync", format!("tenant {id} has no deployment"))
                         })?;
                     let model = TenantModel::genesis(id.clone(), genesis, *actor, created_by);
-                    match self.env.tenants().position(|tenant| tenant.id == id) {
+                    match self.env.tenant_index_where(|tenant| tenant.id == id) {
                         Some(index) => *self.env.tenant_mut(index) = model,
                         None => self.env.push_tenant(model),
                     }

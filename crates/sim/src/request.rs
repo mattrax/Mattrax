@@ -143,9 +143,7 @@ impl Env {
             headers,
             body: serde_json::from_str(text).unwrap_or(Value::Null),
         };
-        let outage = (status == 502 || status == 503)
-            && (self.outage()
-                || (self.idp_down_anywhere() && reply.code() == Some("idp-unavailable")));
+        let outage = self.outage_refusal(status, reply.code());
         let ungreeted = self.replicas().any(|replica| {
             replica.state.services_enabled()
                 && replica.state.cloud.services.client_secret().is_none()

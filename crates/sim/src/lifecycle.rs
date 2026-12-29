@@ -256,8 +256,7 @@ impl World {
     /// that claims it.
     pub(crate) fn domain_holder(&self) -> Option<usize> {
         self.env
-            .tenants()
-            .position(|tenant| tenant.live() && tenant.domain)
+            .tenant_index_where(|tenant| tenant.live() && tenant.domain)
     }
 
     pub(crate) async fn enroll_by_domain(

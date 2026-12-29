@@ -180,8 +180,9 @@ fn toward(prng: &mut Prng, world: &World) -> Vec<Action> {
 fn owned(world: &World, creator: Actor) -> Option<usize> {
     world
         .env
-        .tenants()
-        .rposition(|tenant| tenant.live() && tenant.creator == creator)
+        .tenant_indices_where(|tenant| tenant.live() && tenant.creator == creator)
+        .last()
+        .copied()
 }
 
 /// A new tenant for `actor`, with a creator the world's server trusts.
