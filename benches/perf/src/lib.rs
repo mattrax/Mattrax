@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mttx_config::{DiskFiles, resolve};
-use mttx_definitions::{Source, bundle, load, load_bundle, read_dir};
+use mttx_definitions::{Source, bundle, load, load_bundle, load_dir, read_dir};
 use mttx_policy::{
     Catalog, DocumentKind, Target, check_policy, compile_apple_yaml, compile_windows,
 };
@@ -70,6 +70,13 @@ pub fn scenarios() -> Vec<Scenario> {
     out.push(Scenario {
         area: "definitions",
         name: "read_and_load_yaml_dir",
+        run: Box::new(|| {
+            std::hint::black_box(load_dir(&definitions_dir()).expect("definitions"));
+        }),
+    });
+    out.push(Scenario {
+        area: "definitions",
+        name: "read_and_load_yaml_dir_sequential",
         run: Box::new(|| {
             let files = read_dir(&definitions_dir()).expect("definitions");
             std::hint::black_box(load(files));

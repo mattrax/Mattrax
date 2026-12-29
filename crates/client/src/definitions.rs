@@ -11,7 +11,7 @@ use http::{HeaderValue, Method};
 use mttx_config::{
     Asset, AssetFile, AssetPath, DefinitionSource, DefinitionSourceSpec, Resolved, parse_github,
 };
-use mttx_definitions::{Loaded, Source, bundle, load, load_bundle, read_dir};
+use mttx_definitions::{Loaded, Source, bundle, load_bundle};
 use mttx_domain::{Severity, Sha256};
 use mttx_egress::{Policy, Request};
 use serde::Deserialize;
@@ -238,16 +238,15 @@ fn run_git(command: &mut Command, what: &str) -> Result<(), Error> {
 
 /// Reads and checks the definition source in `root`, failing with its diagnostics.
 fn load_dir(root: &Path) -> Result<Source, Error> {
-    let files = read_dir(root).map_err(|error| {
+    let Loaded {
+        source,
+        diagnostics,
+    } = mttx_definitions::load_dir(root).map_err(|error| {
         Error::Other(format!(
             "could not read definitions in '{}': {error}",
             root.display()
         ))
     })?;
-    let Loaded {
-        source,
-        diagnostics,
-    } = load(files);
     match source {
         Some(source)
             if !diagnostics

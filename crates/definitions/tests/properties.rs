@@ -4,9 +4,10 @@ use mttx_definitions::{
     Allowance, AndroidMode, AndroidSupport, AppleSupport, Availability, Choice, Definition,
     DefinitionKind, FORMAT, MANIFEST_FILE, Manifest, Scope, Setting, Source, ValueType,
     WindowsAccess, WindowsEdition, WindowsFormat, WindowsNode, WindowsSupport, bundle,
-    check_definition, check_source, load, load_bundle,
+    check_definition, check_source, load, load_bundle, load_dir, read_dir,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mttx_source::{SourceFile, parse_document};
 use serde_json::json;
@@ -404,6 +405,62 @@ fn directory_form_round_trips(bytes: Vec<u8>) {
         loaded.diagnostics.render()
     );
     assert_eq!(loaded.source, Some(source));
+}
+
+#[tear_pbt::test]
+fn parallel_directory_load_equals_sequential_load(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    let mut files = directory(&source);
+    let bases: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
+    let extra =
+        16usize.saturating_sub(files.len()) + usize::from(bytes.first().copied().unwrap_or(0) % 8);
+    for index in 0..extra {
+        let text = mutated(
+            &bases[index % bases.len()],
+            bytes.get(index..).unwrap_or(&[]),
+        );
+        let path = if index % 3 == 0 {
+            format!("nested/{MANIFEST_FILE}")
+        } else {
+            format!("definitions/extra-{index}.yaml")
+        };
+        files.push(SourceFile::new(path, text));
+    }
+
+    let root = write_directory(&files);
+    let sequential = load(read_dir(&root).expect("scratch directory is readable"));
+    let parallel = load_dir(&root).expect("scratch directory is readable");
+    std::fs::remove_dir_all(&root).expect("scratch directory is removed");
+
+    assert_eq!(parallel.source, sequential.source);
+    assert_eq!(
+        parallel.diagnostics.render(),
+        sequential.diagnostics.render()
+    );
+    assert_eq!(
+        parallel.diagnostics.iter().collect::<Vec<_>>(),
+        sequential.diagnostics.iter().collect::<Vec<_>>()
+    );
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the property loads a definition source from disk, so its files are written to a scratch directory"
+)]
+fn write_directory(files: &[SourceFile]) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "mttx-definitions-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    for file in files {
+        let path = root.join(&file.path);
+        std::fs::create_dir_all(path.parent().expect("files have a parent directory"))
+            .expect("scratch directory is writable");
+        std::fs::write(&path, &file.source).expect("scratch file is writable");
+    }
+    root
 }
 
 #[tear_pbt::test]

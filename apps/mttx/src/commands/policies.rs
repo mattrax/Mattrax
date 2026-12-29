@@ -233,12 +233,11 @@ fn load_definitions(path: &Path) -> Result<Source, Error> {
         return mttx_definitions::load_bundle(&bytes)
             .map_err(|message| format!("{}: {message}", path.display()).into());
     }
-    let files = mttx_definitions::read_dir(path)
-        .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
     let Loaded {
         source,
         diagnostics,
-    } = mttx_definitions::load(files);
+    } = mttx_definitions::load_dir(path)
+        .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
     match source {
         Some(source)
             if diagnostics
