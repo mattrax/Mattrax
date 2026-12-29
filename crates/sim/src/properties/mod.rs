@@ -5,6 +5,7 @@
 
 mod access;
 mod apple;
+mod audit;
 
 pub(crate) use apple::judge_unrecorded_checkin;
 mod ci;
@@ -43,6 +44,7 @@ impl World {
         self.check_creators().await?;
         self.check_services().await?;
         self.check_devices(self.steps % self.replicas.len()).await?;
+        self.check_audit().await?;
         self.check_access().await?;
         self.check_signed_out().await
     }

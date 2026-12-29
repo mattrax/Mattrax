@@ -1,0 +1,18 @@
+error[E0603]: tuple struct constructor `Authority` is private
+ --> tests/ui/foreign_brand.rs:8:49
+  |
+2 |     pub struct Authority(());
+  |                          -- a constructor is private if any of the fields is private
+...
+8 |     let _minter = grant::Minter::new(authority::Authority(()));
+  |                                                 ^^^^^^^^^ private tuple struct constructor
+  |
+note: the tuple struct constructor `Authority` is defined here
+ --> tests/ui/foreign_brand.rs:2:5
+  |
+2 |     pub struct Authority(());
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+help: consider making the field publicly accessible
+  |
+2 |     pub struct Authority(pub ());
+  |                          +++

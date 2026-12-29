@@ -1,4 +1,4 @@
-//! The Auth and OAuth routes (part 02): sign-in, sessions, approvals and the
+//! The Auth and OAuth routes (part 02): sign-in, sessions, handoffs and the
 //! device-code grant. The sign-in protocol endpoints sit at the origin root;
 //! the JSON routes are mounted under `/api/v1`, and the web UI's routes under
 //! `/internal`.
@@ -7,27 +7,30 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mttx_api::{
-    ApprovalContext, ApprovalDecision, ApprovalPath, ApprovalState, Auth, DELETE_SESSION,
-    DeviceAuthorization, DeviceAuthorizationRequest, GET_APPROVAL, GET_AUTH_PROVIDERS, GET_SESSION,
-    GET_SSO_CALLBACK, GET_SSO_METADATA, Internal, OAuth, POST_APPROVAL,
-    POST_OAUTH_DEVICE_AUTHORIZATION, POST_OAUTH_TOKEN, POST_SSO_ACS, POST_SSO_START,
+    Auth, CONFIRM_HANDOFF, ConfirmHandoffRequest, DELETE_SESSION, DENY_HANDOFF, DenyHandoffRequest,
+    DeviceAuthorization, DeviceAuthorizationRequest, GET_AUTH_PROVIDERS, GET_HANDOFF, GET_SESSION,
+    GET_SSO_CALLBACK, GET_SSO_METADATA, HandoffContext, HandoffOutcome, HandoffPath, Internal,
+    OAuth, POST_OAUTH_DEVICE_AUTHORIZATION, POST_OAUTH_TOKEN, POST_SSO_ACS, POST_SSO_START,
     PostOAuthTokenError, Protocol, SessionInfo, SignInProvidersQuery, SignInProvidersResponse,
     SsoCallbackQuery, SsoStartRequest, TokenResponse,
 };
 use mttx_config_schema::MATTRAX_PROVIDER;
-use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
+use mttx_domain::audit::RequestOrigin;
+use ruse::{Body, Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::access::Origin;
-use crate::approval_machine::CLI_TTL_SECONDS;
-use crate::approvals::{self, APPROVAL_COOKIE};
 use crate::auth::{
-    PublicLayer, SESSION_COOKIE, SessionLayer, bad_request, cookie, forbidden, internal, problem,
-    unauthorized_code,
+    NOT_GRANTED, PublicLayer, SESSION_COOKIE, SessionLayer, bad_request, cookie, forbidden,
+    internal, problem, record_sign_in_refused, record_signed_in, unauthorized_code,
 };
 use crate::branding::tenant_branding;
 use crate::dpop;
+use crate::handlers_files;
+use crate::handoff_machine::{CLI_TTL_SECONDS, Decision};
+use crate::handoffs::{self, HANDOFF_COOKIE};
 use crate::http_util::build;
+use crate::origin::client_origin;
 use crate::sessions;
 use crate::sso::{self, BINDING_COOKIE, SignedIn};
 use crate::state::ApiState;
@@ -43,14 +46,18 @@ pub fn sso_protocol(state: Arc<ApiState>) -> Group<Protocol> {
         .with(metadata(state))
 }
 
-pub fn internal_auth(state: Arc<ApiState>) -> Group<Internal> {
-    Group::<Internal>::new()
-        .annotate(OpenAPI::Description(
-            "Web UI routes with no stability promise: starting a sign-in and deciding approvals.",
-        ))
-        .with(start_sign_in(Arc::clone(&state)))
-        .with(get_approval(Arc::clone(&state)))
-        .with(post_approval(state))
+pub fn web_ui(state: Arc<ApiState>) -> Group<Internal> {
+    handlers_files::blob_endpoints(Arc::clone(&state)).into_iter().fold(
+        Group::<Internal>::new()
+            .annotate(OpenAPI::Description(
+                "Web UI routes with no stability promise: starting a sign-in, confirming or denying handoffs, and the signed URLs that receive and serve files when the server stores them on its local filesystem.",
+            ))
+            .with(start_sign_in(Arc::clone(&state)))
+            .with(get_handoff(Arc::clone(&state)))
+            .with(confirm_handoff(Arc::clone(&state)))
+            .with(deny_handoff(state)),
+        |group, endpoint| group.with(endpoint),
+    )
 }
 
 pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
@@ -83,9 +90,9 @@ fn binding_cookie(secret: &str) -> String {
     )
 }
 
-fn approval_cookie(secret: &str) -> String {
+fn handoff_cookie(secret: &str) -> String {
     format!(
-        "{APPROVAL_COOKIE}={secret}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
+        "{HANDOFF_COOKIE}={secret}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
         CLI_TTL_SECONDS
     )
 }
@@ -115,12 +122,21 @@ fn require_origin(state: &ApiState, headers: &http::HeaderMap) -> Result<(), Err
     }
 }
 
+/// Where a request came from, as the audit log records it.
+fn request_origin(
+    state: &ApiState,
+    peer: Option<PeerAddr>,
+    headers: &http::HeaderMap,
+) -> Option<RequestOrigin> {
+    client_origin(peer.map(|PeerAddr(addr)| addr.ip()), headers, &state.origin)
+}
+
 fn binding_secret(headers: &http::HeaderMap) -> Option<String> {
     cookie(headers, BINDING_COOKIE)
 }
 
-fn approval_secret(headers: &http::HeaderMap) -> Option<String> {
-    cookie(headers, APPROVAL_COOKIE)
+fn handoff_secret(headers: &http::HeaderMap) -> Option<String> {
+    cookie(headers, HANDOFF_COOKIE)
 }
 
 fn get_providers(state: Arc<ApiState>) -> Handled<Auth> {
@@ -198,7 +214,7 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Internal> {
                 origin,
                 tenant.as_ref(),
                 &body.return_to,
-                body.approval,
+                body.handoff,
             )
             .await?;
             let cookies = [binding_cookie(&started.binding_secret)];
@@ -212,6 +228,7 @@ fn callback(state: Arc<ApiState>) -> Handled<Protocol> {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
+            let origin = request_origin(&state, req.peer_addr(), &headers);
             let query: SsoCallbackQuery = req.query;
             if let Some(error) = query.error {
                 return Err(unauthorized_code(
@@ -232,7 +249,7 @@ fn callback(state: Arc<ApiState>) -> Handled<Protocol> {
                 binding_secret(&headers).as_deref(),
             )
             .await?;
-            Ok(Responses::raw(finish(&state, signed).await?))
+            Ok(Responses::raw(finish(&state, signed, origin).await?))
         }
     })
 }
@@ -242,6 +259,7 @@ fn acs(state: Arc<ApiState>) -> Handled<Protocol> {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
+            let origin = request_origin(&state, req.peer_addr(), &headers);
             let bytes =
                 req.payload.collect().await.map_err(|_| {
                     bad_request("invalid-response", "could not read the SAML response")
@@ -256,28 +274,31 @@ fn acs(state: Arc<ApiState>) -> Handled<Protocol> {
                 bad_request("invalid-response", "the response has no SAMLResponse")
             })?;
             let signed = sso::acs(&state, relay, saml, binding_secret(&headers).as_deref()).await?;
-            Ok(Responses::raw(finish(&state, signed).await?))
+            Ok(Responses::raw(finish(&state, signed, origin).await?))
         }
     })
 }
 
-/// Turns a finished sign-in into its result: an approval's signed-in state, or a session.
-async fn finish(state: &ApiState, signed: SignedIn) -> Result<http::Response<Body>, Errors<()>> {
+/// Turns a finished sign-in into its result: a handoff's signed-in state, or a session.
+async fn finish(
+    state: &ApiState,
+    signed: SignedIn,
+    origin: Option<RequestOrigin>,
+) -> Result<http::Response<Body>, Errors<()>> {
     let clear = clear_cookie(BINDING_COOKIE, "None");
-    if let Some(approval) = signed.approval.clone() {
-        let secret = approvals::signed_in(state, &approval, signed.sign_in).await?;
-        let location = safe_location(state, &format!("/approvals/{approval}"));
-        return redirect(&location, &[clear, approval_cookie(&secret)]);
+    if let Some(handoff) = signed.handoff.clone() {
+        let secret = handoffs::signed_in(state, &handoff, signed.sign_in, origin).await?;
+        let location = safe_location(state, &format!("/handoff/{handoff}"));
+        return redirect(&location, &[clear, handoff_cookie(&secret)]);
     }
     if let Some(tenant) = &signed.tenant {
         let context = state.tenant_context(tenant, false).await?;
         if !sso::accepts_identity(&context.access, &signed.sign_in.identity) {
-            return Err(forbidden(
-                "not-granted",
-                "this sign-in isn't granted access to this tenant",
-            ));
+            record_sign_in_refused(state, tenant, &signed.sign_in, origin, NOT_GRANTED).await?;
+            return Err(forbidden("not-granted", NOT_GRANTED));
         }
     }
+    record_signed_in(state, signed.tenant.as_ref(), &signed.sign_in, origin).await?;
     let secret = sessions::create(state, &signed.sign_in, None).await?;
     let location = safe_location(state, &signed.return_to);
     redirect(&location, &[session_cookie(&secret), clear])
@@ -321,25 +342,26 @@ fn delete_session(state: Arc<ApiState>) -> Handled<Auth> {
     DELETE_SESSION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let origin = request_origin(&state, req.peer_addr(), &req.raw().headers);
             let caller: &Caller = req.provided.get();
             if let Some(key) = caller.session().and_then(|session| session.key.as_ref()) {
-                sessions::revoke(&state, &key.0).await?;
+                sessions::revoke(&state, &key.0, origin).await?;
             }
             Ok(Responses::new(()))
         }
     })
 }
 
-fn get_approval(state: Arc<ApiState>) -> Handled<Internal> {
-    GET_APPROVAL.handle_with((PublicLayer,), move |req| {
+fn get_handoff(state: Arc<ApiState>) -> Handled<Internal> {
+    GET_HANDOFF.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
-            let approval: ApprovalPath = req.path;
-            let context: ApprovalContext = approvals::context(
+            let handoff: HandoffPath = req.path;
+            let context: HandoffContext = handoffs::context(
                 &state,
-                &approval.approval,
-                approval_secret(&headers).as_deref(),
+                &handoff.handoff,
+                handoff_secret(&headers).as_deref(),
             )
             .await?;
             Ok(Responses::new(context))
@@ -347,21 +369,47 @@ fn get_approval(state: Arc<ApiState>) -> Handled<Internal> {
     })
 }
 
-fn post_approval(state: Arc<ApiState>) -> Handled<Internal> {
-    POST_APPROVAL.handle_with((PublicLayer,), move |req| {
+fn confirm_handoff(state: Arc<ApiState>) -> Handled<Internal> {
+    CONFIRM_HANDOFF.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
             require_origin(&state, &headers)?;
-            let path: ApprovalPath = req.path;
-            let decision: ApprovalDecision = req.payload;
-            let outcome: ApprovalState = approvals::decide(
+            let origin = request_origin(&state, req.peer_addr(), &headers);
+            let path: HandoffPath = req.path;
+            let body: ConfirmHandoffRequest = req.payload;
+            let outcome: HandoffOutcome = handoffs::decide(
                 &state,
-                &path.approval,
-                approval_secret(&headers).as_deref(),
-                decision.decision,
-                &decision.user_code,
-                decision.ownership,
+                &path.handoff,
+                handoff_secret(&headers).as_deref(),
+                Decision::Confirm,
+                &body.user_code,
+                body.ownership,
+                origin,
+            )
+            .await?;
+            Ok(Responses::new(outcome))
+        }
+    })
+}
+
+fn deny_handoff(state: Arc<ApiState>) -> Handled<Internal> {
+    DENY_HANDOFF.handle_with((PublicLayer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let headers = req.raw().headers.clone();
+            require_origin(&state, &headers)?;
+            let origin = request_origin(&state, req.peer_addr(), &headers);
+            let path: HandoffPath = req.path;
+            let body: DenyHandoffRequest = req.payload;
+            let outcome: HandoffOutcome = handoffs::decide(
+                &state,
+                &path.handoff,
+                handoff_secret(&headers).as_deref(),
+                Decision::Deny,
+                &body.user_code,
+                None,
+                origin,
             )
             .await?;
             Ok(Responses::new(outcome))
@@ -375,7 +423,7 @@ fn device_authorization(state: Arc<ApiState>) -> Handled<OAuth> {
         async move {
             let body: DeviceAuthorizationRequest = req.payload;
             let authorization: DeviceAuthorization =
-                approvals::create_cli(&state, body.tenant).await?;
+                handoffs::create_cli(&state, body.tenant).await?;
             Ok(Responses::new(authorization))
         }
     })
@@ -434,7 +482,7 @@ async fn token_inner(
     let device_code = form
         .get("device_code")
         .ok_or(PostOAuthTokenError::InvalidGrant)?;
-    approvals::token(state, device_code, &verified.jkt).await
+    handoffs::token(state, device_code, &verified.jkt).await
 }
 
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";

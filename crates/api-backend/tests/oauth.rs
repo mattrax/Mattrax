@@ -8,6 +8,7 @@
 
 use http::StatusCode;
 use mttx_domain::Clock;
+use mttx_domain::audit::{AuditActor, AuditData, AuditFilter, AuditKind, Outcome};
 use mttx_testkit::TestClock;
 use mttx_testkit::{
     Credential, DpopKey, OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer,
@@ -16,7 +17,7 @@ use mttx_testkit::{
 use serde_json::{Value, json};
 
 const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
-const APPROVAL_COOKIE: &str = "__Host-mattrax_approval";
+const HANDOFF_COOKIE: &str = "__Host-mattrax_handoff";
 const TOKEN_PATH: &str = "/oauth/token";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const CODE_ALPHABET: &str = "BCDFGHJKLMNPQRSTVWXZ";
@@ -42,7 +43,7 @@ async fn start_device(server: &TestServer, tenant: Option<&str>) -> Value {
         .json_value()
 }
 
-fn approval_id(device_code: &str) -> &str {
+fn handoff_id(device_code: &str) -> &str {
     device_code.split_once('.').expect("device code").0
 }
 
@@ -59,14 +60,14 @@ async fn poll(server: &TestServer, device_code: &str, key: &DpopKey) -> TestResp
 async fn sign_in(
     server: &TestServer,
     fake: &OidcIssuer,
-    approval: &str,
+    handoff: &str,
     email: &str,
     verified: bool,
 ) -> TestResponse {
     let start = server
         .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
-        .json(json!({ "provider": "mattrax", "return_to": "/", "approval": approval }))
+        .json(json!({ "provider": "mattrax", "return_to": "/", "handoff": handoff }))
         .send()
         .await
         .assert_status(StatusCode::SEE_OTHER);
@@ -84,17 +85,17 @@ async fn sign_in(
 
 async fn decide(
     server: &TestServer,
-    approval: &str,
+    handoff: &str,
     cookie: Option<&str>,
     origin: bool,
     decision: &str,
     code: &str,
 ) -> TestResponse {
     let mut request = server
-        .post(format!("/internal/auth/approvals/{approval}"))
-        .json(json!({ "decision": decision, "user_code": code }));
+        .post(format!("/internal/handoffs/{handoff}/{decision}"))
+        .json(json!({ "user_code": code }));
     if let Some(cookie) = cookie {
-        request = request.header("cookie", format!("{APPROVAL_COOKIE}={cookie}"));
+        request = request.header("cookie", format!("{HANDOFF_COOKIE}={cookie}"));
     }
     if origin {
         request = request.header("origin", PUBLIC_URL);
@@ -124,14 +125,14 @@ async fn device_authorization_returns_a_code_and_the_page_that_approves_it() {
     );
     assert_eq!(
         body["verification_uri_complete"],
-        json!(format!("{PUBLIC_URL}/approvals/{id}"))
+        json!(format!("{PUBLIC_URL}/handoff/{id}"))
     );
     assert_eq!(body["expires_in"], json!(600));
     assert_eq!(body["interval"], json!(5));
 }
 
 #[tokio::test]
-async fn polling_stays_pending_until_approved_and_refuses_unproven_or_wrong_requests() {
+async fn polling_stays_pending_until_confirmed_and_refuses_unproven_or_wrong_requests() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let body = start_device(&server, None).await;
@@ -152,7 +153,7 @@ async fn polling_stays_pending_until_approved_and_refuses_unproven_or_wrong_requ
         .await;
     assert_eq!(oauth_error(&unproven), "invalid_grant");
 
-    let wrong_secret = format!("{}.wrong", approval_id(&device_code));
+    let wrong_secret = format!("{}.wrong", handoff_id(&device_code));
     assert_eq!(
         oauth_error(&poll(&server, &wrong_secret, &key).await),
         "invalid_grant"
@@ -172,12 +173,12 @@ async fn polling_stays_pending_until_approved_and_refuses_unproven_or_wrong_requ
 }
 
 #[tokio::test]
-async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in() {
+async fn the_handoff_page_shows_the_identity_only_to_the_browser_that_signed_in() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let body = start_device(&server, None).await;
-    let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
-    let page = format!("/internal/auth/approvals/{id}");
+    let id = handoff_id(body["device_code"].as_str().unwrap()).to_owned();
+    let page = format!("/internal/handoffs/{id}");
 
     let before = server
         .get(page.clone())
@@ -198,11 +199,11 @@ async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in
 
     let owner = unique_email("owner");
     let callback = sign_in(&server, &fake, &id, owner.as_str(), true).await;
-    let cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
+    let cookie = callback.cookie(HANDOFF_COOKIE).expect("handoff cookie");
 
     let signed = server
         .get(page.clone())
-        .header("cookie", format!("{APPROVAL_COOKIE}={cookie}"))
+        .header("cookie", format!("{HANDOFF_COOKIE}={cookie}"))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -211,7 +212,7 @@ async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in
 
     let stranger = server
         .get(page)
-        .header("cookie", format!("{APPROVAL_COOKIE}=not-this-browser"))
+        .header("cookie", format!("{HANDOFF_COOKIE}=not-this-browser"))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -220,35 +221,35 @@ async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in
 }
 
 #[tokio::test]
-async fn approving_needs_the_signed_in_browser_its_origin_and_the_typed_code() {
+async fn confirming_needs_the_signed_in_browser_its_origin_and_the_typed_code() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let body = start_device(&server, None).await;
     let user_code = body["user_code"].as_str().unwrap().to_owned();
     let device_code = body["device_code"].as_str().unwrap().to_owned();
-    let id = approval_id(&device_code).to_owned();
+    let id = handoff_id(&device_code).to_owned();
     let owner = unique_email("owner");
     let callback = sign_in(&server, &fake, &id, owner.as_str(), true).await;
-    let cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
+    let cookie = callback.cookie(HANDOFF_COOKIE).expect("handoff cookie");
 
-    decide(&server, &id, None, true, "approve", &user_code)
+    decide(&server, &id, None, true, "confirm", &user_code)
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "approval-binding");
+        .assert_error(StatusCode::UNAUTHORIZED, "handoff-binding");
     decide(
         &server,
         &id,
         Some("not-this-browser"),
         true,
-        "approve",
+        "confirm",
         &user_code,
     )
     .await
-    .assert_error(StatusCode::UNAUTHORIZED, "approval-binding");
-    decide(&server, &id, Some(&cookie), false, "approve", &user_code)
+    .assert_error(StatusCode::UNAUTHORIZED, "handoff-binding");
+    decide(&server, &id, Some(&cookie), false, "confirm", &user_code)
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
 
-    let wrong = decide(&server, &id, Some(&cookie), true, "approve", "BBBB-BBBB").await;
+    let wrong = decide(&server, &id, Some(&cookie), true, "confirm", "BBBB-BBBB").await;
     assert_eq!(wrong.status, StatusCode::OK, "{}", wrong.text());
     assert_eq!(wrong.json_value(), json!("denied"));
 
@@ -259,27 +260,27 @@ async fn approving_needs_the_signed_in_browser_its_origin_and_the_typed_code() {
     assert!(polled.json_value().get("access_token").is_none());
 
     server
-        .get(format!("/internal/auth/approvals/{id}"))
+        .get(format!("/internal/handoffs/{id}"))
         .send()
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");
+        .assert_error(StatusCode::UNAUTHORIZED, "handoff-not-found");
 }
 
 #[tokio::test]
-async fn a_typed_code_approves_and_the_terminal_gets_one_dpop_session() {
+async fn a_typed_code_confirms_and_the_terminal_gets_one_dpop_session() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let body = start_device(&server, None).await;
     let user_code = body["user_code"].as_str().unwrap().to_owned();
     let device_code = body["device_code"].as_str().unwrap().to_owned();
-    let id = approval_id(&device_code).to_owned();
+    let id = handoff_id(&device_code).to_owned();
     let owner = unique_email("owner");
     let callback = sign_in(&server, &fake, &id, owner.as_str(), true).await;
-    let cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
+    let cookie = callback.cookie(HANDOFF_COOKIE).expect("handoff cookie");
 
-    let approved = decide(&server, &id, Some(&cookie), true, "approve", &user_code).await;
-    assert_eq!(approved.status, StatusCode::OK, "{}", approved.text());
-    assert_eq!(approved.json_value(), json!("approved"));
+    let confirmed = decide(&server, &id, Some(&cookie), true, "confirm", &user_code).await;
+    assert_eq!(confirmed.status, StatusCode::OK, "{}", confirmed.text());
+    assert_eq!(confirmed.json_value(), json!("confirmed"));
 
     let key = DpopKey::generate();
     let token = poll(&server, &device_code, &key)
@@ -311,12 +312,12 @@ async fn a_typed_code_approves_and_the_terminal_gets_one_dpop_session() {
 }
 
 #[tokio::test]
-async fn a_tenant_approval_needs_a_grant_for_the_identity_that_signs_in() {
+async fn a_tenant_handoff_needs_a_grant_for_the_identity_that_signs_in() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let tenant = server.tenant_named("Acme").await;
     let body = start_device(&server, Some(tenant.id.to_string().as_str())).await;
-    let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
+    let id = handoff_id(body["device_code"].as_str().unwrap()).to_owned();
 
     let stranger = unique_email("stranger");
     sign_in(&server, &fake, &id, stranger.as_str(), true)
@@ -330,16 +331,81 @@ async fn a_tenant_approval_needs_a_grant_for_the_identity_that_signs_in() {
 }
 
 #[tokio::test]
-async fn approval_and_sign_in_cookies_are_locked_down() {
+async fn a_mattrax_identity_a_tenant_handoff_refuses_is_recorded_as_a_failed_sign_in() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let tenant = server.tenant_named("Acme").await;
+    let body = start_device(&server, Some(tenant.id.to_string().as_str())).await;
+    let id = handoff_id(body["device_code"].as_str().unwrap()).to_owned();
+
+    let stranger = unique_email("stranger");
+    sign_in(&server, &fake, &id, stranger.as_str(), true)
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "not-granted");
+
+    let failed = server
+        .depot()
+        .audit_list(&tenant.id, &AuditFilter::All, None, 500)
+        .await
+        .expect("audit list")
+        .items
+        .into_iter()
+        .filter(|event| event.data.kind() == AuditKind::AuthSignInFailed)
+        .collect::<Vec<_>>();
+    assert_eq!(failed.len(), 1);
+    assert!(matches!(failed[0].outcome, Outcome::Denied { .. }));
+    assert!(matches!(
+        &failed[0].actor,
+        AuditActor::Identity { subject, .. } if subject == stranger.as_str()
+    ));
+    assert!(matches!(
+        &failed[0].data,
+        AuditData::AuthSignInFailed { provider, .. } if provider == "mattrax"
+    ));
+}
+
+#[tokio::test]
+async fn a_tenant_handoff_confirmation_is_recorded_in_the_tenant() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let tenant = server.tenant_named("Acme").await;
+    let body = start_device(&server, Some(tenant.id.to_string().as_str())).await;
+    let user_code = body["user_code"].as_str().unwrap().to_owned();
+    let id = handoff_id(body["device_code"].as_str().unwrap()).to_owned();
+
+    let callback = sign_in(&server, &fake, &id, tenant.owner.as_str(), true).await;
+    let cookie = callback.cookie(HANDOFF_COOKIE).expect("handoff cookie");
+    decide(&server, &id, Some(&cookie), true, "confirm", &user_code)
+        .await
+        .assert_status(StatusCode::OK);
+
+    let confirmed: Vec<_> = server
+        .depot()
+        .audit_list(&tenant.id, &AuditFilter::All, None, 500)
+        .await
+        .expect("audit list")
+        .items
+        .into_iter()
+        .filter(|event| matches!(event.data, AuditData::HandoffConfirmed { .. }))
+        .collect();
+    assert_eq!(confirmed.len(), 1);
+    assert!(matches!(
+        &confirmed[0].actor,
+        AuditActor::Identity { subject, .. } if subject == tenant.owner.as_str()
+    ));
+}
+
+#[tokio::test]
+async fn handoff_and_sign_in_cookies_are_locked_down() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let body = start_device(&server, None).await;
-    let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
+    let id = handoff_id(body["device_code"].as_str().unwrap()).to_owned();
 
     let start = server
         .post("/internal/auth/sso/start")
         .header("origin", PUBLIC_URL)
-        .json(json!({ "provider": "mattrax", "return_to": "/", "approval": id }))
+        .json(json!({ "provider": "mattrax", "return_to": "/", "handoff": id }))
         .send()
         .await
         .assert_status(StatusCode::SEE_OTHER);
@@ -365,43 +431,43 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
         .send()
         .await
         .assert_status(StatusCode::SEE_OTHER);
-    let approval = callback
+    let handoff = callback
         .headers
         .get_all("set-cookie")
         .iter()
         .map(|value| value.to_str().unwrap().to_owned())
-        .find(|value| value.starts_with(APPROVAL_COOKIE))
-        .expect("approval cookie");
+        .find(|value| value.starts_with(HANDOFF_COOKIE))
+        .expect("handoff cookie");
     for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
-        assert!(approval.contains(attribute), "{approval}");
+        assert!(handoff.contains(attribute), "{handoff}");
     }
     assert_eq!(
         callback.header("location"),
-        Some(format!("{PUBLIC_URL}/approvals/{id}").as_str())
+        Some(format!("{PUBLIC_URL}/handoff/{id}").as_str())
     );
 }
 
 #[tokio::test]
-async fn approvals_expire_ten_minutes_after_they_start() {
+async fn handoffs_expire_ten_minutes_after_they_start() {
     let clock = TestClock::start();
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).clock(clock.clone()).build().await;
     let body = start_device(&server, None).await;
     let user_code = body["user_code"].as_str().unwrap().to_owned();
-    let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
+    let id = handoff_id(body["device_code"].as_str().unwrap()).to_owned();
     let owner = unique_email("owner");
     let callback = sign_in(&server, &fake, &id, owner.as_str(), true).await;
-    let cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
+    let cookie = callback.cookie(HANDOFF_COOKIE).expect("handoff cookie");
 
     clock.advance(601);
     server
-        .get(format!("/internal/auth/approvals/{id}"))
+        .get(format!("/internal/handoffs/{id}"))
         .send()
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");
-    decide(&server, &id, Some(&cookie), true, "approve", &user_code)
+        .assert_error(StatusCode::UNAUTHORIZED, "handoff-not-found");
+    decide(&server, &id, Some(&cookie), true, "confirm", &user_code)
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");
+        .assert_error(StatusCode::UNAUTHORIZED, "handoff-not-found");
 }
 
 async fn session_with(server: &TestServer, token: String, key: DpopKey) -> TestResponse {

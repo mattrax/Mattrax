@@ -22,13 +22,13 @@ pub mod machines;
 pub use lifecycle::CommandState;
 pub mod sql;
 
-pub use engine::Depot;
+pub use engine::{AuditCursor, AuditPage, Depot};
 mod engine;
 
 pub use actions::{
     AppleStatus, DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
-    DeviceActionListFilter, DeviceActionPage, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, NewDeviceAction,
+    DeviceActionListFilter, DeviceActionPage, DeviceActionRecord, DeviceActionRequest,
+    DeviceDeleteOutcome, DevicePlatform, NewDeviceAction, NewDeviceCommand,
 };
 pub use admission::admit;
 pub use android::{
@@ -37,9 +37,9 @@ pub use android::{
 };
 pub use apple::{
     ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,
-    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleIssuedCertificateRecord,
-    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
-    NewAppleIssuedCertificate, NewAppleUserChannel,
+    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleCommandReport,
+    AppleIssuedCertificateRecord, AppleTokenUpdateInput, AppleUserChannelRecord,
+    NewAppleApnsRequest, NewAppleCa, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 pub use device::{
     Android, Apple, AppleFacts, Device, DeviceChange, DeviceState, EnrolledUser, Platform, Resume,
@@ -63,6 +63,8 @@ pub struct NewTenant {
     pub id: TenantId,
     pub name: String,
     pub created_at: Timestamp,
+    /// How many days the tenant keeps its audit events, from its genesis configuration.
+    pub audit_retention_days: u32,
 }
 
 /// The outcome of creating a tenant.
@@ -331,6 +333,10 @@ pub struct ActivationPlan {
     /// Warnings the caller found about this change. They block the activation
     /// like a deployment's own warnings, until `force` acknowledges them.
     pub warnings: Vec<Issue>,
+    /// How many days the tenant keeps its audit events, from its configuration.
+    pub audit_retention_days: u32,
+    /// Whether the caller just checked `domain`'s DNS record, so activating it records that the domain was verified.
+    pub verified_domain: bool,
 }
 
 /// The outcome of approving a deployment.

@@ -9,7 +9,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use mttx_domain::{Clock, SecretName, Timestamp};
+use mttx_authz::{CallerIdentity, Identity, SecretsRead, Tenant, testing::mint};
+use mttx_domain::audit::Credential;
+use mttx_domain::{Actor, Clock, SecretName, Timestamp};
 use mttx_testkit::{StatusCode, TestResponseExt as _, TestServer, now, unique_email};
 use serde_json::{Value, json};
 
@@ -82,10 +84,28 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     assert!(!listed.contains("first-secret") && !listed.contains("second-secret"));
 
     let name = SecretName::parse("db-password").unwrap();
+    let reader = mint::<SecretsRead, Tenant, Identity>(
+        Identity::new(
+            CallerIdentity {
+                actor: Actor {
+                    provider: "mattrax".to_owned(),
+                    subject: "reader".to_owned(),
+                    email: None,
+                },
+                claims: Default::default(),
+            },
+            Credential::Cookie,
+            None,
+            None,
+        ),
+        Tenant {
+            id: tenant.id.clone(),
+        },
+    );
     for (version, expected) in [(1, "first-secret"), (2, "second-secret")] {
         let envelope = server
             .depot()
-            .secret_version_get(&tenant.id, &name, version)
+            .secret_version_get(&reader, &name, version)
             .await
             .unwrap()
             .expect("secret version row");

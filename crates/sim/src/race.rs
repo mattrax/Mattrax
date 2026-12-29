@@ -373,6 +373,30 @@ impl World {
     /// Runs `actions` as one concurrent step. Returns, for each, whether it
     /// applied, so a lost response can be retried by its sender.
     pub(crate) async fn race(&mut self, actions: &[Action]) -> Result<Vec<bool>, Failure> {
+        let doers: Vec<crate::audit::Doer> =
+            actions.iter().map(|action| self.doer_of(action)).collect();
+        let doer = match doers.first() {
+            Some(first) if doers.iter().all(|other| other == first) => first.clone(),
+            _ => crate::audit::Doer::Unknown,
+        };
+        let approvers: Vec<crate::audit::Doer> = actions
+            .iter()
+            .filter(|action| matches!(action, Action::Approve { .. }))
+            .map(|action| self.doer_of(action))
+            .collect();
+        let approver = match approvers.first() {
+            None => doer.clone(),
+            Some(first) if approvers.iter().all(|other| other == first) => first.clone(),
+            Some(_) => crate::audit::Doer::Unknown,
+        };
+        let marks = self.audit_marks();
+        let applied = self.race_step(actions).await?;
+        self.expect_marked(&marks, &doer, &approver);
+        self.judge_step().await?;
+        Ok(applied)
+    }
+
+    async fn race_step(&mut self, actions: &[Action]) -> Result<Vec<bool>, Failure> {
         let mut prepared = Vec::new();
         for action in actions {
             prepared.push(self.request_for(action)?.filter(|request| {
@@ -486,6 +510,7 @@ impl World {
                                 *actor,
                                 created_by,
                             );
+                            self.expect_created(id, created_by);
                             self.coverage.insert("purged-id-reused");
                         }
                         Some(index) if self.tenants[index].created_by != created_by => {
@@ -500,12 +525,15 @@ impl World {
                         Some(_) => {
                             self.coverage.insert("tenant-retry");
                         }
-                        None => self.tenants.push(TenantModel::genesis(
-                            id.clone(),
-                            genesis_of(reply)?,
-                            *actor,
-                            created_by,
-                        )),
+                        None => {
+                            self.tenants.push(TenantModel::genesis(
+                                id.clone(),
+                                genesis_of(reply)?,
+                                *actor,
+                                created_by,
+                            ));
+                            self.expect_created(id, created_by);
+                        }
                     }
                 }
                 Some(Intent::Deployment { tenant, deployment }) if ok(reply) => {

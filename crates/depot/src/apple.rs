@@ -1,16 +1,18 @@
 //! Apple MDM depot records and operations.
 
-use mttx_domain::{Actor, ApnsId, CertificateId, DeviceId, TenantId, Timestamp};
+use mttx_domain::audit::{CheckinMessage, CommandStatus, DeviceError, FactChange};
+use mttx_domain::{
+    Actor, ApnsId, CertificateId, CommandId, CommandKind, DeviceActionKind, DeviceId, TenantId,
+    Timestamp,
+};
 use mttx_sql::sql_row;
 
-use crate::device::{Device, EnrolledUser};
+use crate::actions::AppleStatus;
+use crate::device::{AppleFacts, Device, EnrolledUser};
 
 /// Input to an MDM Authenticate message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleAuthenticateInput {
-    pub tenant_id: TenantId,
-    /// Used as the device id when this UDID has not been seen before.
-    pub new_device_id: DeviceId,
     pub udid: String,
     pub certificate_id: CertificateId,
     /// The tenant's device limit. A device that doesn't count yet (new,
@@ -71,8 +73,6 @@ sql_row! {
 /// Details for creating or updating an Apple user channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAppleUserChannel {
-    pub tenant_id: TenantId,
-    pub device_id: DeviceId,
     pub user_id: String,
     pub user_short_name: Option<String>,
     pub user_long_name: Option<String>,
@@ -190,12 +190,10 @@ pub struct ApnsCertificate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAppleApnsRequest {
     pub id: ApnsId,
-    pub tenant_id: TenantId,
     pub apple_id: String,
     pub encrypted_key: String,
     pub csr_der: Vec<u8>,
     pub plist: Vec<u8>,
-    pub created_by: Actor,
     pub created_at: Timestamp,
 }
 
@@ -209,7 +207,98 @@ pub enum ApnsImportSource {
         id: ApnsId,
         apple_id: String,
         encrypted_key: String,
-        created_by: Actor,
         created_at: Timestamp,
     },
+}
+
+/// What one Apple command report carries: the check-in it arrived in, the facts and the
+/// command it answers, and the errors the device reported for that command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppleCommandReport {
+    pub checkin: CheckinMessage,
+    pub facts: Option<AppleFacts>,
+    pub command: Option<CommandId>,
+    pub status: AppleStatus,
+    /// The device's error chain, as stored on the command.
+    pub result: Option<String>,
+    pub errors: Vec<DeviceError>,
+}
+
+/// The facts that differ between two reads of a device, by name.
+pub(crate) fn fact_changes(before: &AppleFacts, after: &AppleFacts) -> Vec<FactChange> {
+    [
+        (
+            "device_name",
+            before.device_name.clone(),
+            after.device_name.clone(),
+        ),
+        ("model", before.model.clone(), after.model.clone()),
+        (
+            "model_identifier",
+            before.model_identifier.clone(),
+            after.model_identifier.clone(),
+        ),
+        (
+            "product_name",
+            before.product_name.clone(),
+            after.product_name.clone(),
+        ),
+        (
+            "os_version",
+            before.os_version.clone(),
+            after.os_version.clone(),
+        ),
+        (
+            "build_version",
+            before.build_version.clone(),
+            after.build_version.clone(),
+        ),
+        (
+            "serial_number",
+            before.serial_number.clone(),
+            after.serial_number.clone(),
+        ),
+        (
+            "supervised",
+            before.supervised.map(|value| value.to_string()),
+            after.supervised.map(|value| value.to_string()),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, before, after)| before != after)
+    .map(|(name, before, after)| FactChange {
+        name: name.to_owned(),
+        before,
+        after,
+    })
+    .collect()
+}
+
+pub(crate) fn command_status(status: AppleStatus) -> CommandStatus {
+    match status {
+        AppleStatus::Acknowledged => CommandStatus::Acknowledged,
+        AppleStatus::Error => CommandStatus::Error,
+        AppleStatus::CommandFormatError => CommandStatus::CommandFormatError,
+        AppleStatus::NotNow => CommandStatus::NotNow,
+        AppleStatus::Idle => CommandStatus::Idle,
+    }
+}
+
+/// The request type Apple names a command by, or `None` for an action Apple devices are not sent.
+pub fn apple_request_type(kind: CommandKind) -> Option<&'static str> {
+    Some(match kind {
+        CommandKind::DeviceInformation => "DeviceInformation",
+        CommandKind::Action(action) => match action {
+            DeviceActionKind::Restart => "RestartDevice",
+            DeviceActionKind::Shutdown => "ShutDownDevice",
+            DeviceActionKind::Lock => "DeviceLock",
+            DeviceActionKind::Wipe => "EraseDevice",
+            DeviceActionKind::Unenroll => "RemoveProfile",
+            DeviceActionKind::ClearPasscode => "ClearPasscode",
+            DeviceActionKind::EnableLostMode => "EnableLostMode",
+            DeviceActionKind::DisableLostMode => "DisableLostMode",
+            DeviceActionKind::PlayLostModeSound => "PlayLostModeSound",
+            DeviceActionKind::Sync => return None,
+        },
+    })
 }

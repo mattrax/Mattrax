@@ -1,46 +1,51 @@
-//! Approvals: one flow for the CLI and Android (part 02, "Approvals").
+//! Handoffs: one flow for the CLI and Android (part 02, "Handoffs").
 //!
-//! An approval is a row in `ephemeral_values` under kind `approval`. The
-//! sans-IO machine in `approval_machine` decides every transition; this module
+//! An handoff is a row in `ephemeral_values` under kind `handoff`. The
+//! sans-IO machine in `handoff_machine` decides every transition; this module
 //! loads, runs and applies it.
 
 use android_dm_policy::ManagementMode;
 use mttx_api::access::{Caller, Identity};
 use mttx_api::{
-    ApprovalChoice, ApprovalContext, ApprovalState as DecisionState, ApprovalSubject,
-    ApprovalTenant, DeviceAuthorization, DeviceOwnership, PostOAuthTokenError, TokenResponse,
+    DeviceAuthorization, DeviceOwnership, HandoffContext, HandoffOutcome, HandoffSubject,
+    HandoffTenant, PostOAuthTokenError, TokenResponse,
 };
 use mttx_depot::{EnrolledUser, Expect};
+use mttx_domain::audit::{AuditActor, Credential, Outcome, RequestOrigin};
 use mttx_domain::{EnrollmentSessionId, Identifier, Permission, TenantId, Timestamp};
 use mttx_machine::{Cx, Transition, run};
 use ruse::{Errors, StatusCode};
 
 use crate::access::CompiledAccess;
-pub use crate::approval_machine::AndroidDevice;
-use crate::approval_machine::{
-    self, Approval, ApprovalBase, ApprovalState, CLI_TTL_SECONDS, Decision, Event, Refusal, Subject,
+use crate::auth::{
+    NOT_GRANTED, bad_request, forbidden, internal, problem, record, record_sign_in_refused,
+    record_signed_in, unauthorized_code,
 };
-use crate::auth::{bad_request, forbidden, internal, problem, unauthorized_code};
 use crate::crypto::{self, SecretCrypto};
+pub use crate::handoff_machine::AndroidDevice;
+use crate::handoff_machine::{
+    self, CLI_TTL_SECONDS, Decided, Decision, Event, Handoff, HandoffBase, HandoffState, Refusal,
+    Subject,
+};
 use crate::sessions::{self, SignIn};
 use crate::sso;
 use crate::state::ApiState;
 
-pub use crate::approval_machine::normalize_code;
+pub use crate::handoff_machine::normalize_code;
 
-pub const KIND: &str = "approval/2";
-pub const APPROVAL_COOKIE: &str = "__Host-mattrax_approval";
+pub const KIND: &str = "handoff/1";
+pub const HANDOFF_COOKIE: &str = "__Host-mattrax_handoff";
 pub const POLL_INTERVAL_SECONDS: u64 = 5;
 
-struct ApprovalEntropy<'a>(&'a dyn mttx_domain::Entropy);
+struct HandoffEntropy<'a>(&'a dyn mttx_domain::Entropy);
 
-impl mttx_machine::Entropy for ApprovalEntropy<'_> {
+impl mttx_machine::Entropy for HandoffEntropy<'_> {
     fn fill_bytes(&self, dst: &mut [u8]) {
         self.0.fill_bytes(dst);
     }
 }
 
-fn cx<'a>(state: &ApiState, entropy: &'a ApprovalEntropy<'a>) -> Cx<'a> {
+fn cx<'a>(state: &ApiState, entropy: &'a HandoffEntropy<'a>) -> Cx<'a> {
     Cx {
         now: state.now().to_offset_date_time(),
         entropy,
@@ -62,23 +67,23 @@ fn hash_hex(secret: &str) -> String {
 
 fn not_found() -> Errors<()> {
     unauthorized_code(
-        "approval-not-found",
-        "this approval has ended or never existed",
+        "handoff-not-found",
+        "this handoff has ended or never existed",
     )
 }
 
-/// Loads an approval the browser can still act on. A denied approval has ended, so it reads as
+/// Loads a handoff the browser can still act on. A denied handoff has ended, so it reads as
 /// not found; only the device's token poll sees it, to learn it was refused.
-async fn load_open(state: &ApiState, id: &str) -> Result<(ApprovalState, Vec<u8>), Errors<()>> {
+async fn load_open(state: &ApiState, id: &str) -> Result<(HandoffState, Vec<u8>), Errors<()>> {
     match load(state, id).await? {
-        Some((approval, raw)) if !matches!(approval, ApprovalState::Denied { .. }) => {
-            Ok((approval, raw))
+        Some((handoff, raw)) if !matches!(handoff, HandoffState::Denied { .. }) => {
+            Ok((handoff, raw))
         }
         _ => Err(not_found()),
     }
 }
 
-async fn load(state: &ApiState, id: &str) -> Result<Option<(ApprovalState, Vec<u8>)>, Errors<()>> {
+async fn load(state: &ApiState, id: &str) -> Result<Option<(HandoffState, Vec<u8>)>, Errors<()>> {
     let Some(raw) = state
         .depot
         .ephemeral_get(KIND, id, state.now())
@@ -87,14 +92,14 @@ async fn load(state: &ApiState, id: &str) -> Result<Option<(ApprovalState, Vec<u
     else {
         return Ok(None);
     };
-    let approval: ApprovalState = serde_json::from_slice(&raw).map_err(internal)?;
-    Ok(Some((approval, raw)))
+    let handoff: HandoffState = serde_json::from_slice(&raw).map_err(internal)?;
+    Ok(Some((handoff, raw)))
 }
 
 async fn apply_transition(
     state: &ApiState,
     id: &str,
-    transition: Transition<Approval>,
+    transition: Transition<Handoff>,
     raw: Option<&[u8]>,
 ) -> Result<(), Errors<()>> {
     let (from, next) = transition.into_parts();
@@ -105,7 +110,7 @@ async fn apply_transition(
     let expect = if fresh {
         Expect::Absent
     } else {
-        Expect::Unchanged(raw.ok_or_else(|| internal("missing approval bytes"))?)
+        Expect::Unchanged(raw.ok_or_else(|| internal("missing handoff bytes"))?)
     };
     let write = match next.state {
         Some(new) => Some((
@@ -129,45 +134,45 @@ async fn apply_transition(
         .map_err(internal)?;
     match (written, fresh) {
         (true, _) => Ok(()),
-        (false, true) => Err(internal("could not record the approval")),
+        (false, true) => Err(internal("could not record the handoff")),
         (false, false) => Err(problem(
             StatusCode::CONFLICT,
-            "approval-changed",
-            "this approval changed; try again",
+            "handoff-changed",
+            "this handoff changed; try again",
         )),
     }
 }
 
-fn map_machine_error(error: approval_machine::Error) -> Errors<()> {
+fn map_machine_error(error: handoff_machine::Error) -> Errors<()> {
     match error {
-        approval_machine::Error::NotFound => not_found(),
-        approval_machine::Error::Finished | approval_machine::Error::Denied => problem(
+        handoff_machine::Error::NotFound => not_found(),
+        handoff_machine::Error::Finished | handoff_machine::Error::Denied => problem(
             StatusCode::CONFLICT,
-            "approval-finished",
-            "this approval has already been decided",
+            "handoff-finished",
+            "this handoff has already been decided",
         ),
-        approval_machine::Error::Binding => {
-            unauthorized_code("approval-binding", "sign in in this browser first")
+        handoff_machine::Error::Binding => {
+            unauthorized_code("handoff-binding", "sign in in this browser first")
         }
-        approval_machine::Error::NotSignedIn => {
-            bad_request("approval-not-signed-in", "sign in before approving")
+        handoff_machine::Error::NotSignedIn => {
+            bad_request("handoff-not-signed-in", "sign in before confirming")
         }
-        approval_machine::Error::Forbidden(refusal) => forbidden(refusal.code, refusal.detail),
-        approval_machine::Error::Pending
-        | approval_machine::Error::InvalidGrant
-        | approval_machine::Error::WrongTenant
-        | approval_machine::Error::WrongKey => {
-            unauthorized_code("approval-invalid", "this approval can't be used here")
+        handoff_machine::Error::Forbidden(refusal) => forbidden(refusal.code, refusal.detail),
+        handoff_machine::Error::Pending
+        | handoff_machine::Error::InvalidGrant
+        | handoff_machine::Error::WrongTenant
+        | handoff_machine::Error::WrongKey => {
+            unauthorized_code("handoff-invalid", "this handoff can't be used here")
         }
     }
 }
 
-fn started(transition: &Transition<Approval>) -> Result<ApprovalBase, Errors<()>> {
+fn started(transition: &Transition<Handoff>) -> Result<HandoffBase, Errors<()>> {
     transition
         .to()
-        .map(ApprovalState::base)
+        .map(HandoffState::base)
         .cloned()
-        .ok_or_else(|| internal("the approval start recorded no state"))
+        .ok_or_else(|| internal("the handoff start recorded no state"))
 }
 
 pub async fn create_cli(
@@ -183,16 +188,16 @@ pub async fn create_cli(
         device_secret_sha256: hash_hex(&device_secret),
         tenant,
     };
-    let entropy = ApprovalEntropy(&*state.entropy);
-    let transition = run::<Approval>(None, Event::Start { subject }, &cx(state, &entropy))
-        .map_err(|error| internal(format!("approval machine refused start: {error:?}")))?;
+    let entropy = HandoffEntropy(&*state.entropy);
+    let transition = run::<Handoff>(None, Event::Start { subject }, &cx(state, &entropy))
+        .map_err(|error| internal(format!("handoff machine refused start: {error:?}")))?;
     let base = started(&transition)?;
     apply_transition(state, &id, transition, None).await?;
     Ok(DeviceAuthorization {
         device_code: format!("{id}.{device_secret}"),
         user_code: display_code(&base.user_code),
         verification_uri_complete: format!(
-            "{}/approvals/{id}",
+            "{}/handoff/{id}",
             state.base_url().trim_end_matches('/')
         ),
         expires_in: u64::try_from(CLI_TTL_SECONDS).unwrap_or(600),
@@ -204,15 +209,15 @@ pub async fn context(
     state: &ApiState,
     id: &str,
     binding: Option<&str>,
-) -> Result<ApprovalContext, Errors<()>> {
-    let (approval, _) = load_open(state, id).await?;
-    let base = approval.base();
+) -> Result<HandoffContext, Errors<()>> {
+    let (handoff, _) = load_open(state, id).await?;
+    let base = handoff.base();
     let (tenant, providers) = match base.subject.tenant() {
         Some(tenant_id) => {
             let context = state.tenant_context(tenant_id, false).await?;
             let providers = sso::sign_in_providers(state, Some(&context));
             (
-                Some(ApprovalTenant {
+                Some(HandoffTenant {
                     id: tenant_id.clone(),
                     name: context.tenant.name.clone(),
                 }),
@@ -221,9 +226,9 @@ pub async fn context(
         }
         None => (None, sso::sign_in_providers(state, None)),
     };
-    let signed_in = match (&approval, binding) {
+    let signed_in = match (&handoff, binding) {
         (
-            ApprovalState::SignedIn {
+            HandoffState::SignedIn {
                 binding: expected,
                 sign_in,
                 ..
@@ -232,10 +237,10 @@ pub async fn context(
         ) if *expected == hash_hex(secret) => Some(sign_in.identity.actor.clone()),
         _ => None,
     };
-    Ok(ApprovalContext {
+    Ok(HandoffContext {
         subject: match &base.subject {
-            Subject::Cli { .. } => ApprovalSubject::Cli,
-            Subject::Android { device, .. } => ApprovalSubject::Android {
+            Subject::Cli { .. } => HandoffSubject::Cli,
+            Subject::Android { device, .. } => HandoffSubject::Android {
                 model: device.model.clone(),
                 os: device.os.clone(),
             },
@@ -248,12 +253,17 @@ pub async fn context(
     })
 }
 
-pub async fn signed_in(state: &ApiState, id: &str, sign_in: SignIn) -> Result<String, Errors<()>> {
-    let (approval, raw) = load_open(state, id).await?;
+pub async fn signed_in(
+    state: &ApiState,
+    id: &str,
+    sign_in: SignIn,
+    origin: Option<RequestOrigin>,
+) -> Result<String, Errors<()>> {
+    let (handoff, raw) = load_open(state, id).await?;
     let binding_secret = crypto::generate_secret(&*state.entropy);
-    let entropy = ApprovalEntropy(&*state.entropy);
-    let transition = run::<Approval>(
-        Some(&approval),
+    let entropy = HandoffEntropy(&*state.entropy);
+    let transition = run::<Handoff>(
+        Some(&handoff),
         Event::SignIn {
             binding: hash_hex(&binding_secret),
             sign_in: sign_in.clone(),
@@ -261,15 +271,14 @@ pub async fn signed_in(state: &ApiState, id: &str, sign_in: SignIn) -> Result<St
         &cx(state, &entropy),
     )
     .map_err(map_machine_error)?;
-    if let Some(tenant) = approval.base().subject.tenant() {
+    if let Some(tenant) = handoff.base().subject.tenant() {
         let context = state.tenant_context(tenant, false).await?;
         if !sso::accepts_identity(&context.access, &sign_in.identity) {
-            return Err(forbidden(
-                "not-granted",
-                "this sign-in isn't granted access to this tenant",
-            ));
+            record_sign_in_refused(state, tenant, &sign_in, origin, NOT_GRANTED).await?;
+            return Err(forbidden("not-granted", NOT_GRANTED));
         }
     }
+    record_signed_in(state, handoff.base().subject.tenant(), &sign_in, origin).await?;
     apply_transition(state, id, transition, Some(&raw)).await?;
     Ok(binding_secret)
 }
@@ -278,54 +287,69 @@ pub async fn decide(
     state: &ApiState,
     id: &str,
     binding: Option<&str>,
-    decision: ApprovalChoice,
+    decision: Decision,
     typed_code: &str,
     ownership: Option<DeviceOwnership>,
-) -> Result<DecisionState, Errors<()>> {
-    let (approval, raw) = load_open(state, id).await?;
-    let ownership = match &approval {
-        ApprovalState::SignedIn { base, sign_in, .. } => match &base.subject {
+    origin: Option<RequestOrigin>,
+) -> Result<HandoffOutcome, Errors<()>> {
+    let (handoff, raw) = load_open(state, id).await?;
+    let ownership = match &handoff {
+        HandoffState::SignedIn { base, sign_in, .. } => match &base.subject {
             Subject::Android { tenant, .. } => {
                 let context = state.tenant_context(tenant, false).await?;
                 authorize_device_user(&context.access, &sign_in.identity, ownership)
             }
             Subject::Cli { .. } => Ok(None),
         },
-        ApprovalState::Pending { .. }
-        | ApprovalState::Approved { .. }
-        | ApprovalState::Denied { .. } => Ok(None),
+        HandoffState::Pending { .. }
+        | HandoffState::Confirmed { .. }
+        | HandoffState::Denied { .. } => Ok(None),
     };
-    let entropy = ApprovalEntropy(&*state.entropy);
-    let transition = run::<Approval>(
-        Some(&approval),
+    let entropy = HandoffEntropy(&*state.entropy);
+    let transition = run::<Handoff>(
+        Some(&handoff),
         Event::Decide {
             binding: binding.map(hash_hex),
-            decision: if decision == ApprovalChoice::Deny {
-                Decision::Deny
-            } else {
-                Decision::Approve
-            },
+            decision,
             typed_code: typed_code.to_owned(),
             ownership,
         },
         &cx(state, &entropy),
     )
     .map_err(map_machine_error)?;
-    let denied = matches!(transition.to(), Some(ApprovalState::Denied { .. }));
+    if let Some(decided) = handoff_machine::decided(&handoff, transition.to()) {
+        record_decision(state, decided, origin).await?;
+    }
+    let denied = matches!(transition.to(), Some(HandoffState::Denied { .. }));
     apply_transition(state, id, transition, Some(&raw)).await?;
     if denied {
-        Ok(DecisionState::Denied)
+        Ok(HandoffOutcome::Denied)
     } else {
-        Ok(DecisionState::Approved)
+        Ok(HandoffOutcome::Confirmed)
     }
 }
 
-fn take_error(error: approval_machine::Error) -> PostOAuthTokenError {
+/// Records a browser decision on a handoff in the handoff's tenant. A CLI handoff that names no
+/// tenant is only traced.
+async fn record_decision(
+    state: &ApiState,
+    decided: Decided,
+    origin: Option<RequestOrigin>,
+) -> Result<(), Errors<()>> {
+    let Some(tenant) = decided.tenant else {
+        tracing::info!("handoff decision not attached to a tenant");
+        return Ok(());
+    };
+    let actor = AuditActor::identity(&decided.sign_in.identity.actor, Credential::Cookie, None);
+    record(state, tenant, actor, origin, Outcome::Success, decided.data).await
+}
+
+fn take_error(error: handoff_machine::Error) -> PostOAuthTokenError {
     match error {
-        approval_machine::Error::Pending => PostOAuthTokenError::AuthorizationPending,
-        approval_machine::Error::Denied => PostOAuthTokenError::AccessDenied,
-        approval_machine::Error::InvalidGrant => PostOAuthTokenError::InvalidGrant,
-        approval_machine::Error::NotFound => PostOAuthTokenError::ExpiredToken,
+        handoff_machine::Error::Pending => PostOAuthTokenError::AuthorizationPending,
+        handoff_machine::Error::Denied => PostOAuthTokenError::AccessDenied,
+        handoff_machine::Error::InvalidGrant => PostOAuthTokenError::InvalidGrant,
+        handoff_machine::Error::NotFound => PostOAuthTokenError::ExpiredToken,
         _ => PostOAuthTokenError::ServerError,
     }
 }
@@ -338,22 +362,22 @@ pub async fn token(
     let (id, secret) = device_code
         .split_once('.')
         .ok_or(PostOAuthTokenError::InvalidGrant)?;
-    let Some((approval, raw)) = load(state, id)
+    let Some((handoff, raw)) = load(state, id)
         .await
         .map_err(|_| PostOAuthTokenError::ServerError)?
     else {
         return Err(PostOAuthTokenError::ExpiredToken);
     };
-    let entropy = ApprovalEntropy(&*state.entropy);
-    let transition = run::<Approval>(
-        Some(&approval),
+    let entropy = HandoffEntropy(&*state.entropy);
+    let transition = run::<Handoff>(
+        Some(&handoff),
         Event::Take {
             device_secret_sha256: hash_hex(secret),
         },
         &cx(state, &entropy),
     )
     .map_err(take_error)?;
-    let Some(ApprovalState::Approved { sign_in, .. }) = transition.from().cloned() else {
+    let Some(HandoffState::Confirmed { sign_in, .. }) = transition.from().cloned() else {
         return Err(PostOAuthTokenError::InvalidGrant);
     };
     apply_transition(state, id, transition, Some(&raw))
@@ -401,13 +425,13 @@ pub async fn create_android(
     device: AndroidDevice,
 ) -> Result<AndroidStart, Errors<()>> {
     let id = EnrollmentSessionId::generate(&*state.clock, &*state.entropy);
-    let entropy = ApprovalEntropy(&*state.entropy);
+    let entropy = HandoffEntropy(&*state.entropy);
     let subject = Subject::Android {
         tenant: tenant.clone(),
         device,
     };
-    let transition = run::<Approval>(None, Event::Start { subject }, &cx(state, &entropy))
-        .map_err(|error| internal(format!("approval machine refused start: {error:?}")))?;
+    let transition = run::<Handoff>(None, Event::Start { subject }, &cx(state, &entropy))
+        .map_err(|error| internal(format!("handoff machine refused start: {error:?}")))?;
     let base = started(&transition)?;
     apply_transition(state, id.as_str(), transition, None).await?;
     Ok(AndroidStart {
@@ -443,13 +467,13 @@ pub async fn android_grant(
     tenant: &TenantId,
     device_key: &str,
 ) -> Result<AndroidGrant, GrantError> {
-    let (approval, _) = load(state, id)
+    let (handoff, _) = load(state, id)
         .await
-        .map_err(|_| GrantError::Failed("could not read the approval".to_owned()))?
+        .map_err(|_| GrantError::Failed("could not read the handoff".to_owned()))?
         .ok_or(GrantError::Gone)?;
-    let entropy = ApprovalEntropy(&*state.entropy);
-    let transition = run::<Approval>(
-        Some(&approval),
+    let entropy = HandoffEntropy(&*state.entropy);
+    let transition = run::<Handoff>(
+        Some(&handoff),
         Event::Grant {
             tenant: tenant.to_string(),
             device_key: device_key.to_owned(),
@@ -457,12 +481,12 @@ pub async fn android_grant(
         &cx(state, &entropy),
     )
     .map_err(|error| match error {
-        approval_machine::Error::Pending => GrantError::Pending,
-        approval_machine::Error::WrongTenant => GrantError::WrongTenant,
-        approval_machine::Error::WrongKey => GrantError::WrongKey,
+        handoff_machine::Error::Pending => GrantError::Pending,
+        handoff_machine::Error::WrongTenant => GrantError::WrongTenant,
+        handoff_machine::Error::WrongKey => GrantError::WrongKey,
         _ => GrantError::Gone,
     })?;
-    let Some(ApprovalState::Approved {
+    let Some(HandoffState::Confirmed {
         base,
         sign_in,
         ownership,

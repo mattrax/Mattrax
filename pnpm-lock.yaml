@@ -385,6 +385,7 @@ snapshots:
 			"devDependencies": {
 				"@solidjs/vite-plugin": "catalog:",
 				"@types/node": "catalog:",
+				"fast-check": "catalog:",
 				"typescript": "catalog:",
 				"vite": {
 					"specifier": "npm:@voidzero-dev/vite-plus-core@^8.4.4001",

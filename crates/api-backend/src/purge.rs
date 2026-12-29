@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mttx_depot::machines::tenant::Event;
+use mttx_authz::{Purge, Sweep};
 use mttx_depot::{DraftExpiry, ObjectKind};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 
@@ -19,6 +19,11 @@ const TENANT_PURGE_EVERY_SECONDS: i64 = 60 * 60;
 const DRAFT_EXPIRY_LEASE: &str = "deployments/drafts";
 const DRAFT_EXPIRY_EVERY_SECONDS: i64 = 60 * 60;
 const DELETION_CLAIM_LIMIT: u32 = 1000;
+const EPHEMERAL_PURGE_LEASE: &str = "ephemeral/purge";
+const EPHEMERAL_PURGE_EVERY_SECONDS: i64 = 60 * 60;
+const AUDIT_PURGE_LEASE: &str = "audit/purge";
+const AUDIT_PURGE_EVERY_SECONDS: i64 = 60 * 60;
+const AUDIT_PURGE_BATCH: u32 = 10_000;
 
 /// Runs one purge pass now, then hourly until the task is dropped.
 pub async fn run(state: Arc<ApiState>) {
@@ -29,12 +34,11 @@ pub async fn run(state: Arc<ApiState>) {
 }
 
 /// Deletes expired ephemeral values (sessions included), then purges the
-/// tenants whose restore window has passed.
+/// tenants whose restore window has passed, and the audit events past their
+/// tenant's retention.
 pub async fn run_once(state: &ApiState) {
     let now = state.now();
-    if let Err(error) = state.depot.ephemeral_purge(now).await {
-        tracing::error!(%error, "purge: could not delete expired ephemeral values");
-    }
+    purge_ephemeral(state, now).await;
     if let Err(error) = state
         .storage
         .cleanup_pending(now.add_days(-UPLOAD_LIFETIME_DAYS))
@@ -44,6 +48,48 @@ pub async fn run_once(state: &ApiState) {
     }
     expire_drafts(state, now).await;
     purge_due(state, now).await;
+    purge_audit(state, now).await;
+}
+
+/// Deletes the expired ephemeral values, one replica at a time. The purge grant is minted
+/// inside the lease.
+async fn purge_ephemeral(state: &ApiState, now: Timestamp) {
+    let purged = lease::while_held(
+        state,
+        "ephemeral-purge",
+        EPHEMERAL_PURGE_LEASE,
+        EPHEMERAL_PURGE_EVERY_SECONDS,
+        || async {
+            let grant = state.authority.system_server::<Purge>();
+            state.depot.ephemeral_purge(&grant, now).await
+        },
+    )
+    .await;
+    if let Err(error) = purged {
+        tracing::error!(%error, "purge: could not delete expired ephemeral values");
+    }
+}
+
+/// Deletes the audit events and session markers past their tenant's retention, one replica at
+/// a time. The purge grant is minted inside the lease, and purging records no event.
+async fn purge_audit(state: &ApiState, now: Timestamp) {
+    let purged = lease::while_held(
+        state,
+        "audit-purge",
+        AUDIT_PURGE_LEASE,
+        AUDIT_PURGE_EVERY_SECONDS,
+        || async {
+            let grant = state.authority.system_server::<Purge>();
+            state
+                .depot
+                .audit_purge_expired(&grant, now, AUDIT_PURGE_BATCH)
+                .await
+        },
+    )
+    .await;
+    if let Err(error) = purged {
+        tracing::error!(%error, "purge: could not delete expired audit events");
+    }
 }
 
 /// Expires the drafts whose lifetime has passed, one replica at a time. Each expiry records the
@@ -97,9 +143,10 @@ pub async fn expire_drafts(state: &ApiState, now: Timestamp) {
     };
 
     for (tenant, deployment) in drafts {
+        let sweep = state.authority.system::<Sweep>(tenant.clone());
         match state
             .depot
-            .deployment_draft_expire(&tenant, &deployment)
+            .deployment_draft_expire(&sweep, &deployment)
             .await
         {
             Ok(DraftExpiry::Expired(expired)) => {
@@ -128,9 +175,10 @@ async fn delete_recorded(state: &ApiState, tenant: &TenantId, kind: ObjectKind, 
         tracing::error!(%tenant, key, %error, "purge: could not delete a pending object");
         return;
     }
+    let sweep = state.authority.system::<Sweep>(tenant.clone());
     if let Err(error) = state
         .depot
-        .deployment_object_deletion_clear(tenant, kind, sha256)
+        .deployment_object_deletion_clear(&sweep, kind, sha256)
         .await
     {
         tracing::error!(%tenant, key, %error, "purge: could not clear a pending object deletion");
@@ -169,11 +217,8 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     };
 
     for tenant in tenants {
-        match state
-            .depot
-            .tenant_transition(&tenant, Event::BeginPurge, now)
-            .await
-        {
+        let purge = state.authority.system::<Purge>(tenant.clone());
+        match state.depot.tenant_purge_begin(&purge, now).await {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
                 tracing::error!(%tenant, ?error, "purge: machine refused to begin the purge");
@@ -189,11 +234,7 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
             tracing::error!(%tenant, %error, "purge: could not delete storage");
             continue;
         }
-        match state
-            .depot
-            .tenant_transition(&tenant, Event::FinishPurge, now)
-            .await
-        {
+        match state.depot.tenant_purge_finish(&purge, now).await {
             Ok(Ok(None)) => crate::services::purged(state, &tenant),
             Ok(Ok(Some(_))) => tracing::error!(%tenant, "purge: the tenant survived finishing"),
             Ok(Err(error)) => {

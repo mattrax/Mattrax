@@ -16,15 +16,15 @@ use crate::{
     DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
     NewTenant, Page, SecretRejection, TenantCreate,
 };
-use android_dm_policy::{DeviceFacts, ManagementMode};
-use android_dm_protocol::{CommandOutcome, WakeReason};
-use mttx_domain::Clock;
+use android_dm_policy::ManagementMode;
+use android_dm_protocol::WakeReason;
 use mttx_domain::Issue;
 use mttx_domain::{
     Activation, Actor, ApnsId, CertificateId, Deployment, DeploymentId, DeploymentState, DeviceId,
     EnrollmentSessionId, Envelope, PolicyId, SecretDetail, SecretInfo, SecretName, SecretRef,
     SecretVersion, SecretVersionDetail, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
 };
+use mttx_domain::{Clock, Entropy};
 use mttx_sql::{ConnectOptions, Dialect, Json, Pool, Transaction, sql_row};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -34,6 +34,8 @@ use crate::sql::*;
 mod actions;
 mod android;
 mod apple;
+mod audit;
+mod audit_sql;
 mod common;
 mod deployments;
 mod devices;
@@ -45,6 +47,7 @@ mod tenants;
 
 use actions::*;
 use android::*;
+pub use audit::{AuditCursor, AuditPage};
 use common::*;
 use deployments::*;
 use devices::*;
@@ -55,6 +58,8 @@ const MIGRATIONS_MYSQL: &[(i64, &str)] = &[
         2,
         include_str!("../../migrations/mysql/0002_windows_bundle.sql"),
     ),
+    (3, include_str!("../../migrations/mysql/0003_handoffs.sql")),
+    (4, include_str!("../../migrations/mysql/0004_audit.sql")),
 ];
 const MIGRATIONS_SQLITE: &[(i64, &str)] = &[
     (1, include_str!("../../migrations/sqlite/0001_init.sql")),
@@ -62,6 +67,8 @@ const MIGRATIONS_SQLITE: &[(i64, &str)] = &[
         2,
         include_str!("../../migrations/sqlite/0002_windows_bundle.sql"),
     ),
+    (3, include_str!("../../migrations/sqlite/0003_handoffs.sql")),
+    (4, include_str!("../../migrations/sqlite/0004_audit.sql")),
 ];
 
 /// A depot: Mattrax's metadata in one SQL database, SQLite or MySQL.
@@ -71,6 +78,7 @@ const MIGRATIONS_SQLITE: &[(i64, &str)] = &[
 pub struct Depot {
     pool: Pool,
     clock: Arc<dyn Clock>,
+    entropy: Arc<dyn Entropy>,
 }
 
 impl std::fmt::Debug for Depot {
@@ -85,8 +93,13 @@ impl Depot {
     /// Opens the database named by a URL, applying migrations.
     ///
     /// The URL is `sqlite:` (a file path, or `sqlite::memory:`) or `mysql:`.
-    /// Missing SQLite files are created. `clock` stamps the rows the depot writes.
-    pub async fn connect(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+    /// Missing SQLite files are created. `clock` stamps the rows the depot writes,
+    /// and `entropy` mints their identifiers.
+    pub async fn connect(
+        url: &str,
+        clock: Arc<dyn Clock>,
+        entropy: Arc<dyn Entropy>,
+    ) -> Result<Self, Error> {
         let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
         if scheme != "sqlite" && scheme != "mysql" {
             return Err(Error::backend(
@@ -99,7 +112,7 @@ impl Depot {
                 ),
             ));
         }
-        Self::open(url, clock, ConnectOptions::default()).await
+        Self::open(url, clock, entropy, ConnectOptions::default()).await
     }
 
     /// Like [`connect`](Self::connect), but every SQLite connection runs on the calling
@@ -108,10 +121,12 @@ impl Depot {
     pub async fn connect_sqlite_same_thread(
         url: &str,
         clock: Arc<dyn Clock>,
+        entropy: Arc<dyn Entropy>,
     ) -> Result<Self, Error> {
         Self::open(
             url,
             clock,
+            entropy,
             ConnectOptions {
                 same_thread: true,
                 ..ConnectOptions::default()
@@ -127,13 +142,14 @@ impl Depot {
     pub async fn connect_sqlite_same_thread_gated(
         url: &str,
         clock: Arc<dyn Clock>,
+        entropy: Arc<dyn Entropy>,
         gate: Arc<dyn mttx_sql::sqlite::CommitGate>,
     ) -> Result<Self, Error> {
         let options = ConnectOptions {
             same_thread: true,
             gate: Some(gate),
         };
-        Self::open(url, clock, options).await
+        Self::open(url, clock, entropy, options).await
     }
 
     /// The backend name, `"sqlite"` or `"mysql"`.
@@ -153,11 +169,16 @@ impl Depot {
     async fn open(
         url: &str,
         clock: Arc<dyn Clock>,
+        entropy: Arc<dyn Entropy>,
         options: ConnectOptions,
     ) -> Result<Self, Error> {
         op("connect to depot", async {
             let pool = Pool::connect(url, options).await?;
-            let depot = Self { pool, clock };
+            let depot = Self {
+                pool,
+                clock,
+                entropy,
+            };
             depot.migrate().await?;
             Ok(depot)
         })

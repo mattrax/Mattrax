@@ -7,6 +7,10 @@ use crate::machines::{machine_cx, machine_run};
 use crate::{
     Compiled, DraftCommit, DraftCreate, DraftExpiry, DraftFile, DraftRecord, ExpiredDraft, NewDraft,
 };
+use mttx_authz::{
+    DeploymentsApprove, DeploymentsRead, DeploymentsWrite, Grant, Granted, Sweep, System,
+};
+use mttx_domain::audit::{AuditData, Outcome};
 
 sql_row! {
     struct DraftRow {
@@ -471,11 +475,12 @@ impl Depot {
 
     pub async fn deployment_create(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsWrite>,
         deployment: NewDeployment,
-        created_by: &Actor,
     ) -> Result<DeploymentCreate, Error> {
         op("create deployment", async {
+            let tenant = grant.tenant();
+            let created_by = grant.principal().actor().clone();
             let NewDeployment {
                 id,
                 config,
@@ -525,6 +530,25 @@ impl Depot {
             insert_deployment(&mut tx, tenant, &row).await?;
             insert_secret_refs(&mut tx, tenant, &id, &secret_refs).await?;
             insert_objects(&mut tx, tenant, &id, &objects).await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeploymentCreated {
+                    deployment: id.clone(),
+                    message: message.clone(),
+                },
+            )
+            .await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeploymentCommitted {
+                    deployment: id.clone(),
+                },
+            )
+            .await?;
             tx.commit().await?;
             Ok(DeploymentCreate::Created(Deployment {
                 id,
@@ -544,11 +568,12 @@ impl Depot {
     /// recorded, and it is committed later, once its files are uploaded.
     pub async fn deployment_draft_create(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsWrite>,
         draft: NewDraft,
-        created_by: &Actor,
     ) -> Result<DraftCreate, Error> {
         op("create draft deployment", async {
+            let tenant = grant.tenant();
+            let created_by = grant.principal().actor().clone();
             let NewDraft {
                 id,
                 config,
@@ -592,8 +617,38 @@ impl Depot {
             insert_deployment(&mut tx, tenant, &row).await?;
             insert_secret_refs(&mut tx, tenant, &id, &secret_refs).await?;
             insert_objects(&mut tx, tenant, &id, &objects).await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeploymentCreated {
+                    deployment: id.clone(),
+                    message: row.message.clone(),
+                },
+            )
+            .await?;
             tx.commit().await?;
             Ok(DraftCreate::Created)
+        })
+        .await
+    }
+
+    /// Whether a deployment is committed. Writers use it to tell an already committed deployment
+    /// from an unknown one, without reading its configuration.
+    pub async fn deployment_is_committed(
+        &self,
+        grant: &Grant<DeploymentsWrite>,
+        id: &DeploymentId,
+    ) -> Result<bool, Error> {
+        op("read deployment commit state", async {
+            let (committed,): (i64,) = mttx_sql::query(
+                "SELECT COUNT(*) FROM deployments WHERE tenant_id = ? AND id = ? AND committed_at IS NOT NULL",
+            )
+            .bind(grant.tenant())
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?;
+            Ok(committed > 0)
         })
         .await
     }
@@ -601,10 +656,11 @@ impl Depot {
     /// A draft that has not expired, or none.
     pub async fn deployment_draft(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsWrite>,
         id: &DeploymentId,
     ) -> Result<Option<DraftRecord>, Error> {
         op("get draft deployment", async {
+            let tenant = grant.tenant();
             let cutoff = self.clock.now().add_seconds(-DRAFT_LIFETIME_SECONDS);
             let row: Option<(DeploymentId, Sha256, bool, Timestamp)> = mttx_sql::query(
                 "SELECT id, config_sha256, compiled, created_at FROM deployments
@@ -628,11 +684,12 @@ impl Depot {
     /// Marks the files a draft was given upload targets for, so expiring the draft frees them.
     pub async fn deployment_draft_mark_uploaded(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsWrite>,
         id: &DeploymentId,
         hashes: &[Sha256],
     ) -> Result<(), Error> {
         op("mark draft uploads", async {
+            let tenant = grant.tenant();
             if hashes.is_empty() {
                 return Ok(());
             }
@@ -659,11 +716,12 @@ impl Depot {
     /// no live draft has this ID.
     pub async fn deployment_draft_compile(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsWrite>,
         id: &DeploymentId,
         compiled: Compiled,
     ) -> Result<bool, Error> {
         op("compile draft deployment", async {
+            let tenant = grant.tenant();
             let now = self.clock.now();
             let mut tx = begin_tx(&self.pool).await?;
             let Some(row) = self.lock_deployment(&mut tx, tenant, id).await? else {
@@ -713,10 +771,11 @@ impl Depot {
     /// files are stored.
     pub async fn deployment_commit(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsWrite>,
         id: &DeploymentId,
     ) -> Result<DraftCommit, Error> {
         op("commit deployment", async {
+            let tenant = grant.tenant();
             let now = self.clock.now();
             let mut tx = begin_tx(&self.pool).await?;
             self.lock_tenant(&mut tx, tenant).await?;
@@ -749,6 +808,15 @@ impl Depot {
             .bind(tenant)
             .bind(id)
             .execute(&mut tx)
+            .await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeploymentCommitted {
+                    deployment: id.clone(),
+                },
+            )
             .await?;
             tx.commit().await?;
             Ok(DraftCommit::Committed(Deployment {
@@ -795,11 +863,12 @@ impl Depot {
     /// Removes an object's pending deletion. Call it only after the object is gone from storage.
     pub async fn deployment_object_deletion_clear(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<Sweep, mttx_authz::Tenant, System>,
         kind: ObjectKind,
         sha256: &Sha256,
     ) -> Result<(), Error> {
         op("clear an object deletion", async {
+            let tenant = grant.tenant();
             let mut tx = begin_tx(&self.pool).await?;
             self.lock_tenant(&mut tx, tenant).await?;
             mttx_sql::query(
@@ -820,10 +889,11 @@ impl Depot {
     /// rely on one of them must not, so it re-uploads or recreates the draft.
     pub async fn deployment_object_deletions_among(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsWrite>,
         objects: &[(ObjectKind, Sha256)],
     ) -> Result<Vec<(ObjectKind, Sha256)>, Error> {
         op("check pending object deletions", async {
+            let tenant = grant.tenant();
             let mut tx = begin_tx(&self.pool).await?;
             self.lock_tenant(&mut tx, tenant).await?;
             let mut pending = Vec::new();
@@ -873,10 +943,11 @@ impl Depot {
     /// responsibility to the rows that remain, so the last of them to go frees it.
     pub async fn deployment_draft_expire(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<Sweep, mttx_authz::Tenant, System>,
         id: &DeploymentId,
     ) -> Result<DraftExpiry, Error> {
         op("expire draft deployment", async {
+            let tenant = grant.tenant();
             let now = self.clock.now();
             let mut tx = begin_tx(&self.pool).await?;
             self.lock_tenant(&mut tx, tenant).await?;
@@ -950,10 +1021,11 @@ impl Depot {
     /// The files a committed deployment references, or none when no committed deployment has this ID.
     pub async fn deployment_files(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsRead>,
         id: &DeploymentId,
     ) -> Result<Option<Vec<Sha256>>, Error> {
         op("list deployment files", async {
+            let tenant = grant.tenant();
             let committed: Option<(DeploymentId,)> = mttx_sql::query(
                 "SELECT id FROM deployments WHERE tenant_id = ? AND id = ? AND committed_at IS NOT NULL",
             )
@@ -982,10 +1054,11 @@ impl Depot {
     /// compiled. Empty when no deployment has this ID.
     pub async fn deployment_objects(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsWrite>,
         id: &DeploymentId,
     ) -> Result<Vec<(ObjectKind, Sha256)>, Error> {
         op("list deployment objects", async {
+            let tenant = grant.tenant();
             let rows: Vec<(String, Sha256)> = mttx_sql::query(
                 "SELECT kind, sha256 FROM deployment_assets WHERE tenant_id = ? AND deployment_id = ?",
             )
@@ -1006,10 +1079,11 @@ impl Depot {
 
     pub async fn deployment_list(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsRead>,
         page: Page,
     ) -> Result<DeploymentPage, Error> {
         op("list deployments", async {
+            let tenant = grant.tenant();
             let limit = page_limit(page.limit);
             let active = active_version(&self.pool, tenant).await?;
             let rows = mttx_sql::query(format!(
@@ -1039,10 +1113,11 @@ impl Depot {
 
     pub async fn deployment_get(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsRead>,
         id: &DeploymentId,
     ) -> Result<Option<DeploymentRecord>, Error> {
         op("get deployment", async {
+            let tenant = grant.tenant();
             let active = active_version(&self.pool, tenant).await?;
             let row = mttx_sql::query(format!(
                 "SELECT {} FROM deployments WHERE tenant_id = ? AND id = ? AND committed_at IS NOT NULL",
@@ -1098,22 +1173,26 @@ impl Depot {
         .await
     }
 
-    /// Activate a deployment: append an activation, move the tenant's active
-    /// deployment and set its domain, in one transaction.
+    /// Activates a deployment: appends an activation, moves the tenant's active deployment and
+    /// sets its domain and retention, in one transaction. A refused approval records
+    /// `deployment.approval_rejected` in a transaction of its own, so the record survives the refusal.
     pub async fn deployment_approve(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DeploymentsApprove>,
         id: DeploymentId,
-        approved_by: &Actor,
         plan: ActivationPlan,
     ) -> Result<DeploymentApprove, Error> {
         op("approve deployment", async {
             let now = self.clock.now();
+            let tenant = grant.tenant();
+            let approved_by = grant.principal().actor().clone();
             let ActivationPlan {
                 force,
                 domain,
                 management_host,
                 warnings: planned_warnings,
+                audit_retention_days,
+                verified_domain,
             } = plan;
             let mut tx = begin_tx(&self.pool).await?;
             if !self.lock_live_tenant(&mut tx, tenant).await? {
@@ -1152,48 +1231,186 @@ impl Depot {
             }
             warnings.extend(planned_warnings);
             if !warnings.is_empty() && !force {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Denied {
+                        reason: "the deployment has warnings that need force".to_owned(),
+                    },
+                    AuditData::DeploymentApprovalRejected {
+                        deployment: id.clone(),
+                        warnings: warnings.clone(),
+                    },
+                )
+                .await?;
+                tx.commit().await?;
                 return Ok(DeploymentApprove::Warnings(warnings));
             }
 
+            let mut taken = false;
             if let Some(domain) = domain.as_deref() {
-                let taken: Option<(TenantId,)> =
+                let other: Option<(TenantId,)> =
                     mttx_sql::query("SELECT id FROM tenants WHERE domain = ? AND id <> ?")
                         .bind(domain)
                         .bind(tenant)
                         .fetch_optional::<(TenantId,)>(&mut tx)
                         .await?;
-                if taken.is_some() {
-                    return Ok(DeploymentApprove::DomainTaken);
-                }
+                taken |= other.is_some();
             }
             if let Some(host) = management_host.as_deref() {
-                let taken: Option<(TenantId,)> =
+                let other: Option<(TenantId,)> =
                     mttx_sql::query("SELECT id FROM tenants WHERE management_host = ? AND id <> ?")
                         .bind(host)
                         .bind(tenant)
                         .fetch_optional::<(TenantId,)>(&mut tx)
                         .await?;
-                if taken.is_some() {
-                    return Ok(DeploymentApprove::DomainTaken);
-                }
+                taken |= other.is_some();
+            }
+            if taken {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Denied {
+                        reason: "another tenant uses this domain or management host".to_owned(),
+                    },
+                    AuditData::DeploymentApprovalRejected {
+                        deployment: id.clone(),
+                        warnings: Vec::new(),
+                    },
+                )
+                .await?;
+                tx.commit().await?;
+                return Ok(DeploymentApprove::DomainTaken);
             }
 
-            mttx_sql::query("UPDATE tenants SET domain = ?, management_host = ? WHERE id = ?")
-                .bind(domain.as_deref())
-                .bind(management_host.as_deref())
-                .bind(tenant)
-                .execute(&mut tx)
-                .await?;
-            append_activation(&mut tx, tenant, &id, approved_by, now).await?;
+            let (before_domain,): (Option<String>,) =
+                mttx_sql::query("SELECT domain FROM tenants WHERE id = ?")
+                    .bind(tenant)
+                    .fetch_one(&mut tx)
+                    .await?;
+            mttx_sql::query(
+                "UPDATE tenants SET domain = ?, management_host = ?, audit_retention_days = ? WHERE id = ?",
+            )
+            .bind(domain.as_deref())
+            .bind(management_host.as_deref())
+            .bind(i64::from(audit_retention_days))
+            .bind(tenant)
+            .execute(&mut tx)
+            .await?;
+            append_activation(&mut tx, tenant, &id, &approved_by, now).await?;
             wake_android_devices(&mut tx, tenant, now).await?;
             let activations = activations_of(&mut tx, tenant, std::slice::from_ref(&id))
                 .await?
                 .remove(&id)
                 .unwrap_or_default();
-            let deployment = deployment_from_row(row, Some(id), activations);
+            let deployment = deployment_from_row(row, Some(id.clone()), activations);
 
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeploymentApproved {
+                    deployment: id.clone(),
+                    previous: active,
+                    forced: force && !warnings.is_empty(),
+                    warnings,
+                },
+            )
+            .await?;
+            if before_domain != domain {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DomainChanged {
+                        before: before_domain,
+                        after: domain.clone(),
+                    },
+                )
+                .await?;
+            }
+            if let (true, Some(domain)) = (verified_domain, domain) {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DomainVerified { domain },
+                )
+                .await?;
+            }
             tx.commit().await?;
             Ok(DeploymentApprove::Approved(deployment))
+        })
+        .await
+    }
+
+    /// Records an approval the caller refused before it reached the depot, such as one that would
+    /// lock the approver out. The request fails when the record can't be written.
+    pub async fn deployment_approval_refused(
+        &self,
+        grant: &Grant<DeploymentsApprove>,
+        id: &DeploymentId,
+        reason: &str,
+    ) -> Result<(), Error> {
+        op("record a refused approval", async {
+            let event = self.audit(
+                grant,
+                Outcome::Denied {
+                    reason: reason.to_owned(),
+                },
+                AuditData::DeploymentApprovalRejected {
+                    deployment: id.clone(),
+                    warnings: Vec::new(),
+                },
+            );
+            self.audit_append(&event).await
+        })
+        .await
+    }
+
+    /// Records that a committed deployment's configuration was read. The read fails when the record
+    /// can't be written.
+    pub async fn deployment_config_read(
+        &self,
+        grant: &Grant<DeploymentsRead>,
+        id: &DeploymentId,
+    ) -> Result<(), Error> {
+        op("record a configuration read", async {
+            let event = self.audit(
+                grant,
+                Outcome::Success,
+                AuditData::DeploymentConfigRead {
+                    deployment: id.clone(),
+                },
+            );
+            self.audit_append(&event).await
+        })
+        .await
+    }
+
+    /// Records that download links were issued for stored files. A link works for anyone holding
+    /// it, so issuing it is the event. The links are not returned until the record commits.
+    pub async fn file_downloads_issued(
+        &self,
+        grant: &Grant<DeploymentsRead>,
+        files: &[Sha256],
+    ) -> Result<(), Error> {
+        op("record file downloads", async {
+            let mut tx = begin_tx(&self.pool).await?;
+            for sha256 in files {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::FileDownloaded {
+                        sha256: sha256.clone(),
+                        name: None,
+                    },
+                )
+                .await?;
+            }
+            tx.commit().await?;
+            Ok(())
         })
         .await
     }

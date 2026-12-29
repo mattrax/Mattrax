@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ruse::{Body, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, status};
+use ruse::{Body, Endpoint, ErasedEndpoint, Input, PeerAddr, Response, Responses, Router, status};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 
 use crate::state::ApiState;
@@ -27,6 +27,7 @@ pub fn app_router(state: Arc<ApiState>) -> Router {
         .with(tls::ask_endpoint(Arc::clone(&state)))
         .with(root())
         .annotate(OpenAPI::Transform(mttx_api::openapi::collapse_phase_twins))
+        .annotate(OpenAPI::Transform(mttx_api::openapi::order_tags))
         .annotate(OpenAPI::Summary(
             "Open-source device management for Windows, Apple and Android.",
         ))
@@ -84,6 +85,7 @@ fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
                 &raw.method,
                 &raw.uri,
                 &raw.headers,
+                request.peer_addr().map(|PeerAddr(addr)| addr.ip()),
                 Default::default(),
             )
             .await;

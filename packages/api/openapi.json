@@ -361,176 +361,6 @@
         ],
         "title": "ApplePolicyKind"
       },
-      "ApprovalChoice": {
-        "description": "What the approver decided.",
-        "oneOf": [
-          {
-            "const": "approve"
-          },
-          {
-            "const": "deny"
-          }
-        ],
-        "title": "ApprovalChoice"
-      },
-      "ApprovalContext": {
-        "additionalProperties": false,
-        "description": "What an approval page shows.",
-        "properties": {
-          "expires_at": {
-            "description": "When the approval stops working.",
-            "type": "string"
-          },
-          "providers": {
-            "description": "Sign-in options for this approval.",
-            "items": {
-              "$ref": "#/components/schemas/SignInProvider"
-            },
-            "type": "array"
-          },
-          "signed_in": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Actor"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in."
-          },
-          "started_at": {
-            "description": "When the approval request started.",
-            "type": "string"
-          },
-          "subject": {
-            "$ref": "#/components/schemas/ApprovalSubject"
-          },
-          "tenant": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ApprovalTenant"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The tenant the approval is for. Absent for a tenantless sign-in, such as `mttx init`."
-          }
-        },
-        "required": [
-          "subject",
-          "tenant",
-          "providers",
-          "signed_in",
-          "started_at",
-          "expires_at"
-        ],
-        "title": "ApprovalContext",
-        "type": "object"
-      },
-      "ApprovalDecision": {
-        "additionalProperties": false,
-        "description": "The approver's answer. The approver types the code shown on the terminal or device.",
-        "properties": {
-          "decision": {
-            "$ref": "#/components/schemas/ApprovalChoice"
-          },
-          "ownership": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeviceOwnership"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "For Android, whether the device is the approver's or shared."
-          },
-          "user_code": {
-            "description": "The code shown by the terminal or the device.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "decision",
-          "user_code"
-        ],
-        "title": "ApprovalDecision",
-        "type": "object"
-      },
-      "ApprovalState": {
-        "description": "The result of an approval decision.",
-        "oneOf": [
-          {
-            "const": "approved"
-          },
-          {
-            "const": "denied"
-          }
-        ],
-        "title": "ApprovalState"
-      },
-      "ApprovalSubject": {
-        "description": "What an approval is for.",
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "description": "A terminal running `mttx`.",
-            "properties": {
-              "kind": {
-                "const": "cli"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "An Android device enrolling.",
-            "properties": {
-              "kind": {
-                "const": "android"
-              },
-              "model": {
-                "description": "The device's model.",
-                "type": "string"
-              },
-              "os": {
-                "description": "The device's operating system.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "model",
-              "os"
-            ],
-            "type": "object"
-          }
-        ],
-        "title": "ApprovalSubject"
-      },
-      "ApprovalTenant": {
-        "additionalProperties": false,
-        "description": "The tenant an approval is for.",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name"
-        ],
-        "title": "ApprovalTenant",
-        "type": "object"
-      },
       "ApproveDeploymentError": {
         "anyOf": [
           {
@@ -950,6 +780,1438 @@
         "title": "AssetFile",
         "type": "object"
       },
+      "AuditActor": {
+        "description": "Who or what acted.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A person or CI identity, signed in through a provider.",
+            "properties": {
+              "credential": {
+                "$ref": "#/components/schemas/Credential",
+                "description": "How the caller presented its credential."
+              },
+              "email": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The verified email address, when the provider asserted one."
+              },
+              "provider": {
+                "description": "The identity key of the provider the caller signed in through.",
+                "type": "string"
+              },
+              "session": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SessionHint"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A short, non-reversible prefix of the session, to correlate events of one sign-in."
+              },
+              "subject": {
+                "description": "The provider's subject for the caller.",
+                "type": "string"
+              },
+              "type": {
+                "const": "identity"
+              }
+            },
+            "required": [
+              "type",
+              "provider",
+              "subject",
+              "email",
+              "credential",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A managed device, acting through the device protocol.",
+            "properties": {
+              "device": {
+                "description": "The device.",
+                "type": "string"
+              },
+              "platform": {
+                "$ref": "#/components/schemas/DevicePlatform",
+                "description": "The device's platform."
+              },
+              "type": {
+                "const": "device"
+              }
+            },
+            "required": [
+              "type",
+              "device",
+              "platform"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Server background work.",
+            "properties": {
+              "task": {
+                "$ref": "#/components/schemas/SystemTask",
+                "description": "The background task."
+              },
+              "type": {
+                "const": "system"
+              }
+            },
+            "required": [
+              "type",
+              "task"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "AuditActor"
+      },
+      "AuditConfig": {
+        "additionalProperties": false,
+        "description": "The `audit:` block: how long the tenant's audit log keeps events.",
+        "properties": {
+          "retention": {
+            "description": "How long audit events are kept, such as `90d`. Default `90d`, from `1d` to `3650d`.",
+            "type": "string"
+          }
+        },
+        "title": "AuditConfig",
+        "type": "object"
+      },
+      "AuditData": {
+        "description": "What happened, with the details of that kind of event. Serialised as `kind`, the dotted name, and `data`.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A deployment was created from a configuration.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "deployment": {
+                    "description": "The deployment.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The note the author attached."
+                  }
+                },
+                "required": [
+                  "deployment",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "deployment.created"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A deployment's configuration and files were committed.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "deployment": {
+                    "description": "The deployment.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deployment"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "deployment.committed"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A deployment was approved, which activates it.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "deployment": {
+                    "description": "The deployment.",
+                    "type": "string"
+                  },
+                  "forced": {
+                    "description": "Whether the approver acknowledged warnings with `force`.",
+                    "type": "boolean"
+                  },
+                  "previous": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The deployment that was active before this approval."
+                  },
+                  "warnings": {
+                    "description": "The warnings the approval acknowledged.",
+                    "items": {
+                      "$ref": "#/components/schemas/Issue"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "deployment",
+                  "previous",
+                  "forced",
+                  "warnings"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "deployment.approved"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An approval was refused because the deployment has warnings and was not forced.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "deployment": {
+                    "description": "The deployment.",
+                    "type": "string"
+                  },
+                  "warnings": {
+                    "description": "The warnings that blocked the approval.",
+                    "items": {
+                      "$ref": "#/components/schemas/Issue"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "deployment",
+                  "warnings"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "deployment.approval_rejected"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A deployment's configuration was read.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "deployment": {
+                    "description": "The deployment.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deployment"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "deployment.config_read"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A new version of a secret was stored.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "description": "The secret.",
+                    "type": "string"
+                  },
+                  "version": {
+                    "description": "The new version.",
+                    "format": "int64",
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "name",
+                  "version"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "secret.version_created"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A secret was deleted.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "description": "The secret.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "secret.deleted"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A secret's value was read.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "description": "The secret.",
+                    "type": "string"
+                  },
+                  "version": {
+                    "anyOf": [
+                      {
+                        "format": "int64",
+                        "maximum": 4294967295,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The version read, when one was named."
+                  }
+                },
+                "required": [
+                  "name",
+                  "version"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "secret.read"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A tenant was created.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "description": "The tenant's name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "tenant.created"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A tenant was deleted.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "kind": {
+                "const": "tenant.deleted"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A deleted tenant was restored.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "kind": {
+                "const": "tenant.restored"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant's device allowance changed.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "after": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The allowance after the change."
+                  },
+                  "before": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The allowance before the change."
+                  }
+                },
+                "required": [
+                  "before",
+                  "after"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "tenant.allowance_changed"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A device enrolled.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  },
+                  "platform": {
+                    "$ref": "#/components/schemas/DevicePlatform",
+                    "description": "The device's platform."
+                  },
+                  "user": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The user the device is enrolled for, if any."
+                  }
+                },
+                "required": [
+                  "device",
+                  "platform",
+                  "user"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device.enrolled"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A device unenrolled.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  },
+                  "platform": {
+                    "$ref": "#/components/schemas/DevicePlatform",
+                    "description": "The device's platform."
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Why the device unenrolled, if known."
+                  }
+                },
+                "required": [
+                  "device",
+                  "platform",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device.unenrolled"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A device was deleted from the tenant.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device.deleted"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A device checked in.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "$ref": "#/components/schemas/CheckinMessage",
+                    "description": "What the check-in was."
+                  },
+                  "platform": {
+                    "$ref": "#/components/schemas/DevicePlatform",
+                    "description": "The device's platform."
+                  }
+                },
+                "required": [
+                  "device",
+                  "platform",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device.checkin"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A command was delivered to a device.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "command": {
+                    "description": "The command.",
+                    "type": "string"
+                  },
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  },
+                  "request_type": {
+                    "description": "The request type, such as `DeviceLock`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device",
+                  "command",
+                  "request_type"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device.command_delivered"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A device reported the result of a command.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "command": {
+                    "description": "The command.",
+                    "type": "string"
+                  },
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  },
+                  "errors": {
+                    "description": "The errors the device reported.",
+                    "items": {
+                      "$ref": "#/components/schemas/DeviceError"
+                    },
+                    "type": "array"
+                  },
+                  "request_type": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The request type, such as `DeviceLock`, when the device named it."
+                  },
+                  "status": {
+                    "description": "The status the device reported.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device",
+                  "command",
+                  "request_type",
+                  "status",
+                  "errors"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device.command_result"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A device reported changes to its declarations.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "changes": {
+                    "description": "The changes, one per declaration.",
+                    "items": {
+                      "$ref": "#/components/schemas/DeclarationChange"
+                    },
+                    "type": "array"
+                  },
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device",
+                  "changes"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device.declaration_status"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A device synced its settings and facts.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "applied": {
+                    "description": "How many settings applied.",
+                    "format": "int64",
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  },
+                  "facts": {
+                    "description": "The facts that changed.",
+                    "items": {
+                      "$ref": "#/components/schemas/FactChange"
+                    },
+                    "type": "array"
+                  },
+                  "failures": {
+                    "description": "The settings that failed.",
+                    "items": {
+                      "$ref": "#/components/schemas/SettingFailure"
+                    },
+                    "type": "array"
+                  },
+                  "platform": {
+                    "$ref": "#/components/schemas/DevicePlatform",
+                    "description": "The device's platform."
+                  }
+                },
+                "required": [
+                  "device",
+                  "platform",
+                  "applied",
+                  "failures",
+                  "facts"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device.sync"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A device action was requested.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "description": "The command that carries the action.",
+                    "type": "string"
+                  },
+                  "action_type": {
+                    "$ref": "#/components/schemas/DeviceActionType",
+                    "description": "The action and its parameters."
+                  },
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device",
+                  "action",
+                  "action_type"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device_action.created"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A requested device action was cancelled.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "description": "The command that carried the action.",
+                    "type": "string"
+                  },
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device",
+                  "action"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device_action.cancelled"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A device action's lock PIN was read, because the response revealed it.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "description": "The command that carried the action.",
+                    "type": "string"
+                  },
+                  "device": {
+                    "description": "The device.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device",
+                  "action"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "device_action.pin_read"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An APNs signing request was started.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "kind": {
+                "const": "apns.request_started"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An APNs certificate was imported.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "expires_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "When the certificate expires."
+                  },
+                  "topic": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The certificate's topic."
+                  }
+                },
+                "required": [
+                  "topic",
+                  "expires_at"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "apns.certificate_imported"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A domain was verified.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "domain": {
+                    "description": "The domain.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "domain"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "domain.verified"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant's domain changed.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "after": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The domain after the change."
+                  },
+                  "before": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The domain before the change."
+                  }
+                },
+                "required": [
+                  "before",
+                  "after"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "domain.changed"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A stored file was downloaded.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The file's name, when known."
+                  },
+                  "sha256": {
+                    "description": "The file's content hash.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sha256",
+                  "name"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "file.downloaded"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A person or CI identity signed in.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider": {
+                    "description": "The provider signed in through.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "auth.signed_in"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A sign-in failed.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider": {
+                    "description": "The provider signed in through.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Why the sign-in failed.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "auth.sign_in_failed"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A session was used for the first time in this tenant.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "kind": {
+                "const": "auth.session_used"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A session was revoked.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "kind": {
+                "const": "auth.session_revoked"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A caller was denied access.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "description": "The request's path.",
+                    "type": "string"
+                  },
+                  "permission": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The permission the request needed, when one applies."
+                  }
+                },
+                "required": [
+                  "permission",
+                  "path"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "auth.access_denied"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A handoff was confirmed in the browser.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "handoff": {
+                    "$ref": "#/components/schemas/HandoffKind",
+                    "description": "What the handoff was for."
+                  }
+                },
+                "required": [
+                  "handoff"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "handoff.confirmed"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A handoff was denied in the browser.",
+            "properties": {
+              "data": {
+                "additionalProperties": false,
+                "properties": {
+                  "handoff": {
+                    "$ref": "#/components/schemas/HandoffKind",
+                    "description": "What the handoff was for."
+                  }
+                },
+                "required": [
+                  "handoff"
+                ],
+                "type": "object"
+              },
+              "kind": {
+                "const": "handoff.denied"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "AuditData"
+      },
+      "AuditEvent": {
+        "allOf": [
+          {
+            "properties": {
+              "actor": {
+                "$ref": "#/components/schemas/AuditActor",
+                "description": "Who or what acted."
+              },
+              "at": {
+                "description": "When the event happened.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The event's identifier: `aud_` followed by a ULID.",
+                "type": "string"
+              },
+              "origin": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RequestOrigin"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where the request came from. Absent for events without a request, such as background work."
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/Outcome",
+                "description": "Whether the action succeeded, failed or was denied."
+              },
+              "summary": {
+                "description": "One line describing the event, for people and `grep`.",
+                "type": "string"
+              },
+              "tenant": {
+                "description": "The tenant the event belongs to.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "tenant",
+              "at",
+              "actor",
+              "origin",
+              "outcome",
+              "summary"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/AuditData"
+          }
+        ],
+        "description": "One audit event: who did what, from where, and how it ended.",
+        "title": "AuditEvent",
+        "unevaluatedProperties": false
+      },
+      "AuditPage": {
+        "additionalProperties": false,
+        "description": "A page of audit events, newest first.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for the next page. Absent on the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "AuditPage",
+        "type": "object"
+      },
+      "AuditQueryIssue": {
+        "additionalProperties": false,
+        "description": "Where an audit query stopped parsing.",
+        "properties": {
+          "message": {
+            "description": "What is wrong with the query.",
+            "type": "string"
+          },
+          "position": {
+            "description": "The byte offset in the query where the problem starts.",
+            "format": "int64",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "suggestion": {
+            "description": "The closest valid spelling, such as `kind` for `knd`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position",
+          "message"
+        ],
+        "title": "AuditQueryIssue",
+        "type": "object"
+      },
       "CancelDeviceActionError": {
         "anyOf": [
           {
@@ -1267,6 +2529,157 @@
         ],
         "description": "A typed error response, decoded by its `code`.",
         "title": "CancelDeviceActionError"
+      },
+      "CheckinMessage": {
+        "description": "What a device reported at check-in, as a structured summary. Raw message bodies are never stored.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "An Apple device authenticated to enroll or re-enroll.",
+            "properties": {
+              "type": {
+                "const": "apple_authenticate"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An Apple device refreshed its push token.",
+            "properties": {
+              "type": {
+                "const": "apple_token_update"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An Apple device checked out of management.",
+            "properties": {
+              "type": {
+                "const": "apple_check_out"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An Apple device reported it is idle.",
+            "properties": {
+              "type": {
+                "const": "apple_idle"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An Apple device asked for declarative management at an endpoint.",
+            "properties": {
+              "endpoint": {
+                "description": "The endpoint the device asked for.",
+                "type": "string"
+              },
+              "type": {
+                "const": "apple_declarative_management"
+              }
+            },
+            "required": [
+              "type",
+              "endpoint"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An Apple user authenticated on the device.",
+            "properties": {
+              "type": {
+                "const": "apple_user_authenticate"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Any other Apple message.",
+            "properties": {
+              "message_type": {
+                "description": "The message type, as Apple names it.",
+                "type": "string"
+              },
+              "type": {
+                "const": "apple_other"
+              }
+            },
+            "required": [
+              "type",
+              "message_type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A Windows device synced.",
+            "properties": {
+              "type": {
+                "const": "windows_sync"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An Android device synced.",
+            "properties": {
+              "type": {
+                "const": "android_sync"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An Android device sent an event.",
+            "properties": {
+              "event": {
+                "description": "The event's name.",
+                "type": "string"
+              },
+              "type": {
+                "const": "android_event"
+              }
+            },
+            "required": [
+              "type",
+              "event"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "CheckinMessage"
       },
       "ClaimValue": {
         "anyOf": [
@@ -1764,6 +3177,259 @@
           "issues"
         ],
         "title": "Compliance",
+        "type": "object"
+      },
+      "ConfirmHandoffError": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "The request's `Origin` isn't this server's origin, so the handoff was refused. Confirm it from the server's own origin.",
+            "properties": {
+              "code": {
+                "const": "origin-mismatch"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This handoff has ended or never existed. Start the device sign-in again.",
+            "properties": {
+              "code": {
+                "const": "handoff-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The handoff changed while it was being confirmed. Reload it and confirm again.",
+            "properties": {
+              "code": {
+                "const": "handoff-changed"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The handoff was already decided. Start a new device sign-in if the device still needs one.",
+            "properties": {
+              "code": {
+                "const": "handoff-finished"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The handoff must be confirmed from the browser that signed in to it. Sign in in this browser first.",
+            "properties": {
+              "code": {
+                "const": "handoff-binding"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Sign in before confirming: the handoff has no signed-in identity yet.",
+            "properties": {
+              "code": {
+                "const": "handoff-not-signed-in"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.",
+            "properties": {
+              "code": {
+                "const": "handoff-invalid"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.",
+            "properties": {
+              "code": {
+                "const": "not-granted"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Only people who manage devices can enroll a shared device. Ask an administrator with device management permission.",
+            "properties": {
+              "code": {
+                "const": "shared-needs-manage"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant this handoff is for no longer exists. Start the device sign-in again.",
+            "properties": {
+              "code": {
+                "const": "tenant-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
+            "properties": {
+              "code": {
+                "const": "internal-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
+            "properties": {
+              "code": {
+                "const": "http-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
+            "properties": {
+              "code": {
+                "not": {
+                  "enum": [
+                    "handoff-binding",
+                    "handoff-changed",
+                    "handoff-finished",
+                    "handoff-invalid",
+                    "handoff-not-found",
+                    "handoff-not-signed-in",
+                    "http-error",
+                    "internal-error",
+                    "not-granted",
+                    "origin-mismatch",
+                    "shared-needs-manage",
+                    "tenant-not-found"
+                  ]
+                },
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A typed error response, decoded by its `code`.",
+        "title": "ConfirmHandoffError"
+      },
+      "ConfirmHandoffRequest": {
+        "additionalProperties": false,
+        "description": "The request to confirm a handoff. The person types the code shown on the terminal or device.",
+        "properties": {
+          "ownership": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceOwnership"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For Android, whether the device is the person's or shared."
+          },
+          "user_code": {
+            "description": "The code shown by the terminal or the device.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_code"
+        ],
+        "title": "ConfirmHandoffRequest",
         "type": "object"
       },
       "CreateDeploymentDownloadsError": {
@@ -3271,6 +4937,87 @@
         "title": "CreateTenantRequest",
         "type": "object"
       },
+      "Credential": {
+        "description": "How an identity presented its credential.",
+        "oneOf": [
+          {
+            "const": "cookie",
+            "description": "The browser's session cookie."
+          },
+          {
+            "const": "dpop",
+            "description": "A DPoP-bound token from the CLI's device flow."
+          },
+          {
+            "const": "bearer",
+            "description": "A bearer token, presented by CI."
+          },
+          {
+            "const": "mattrax_token",
+            "description": "A short-lived Mattrax SSO ID token from Cloud Services."
+          }
+        ],
+        "title": "Credential"
+      },
+      "DeclarationChange": {
+        "additionalProperties": false,
+        "description": "A change the device reported to one declaration.",
+        "properties": {
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the device has the declaration active."
+          },
+          "identifier": {
+            "description": "The declaration's identifier.",
+            "type": "string"
+          },
+          "reasons": {
+            "description": "The device's reasons for any problem with the declaration.",
+            "items": {
+              "$ref": "#/components/schemas/DeviceError"
+            },
+            "type": "array"
+          },
+          "server_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The server token the device reported."
+          },
+          "valid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The declaration's validity as the device reports it."
+          }
+        },
+        "required": [
+          "identifier",
+          "server_token",
+          "active",
+          "valid",
+          "reasons"
+        ],
+        "title": "DeclarationChange",
+        "type": "object"
+      },
       "DeclarationReport": {
         "additionalProperties": false,
         "description": "The state of one declaration on a device.",
@@ -4396,6 +6143,214 @@
         "description": "A typed error response, decoded by its `code`.",
         "title": "DeleteTenantError"
       },
+      "DenyHandoffError": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "The request's `Origin` isn't this server's origin, so the handoff was refused. Deny it from the server's own origin.",
+            "properties": {
+              "code": {
+                "const": "origin-mismatch"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This handoff has ended or never existed. Start the device sign-in again.",
+            "properties": {
+              "code": {
+                "const": "handoff-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The handoff changed while it was being denied. Reload it and deny it again.",
+            "properties": {
+              "code": {
+                "const": "handoff-changed"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The handoff was already decided. Start a new device sign-in if the device still needs one.",
+            "properties": {
+              "code": {
+                "const": "handoff-finished"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The handoff must be denied from the browser that signed in to it. Sign in in this browser first.",
+            "properties": {
+              "code": {
+                "const": "handoff-binding"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Sign in before denying: the handoff has no signed-in identity yet.",
+            "properties": {
+              "code": {
+                "const": "handoff-not-signed-in"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.",
+            "properties": {
+              "code": {
+                "const": "handoff-invalid"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant this handoff is for no longer exists. Start the device sign-in again.",
+            "properties": {
+              "code": {
+                "const": "tenant-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
+            "properties": {
+              "code": {
+                "const": "internal-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
+            "properties": {
+              "code": {
+                "const": "http-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
+            "properties": {
+              "code": {
+                "not": {
+                  "enum": [
+                    "handoff-binding",
+                    "handoff-changed",
+                    "handoff-finished",
+                    "handoff-invalid",
+                    "handoff-not-found",
+                    "handoff-not-signed-in",
+                    "http-error",
+                    "internal-error",
+                    "origin-mismatch",
+                    "tenant-not-found"
+                  ]
+                },
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A typed error response, decoded by its `code`.",
+        "title": "DenyHandoffError"
+      },
+      "DenyHandoffRequest": {
+        "additionalProperties": false,
+        "description": "The request to deny a handoff. The person types the same code as for confirming it.",
+        "properties": {
+          "user_code": {
+            "description": "The code shown by the terminal or the device.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_code"
+        ],
+        "title": "DenyHandoffRequest",
+        "type": "object"
+      },
       "Deployment": {
         "additionalProperties": false,
         "description": "A snapshot of a tenant's configuration, files and secrets.",
@@ -5041,11 +6996,11 @@
             "type": "integer"
           },
           "user_code": {
-            "description": "Code the terminal shows and the approver types.",
+            "description": "Code the terminal shows and the person types in the browser.",
             "type": "string"
           },
           "verification_uri_complete": {
-            "description": "Where the approver goes.",
+            "description": "Where the person goes to confirm the sign-in.",
             "type": "string"
           }
         },
@@ -5235,6 +7190,45 @@
         "title": "DeviceDetail",
         "type": "object"
       },
+      "DeviceError": {
+        "additionalProperties": false,
+        "description": "An error a device reported, with the domain and code it used.",
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The error code within the domain."
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The error domain, such as `MDMErrorDomain`."
+          },
+          "message": {
+            "description": "The device's message.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "code",
+          "message"
+        ],
+        "title": "DeviceError",
+        "type": "object"
+      },
       "DeviceFacts": {
         "additionalProperties": false,
         "description": "Facts a device reported about itself, common to every platform.",
@@ -5335,7 +7329,7 @@
         "title": "DeviceMode"
       },
       "DeviceOwnership": {
-        "description": "Which people may use an Android device, chosen on approval.",
+        "description": "Which people may use an Android device, chosen when the sign-in is confirmed.",
         "oneOf": [
           {
             "const": "self",
@@ -5905,6 +7899,45 @@
         "title": "DownloadTarget",
         "type": "object"
       },
+      "FactChange": {
+        "additionalProperties": false,
+        "description": "A fact the device reported as changed.",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The value after the sync."
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The value before the sync."
+          },
+          "name": {
+            "description": "The fact's name, such as `os_version`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "before",
+          "after"
+        ],
+        "title": "FactChange",
+        "type": "object"
+      },
       "FileInfo": {
         "additionalProperties": false,
         "description": "A stored file.",
@@ -6177,14 +8210,14 @@
         "description": "A typed error response, decoded by its `code`.",
         "title": "GetAppleApnsError"
       },
-      "GetApprovalError": {
+      "GetAuditEventError": {
         "anyOf": [
           {
             "additionalProperties": false,
-            "description": "This device approval has ended or never existed. Start the device sign-in again.",
+            "description": "The tenant has no audit event with this ID. List the audit events to find it.",
             "properties": {
               "code": {
-                "const": "approval-not-found"
+                "const": "audit-event-not-found"
               },
               "detail": {
                 "type": "string"
@@ -6197,10 +8230,176 @@
           },
           {
             "additionalProperties": false,
-            "description": "The tenant this approval is for no longer exists. Start the device sign-in again.",
+            "description": "The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.",
+            "properties": {
+              "code": {
+                "const": "invalid-tenant"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.",
             "properties": {
               "code": {
                 "const": "tenant-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.",
+            "properties": {
+              "code": {
+                "const": "no-access"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.",
+            "properties": {
+              "code": {
+                "const": "not-allowed"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.",
+            "properties": {
+              "code": {
+                "const": "insufficient-permission"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.",
+            "properties": {
+              "code": {
+                "const": "unauthorized"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
+            "properties": {
+              "code": {
+                "const": "session-expired"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The session was signed out or revoked, for example from another device. Sign in again.",
+            "properties": {
+              "code": {
+                "const": "session-revoked"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.",
+            "properties": {
+              "code": {
+                "const": "origin-mismatch"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.",
+            "properties": {
+              "code": {
+                "const": "session-refreshing"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.",
+            "properties": {
+              "code": {
+                "const": "idp-unavailable"
               },
               "detail": {
                 "type": "string"
@@ -6250,10 +8449,20 @@
               "code": {
                 "not": {
                   "enum": [
-                    "approval-not-found",
+                    "audit-event-not-found",
                     "http-error",
+                    "idp-unavailable",
+                    "insufficient-permission",
                     "internal-error",
-                    "tenant-not-found"
+                    "invalid-tenant",
+                    "no-access",
+                    "not-allowed",
+                    "origin-mismatch",
+                    "session-expired",
+                    "session-refreshing",
+                    "session-revoked",
+                    "tenant-not-found",
+                    "unauthorized"
                   ]
                 },
                 "type": "string"
@@ -6266,7 +8475,7 @@
           }
         ],
         "description": "A typed error response, decoded by its `code`.",
-        "title": "GetApprovalError"
+        "title": "GetAuditEventError"
       },
       "GetAuthProvidersError": {
         "anyOf": [
@@ -8037,6 +10246,97 @@
         ],
         "title": "GetEnrollmentError"
       },
+      "GetHandoffError": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "This device handoff has ended or never existed. Start the device sign-in again.",
+            "properties": {
+              "code": {
+                "const": "handoff-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant this handoff is for no longer exists. Start the device sign-in again.",
+            "properties": {
+              "code": {
+                "const": "tenant-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
+            "properties": {
+              "code": {
+                "const": "internal-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
+            "properties": {
+              "code": {
+                "const": "http-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
+            "properties": {
+              "code": {
+                "not": {
+                  "enum": [
+                    "handoff-not-found",
+                    "http-error",
+                    "internal-error",
+                    "tenant-not-found"
+                  ]
+                },
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A typed error response, decoded by its `code`.",
+        "title": "GetHandoffError"
+      },
       "GetSecretError": {
         "anyOf": [
           {
@@ -8650,10 +10950,10 @@
           },
           {
             "additionalProperties": false,
-            "description": "The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again.",
+            "description": "The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again.",
             "properties": {
               "code": {
-                "const": "approval-not-found"
+                "const": "handoff-not-found"
               },
               "detail": {
                 "type": "string"
@@ -8666,10 +10966,10 @@
           },
           {
             "additionalProperties": false,
-            "description": "The device approval was already decided. Start a new device sign-in.",
+            "description": "The device handoff was already decided. Start a new device sign-in.",
             "properties": {
               "code": {
-                "const": "approval-finished"
+                "const": "handoff-finished"
               },
               "detail": {
                 "type": "string"
@@ -8735,8 +11035,8 @@
               "code": {
                 "not": {
                   "enum": [
-                    "approval-finished",
-                    "approval-not-found",
+                    "handoff-finished",
+                    "handoff-not-found",
                     "http-error",
                     "idp-no-refresh-token",
                     "idp-rejected",
@@ -9070,6 +11370,148 @@
         ],
         "description": "A typed error response, decoded by its `code`.",
         "title": "GetTenantError"
+      },
+      "HandoffContext": {
+        "additionalProperties": false,
+        "description": "What a handoff page shows.",
+        "properties": {
+          "expires_at": {
+            "description": "When the handoff stops working.",
+            "type": "string"
+          },
+          "providers": {
+            "description": "Sign-in options for this handoff.",
+            "items": {
+              "$ref": "#/components/schemas/SignInProvider"
+            },
+            "type": "array"
+          },
+          "signed_in": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in."
+          },
+          "started_at": {
+            "description": "When the handoff request started.",
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/HandoffSubject"
+          },
+          "tenant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HandoffTenant"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tenant the handoff is for. Absent for a tenantless sign-in, such as `mttx init`."
+          }
+        },
+        "required": [
+          "subject",
+          "tenant",
+          "providers",
+          "signed_in",
+          "started_at",
+          "expires_at"
+        ],
+        "title": "HandoffContext",
+        "type": "object"
+      },
+      "HandoffKind": {
+        "description": "What a handoff was for: a CLI sign-in, or an Android device's enrollment.",
+        "oneOf": [
+          {
+            "const": "cli",
+            "description": "A sign-in for `mttx`."
+          },
+          {
+            "const": "android",
+            "description": "The enrollment of an Android device."
+          }
+        ],
+        "title": "HandoffKind"
+      },
+      "HandoffOutcome": {
+        "description": "The result of confirming or denying a handoff.",
+        "oneOf": [
+          {
+            "const": "confirmed"
+          },
+          {
+            "const": "denied"
+          }
+        ],
+        "title": "HandoffOutcome"
+      },
+      "HandoffSubject": {
+        "description": "What a handoff is for.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A terminal running `mttx`.",
+            "properties": {
+              "kind": {
+                "const": "cli"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An Android device enrolling.",
+            "properties": {
+              "kind": {
+                "const": "android"
+              },
+              "model": {
+                "description": "The device's model.",
+                "type": "string"
+              },
+              "os": {
+                "description": "The device's operating system.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "model",
+              "os"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "HandoffSubject"
+      },
+      "HandoffTenant": {
+        "additionalProperties": false,
+        "description": "The tenant a handoff is for.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "HandoffTenant",
+        "type": "object"
       },
       "Health": {
         "additionalProperties": false,
@@ -9526,6 +11968,293 @@
         ],
         "title": "Issue",
         "type": "object"
+      },
+      "ListAuditEventsError": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "The `q` filter isn't valid, so no events were listed. `query` gives the position of the problem and a suggestion when a spelling is close; fix the filter and retry.",
+            "properties": {
+              "code": {
+                "const": "invalid-audit-query"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "query": {
+                "$ref": "#/components/schemas/AuditQueryIssue"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The `cursor` isn't one a previous page returned. Start again without a cursor.",
+            "properties": {
+              "code": {
+                "const": "invalid-cursor"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.",
+            "properties": {
+              "code": {
+                "const": "invalid-tenant"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.",
+            "properties": {
+              "code": {
+                "const": "tenant-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.",
+            "properties": {
+              "code": {
+                "const": "no-access"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.",
+            "properties": {
+              "code": {
+                "const": "not-allowed"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.",
+            "properties": {
+              "code": {
+                "const": "insufficient-permission"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.",
+            "properties": {
+              "code": {
+                "const": "unauthorized"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
+            "properties": {
+              "code": {
+                "const": "session-expired"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The session was signed out or revoked, for example from another device. Sign in again.",
+            "properties": {
+              "code": {
+                "const": "session-revoked"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.",
+            "properties": {
+              "code": {
+                "const": "origin-mismatch"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.",
+            "properties": {
+              "code": {
+                "const": "session-refreshing"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.",
+            "properties": {
+              "code": {
+                "const": "idp-unavailable"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
+            "properties": {
+              "code": {
+                "const": "internal-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
+            "properties": {
+              "code": {
+                "const": "http-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
+            "properties": {
+              "code": {
+                "not": {
+                  "enum": [
+                    "http-error",
+                    "idp-unavailable",
+                    "insufficient-permission",
+                    "internal-error",
+                    "invalid-audit-query",
+                    "invalid-cursor",
+                    "invalid-tenant",
+                    "no-access",
+                    "not-allowed",
+                    "origin-mismatch",
+                    "session-expired",
+                    "session-refreshing",
+                    "session-revoked",
+                    "tenant-not-found",
+                    "unauthorized"
+                  ]
+                },
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A typed error response, decoded by its `code`.",
+        "title": "ListAuditEventsError"
       },
       "ListDeploymentsError": {
         "anyOf": [
@@ -10761,6 +13490,52 @@
         "description": "A typed error response, decoded by its `code`.",
         "title": "ListTenantsError"
       },
+      "Location": {
+        "additionalProperties": false,
+        "description": "Where a client is, from headers a trusted proxy sets.",
+        "properties": {
+          "city": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The city."
+          },
+          "country": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The country code, such as `AU`."
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The region or state."
+          }
+        },
+        "required": [
+          "country",
+          "region",
+          "city"
+        ],
+        "title": "Location",
+        "type": "object"
+      },
       "OidcConfig": {
         "additionalProperties": false,
         "description": "OpenID Connect settings. Without `client_id` the provider is a token provider.",
@@ -10799,6 +13574,66 @@
         "description": "An Apple operating system.",
         "title": "Os",
         "type": "string"
+      },
+      "Outcome": {
+        "description": "Whether an action succeeded, failed or was denied, and why when it did not succeed.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The action completed.",
+            "properties": {
+              "type": {
+                "const": "success"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The action was attempted and failed.",
+            "properties": {
+              "code": {
+                "description": "A stable code for the failure, such as `MDMErrorDomain 12021`.",
+                "type": "string"
+              },
+              "message": {
+                "description": "What went wrong, for people.",
+                "type": "string"
+              },
+              "type": {
+                "const": "failure"
+              }
+            },
+            "required": [
+              "type",
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The action was refused before it ran.",
+            "properties": {
+              "reason": {
+                "description": "Why it was refused.",
+                "type": "string"
+              },
+              "type": {
+                "const": "denied"
+              }
+            },
+            "required": [
+              "type",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "Outcome"
       },
       "PartUpload": {
         "additionalProperties": false,
@@ -10869,233 +13704,6 @@
         "description": "A policy's source key: its path relative to the configuration root, or the\nexplicit `id` of an Android policy. Never empty.",
         "title": "PolicySource",
         "type": "string"
-      },
-      "PostApprovalError": {
-        "anyOf": [
-          {
-            "additionalProperties": false,
-            "description": "The request's `Origin` isn't this server's origin, so the approval was refused. Decide it from the server's own origin.",
-            "properties": {
-              "code": {
-                "const": "origin-mismatch"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "This device approval has ended or never existed. Start the device sign-in again.",
-            "properties": {
-              "code": {
-                "const": "approval-not-found"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The approval changed while it was being decided. Reload it and decide again.",
-            "properties": {
-              "code": {
-                "const": "approval-changed"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The approval was already decided. Start a new device sign-in if the device still needs one.",
-            "properties": {
-              "code": {
-                "const": "approval-finished"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The approval must be decided from the browser that signed in to it. Sign in in this browser first.",
-            "properties": {
-              "code": {
-                "const": "approval-binding"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Sign in before approving: the approval has no signed-in identity yet.",
-            "properties": {
-              "code": {
-                "const": "approval-not-signed-in"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The approval can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.",
-            "properties": {
-              "code": {
-                "const": "approval-invalid"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.",
-            "properties": {
-              "code": {
-                "const": "not-granted"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Only people who manage devices can enroll a shared device. Ask an administrator with device management permission.",
-            "properties": {
-              "code": {
-                "const": "shared-needs-manage"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The tenant this approval is for no longer exists. Start the device sign-in again.",
-            "properties": {
-              "code": {
-                "const": "tenant-not-found"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
-            "properties": {
-              "code": {
-                "const": "internal-error"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
-            "properties": {
-              "code": {
-                "const": "http-error"
-              },
-              "detail": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
-            "properties": {
-              "code": {
-                "not": {
-                  "enum": [
-                    "approval-binding",
-                    "approval-changed",
-                    "approval-finished",
-                    "approval-invalid",
-                    "approval-not-found",
-                    "approval-not-signed-in",
-                    "http-error",
-                    "internal-error",
-                    "not-granted",
-                    "origin-mismatch",
-                    "shared-needs-manage",
-                    "tenant-not-found"
-                  ]
-                },
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          }
-        ],
-        "description": "A typed error response, decoded by its `code`.",
-        "title": "PostApprovalError"
       },
       "PostOAuthDeviceAuthorizationError": {
         "anyOf": [
@@ -11175,7 +13783,7 @@
         "anyOf": [
           {
             "additionalProperties": false,
-            "description": "The user hasn't approved the sign-in yet. Wait for the poll interval and poll again.",
+            "description": "The user hasn't confirmed the sign-in yet. Wait for the poll interval and poll again.",
             "properties": {
               "error": {
                 "const": "authorization_pending"
@@ -11380,10 +13988,10 @@
           },
           {
             "additionalProperties": false,
-            "description": "The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again.",
+            "description": "The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again.",
             "properties": {
               "code": {
-                "const": "approval-not-found"
+                "const": "handoff-not-found"
               },
               "detail": {
                 "type": "string"
@@ -11396,10 +14004,10 @@
           },
           {
             "additionalProperties": false,
-            "description": "The device approval was already decided. Start a new device sign-in.",
+            "description": "The device handoff was already decided. Start a new device sign-in.",
             "properties": {
               "code": {
-                "const": "approval-finished"
+                "const": "handoff-finished"
               },
               "detail": {
                 "type": "string"
@@ -11465,8 +14073,8 @@
               "code": {
                 "not": {
                   "enum": [
-                    "approval-finished",
-                    "approval-not-found",
+                    "handoff-finished",
+                    "handoff-not-found",
                     "http-error",
                     "internal-error",
                     "invalid-provider",
@@ -11700,6 +14308,62 @@
         ],
         "description": "A typed error response, decoded by its `code`.",
         "title": "PostSsoStartError"
+      },
+      "Problem": {
+        "additionalProperties": false,
+        "description": "An error response in the RFC 9457 problem details format.",
+        "properties": {
+          "code": {
+            "description": "Stable machine-readable error code for clients to match on.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Human-readable explanation of this occurrence.",
+            "type": "string"
+          },
+          "issues": {
+            "description": "Problems with individual fields, or warnings that must be acknowledged. Present on `422` responses and on approval conflicts.",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            },
+            "type": "array"
+          },
+          "provider": {
+            "description": "On `401 session-expired`, the provider to sign in through again: `mattrax` or a tenant provider's `id`. Absent when no provider can renew the session.",
+            "type": "string"
+          },
+          "query": {
+            "$ref": "#/components/schemas/AuditQueryIssue",
+            "description": "On `400 invalid-audit-query`, where the query stopped parsing. Absent otherwise."
+          },
+          "status": {
+            "format": "int32",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tenant": {
+            "description": "On `401 session-expired`, the tenant to sign in to again. Absent for `mattrax` outside a tenant.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Short human-readable summary of the HTTP status.",
+            "type": "string"
+          },
+          "type": {
+            "description": "URI that identifies the problem type.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "code"
+        ],
+        "title": "Problem",
+        "type": "object"
       },
       "Provider": {
         "additionalProperties": false,
@@ -12015,6 +14679,45 @@
         ],
         "description": "A typed error response, decoded by its `code`.",
         "title": "RefreshDeploymentUploadsError"
+      },
+      "RequestOrigin": {
+        "additionalProperties": false,
+        "description": "Where a request came from.",
+        "properties": {
+          "ip": {
+            "description": "The client address, after any trusted proxies.",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Location"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the client is, when a trusted proxy supplied it."
+          },
+          "user_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `User-Agent` header the client sent."
+          }
+        },
+        "required": [
+          "ip",
+          "user_agent",
+          "location"
+        ],
+        "title": "RequestOrigin",
+        "type": "object"
       },
       "ResolvedConfig": {
         "additionalProperties": false,
@@ -12576,6 +15279,11 @@
         ],
         "title": "ServicesState"
       },
+      "SessionHint": {
+        "description": "The first 12 characters of a session's hash: enough to correlate events of one sign-in, not enough to use the session.",
+        "title": "SessionHint",
+        "type": "string"
+      },
       "SessionInfo": {
         "additionalProperties": false,
         "description": "The signed-in browser or CLI session.",
@@ -12594,6 +15302,38 @@
           "claims_checked_at"
         ],
         "title": "SessionInfo",
+        "type": "object"
+      },
+      "SettingFailure": {
+        "additionalProperties": false,
+        "description": "A setting the device failed to apply.",
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device's error code, when it gave one."
+          },
+          "message": {
+            "description": "The device's message.",
+            "type": "string"
+          },
+          "setting": {
+            "description": "The setting's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "setting",
+          "code",
+          "message"
+        ],
+        "title": "SettingFailure",
         "type": "object"
       },
       "Severity": {
@@ -12684,7 +15424,7 @@
         "additionalProperties": false,
         "description": "Starts a sign-in through one provider.",
         "properties": {
-          "approval": {
+          "handoff": {
             "anyOf": [
               {
                 "type": "string"
@@ -12693,7 +15433,7 @@
                 "type": "null"
               }
             ],
-            "description": "The approval this sign-in serves, if any."
+            "description": "The handoff this sign-in serves, if any."
           },
           "provider": {
             "description": "`mattrax`, or a tenant provider's `id` from `GET /api/v1/auth/providers`.",
@@ -13046,6 +15786,276 @@
         "title": "StartAppleApnsResponse",
         "type": "object"
       },
+      "StreamAuditEventsError": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "The `q` filter isn't valid, so the stream wasn't started. `query` gives the position of the problem and a suggestion when a spelling is close; fix the filter and connect again.",
+            "properties": {
+              "code": {
+                "const": "invalid-audit-query"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "query": {
+                "$ref": "#/components/schemas/AuditQueryIssue"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.",
+            "properties": {
+              "code": {
+                "const": "invalid-tenant"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.",
+            "properties": {
+              "code": {
+                "const": "tenant-not-found"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.",
+            "properties": {
+              "code": {
+                "const": "no-access"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.",
+            "properties": {
+              "code": {
+                "const": "not-allowed"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.",
+            "properties": {
+              "code": {
+                "const": "insufficient-permission"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.",
+            "properties": {
+              "code": {
+                "const": "unauthorized"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.",
+            "properties": {
+              "code": {
+                "const": "session-expired"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The session was signed out or revoked, for example from another device. Sign in again.",
+            "properties": {
+              "code": {
+                "const": "session-revoked"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.",
+            "properties": {
+              "code": {
+                "const": "origin-mismatch"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.",
+            "properties": {
+              "code": {
+                "const": "session-refreshing"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.",
+            "properties": {
+              "code": {
+                "const": "idp-unavailable"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.",
+            "properties": {
+              "code": {
+                "const": "internal-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the response wasn't one of this endpoint's typed errors, so the detail carries its status and text. The server never sends this code.",
+            "properties": {
+              "code": {
+                "const": "http-error"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Client-side only: the server sent a code this version of mttx doesn't define, so the failure can't be described. Upgrade mttx.",
+            "properties": {
+              "code": {
+                "not": {
+                  "enum": [
+                    "http-error",
+                    "idp-unavailable",
+                    "insufficient-permission",
+                    "internal-error",
+                    "invalid-audit-query",
+                    "invalid-tenant",
+                    "no-access",
+                    "not-allowed",
+                    "origin-mismatch",
+                    "session-expired",
+                    "session-refreshing",
+                    "session-revoked",
+                    "tenant-not-found",
+                    "unauthorized"
+                  ]
+                },
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A typed error response, decoded by its `code`.",
+        "title": "StreamAuditEventsError"
+      },
       "Support": {
         "additionalProperties": false,
         "description": "The `tenant.support:` block.",
@@ -13065,6 +16075,32 @@
         ],
         "title": "Support",
         "type": "object"
+      },
+      "SystemTask": {
+        "description": "A server background task that acts on its own.",
+        "oneOf": [
+          {
+            "const": "purge",
+            "description": "Deletes expired audit events and deleted tenants."
+          },
+          {
+            "const": "sweep",
+            "description": "Sweeps stale work, such as abandoned drafts."
+          },
+          {
+            "const": "allowance_refresh",
+            "description": "Refreshes device allowances from Cloud Services."
+          },
+          {
+            "const": "genesis",
+            "description": "Creates the first deployment of a new tenant."
+          },
+          {
+            "const": "approval",
+            "description": "Activates an approved deployment."
+          }
+        ],
+        "title": "SystemTask"
       },
       "Tenant": {
         "additionalProperties": false,
@@ -13203,6 +16239,10 @@
           },
           "apple": {
             "$ref": "#/components/schemas/AppleConfig"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/AuditConfig",
+            "description": "Audit log settings."
           },
           "domain": {
             "type": "string"
@@ -14184,10 +17224,7 @@
             "description": "A dependency is unavailable."
           }
         },
-        "summary": "Check server health",
-        "tags": [
-          "System"
-        ]
+        "summary": "Check server health"
       }
     },
     "/api/v1/tenants": {
@@ -14974,6 +18011,385 @@
         "summary": "Start an Apple APNs signing request",
         "tags": [
           "Apple"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant}/audit": {
+      "get": {
+        "description": "Lists the tenant's audit events, newest first. `q` filters them: `key:value` terms match fields such as `kind:device.*`, `outcome:failure`, `actor.email:*@acme.com`, `ip:10.0.0.0/8`, `country:AU`, `after:-24h`, `device:<id>` and `deployment:<id>`; a bare word matches the event's summary. Terms are ANDed, `OR` and parentheses group them, and `-` negates a term. An invalid query fails with `invalid-audit-query`, and `query` gives its position. Reads of the audit log are not recorded in it. The syntax and event kinds are at https://mattrax.app/docs/management/audit-log.",
+        "operationId": "listAuditEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The filter, in the audit query syntax, such as `kind:device.* outcome:failure after:-24h`. Terms are ANDed; `OR`, parentheses and a leading `-` group and negate them. Empty matches every event.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The `next_cursor` from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of events to return, from 1 to 500. Defaults to 100; larger values are clamped to 500.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            },
+            "description": "A page of audit events."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAuditEventsError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `invalid-audit-query` — The `q` filter isn't valid, so no events were listed. `query` gives the position of the problem and a suggestion when a spelling is close; fix the filter and retry.\n- `invalid-cursor` — The `cursor` isn't one a previous page returned. Start again without a cursor.\n- `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAuditEventsError"
+                }
+              }
+            },
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAuditEventsError"
+                }
+              }
+            },
+            "description": "- `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.\n- `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.\n- `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.\n- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAuditEventsError"
+                }
+              }
+            },
+            "description": "- `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAuditEventsError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAuditEventsError"
+                }
+              }
+            },
+            "description": "- `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.\n- `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "dpopToken": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "List audit events",
+        "tags": [
+          "Audit"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant}/audit/stream": {
+      "get": {
+        "description": "Streams the tenant's audit events matching `q` as server-sent events as they're committed. Each event's `id` is the audit event's ID. The stream polls the log about once a second and reads from 10 seconds behind the newest event it has sent, so an event committed late still arrives. A connection sends each event once, and remembers the events it sent only for that window, so an event committed more than 10 seconds after a later event can arrive after it. To resume, reconnect with `Last-Event-ID` set to the last event received: the events that sort after it are sent, from 10 seconds before it. An unknown ID starts the stream from 10 seconds ago. Access is checked on every poll against the tenant's current access rules, so a new activation that removes the caller's access ends the stream. A bearer or Mattrax SSO token ends it at its `exp`. When the caller loses access or its token expires, the stream ends with a `ruse/failure` event carrying the problem, such as `session-revoked`, `session-expired`, `token-expired`, `not-allowed`, `insufficient-permission` or `tenant-not-found`. An invalid `q` is refused with `invalid-audit-query` before the stream starts. Comment lines keep the connection open. The syntax is the same as listing; see https://mattrax.app/docs/management/audit-log.",
+        "operationId": "streamAuditEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The filter, in the same syntax as listing. Empty streams every event.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-ruse-stream": {
+                  "data": {
+                    "$ref": "#/components/schemas/AuditEvent"
+                  },
+                  "encoding": "sse",
+                  "failure": {
+                    "$ref": "#/components/schemas/Problem"
+                  },
+                  "failureEvent": "ruse/failure"
+                }
+              }
+            },
+            "description": "The audit events as server-sent events."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamAuditEventsError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `invalid-audit-query` — The `q` filter isn't valid, so the stream wasn't started. `query` gives the position of the problem and a suggestion when a spelling is close; fix the filter and connect again.\n- `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamAuditEventsError"
+                }
+              }
+            },
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamAuditEventsError"
+                }
+              }
+            },
+            "description": "- `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.\n- `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.\n- `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.\n- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamAuditEventsError"
+                }
+              }
+            },
+            "description": "- `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamAuditEventsError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamAuditEventsError"
+                }
+              }
+            },
+            "description": "- `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.\n- `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "dpopToken": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Stream audit events",
+        "tags": [
+          "Audit"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant}/audit/{event}": {
+      "get": {
+        "description": "Returns one audit event of the tenant, with its actor, origin, outcome and the change it records. An event of another tenant is not found. See https://mattrax.app/docs/management/audit-log for the event kinds.",
+        "operationId": "getAuditEvent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEvent"
+                }
+              }
+            },
+            "description": "The audit event."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetAuditEventError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetAuditEventError"
+                }
+              }
+            },
+            "description": "- `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.\n- `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.\n- `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetAuditEventError"
+                }
+              }
+            },
+            "description": "- `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.\n- `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.\n- `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.\n- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetAuditEventError"
+                }
+              }
+            },
+            "description": "- `audit-event-not-found` — The tenant has no audit event with this ID. List the audit events to find it.\n- `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetAuditEventError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetAuditEventError"
+                }
+              }
+            },
+            "description": "- `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.\n- `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "dpopToken": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Get an audit event",
+        "tags": [
+          "Audit"
         ]
       }
     },
@@ -17897,7 +21313,7 @@
                 }
               }
             },
-            "description": "- `saml-rejected` — The SAML response was refused, for example because its signature, audience or validity window doesn't match the provider. Check the provider's certificate and entity ID in the tenant's configuration.\n- `provider-removed` — The provider was removed from the tenant's configuration during sign-in. Sign in again with another provider.\n- `sign-in-binding` — The sign-in belongs to another browser or session. Finish it in the browser that started it.\n- `approval-not-found` — The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again."
+            "description": "- `saml-rejected` — The SAML response was refused, for example because its signature, audience or validity window doesn't match the provider. Check the provider's certificate and entity ID in the tenant's configuration.\n- `provider-removed` — The provider was removed from the tenant's configuration during sign-in. Sign in again with another provider.\n- `sign-in-binding` — The sign-in belongs to another browser or session. Finish it in the browser that started it.\n- `handoff-not-found` — The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again."
           },
           "403": {
             "content": {
@@ -17927,7 +21343,7 @@
                 }
               }
             },
-            "description": "- `approval-finished` — The device approval was already decided. Start a new device sign-in."
+            "description": "- `handoff-finished` — The device handoff was already decided. Start a new device sign-in."
           },
           "500": {
             "content": {
@@ -17948,7 +21364,7 @@
     },
     "/auth/sso/callback": {
       "get": {
-        "description": "OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for an approval.",
+        "description": "OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for a handoff.",
         "operationId": "getSsoCallback",
         "parameters": [
           {
@@ -18017,7 +21433,7 @@
                 }
               }
             },
-            "description": "- `idp-rejected` — The identity provider refused the sign-in, for example because the user cancelled or the token is invalid. The detail repeats its reason; try again or ask the identity administrator.\n- `idp-no-refresh-token` — The identity provider didn't issue the refresh token a session needs. Allow offline access for the Mattrax client at the provider, then sign in again.\n- `provider-removed` — The provider was removed from the tenant's configuration during sign-in. Sign in again with another provider.\n- `sign-in-binding` — The sign-in belongs to another browser or session. Finish it in the browser that started it.\n- `approval-not-found` — The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again."
+            "description": "- `idp-rejected` — The identity provider refused the sign-in, for example because the user cancelled or the token is invalid. The detail repeats its reason; try again or ask the identity administrator.\n- `idp-no-refresh-token` — The identity provider didn't issue the refresh token a session needs. Allow offline access for the Mattrax client at the provider, then sign in again.\n- `provider-removed` — The provider was removed from the tenant's configuration during sign-in. Sign in again with another provider.\n- `sign-in-binding` — The sign-in belongs to another browser or session. Finish it in the browser that started it.\n- `handoff-not-found` — The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again."
           },
           "403": {
             "content": {
@@ -18047,7 +21463,7 @@
                 }
               }
             },
-            "description": "- `approval-finished` — The device approval was already decided. Start a new device sign-in."
+            "description": "- `handoff-finished` — The device handoff was already decided. Start a new device sign-in."
           },
           "500": {
             "content": {
@@ -18120,191 +21536,6 @@
         "tags": [
           "Protocol"
         ]
-      }
-    },
-    "/internal/auth/approvals/{approval}": {
-      "get": {
-        "description": "Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
-        "operationId": "getApproval",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "approval",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovalContext"
-                }
-              }
-            },
-            "description": "The approval."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecodeError"
-                }
-              }
-            },
-            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry."
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetApprovalError"
-                }
-              }
-            },
-            "description": "- `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again."
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetApprovalError"
-                }
-              }
-            },
-            "description": "- `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again."
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetApprovalError"
-                }
-              }
-            },
-            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
-          }
-        },
-        "summary": "Get an approval",
-        "tags": [
-          "Internal"
-        ],
-        "x-mattrax-internal": true
-      },
-      "post": {
-        "description": "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
-        "operationId": "postApproval",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "approval",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApprovalDecision"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovalState"
-                }
-              }
-            },
-            "description": "The decision."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecodeError"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `approval-not-signed-in` — Sign in before approving: the approval has no signed-in identity yet."
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.\n- `approval-binding` — The approval must be decided from the browser that signed in to it. Sign in in this browser first.\n- `approval-invalid` — The approval can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place."
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the approval was refused. Decide it from the server's own origin.\n- `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.\n- `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission."
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again."
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `approval-changed` — The approval changed while it was being decided. Reload it and decide again.\n- `approval-finished` — The approval was already decided. Start a new device sign-in if the device still needs one."
-          },
-          "413": {
-            "description": "The request body is larger than its limit."
-          },
-          "415": {
-            "description": "The request body is not `application/json`."
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PostApprovalError"
-                }
-              }
-            },
-            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
-          }
-        },
-        "summary": "Approve or deny an approval",
-        "tags": [
-          "Internal"
-        ],
-        "x-mattrax-internal": true
       }
     },
     "/internal/auth/sso/start": {
@@ -18420,9 +21651,310 @@
         "x-mattrax-internal": true
       }
     },
+    "/internal/handoffs/{handoff}": {
+      "get": {
+        "description": "Returns what the handoff page shows. Never returns the code, which the person types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
+        "operationId": "getHandoff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "handoff",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffContext"
+                }
+              }
+            },
+            "description": "The handoff."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetHandoffError"
+                }
+              }
+            },
+            "description": "- `handoff-not-found` — This device handoff has ended or never existed. Start the device sign-in again."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetHandoffError"
+                }
+              }
+            },
+            "description": "- `tenant-not-found` — The tenant this handoff is for no longer exists. Start the device sign-in again."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetHandoffError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          }
+        },
+        "summary": "Get a handoff",
+        "tags": [
+          "Internal"
+        ],
+        "x-mattrax-internal": true
+      }
+    },
+    "/internal/handoffs/{handoff}/confirm": {
+      "post": {
+        "description": "Confirms a terminal or device sign-in. Needs the handoff cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the handoff.",
+        "operationId": "confirmHandoff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "handoff",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmHandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffOutcome"
+                }
+              }
+            },
+            "description": "The outcome. `denied` when the code was wrong."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmHandoffError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `handoff-not-signed-in` — Sign in before confirming: the handoff has no signed-in identity yet."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmHandoffError"
+                }
+              }
+            },
+            "description": "- `handoff-not-found` — This handoff has ended or never existed. Start the device sign-in again.\n- `handoff-binding` — The handoff must be confirmed from the browser that signed in to it. Sign in in this browser first.\n- `handoff-invalid` — The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmHandoffError"
+                }
+              }
+            },
+            "description": "- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the handoff was refused. Confirm it from the server's own origin.\n- `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.\n- `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmHandoffError"
+                }
+              }
+            },
+            "description": "- `tenant-not-found` — The tenant this handoff is for no longer exists. Start the device sign-in again."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmHandoffError"
+                }
+              }
+            },
+            "description": "- `handoff-changed` — The handoff changed while it was being confirmed. Reload it and confirm again.\n- `handoff-finished` — The handoff was already decided. Start a new device sign-in if the device still needs one."
+          },
+          "413": {
+            "description": "The request body is larger than its limit."
+          },
+          "415": {
+            "description": "The request body is not `application/json`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmHandoffError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          }
+        },
+        "summary": "Confirm a handoff",
+        "tags": [
+          "Internal"
+        ],
+        "x-mattrax-internal": true
+      }
+    },
+    "/internal/handoffs/{handoff}/deny": {
+      "post": {
+        "description": "Denies a terminal or device sign-in, so it can't be confirmed. Needs the handoff cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device.",
+        "operationId": "denyHandoff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "handoff",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DenyHandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffOutcome"
+                }
+              }
+            },
+            "description": "The outcome, `denied`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecodeError"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyHandoffError"
+                }
+              }
+            },
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `handoff-not-signed-in` — Sign in before denying: the handoff has no signed-in identity yet."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyHandoffError"
+                }
+              }
+            },
+            "description": "- `handoff-not-found` — This handoff has ended or never existed. Start the device sign-in again.\n- `handoff-binding` — The handoff must be denied from the browser that signed in to it. Sign in in this browser first.\n- `handoff-invalid` — The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyHandoffError"
+                }
+              }
+            },
+            "description": "- `origin-mismatch` — The request's `Origin` isn't this server's origin, so the handoff was refused. Deny it from the server's own origin."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyHandoffError"
+                }
+              }
+            },
+            "description": "- `tenant-not-found` — The tenant this handoff is for no longer exists. Start the device sign-in again."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyHandoffError"
+                }
+              }
+            },
+            "description": "- `handoff-changed` — The handoff changed while it was being denied. Reload it and deny it again.\n- `handoff-finished` — The handoff was already decided. Start a new device sign-in if the device still needs one."
+          },
+          "413": {
+            "description": "The request body is larger than its limit."
+          },
+          "415": {
+            "description": "The request body is not `application/json`."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyHandoffError"
+                }
+              }
+            },
+            "description": "- `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening."
+          }
+        },
+        "summary": "Deny a handoff",
+        "tags": [
+          "Internal"
+        ],
+        "x-mattrax-internal": true
+      }
+    },
     "/oauth/device_authorization": {
       "post": {
-        "description": "Starts the device authorization grant (RFC 8628) for `mttx`. Returns a code for the terminal to show and a URL for the approver.",
+        "description": "Starts the device authorization grant (RFC 8628) for `mttx`. Returns a code for the terminal to show and a URL for the person to confirm the sign-in.",
         "operationId": "oauthDeviceAuthorization",
         "requestBody": {
           "content": {
@@ -18490,7 +22022,7 @@
     },
     "/oauth/token": {
       "post": {
-        "description": "Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
+        "description": "Exchanges a confirmed device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
         "operationId": "oauthToken",
         "requestBody": {
           "content": {
@@ -18529,7 +22061,7 @@
                 }
               }
             },
-            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `authorization_pending` — The user hasn't approved the sign-in yet. Wait for the poll interval and poll again.\n- `access_denied` — The user refused the sign-in. Stop polling; the device code can't be used again.\n- `expired_token` — The device code expired or was already used. Start a new device sign-in.\n- `invalid_grant` — The request is malformed, or its device code or DPoP proof doesn't match the sign-in. Start the device sign-in again."
+            "description": "The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.\n\n- `authorization_pending` — The user hasn't confirmed the sign-in yet. Wait for the poll interval and poll again.\n- `access_denied` — The user refused the sign-in. Stop polling; the device code can't be used again.\n- `expired_token` — The device code expired or was already used. Start a new device sign-in.\n- `invalid_grant` — The request is malformed, or its device code or DPoP proof doesn't match the sign-in. Start the device sign-in again."
           },
           "500": {
             "content": {
@@ -18555,12 +22087,12 @@
       "name": "Tenants"
     },
     {
-      "description": "Manage the encrypted secrets that configuration refers to by name.",
-      "name": "Secrets"
-    },
-    {
       "description": "Create, upload, commit, list and approve deployments: immutable snapshots of a tenant's configuration, files and secrets. A deployment is created as a draft, its files are uploaded, and it is committed. Approving one activates it.",
       "name": "Deployments"
+    },
+    {
+      "description": "Manage the encrypted secrets that configuration refers to by name.",
+      "name": "Secrets"
     },
     {
       "description": "Read the DNS records a tenant's domains need, with their live status.",
@@ -18571,28 +22103,28 @@
       "name": "Devices"
     },
     {
-      "description": "Sign-in options and sessions.",
-      "name": "Auth"
+      "description": "Read the tenant's audit log: changes, administrator actions, sign-ins, sensitive reads and device check-ins, each with who made it and where from. Reads of the log are not recorded in it.",
+      "name": "Audit"
     },
     {
       "description": "Apple MDM push certificate linking and certificate status.",
       "name": "Apple"
     },
     {
-      "description": "Server health and status.",
-      "name": "System"
+      "description": "Sign-in options and sessions.",
+      "name": "Auth"
     },
     {
-      "description": "Web UI routes with no stability promise: starting a sign-in and deciding approvals.",
-      "name": "Internal"
+      "description": "The device-code grant for mttx.",
+      "name": "OAuth"
     },
     {
       "description": "Sign-in protocol endpoints identity providers call. Register these URLs with each identity provider.",
       "name": "Protocol"
     },
     {
-      "description": "The device-code grant for mttx.",
-      "name": "OAuth"
+      "description": "Web UI routes with no stability promise: starting a sign-in, confirming or denying handoffs, and the signed URLs that receive and serve files when the server stores them on its local filesystem.",
+      "name": "Internal"
     }
   ]
 }

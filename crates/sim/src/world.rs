@@ -39,7 +39,7 @@ use android_dm_protocol::{
     envelope,
 };
 use mttx_api_backend::access::Origin;
-use mttx_api_backend::approvals::APPROVAL_COOKIE;
+use mttx_api_backend::handoffs::HANDOFF_COOKIE;
 use mttx_api_backend::sso::BINDING_COOKIE;
 use mttx_client::Context;
 use mttx_domain::EntropyRng;
@@ -88,6 +88,9 @@ pub(crate) struct SessionRef<'a> {
 
 /// The longest single clock advance: two days, past every session lifetime.
 pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;
+
+/// The most days one `AgeDays` step moves the clock: past the 90-day default retention.
+pub const MAX_AGE_DAYS: u64 = 120;
 
 /// A property that failed, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,7 +238,7 @@ pub(crate) struct DeviceModel {
 pub(crate) struct ServerDevice {
     pub id: String,
     pub state: DeviceState,
-    /// The approver it's recorded against, or `None` for a shared device.
+    /// The person it's recorded against, or `None` for a shared device.
     pub user: Option<Actor>,
     /// Whether the server holds a last check-in time for it.
     pub checked_in: bool,
@@ -640,6 +643,7 @@ impl Shared {
                 replica,
             }) as Arc<dyn mttx_egress::Egress>,
             spawner: Arc::clone(&self.background) as Arc<dyn mttx_api_backend::state::Spawner>,
+            sleeper: Arc::new(mttx_api_backend::state::TokioSleeper),
         };
         let mut settings = self.settings.clone();
         let services = services || self.config.provider == Provider::Mattrax;
@@ -715,6 +719,8 @@ pub struct World {
     pub(crate) apple: crate::apple::AppleWorld,
     pub(crate) ci: crate::ci::CiWorld,
     pub(crate) saml: crate::saml::SamlWorld,
+    /// What the audit log must hold, and the tailing clients.
+    pub(crate) audit: crate::audit::AuditLedger,
 }
 
 /// Cloud Services' base URL in every world.
@@ -743,6 +749,7 @@ impl World {
             Depot::connect_sqlite_same_thread_gated(
                 "sqlite::memory:",
                 Arc::clone(&clock),
+                Arc::clone(&entropy),
                 Arc::clone(&gate) as Arc<dyn mttx_sql::sqlite::CommitGate>,
             )
             .await
@@ -830,6 +837,7 @@ impl World {
             sched: Sched::default(),
             observed,
             _observer: observer,
+            audit: crate::audit::AuditLedger::default(),
             dns,
             services,
             apple,
@@ -895,7 +903,7 @@ impl World {
     /// The body of `POST /internal/auth/sso/start` through the people's provider:
     /// `mattrax`, or the `sso` provider of `tenant` (the home tenant when none
     /// is given).
-    pub(crate) fn sso_start_body(&self, tenant: Option<&str>, approval: Option<&str>) -> Value {
+    pub(crate) fn sso_start_body(&self, tenant: Option<&str>, handoff: Option<&str>) -> Value {
         let mut body = match (
             self.config().provider,
             tenant.or(self.home.as_ref().map(TenantId::as_str)),
@@ -907,8 +915,8 @@ impl World {
             }),
             _ => json!({ "provider": mttx_config_schema::MATTRAX_PROVIDER, "return_to": "/" }),
         };
-        if let Some(approval) = approval {
-            body["approval"] = json!(approval);
+        if let Some(handoff) = handoff {
+            body["handoff"] = json!(handoff);
         }
         body
     }
@@ -1166,7 +1174,7 @@ impl World {
         if let Some(body) = body {
             request = request.json(body);
         }
-        self.finish(&label, request).await
+        self.finish(path, &label, request).await
     }
 
     /// Sends a browser's request to `replica`, with the headers it carries.
@@ -1188,19 +1196,24 @@ impl World {
         if let Some(body) = body {
             request = request.json(body);
         }
-        self.finish(&label, request).await
+        self.finish(path, &label, request).await
     }
 
     /// Sends `request` and judges the response: no 5xx without an injected
     /// outage, and no secret the world issued echoed back.
+    /// Sends a request for \`path\` and judges the reply. Every refusal of a tenant route is noted,
+    /// whichever transport sent it, so the audit check can match each denial the server logged.
     pub(crate) async fn finish(
         &self,
+        path: &str,
         label: &str,
         request: TestRequest<'_>,
     ) -> Result<Reply, Failure> {
         let response = request.send().await;
         let text = response.text();
-        self.judge(label, response.status.as_u16(), response.headers, &text)
+        let reply = self.judge(label, response.status.as_u16(), response.headers, &text)?;
+        self.note_refusal(path, reply.status, reply.code());
+        Ok(reply)
     }
 
     /// Judges a response: no 5xx without an injected outage, and no secret the
@@ -1246,19 +1259,19 @@ impl World {
     }
 
     /// A browser signs in through the people's provider, from `tenant`'s
-    /// sign-in page when given, to decide `approval`, and approves it with
+    /// sign-in page when given, to decide `handoff`, and confirms it with
     /// `user_code`, after a wrong code first when `wrong_code_first`. Returns
     /// `None` when the IdP refused the sign-in.
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate choice of the flow being judged"
     )]
-    pub(crate) async fn browser_approve(
+    pub(crate) async fn browser_confirm(
         &self,
         replica: usize,
         actor: Actor,
         tenant: Option<&str>,
-        approval: &str,
+        handoff: &str,
         user_code: &str,
         device_user: Option<&str>,
         wrong_code_first: bool,
@@ -1270,7 +1283,7 @@ impl World {
                 Method::POST,
                 "/internal/auth/sso/start",
                 std::slice::from_ref(&origin),
-                Some(self.sso_start_body(tenant, Some(approval))),
+                Some(self.sso_start_body(tenant, Some(handoff))),
             )
             .await?;
         if start.status != 303 {
@@ -1316,25 +1329,25 @@ impl World {
                 None,
             )
             .await?;
-        let Some(approval_cookie) = callback.cookie(APPROVAL_COOKIE) else {
+        let Some(handoff_cookie) = callback.cookie(HANDOFF_COOKIE) else {
             if (400..500).contains(&callback.status) {
                 return Ok(Some(callback));
             }
             return Err(Failure::new(
                 "sign-in",
                 format!(
-                    "the callback returned {} {} without an approval cookie",
+                    "the callback returned {} {} without an handoff cookie",
                     callback.status, callback.body
                 ),
             ));
         };
         let headers = [
             origin,
-            ("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}")),
+            ("cookie", format!("{HANDOFF_COOKIE}={handoff_cookie}")),
         ];
-        let path = format!("/internal/auth/approvals/{approval}");
+        let path = format!("/internal/handoffs/{handoff}/confirm");
         let decide = |code: String| {
-            let mut body = json!({ "decision": "approve", "user_code": code });
+            let mut body = json!({ "user_code": code });
             if let Some(ownership) = device_user {
                 body["ownership"] = json!(ownership);
             }
@@ -1350,10 +1363,10 @@ impl World {
                     Some(decide("WRONG-CODE".to_owned())),
                 )
                 .await?;
-            if approved(&wrong) {
+            if confirmed(&wrong) {
                 return Err(Failure::new(
                     "single-use",
-                    format!("a wrong code approved {approval}: {}", wrong.body),
+                    format!("a wrong code confirmed {handoff}: {}", wrong.body),
                 ));
             }
         }
@@ -1366,13 +1379,13 @@ impl World {
                 Some(decide(user_code.to_owned())),
             )
             .await?;
-        if wrong_code_first && approved(&decided) {
+        if wrong_code_first && confirmed(&decided) {
             return Err(Failure::new(
                 "single-use",
-                format!("approval {approval} was approved after a wrong code denied it"),
+                format!("handoff {handoff} was confirmed after a wrong code denied it"),
             ));
         }
-        if approved(&decided) {
+        if confirmed(&decided) {
             let again = self
                 .browser(
                     replica,
@@ -1382,10 +1395,10 @@ impl World {
                     Some(decide(user_code.to_owned())),
                 )
                 .await?;
-            if approved(&again) {
+            if confirmed(&again) {
                 return Err(Failure::new(
                     "single-use",
-                    format!("approval {approval} was approved twice"),
+                    format!("handoff {handoff} was confirmed twice"),
                 ));
             }
         }
@@ -1502,7 +1515,7 @@ impl World {
 
     /// `mttx auth login`: the Mattrax account with `account`; otherwise the
     /// server's device sign-in, from one of the actor's tenants when people
-    /// sign in through a tenant provider, approved in a browser.
+    /// sign in through a tenant provider, confirmed in a browser.
     async fn cli_sign_in(
         &mut self,
         actor: Actor,
@@ -1541,19 +1554,19 @@ impl World {
             );
             tokio::pin!(cli);
             let browser = async {
-                let Ok((user_code, approve_url)) = receiver.await else {
+                let Ok((user_code, handoff_url)) = receiver.await else {
                     return Ok(None);
                 };
-                let approval = approve_url
+                let handoff = handoff_url
                     .rsplit('/')
                     .next()
                     .unwrap_or_default()
                     .to_owned();
-                self.browser_approve(
+                self.browser_confirm(
                     replica,
                     actor,
                     tenant_id.as_ref().map(TenantId::as_str),
-                    &approval,
+                    &handoff,
                     &user_code,
                     None,
                     wrong_code,
@@ -1562,7 +1575,7 @@ impl World {
             };
             tokio::pin!(browser);
             let mut finished = None;
-            let approved = std::future::poll_fn(|cx| {
+            let confirmed = std::future::poll_fn(|cx| {
                 if finished.is_none()
                     && let std::task::Poll::Ready(signed) = cli.as_mut().poll(cx)
                 {
@@ -1571,13 +1584,13 @@ impl World {
                 browser.as_mut().poll(cx)
             })
             .await;
-            let decided = matches!(&approved, Ok(Some(_)));
+            let decided = matches!(&confirmed, Ok(Some(_)));
             let signed = match finished {
                 Some(signed) => Some(signed),
                 None if decided => Some(cli.await),
                 None => None,
             };
-            (approved, signed)
+            (confirmed, signed)
         };
         self.cli_errors()?;
         let Some(reply) = decision? else {
@@ -1587,24 +1600,27 @@ impl World {
         let signed = signed.ok_or_else(|| {
             Failure::new(
                 "cli-sign-in",
-                "the approval was decided but the CLI never finished",
+                "the handoff was decided but the CLI never finished",
             )
         })?;
         if wrong_code {
             if signed.is_ok() {
                 return Err(Failure::new(
                     "single-use",
-                    "the CLI signed in after a wrong code denied its approval",
+                    "the CLI signed in after a wrong code denied its handoff",
                 ));
             }
             judge_replacement(&before, &stored_sessions(&context)?, None)?;
             self.coverage.insert("wrong-code");
             return Ok(());
         }
-        if !approved(&reply) {
+        if !confirmed(&reply) {
             return Err(Failure::new(
-                "approval",
-                format!("approving the CLI returned {} {}", reply.status, reply.body),
+                "handoff",
+                format!(
+                    "confirming the CLI returned {} {}",
+                    reply.status, reply.body
+                ),
             ));
         }
         let credential = signed.map_err(|error| Failure::new("cli-sign-in", error.to_string()))?;
@@ -1643,7 +1659,7 @@ impl World {
     }
 
     /// `mttx auth login` with no server: the Mattrax account's device sign-in
-    /// on Cloud Services, approved on mattrax.app, or denied there after a
+    /// on Cloud Services, confirmed on mattrax.app, or denied there after a
     /// wrong code. No server session changes.
     async fn cli_account_sign_in(&mut self, actor: Actor, wrong_code: bool) -> Result<(), Failure> {
         if self.config().services == ServicesMode::Off
@@ -1676,7 +1692,7 @@ impl World {
             if signed.is_ok() {
                 return Err(Failure::new(
                     "single-use",
-                    "the CLI signed in to the Mattrax account after the approval was denied",
+                    "the CLI signed in to the Mattrax account after the handoff was denied",
                 ));
             }
             self.coverage.insert("cli-account-denied");
@@ -1996,6 +2012,15 @@ impl World {
     /// Applies one action, then drains the server's background work. A step
     /// whose names point at nothing does nothing, which keeps shrunk traces valid.
     pub async fn act(&mut self, action: &Action) -> Result<(), Failure> {
+        let doer = self.doer_of(action);
+        let marks = self.audit_marks();
+        self.act_step(action).await?;
+        self.expect_marked(&marks, &doer, &doer);
+        self.judge_step().await?;
+        Ok(())
+    }
+
+    async fn act_step(&mut self, action: &Action) -> Result<(), Failure> {
         match action {
             Action::SignIn { actor } => self.sign_in(*actor).await?,
             Action::CliSignIn {
@@ -2118,6 +2143,20 @@ impl World {
             Action::Restart { replica } => {
                 self.restart_replica(*replica).await?;
                 self.coverage.insert("restart");
+            }
+            Action::OpenTail => {
+                self.open_tails()?;
+                self.coverage.insert("tail-open");
+            }
+            Action::CloseTail => {
+                self.close_tails();
+                self.coverage.insert("tail-closed");
+            }
+            Action::AgeDays { days } => {
+                tokio::time::advance(Duration::from_secs((*days).clamp(1, MAX_AGE_DAYS) * 86_400))
+                    .await;
+                self.load_refresh_claims().await?;
+                self.coverage.insert("aged-out");
             }
             Action::Advance { seconds } => {
                 tokio::time::advance(Duration::from_secs((*seconds).clamp(1, MAX_ADVANCE))).await;
@@ -2444,6 +2483,7 @@ impl World {
                     CreatedBy::Secret => "created-with-secret",
                     CreatedBy::Account(_) => "created-with-services",
                 });
+                self.expect_created(id, created_by);
             }
             Some(index) if self.tenants[index].purged => {
                 expect(reply, "tenant-create", |status| status == 201)?;
@@ -2456,6 +2496,8 @@ impl World {
                 }
                 self.tenants[index] =
                     TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);
+                self.audit.forget(id);
+                self.expect_created(id, created_by);
                 self.coverage.insert("purged-id-reused");
             }
             Some(index) if self.tenants[index].created_by == created_by => {
@@ -2637,12 +2679,14 @@ impl World {
             .await?;
         let mut replies = replies.into_iter();
         let (Some(one), Some(two)) = (replies.next(), replies.next()) else {
-            return Err(Failure::new(
-                "scheduler",
-                "a racing approval never finished",
-            ));
+            return Err(Failure::new("scheduler", "a racing handoff never finished"));
         };
         let (one, two) = (one?, two?);
+        for (version, reply) in [(first, &one), (second, &two)] {
+            if (200..300).contains(&reply.status) {
+                self.expect_approval(tenant, version);
+            }
+        }
         let active_before = self.tenants[tenant].active;
         let held_elsewhere = self
             .tenants
@@ -2663,7 +2707,7 @@ impl World {
                 return Err(Failure::new(
                     "domains",
                     format!(
-                        "racing approval of v{version} was refused as domain-taken, but nobody else holds it"
+                        "racing handoff of v{version} was refused as domain-taken, but nobody else holds it"
                     ),
                 ));
             }
@@ -2830,6 +2874,7 @@ impl World {
             &method,
             &uri,
             &headers,
+            None,
             body,
         )
         .await;
@@ -2874,8 +2919,8 @@ impl World {
     }
 
     /// An Android device enrolls by the tenant's token: it starts, `actor`
-    /// approves in a browser, and it completes. Each answer is judged against
-    /// the active configuration: whether enrollment is on, whether the approver
+    /// confirms in a browser, and it completes. Each answer is judged against
+    /// the active configuration: whether enrollment is on, whether the person confirming
     /// may enroll (and enroll shared devices), and `max_devices`.
     pub(crate) async fn enroll_android(
         &mut self,
@@ -2982,8 +3027,8 @@ impl World {
         };
         if twist == EnrollTwist::CompleteEarly {
             let early = self.complete(replica, &id, &session, &start.key).await?;
-            expect_code(&early, 409, "approval-pending", "single-use")?;
-            self.coverage.insert("complete-before-approval");
+            expect_code(&early, 409, "handoff-pending", "single-use")?;
+            self.coverage.insert("complete-before-handoff");
         }
         let role = active
             .as_ref()
@@ -2996,7 +3041,7 @@ impl World {
         };
         let device_user = if shared { "shared" } else { "self" };
         let Some(decided) = self
-            .browser_approve(
+            .browser_confirm(
                 replica,
                 actor,
                 Some(id.as_str()),
@@ -3011,11 +3056,11 @@ impl World {
             return Ok(());
         };
         if !allowed {
-            if approved(&decided) {
+            if confirmed(&decided) {
                 return Err(Failure::new(
                     "effective-access",
                     format!(
-                        "{actor:?} ({role:?}) approved a {device_user} enrollment: {}",
+                        "{actor:?} ({role:?}) confirmed a {device_user} enrollment: {}",
                         decided.body
                     ),
                 ));
@@ -3025,7 +3070,7 @@ impl World {
                 return Err(Failure::new(
                     "single-use",
                     format!(
-                        "a device completed an enrollment {actor:?} couldn't approve: {}",
+                        "a device completed an enrollment {actor:?} couldn't confirm: {}",
                         completed.body
                     ),
                 ));
@@ -3033,11 +3078,11 @@ impl World {
             self.coverage.insert("enroll-not-granted");
             return Ok(());
         }
-        if !approved(&decided) {
+        if !confirmed(&decided) {
             return Err(Failure::new(
                 "enrollment",
                 format!(
-                    "{actor:?} ({role:?}) couldn't approve a {device_user} enrollment: {} {}",
+                    "{actor:?} ({role:?}) couldn't confirm a {device_user} enrollment: {} {}",
                     decided.status, decided.body
                 ),
             ));
@@ -3089,7 +3134,7 @@ impl World {
                     return Err(Failure::new(
                         "single-use",
                         format!(
-                            "an approval completed again with a new key after the agent abandoned it: {}",
+                            "an handoff completed again with a new key after the agent abandoned it: {}",
                             again.body
                         ),
                     ));
@@ -3154,7 +3199,7 @@ impl World {
         if ids.len() != 1 {
             return Err(Failure::new(
                 "single-use",
-                format!("one approval yielded devices {ids:?}"),
+                format!("one handoff yielded devices {ids:?}"),
             ));
         }
         let device = ids.into_iter().next().unwrap_or_default();
@@ -3419,9 +3464,9 @@ pub(crate) fn refreshing(reply: &Reply) -> bool {
     reply.status == 503 && reply.code() == Some("session-refreshing")
 }
 
-/// Whether an approval decision approved.
-pub(crate) fn approved(reply: &Reply) -> bool {
-    (200..300).contains(&reply.status) && reply.body == json!("approved")
+/// Whether a handoff decision confirmed it.
+pub(crate) fn confirmed(reply: &Reply) -> bool {
+    (200..300).contains(&reply.status) && reply.body == json!("confirmed")
 }
 
 pub(crate) fn expect(

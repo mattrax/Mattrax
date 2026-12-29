@@ -16,6 +16,7 @@ pub const CODES: &[&str] = &[
     "apns-certificate-expired",
     "apns-certificate-expiring",
     "asset-not-image",
+    "audit-invalid-retention",
     "declaration-failed",
     "declaration-unsupported",
     "definition-availability-platform",

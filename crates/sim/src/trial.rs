@@ -321,6 +321,11 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
             }
         }
         88..=93 => Action::Restart { replica },
+        _ if prng.below(50) == 0 => Action::OpenTail,
+        _ if prng.below(70) == 0 => Action::CloseTail,
+        _ if prng.below(40) == 0 => Action::AgeDays {
+            days: 85 + prng.next_u64() % 25,
+        },
         _ => Action::Advance {
             seconds: match prng.below(10) {
                 0..=5 => 1 + prng.next_u64() % 240,

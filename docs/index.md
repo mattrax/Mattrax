@@ -53,9 +53,9 @@ Both run the same software with the same features. See [Pricing](./pricing.md) a
 ## Where to start
 
 - New to Mattrax? Follow the [Guide](./guide.md) to create a tenant and make your first deployment.
-- Managing a fleet? Read the platform page for [Apple](./management/apple.md) or [Android](./management/android.md), then [Policies](./policies/index.md).
+- Managing a fleet? Read the platform page for [Apple](./management/apple.md) or [Android](./management/android.md), then [Policies](./policies/index.md). To see who changed what, read the [Audit log](./management/audit-log.md).
 - Running your own server? Start with [Self-hosting](./self-hosting.md).
 
 :::info
-The web UI covers sign-in, approving device enrollment, creating and switching tenants, and each tenant's overview. Devices, deployments and policies are managed with `mttx`.
+The web UI covers sign-in, confirming device enrollment, creating and switching tenants, and each tenant's overview. Devices, deployments and policies are managed with `mttx`.
 :::

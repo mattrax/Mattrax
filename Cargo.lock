@@ -670,7 +670,7 @@ dependencies = [
 [[package]]
 name = "der_derive"
 version = "0.8.0"
-source = "git+https://github.com/oscartbeaumont/formats?rev=a8f3da4de8725e31db50f04255f1b2bf7609c3e8#a8f3da4de8725e31db50f04255f1b2bf7609c3e8"
+source = "git+https://github.com/RustCrypto/formats?rev=2dc0391f6b6bce84b3ff5c44d5460fd3ed14c425#2dc0391f6b6bce84b3ff5c44d5460fd3ed14c425"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -834,7 +834,7 @@ version = "0.3.15"
 source = "git+https://github.com/lambda-fairy/rust-errno?rev=909aa99f02cf6edf30002563127485c6add7db31#909aa99f02cf6edf30002563127485c6add7db31"
 dependencies = [
  "libc",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1003,12 +1003,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "granit-parser"
 version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
 dependencies = [
  "smallvec",
+]
+
+[[package]]
+name = "grant"
+version = "0.0.0"
+dependencies = [
+ "tear-pbt",
+ "trybuild",
 ]
 
 [[package]]
@@ -1509,7 +1523,7 @@ dependencies = [
  "core-foundation-sys",
  "p256",
  "security-framework-sys",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1637,7 +1651,7 @@ source = "git+https://github.com/oscartbeaumont/mio?rev=8180512d17cb25645be4d304
 dependencies = [
  "libc",
  "wasi",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1674,6 +1688,7 @@ dependencies = [
  "android-dm-policy",
  "apple-dm-policy",
  "base64",
+ "futures-util",
  "lexopt",
  "mttx-api",
  "mttx-client",
@@ -1698,6 +1713,7 @@ name = "mttx-api"
 version = "0.0.0"
 dependencies = [
  "android-dm-policy",
+ "mttx-authz",
  "mttx-config-schema",
  "mttx-domain",
  "mttx-machine",
@@ -1733,6 +1749,7 @@ dependencies = [
  "hyper-util",
  "jsonwebtoken",
  "mttx-api",
+ "mttx-authz",
  "mttx-config-schema",
  "mttx-definitions",
  "mttx-depot",
@@ -1774,6 +1791,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mttx-authz"
+version = "0.0.0"
+dependencies = [
+ "grant",
+ "mttx-domain",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "trybuild",
+]
+
+[[package]]
 name = "mttx-aws"
 version = "0.0.0"
 dependencies = [
@@ -1806,8 +1835,10 @@ dependencies = [
  "mttx-domain",
  "mttx-egress",
  "mttx-machine",
+ "mttx-testkit",
  "p256",
  "ruse",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -1871,6 +1902,7 @@ dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
  "android-dm-protocol",
+ "mttx-authz",
  "mttx-domain",
  "mttx-machine",
  "mttx-sql",
@@ -1906,6 +1938,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
+ "tear-pbt",
  "tokio",
  "tokio-tungstenite",
  "url",
@@ -1982,6 +2015,7 @@ dependencies = [
  "http",
  "mttx-api",
  "mttx-api-backend",
+ "mttx-authz",
  "mttx-client",
  "mttx-config-schema",
  "mttx-depot",
@@ -2102,6 +2136,7 @@ dependencies = [
  "jsonwebtoken",
  "mttx-api",
  "mttx-api-backend",
+ "mttx-authz",
  "mttx-config-schema",
  "mttx-depot",
  "mttx-domain",
@@ -2212,7 +2247,7 @@ name = "nu-ansi-term"
 version = "0.50.3"
 source = "git+https://github.com/nushell/nu-ansi-term?rev=1881830e5c485b8bab473cb370a8b2ff4c0ae054#1881830e5c485b8bab473cb370a8b2ff4c0ae054"
 dependencies = [
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2498,7 +2533,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "plist"
 version = "1.11.0"
-source = "git+https://github.com/oscartbeaumont/rust-plist?rev=11e859c5daa58c8134d718361e524496a32adbaa#11e859c5daa58c8134d718361e524496a32adbaa"
+source = "git+https://github.com/ebarnard/rust-plist?rev=aa8bd72cfa502516fd3450440925fd0a9df9b904#aa8bd72cfa502516fd3450440925fd0a9df9b904"
 dependencies = [
  "base64",
  "indexmap",
@@ -2792,7 +2827,7 @@ dependencies = [
  "getrandom",
  "libc",
  "untrusted",
- "windows-link",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -2809,7 +2844,7 @@ checksum = "31faf93cc417e2ac862450bc241c6ec2453ad2e35cf3a6721e5fd5617ef6de8f"
 dependencies = [
  "libc",
  "rtoolbox",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2840,14 +2875,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6fb768b4677f3225ac2d5817e9402bcac0e377ddb2c709013ff1e9728aa46c03"
 dependencies = [
  "libc",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "ruse"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b15257212c6f5c2f48ab20a4ab66f87ecded13a0f51f0fabf56a75dba210f104"
+checksum = "6aa3539ea2b2b3175bd8858c4c41a8f8bc42975dc2ec5774bb22aee489f09738"
 dependencies = [
  "base64",
  "brotli",
@@ -2868,9 +2903,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-hyper"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6df669a3081fc6c5f4cab65f68b03da0dda634495cb0409241b433a9c7038015"
+checksum = "78e76058439f2459495e0bc8ad08265024bf81bdebb0d5f8a4f96e0d11fc5038"
 dependencies = [
  "futures-channel",
  "futures-core",
@@ -2885,9 +2920,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-openapi"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0946eda48199296fb1f0cdf34766fc751d437f8bb7bbbf72e09aa48f5d2f04fd"
+checksum = "4ce1f328dbdddcf366efa71682317bdc83f04f3b4e88c0e6932153bcacd7c7ac"
 dependencies = [
  "ruse",
  "ruse-static",
@@ -2901,25 +2936,26 @@ dependencies = [
 
 [[package]]
 name = "ruse-restart"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "786c78711f53718cb37cb9e1e7eac3c5b34942174ee2f5f9ff5aff12853b6f6c"
+checksum = "4422a4bddb60cbb554078753f84fb60140f1931c979814b53da2430047c83e87"
 dependencies = [
  "getrandom",
  "ruse-hyper",
  "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "socket2",
  "tokio",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "ruse-static"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a694dd6f321c9720dce48dfcbc67504ea334a8a5071a3ba834f39d4531566aca"
+checksum = "2ab9f5d2330535362587ed81fa419af77bfb08f039fd5a097af04a7562ca49d5"
 dependencies = [
  "brotli-decompressor",
  "futures-core",
@@ -2932,15 +2968,15 @@ dependencies = [
 
 [[package]]
 name = "ruse-static-build"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a90c9f75a231599494f81a84d74d6136a596c76deec5caf94c84f5c951aca1a"
+checksum = "1e615cbf15e77ed0d8c71b56f2fee22053b76ba39c8a285718e001a5ac1d81f6"
 
 [[package]]
 name = "ruse-tracing"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b87f1fbf00c7f2f69ec578d50de9a1fd4fe22d8074ec55a3e5ad2e9d9858f50c"
+checksum = "4c84c0c4cf38b404cac89797d6e4063f381385f5ee8e417cc130c7d8252f4650"
 dependencies = [
  "http",
  "ruse",
@@ -2990,7 +3026,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3045,7 +3081,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-link",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -3344,6 +3380,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_spanned"
+version = "1.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "serde_urlencoded"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3472,7 +3517,7 @@ version = "0.6.7"
 source = "git+https://github.com/oscartbeaumont/socket2?rev=3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3#3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3"
 dependencies = [
  "libc",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3599,6 +3644,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "target-tuple"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "876fef147edbcbddc8ac5cbbba92c7b86519e314e86638596c09673b2ed01e7f"
+
+[[package]]
 name = "tear-host"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
@@ -3645,6 +3696,15 @@ source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b1
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "termcolor"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
+dependencies = [
+ "winapi-util",
 ]
 
 [[package]]
@@ -3750,7 +3810,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "windows-link",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -3802,6 +3862,45 @@ dependencies = [
  "pin-project-lite",
  "tokio",
 ]
+
+[[package]]
+name = "toml"
+version = "1.2.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "1.1.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
+name = "toml_parser"
+version = "1.1.7+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
+dependencies = [
+ "winnow",
+]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -3925,6 +4024,21 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "trybuild"
+version = "1.0.128"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bd7cc68bc02c186badf1590aeb00882eb8349d397f952517ffb4d2273d38db1"
+dependencies = [
+ "glob",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "target-tuple",
+ "termcolor",
+ "toml",
+]
 
 [[package]]
 name = "tungstenite"
@@ -4171,6 +4285,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "windows-link"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
 name = "windows-link"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4178,12 +4307,27 @@ checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
 
 [[package]]
 name = "windows-sys"
+version = "0.61.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+dependencies = [
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
- "windows-link",
+ "windows-link 0.101.0",
 ]
+
+[[package]]
+name = "winnow"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "wnaf"

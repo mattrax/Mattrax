@@ -80,45 +80,45 @@ fn stored_state_parse_only_accepts_listed_values(value: String) {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Kind)]
-enum Approval {
+enum Handoff {
     Pending { attempts: u8 },
     SignedIn(String),
-    Approved,
+    Confirmed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Kind)]
-enum ApprovalEvent {
+enum HandoffEvent {
     Start(u8),
     SignIn(String),
-    Approve,
+    Confirm,
     Deny,
 }
 
-struct ApprovalMachine;
+struct HandoffMachine;
 
-impl Machine for ApprovalMachine {
-    type State = Approval;
-    type Event = ApprovalEvent;
+impl Machine for HandoffMachine {
+    type State = Handoff;
+    type Event = HandoffEvent;
     type Effect = &'static str;
     type Error = &'static str;
 
     fn step(
-        state: Option<&Approval>,
-        event: ApprovalEvent,
+        state: Option<&Handoff>,
+        event: HandoffEvent,
         _cx: &Cx<'_>,
     ) -> Result<Next<Self>, &'static str> {
         match (state, event) {
-            (None, ApprovalEvent::Start(attempts)) => Ok(Next::new(
-                Some(Approval::Pending { attempts }),
+            (None, HandoffEvent::Start(attempts)) => Ok(Next::new(
+                Some(Handoff::Pending { attempts }),
                 vec!["show-code"],
             )),
-            (Some(Approval::Pending { .. }), ApprovalEvent::SignIn(user)) => {
-                Ok(Next::new(Some(Approval::SignedIn(user)), vec![]))
+            (Some(Handoff::Pending { .. }), HandoffEvent::SignIn(user)) => {
+                Ok(Next::new(Some(Handoff::SignedIn(user)), vec![]))
             }
-            (Some(Approval::SignedIn(_)), ApprovalEvent::Approve) => {
-                Ok(Next::new(Some(Approval::Approved), vec!["granted"]))
+            (Some(Handoff::SignedIn(_)), HandoffEvent::Confirm) => {
+                Ok(Next::new(Some(Handoff::Confirmed), vec!["granted"]))
             }
-            (Some(Approval::Pending { .. } | Approval::SignedIn(_)), ApprovalEvent::Deny) => {
+            (Some(Handoff::Pending { .. } | Handoff::SignedIn(_)), HandoffEvent::Deny) => {
                 Ok(Next::new(None, vec!["deleted"]))
             }
             _ => Err("refused"),
@@ -127,84 +127,84 @@ impl Machine for ApprovalMachine {
 }
 
 transitions! {
-    ApprovalMachine {
+    HandoffMachine {
         _ : Start => Pending,
         Pending : SignIn => SignedIn,
-        SignedIn : Approve => Approved,
+        SignedIn : Confirm => Confirmed,
         Pending : Deny => _,
         SignedIn : Deny => _,
     }
 }
 
-fn approval_event(byte: u8) -> ApprovalEvent {
+fn handoff_event(byte: u8) -> HandoffEvent {
     match byte % 4 {
-        0 => ApprovalEvent::Start(byte / 4),
-        1 => ApprovalEvent::SignIn(format!("user-{}", byte / 4)),
-        2 => ApprovalEvent::Approve,
-        _ => ApprovalEvent::Deny,
+        0 => HandoffEvent::Start(byte / 4),
+        1 => HandoffEvent::SignIn(format!("user-{}", byte / 4)),
+        2 => HandoffEvent::Confirm,
+        _ => HandoffEvent::Deny,
     }
 }
 
 #[test]
 fn run_records_the_starting_state_and_the_event() {
-    let transition = run::<ApprovalMachine>(None, ApprovalEvent::Start(3), &cx_at(0))
+    let transition = run::<HandoffMachine>(None, HandoffEvent::Start(3), &cx_at(0))
         .expect("creation is allowed");
     assert_eq!(transition.from(), None);
     assert_eq!(transition.event(), "Start");
-    assert_eq!(transition.to(), Some(&Approval::Pending { attempts: 3 }));
+    assert_eq!(transition.to(), Some(&Handoff::Pending { attempts: 3 }));
     assert_eq!(transition.effects(), &["show-code"]);
 }
 
 #[test]
 fn refused_events_produce_no_transition_and_keep_the_state() {
-    let pending = Approval::Pending { attempts: 1 };
-    let refused = run::<ApprovalMachine>(Some(&pending), ApprovalEvent::Approve, &cx_at(0));
+    let pending = Handoff::Pending { attempts: 1 };
+    let refused = run::<HandoffMachine>(Some(&pending), HandoffEvent::Confirm, &cx_at(0));
     assert_eq!(refused.err(), Some("refused"));
 }
 
 #[test]
 fn transition_into_parts_returns_the_starting_state() {
-    let pending = Approval::Pending { attempts: 1 };
-    let transition = run::<ApprovalMachine>(
+    let pending = Handoff::Pending { attempts: 1 };
+    let transition = run::<HandoffMachine>(
         Some(&pending),
-        ApprovalEvent::SignIn("ada".to_owned()),
+        HandoffEvent::SignIn("ada".to_owned()),
         &cx_at(0),
     )
     .expect("sign-in is allowed");
     let (from, next) = transition.into_parts();
     assert_eq!(from, Some(pending));
-    assert_eq!(next.state, Some(Approval::SignedIn("ada".to_owned())));
+    assert_eq!(next.state, Some(Handoff::SignedIn("ada".to_owned())));
 }
 
 #[test]
 fn table_allows_exactly_the_declared_moves() {
-    let pending = Approval::Pending { attempts: 0 };
-    let signed = Approval::SignedIn(String::new());
-    assert!(ApprovalMachine::allowed(None, Some(&pending)));
-    assert!(ApprovalMachine::allowed(Some(&pending), Some(&signed)));
-    assert!(ApprovalMachine::allowed(Some(&signed), None));
-    assert!(!ApprovalMachine::allowed(
+    let pending = Handoff::Pending { attempts: 0 };
+    let signed = Handoff::SignedIn(String::new());
+    assert!(HandoffMachine::allowed(None, Some(&pending)));
+    assert!(HandoffMachine::allowed(Some(&pending), Some(&signed)));
+    assert!(HandoffMachine::allowed(Some(&signed), None));
+    assert!(!HandoffMachine::allowed(
         Some(&pending),
-        Some(&Approval::Approved)
+        Some(&Handoff::Confirmed)
     ));
-    assert!(!ApprovalMachine::allowed(None, Some(&Approval::Approved)));
+    assert!(!HandoffMachine::allowed(None, Some(&Handoff::Confirmed)));
 }
 
 #[test]
 fn mermaid_draws_every_row_with_none_as_the_start_and_end() {
     assert_eq!(
-        ApprovalMachine::mermaid(),
-        "stateDiagram-v2\n    [*] --> Pending : Start\n    Pending --> SignedIn : SignIn\n    SignedIn --> Approved : Approve\n    Pending --> [*] : Deny\n    SignedIn --> [*] : Deny\n",
+        HandoffMachine::mermaid(),
+        "stateDiagram-v2\n    [*] --> Pending : Start\n    Pending --> SignedIn : SignIn\n    SignedIn --> Confirmed : Confirm\n    Pending --> [*] : Deny\n    SignedIn --> [*] : Deny\n",
     );
 }
 
 #[test]
 fn exhaustive_script_reaches_every_row() {
-    let mut coverage = Coverage::new::<ApprovalMachine>();
+    let mut coverage = Coverage::new::<HandoffMachine>();
     let scripts: [&[u8]; 3] = [&[0, 5, 2], &[0, 3], &[0, 1, 3]];
     for script in scripts {
-        let events = script.iter().copied().map(approval_event);
-        drive::<ApprovalMachine>(events, &cx_at(0), &mut coverage, |_| {})
+        let events = script.iter().copied().map(handoff_event);
+        drive::<HandoffMachine>(events, &cx_at(0), &mut coverage, |_| {})
             .expect("every accepted transition is a row");
     }
     assert_eq!(coverage.missing(), Vec::new());
@@ -212,30 +212,30 @@ fn exhaustive_script_reaches_every_row() {
 
 #[tear_pbt::test]
 fn every_accepted_transition_is_a_table_row(bytes: Vec<u8>) {
-    let mut coverage = Coverage::new::<ApprovalMachine>();
-    let events = bytes.into_iter().map(approval_event);
-    drive::<ApprovalMachine>(events, &cx_at(0), &mut coverage, |_| {})
+    let mut coverage = Coverage::new::<HandoffMachine>();
+    let events = bytes.into_iter().map(handoff_event);
+    drive::<HandoffMachine>(events, &cx_at(0), &mut coverage, |_| {})
         .expect("every accepted transition is a row");
 }
 
 #[test]
 fn failed_refusals_leave_the_state_unchanged() {
-    let mut coverage = Coverage::new::<ApprovalMachine>();
+    let mut coverage = Coverage::new::<HandoffMachine>();
     let mut seen = Vec::new();
     let events = [
-        approval_event(0),
-        ApprovalEvent::Approve,
-        ApprovalEvent::Start(9),
+        handoff_event(0),
+        HandoffEvent::Confirm,
+        HandoffEvent::Start(9),
     ];
-    let state = drive::<ApprovalMachine>(events, &cx_at(0), &mut coverage, |state| {
+    let state = drive::<HandoffMachine>(events, &cx_at(0), &mut coverage, |state| {
         seen.push(state.cloned());
     })
     .expect("refusals are not violations");
-    assert_eq!(state, Some(Approval::Pending { attempts: 0 }));
+    assert_eq!(state, Some(Handoff::Pending { attempts: 0 }));
     assert_eq!(seen.len(), 3);
     assert!(
         seen.iter()
-            .all(|state| state == &Some(Approval::Pending { attempts: 0 }))
+            .all(|state| state == &Some(Handoff::Pending { attempts: 0 }))
     );
 }
 
@@ -621,38 +621,38 @@ where
     }
 }
 
-struct Approvals {
+struct Handoffs {
     show_code: bool,
 }
 
-impl Spec for Approvals {
-    type Machine = ApprovalMachine;
+impl Spec for Handoffs {
+    type Machine = HandoffMachine;
     type Key = String;
 
-    fn key(&self, state: Option<&Approval>) -> String {
+    fn key(&self, state: Option<&Handoff>) -> String {
         format!("{state:?}")
     }
 
-    fn events(&self, _state: Option<&Approval>, _now: OffsetDateTime) -> Vec<ApprovalEvent> {
+    fn events(&self, _state: Option<&Handoff>, _now: OffsetDateTime) -> Vec<HandoffEvent> {
         vec![
-            ApprovalEvent::Start(0),
-            ApprovalEvent::SignIn("a".to_owned()),
-            ApprovalEvent::Approve,
-            ApprovalEvent::Deny,
+            HandoffEvent::Start(0),
+            HandoffEvent::SignIn("a".to_owned()),
+            HandoffEvent::Confirm,
+            HandoffEvent::Deny,
         ]
     }
 
-    fn label(&self, event: &ApprovalEvent) -> String {
+    fn label(&self, event: &HandoffEvent) -> String {
         format!("{event:?}")
     }
 
-    fn terminal(&self, state: Option<&Approval>) -> bool {
-        matches!(state, None | Some(Approval::Approved))
+    fn terminal(&self, state: Option<&Handoff>) -> bool {
+        matches!(state, None | Some(Handoff::Confirmed))
     }
 
-    fn answers(&self, effect: &&'static str) -> Vec<ApprovalEvent> {
+    fn answers(&self, effect: &&'static str) -> Vec<HandoffEvent> {
         if self.show_code && *effect == "show-code" {
-            vec![ApprovalEvent::Approve]
+            vec![HandoffEvent::Confirm]
         } else {
             Vec::new()
         }
@@ -660,8 +660,8 @@ impl Spec for Approvals {
 }
 
 #[test]
-fn approval_machine_is_explored_without_violation_and_covers_its_table() {
-    let report = explore(&Approvals { show_code: false }, Limits::default()).expect("no violation");
+fn handoff_machine_is_explored_without_violation_and_covers_its_table() {
+    let report = explore(&Handoffs { show_code: false }, Limits::default()).expect("no violation");
     assert!(report.exhausted);
     assert_eq!(report.missing, Vec::new());
 }
@@ -694,8 +694,8 @@ fn a_reachable_state_that_cannot_reach_a_terminal_is_reported() {
 
 #[test]
 fn an_effect_whose_answer_the_machine_refuses_is_reported() {
-    let violation = explore(&Approvals { show_code: true }, Limits::default())
-        .expect_err("Approve is refused while pending");
+    let violation = explore(&Handoffs { show_code: true }, Limits::default())
+        .expect_err("Confirm is refused while pending");
     assert_eq!(violation.kind, ViolationKind::Unanswered);
 }
 struct WaitSpec;

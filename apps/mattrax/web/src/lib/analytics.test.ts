@@ -4,11 +4,11 @@ import { encodePath, redact, redactPath } from "./analytics";
 const ORIGIN = "https://manage.mattrax.app";
 
 describe("analytics redaction", () => {
-  it("strips queries and masks enrollment and approval tokens on this origin", () => {
+  it("strips queries and masks enrollment and handoff tokens on this origin", () => {
     expect(
       redact(
         {
-          $current_url: `${ORIGIN}/approvals/abc123?code=secret`,
+          $current_url: `${ORIGIN}/handoff/abc123?code=secret`,
           $pathname: "/enroll/tnt_secret",
           other: "https://example.com/enroll/tnt_secret",
           count: 7,
@@ -16,7 +16,7 @@ describe("analytics redaction", () => {
         ORIGIN,
       ),
     ).toEqual({
-      $current_url: `${ORIGIN}/approvals/:id`,
+      $current_url: `${ORIGIN}/handoff/:id`,
       $pathname: "/enroll/:tenant",
       other: "https://example.com/enroll/tnt_secret",
       count: 7,

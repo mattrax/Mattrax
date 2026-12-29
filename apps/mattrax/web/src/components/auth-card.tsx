@@ -4,7 +4,7 @@ import type { TenantBranding } from "~/lib/api";
 import BrandLogo from "./brand-logo";
 
 /**
- * The centred card for sign-in, approval, enrollment and error pages. With
+ * The centred card for sign-in, handoff, enrollment and error pages. With
  * `branding`, it shows the tenant's icon and name, and its support contact.
  */
 export default function AuthCard(props: {

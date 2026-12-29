@@ -847,7 +847,10 @@ async fn a_deployment_whose_artefacts_cannot_be_stored_is_not_created() {
     };
     let before = server
         .depot()
-        .deployment_list(&tenant.id, page.clone())
+        .deployment_list(
+            &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsRead>(&tenant.id),
+            page.clone(),
+        )
         .await
         .unwrap();
 
@@ -869,7 +872,10 @@ async fn a_deployment_whose_artefacts_cannot_be_stored_is_not_created() {
     assert_eq!(
         server
             .depot()
-            .deployment_list(&tenant.id, page.clone())
+            .deployment_list(
+                &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsRead>(&tenant.id),
+                page.clone()
+            )
             .await
             .unwrap(),
         before

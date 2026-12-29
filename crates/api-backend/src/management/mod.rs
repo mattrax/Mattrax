@@ -3,6 +3,7 @@
 //! Device routes authenticate with an application-layer encrypted envelope
 //! signed by the device's P-256 key. No mTLS listener is used.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,12 +15,13 @@ use android_dm_protocol::{
 };
 use bytes::Bytes;
 use http::{Response, StatusCode};
-use mttx_depot::{Device, DeviceState, DeviceSyncUpdate};
+use mttx_depot::{DeviceState, DeviceSyncUpdate};
 use ruse::Body;
 use serde::Serialize;
 
 use crate::auth::json_response;
 use crate::http_util::problem_body;
+use crate::origin::client_origin;
 use crate::state::ApiState;
 
 pub type RespBody = Body;
@@ -80,6 +82,7 @@ pub async fn handle_request(
     method: &http::Method,
     uri: &http::Uri,
     headers: &http::HeaderMap,
+    peer: Option<IpAddr>,
     body: Bytes,
 ) -> Response<RespBody> {
     let method = method.as_str();
@@ -92,12 +95,13 @@ pub async fn handle_request(
     let Some(route) = path.strip_prefix(MDM_PREFIX) else {
         return not_found();
     };
+    let origin = client_origin(peer, headers, &state.origin);
     let session_complete = route
         .strip_prefix(ROUTE_ENROLL_SESSIONS)
         .and_then(|rest| rest.strip_prefix('/'))
         .and_then(|rest| rest.strip_suffix("/complete"));
     if let (Some(id), "POST") = (session_complete, method) {
-        return match enroll_complete(state, id, &body).await {
+        return match enroll_complete(state, id, &body, origin).await {
             Ok(response) | Err(response) => response,
         };
     }
@@ -105,11 +109,14 @@ pub async fn handle_request(
         ("POST", ROUTE_ENROLL_SESSIONS) => match enroll_start(state, &body).await {
             Ok(response) | Err(response) => response,
         },
-        ("POST", ROUTE_SYNC) => sync_device(state, method, path, &body).await,
-        ("POST", ROUTE_UNENROLL_REQUEST | ROUTE_UNENROLL_REPORT) => {
-            unenroll_notice(state, method, path, &body).await
+        ("POST", ROUTE_SYNC) => sync_device(state, method, path, &body, origin).await,
+        ("POST", ROUTE_UNENROLL_REQUEST) => {
+            unenroll_notice(state, method, path, &body, "unenroll_request", origin).await
         }
-        ("GET", ROUTE_EVENTS) => events(state, method, path, headers).await,
+        ("POST", ROUTE_UNENROLL_REPORT) => {
+            unenroll_notice(state, method, path, &body, "unenroll_report", origin).await
+        }
+        ("GET", ROUTE_EVENTS) => events(state, method, path, headers, origin).await,
         _ => not_found(),
     }
 }

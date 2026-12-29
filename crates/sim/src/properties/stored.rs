@@ -161,7 +161,10 @@ pub(crate) async fn deployment_ids(
     let mut cursor = None;
     loop {
         let page = depot
-            .deployment_list(tenant, Page { limit: 100, cursor })
+            .deployment_list(
+                &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsRead>(tenant),
+                Page { limit: 100, cursor },
+            )
             .await?;
         ids.extend(page.items.iter().map(|deployment| deployment.id.clone()));
         match page.next_cursor {

@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/read_as_write.rs:25:11
+   |
+25 |     write(&read);
+   |     ----- ^^^^^ expected `&Grant<SecretsWrite, _, Tenant, _>`, found `&Grant<SecretsRead, Identity, Tenant, _>`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected reference `&Grant<mttx_authz::SecretsWrite, Identity, Tenant, MattraxAuthority>`
+              found reference `&Grant<mttx_authz::SecretsRead, Identity, Tenant, MattraxAuthority>`
+note: function defined here
+  --> tests/ui/read_as_write.rs:5:4
+   |
+ 5 | fn write(_grant: &Grant<SecretsWrite>) {}
+   |    ^^^^^ ----------------------------

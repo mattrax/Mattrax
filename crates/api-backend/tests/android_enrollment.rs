@@ -4,7 +4,7 @@
     clippy::disallowed_macros,
     reason = "test code reads the wall clock and OS randomness"
 )]
-//! Android enrollment (part 05): the enrollment URL, the browser approval,
+//! Android enrollment (part 05): the enrollment URL, the browser handoff,
 //! and completion with the device key's proof.
 
 #![allow(clippy::unwrap_used)]
@@ -140,7 +140,7 @@ async fn discovery_refuses_unknown_tokens_disabled_tenants_and_ambiguous_queries
 }
 
 #[tokio::test]
-async fn an_approved_enrollment_records_the_device_and_its_user() {
+async fn a_confirmed_enrollment_records_the_device_and_its_user() {
     let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let device = server
@@ -153,7 +153,9 @@ async fn an_approved_enrollment_records_the_device_and_its_user() {
         .await
         .expect("read device")
         .expect("device exists");
-    let user = record.enrolled_user.expect("the approver is the user");
+    let user = record
+        .enrolled_user
+        .expect("the person who confirmed is the user");
     assert_eq!(user.subject, tenant.owner.as_str());
 }
 
@@ -165,7 +167,7 @@ async fn completing_again_returns_the_same_device() {
     let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server
-        .approve_enrollment(
+        .confirm_enrollment(
             session.session_id.as_str(),
             &session.user_code,
             &tenant.owner,
@@ -187,7 +189,7 @@ async fn completing_again_returns_the_same_device() {
 }
 
 #[tokio::test]
-async fn completion_waits_for_approval_and_stops_after_a_denial() {
+async fn completion_waits_for_handoff_and_stops_after_a_denial() {
     let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let token = tenant.id.to_string();
@@ -196,10 +198,10 @@ async fn completion_waits_for_approval_and_stops_after_a_denial() {
     server
         .complete_enrollment(&tenant.id, session.session_id.as_str(), &start.key)
         .await
-        .assert_error(StatusCode::CONFLICT, "approval-pending");
+        .assert_error(StatusCode::CONFLICT, "handoff-pending");
 
     let denied = server
-        .approve_enrollment(
+        .confirm_enrollment(
             session.session_id.as_str(),
             "WRONG-CODE",
             &tenant.owner,
@@ -212,7 +214,7 @@ async fn completion_waits_for_approval_and_stops_after_a_denial() {
     server
         .complete_enrollment(&tenant.id, session.session_id.as_str(), &start.key)
         .await
-        .assert_error(StatusCode::GONE, "approval-gone");
+        .assert_error(StatusCode::GONE, "handoff-gone");
 }
 
 #[tokio::test]
@@ -223,7 +225,7 @@ async fn completion_needs_the_proof_of_the_key_the_session_started_with() {
     let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server
-        .approve_enrollment(
+        .confirm_enrollment(
             session.session_id.as_str(),
             &session.user_code,
             &tenant.owner,
@@ -282,7 +284,7 @@ async fn start_refuses_unknown_tokens_other_modes_and_unsigned_requests() {
 }
 
 #[tokio::test]
-async fn a_key_that_enrolled_cannot_enroll_again_through_another_approval() {
+async fn a_key_that_enrolled_cannot_enroll_again_through_another_handoff() {
     let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let device = server
@@ -293,7 +295,7 @@ async fn a_key_that_enrolled_cannot_enroll_again_through_another_approval() {
     start.key = device.key.clone();
     let session = started(&server, &start).await;
     server
-        .approve_enrollment(
+        .confirm_enrollment(
             session.session_id.as_str(),
             &session.user_code,
             &tenant.owner,
@@ -319,7 +321,7 @@ async fn the_tenant_device_limit_is_enforced_at_completion() {
     let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server
-        .approve_enrollment(
+        .confirm_enrollment(
             session.session_id.as_str(),
             &session.user_code,
             &tenant.owner,
@@ -351,7 +353,7 @@ async fn only_device_managers_can_enroll_a_shared_device() {
     let start = EnrollmentStart::tenant(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server
-        .approve_enrollment(
+        .confirm_enrollment(
             session.session_id.as_str(),
             &session.user_code,
             &member,
@@ -360,7 +362,7 @@ async fn only_device_managers_can_enroll_a_shared_device() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "shared-needs-manage");
     server
-        .approve_enrollment(
+        .confirm_enrollment(
             session.session_id.as_str(),
             &session.user_code,
             &member,

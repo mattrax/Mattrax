@@ -55,7 +55,10 @@ async fn objects_present(
     for (kind, sha256) in server
         .state
         .depot
-        .deployment_objects(&tenant.id, deployment)
+        .deployment_objects(
+            &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(&tenant.id),
+            deployment,
+        )
         .await
         .unwrap()
     {
@@ -78,7 +81,10 @@ async fn config_of(server: &TestServer, tenant: &TestTenant, deployment: &Deploy
     server
         .state
         .depot
-        .deployment_objects(&tenant.id, deployment)
+        .deployment_objects(
+            &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(&tenant.id),
+            deployment,
+        )
         .await
         .unwrap()
         .into_iter()
@@ -94,7 +100,10 @@ async fn expire_without_purging(server: &TestServer, tenant: &TestTenant, draft:
         server
             .state
             .depot
-            .deployment_draft_expire(&tenant.id, draft)
+            .deployment_draft_expire(
+                &mttx_testkit::system_grant::<mttx_authz::Sweep>(&tenant.id),
+                draft
+            )
             .await
             .unwrap(),
         DraftExpiry::Expired(_)
@@ -203,7 +212,10 @@ async fn expiring_a_draft_frees_only_the_objects_nothing_else_uses() {
         server
             .state
             .depot
-            .deployment_draft(&tenant.id, &draft_a.id)
+            .deployment_draft(
+                &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(&tenant.id),
+                &draft_a.id
+            )
             .await
             .unwrap()
             .is_none()

@@ -1,6 +1,6 @@
 //! Devices (05): each tenant lists the devices the model holds, on both
 //! platforms, in the states the model expects and recorded against the
-//! approver or nobody; every device's actions finished as it carried them out.
+//! the person who confirmed it or nobody; every device's actions finished as it carried them out.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +13,7 @@ use serde_json::Value;
 
 impl World {
     /// The devices each tenant lists match the model on both platforms: the same
-    /// IDs in the same states, recorded against the approver or nobody, checked
+    /// IDs in the same states, recorded against the person who confirmed or nobody, checked
     /// in when the model says so, with an unenroll in progress for every
     /// unenrolling device, at most one pending action of each kind per device,
     /// and every completed action carried out exactly once. Each Apple device's

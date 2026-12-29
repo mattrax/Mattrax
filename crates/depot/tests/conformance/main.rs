@@ -20,6 +20,7 @@ macro_rules! expect {
 
 mod actions;
 mod apple;
+mod audit;
 #[path = "../common/mod.rs"]
 mod common;
 mod concurrency;
@@ -27,9 +28,12 @@ mod deployments;
 mod devices;
 mod drafts;
 mod ephemeral;
+mod fail_closed;
 mod secrets;
 mod tenants;
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use mttx_sql::Dialect;
@@ -40,6 +44,13 @@ use common::{deployment_of, genesis, new_id};
 use deployments::*;
 use devices::*;
 use ephemeral::*;
+use mttx_authz::{
+    AllowanceRefresh, CallerIdentity, DeletedTenant, DeploymentsApprove, DeploymentsRead,
+    DeploymentsWrite, DeviceProtocol, DevicesManage, Grant, Identity, Purge, Requirement,
+    SecretsRead, SecretsWrite, Server, Sweep, System, SystemCapability, Tenant, TenantsCreate,
+    TenantsWrite, testing::mint,
+};
+use mttx_domain::audit::{CheckinMessage, Credential};
 use secrets::*;
 use tenants::*;
 
@@ -68,8 +79,7 @@ use mttx_depot::{
     Depot, Device, DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceChange, DeviceDeleteOutcome, DeviceEnrollOutcome,
     DeviceListFilter, DevicePlatform, DeviceState, DeviceSyncUpdate, EnrolledUser, Expect,
-    NewDeployment, NewDeviceAction, NewDeviceEnrollment, NewTenant, Page, Resume, SecretRejection,
-    TenantCreate,
+    NewDeployment, NewDeviceEnrollment, NewTenant, Page, Resume, SecretRejection, TenantCreate,
 };
 use mttx_domain::{CertificateId, CommandKind, DeviceActionKind, EnrollmentSessionId};
 
@@ -106,6 +116,66 @@ fn secret(name: &str) -> SecretName {
         Ok(name) => name,
         Err(error) => panic!("invalid test secret name: {error}"),
     }
+}
+
+/// A grant for `actor` in `tenant`, minted without a check. The depot checks nothing itself, so a
+/// The grant a system purge runs under, for tests of the purge methods.
+fn purge_grant() -> Grant<Purge, Server, System> {
+    mint(
+        System {
+            task: mttx_domain::audit::SystemTask::Purge,
+        },
+        Server,
+    )
+}
+
+/// The grant the sweep runs under, for tests of the Android cleanup.
+fn sweep_grant() -> Grant<Sweep, Server, System> {
+    mint(
+        System {
+            task: mttx_domain::audit::SystemTask::Sweep,
+        },
+        Server,
+    )
+}
+
+/// test needs a grant of the right shape, not a proof that the actor holds the permission.
+fn grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R> {
+    mint(
+        Identity::new(
+            CallerIdentity {
+                actor: actor.clone(),
+                claims: BTreeMap::new(),
+            },
+            Credential::Cookie,
+            None,
+            None,
+        ),
+        Tenant { id: tenant.clone() },
+    )
+}
+
+fn default_actor() -> Actor {
+    actor_for(email("depot-test"))
+}
+
+fn deleted_grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R, DeletedTenant> {
+    mint(
+        Identity::new(
+            CallerIdentity {
+                actor: actor.clone(),
+                claims: BTreeMap::new(),
+            },
+            Credential::Cookie,
+            None,
+            None,
+        ),
+        DeletedTenant { id: tenant.clone() },
+    )
+}
+
+fn system_grant<C: SystemCapability>(tenant: &TenantId) -> Grant<C, Tenant, System> {
+    mint(System { task: C::TASK }, Tenant { id: tenant.clone() })
 }
 
 fn sha(tag: &str) -> Sha256 {
@@ -147,27 +217,45 @@ pub(crate) fn actor_for(email: Email) -> Actor {
 pub async fn run(depot: &Depot) {
     ok(depot.health().await);
 
-    test_tenants(depot).await;
-    test_tenant_list(depot).await;
-    test_tenant_lifecycle(depot).await;
-    test_deployments(depot).await;
-    drafts::test_drafts(depot).await;
-    test_secret_versions_are_never_reused(depot).await;
-    test_secret_detail(depot).await;
-    test_android_policies_and_domains(depot).await;
-    test_management_hosts(depot).await;
-    test_android_device_enrollment(depot).await;
-    test_android_devices(depot).await;
-    test_device_actions(depot).await;
-    test_device_action_pages(depot).await;
-    test_device_delete(depot).await;
-    test_android_pki_state(depot).await;
-    test_android_wake_sequence(depot).await;
-    test_android_deployment_wakes(depot).await;
-    test_apple(depot).await;
-    test_server_key_state(depot).await;
-    test_ephemeral_values(depot).await;
-    concurrency::run(depot).await;
+    boxed(depot, test_tenants).await;
+    boxed(depot, test_tenant_list).await;
+    boxed(depot, test_tenant_lifecycle).await;
+    boxed(depot, test_tenant_audit_events).await;
+    boxed(depot, test_deployment_audit_events).await;
+    boxed(depot, test_domain_and_file_audit_events).await;
+    boxed(depot, test_deployments).await;
+    boxed(depot, drafts::test_drafts).await;
+    boxed(depot, test_secret_versions_are_never_reused).await;
+    boxed(depot, test_secret_detail).await;
+    boxed(depot, test_secret_mutations_record_audit_events).await;
+    boxed(depot, test_android_policies_and_domains).await;
+    boxed(depot, test_management_hosts).await;
+    boxed(depot, test_android_device_enrollment).await;
+    boxed(depot, test_android_device_audit).await;
+    boxed(depot, test_android_cleanup_audit).await;
+    boxed(depot, test_android_devices).await;
+    boxed(depot, test_device_actions).await;
+    boxed(depot, test_device_action_pages).await;
+    boxed(depot, test_device_delete).await;
+    boxed(depot, test_device_admin_mutations_record_audit_events).await;
+    boxed(depot, test_android_pki_state).await;
+    boxed(depot, test_android_wake_sequence).await;
+    boxed(depot, test_android_deployment_wakes).await;
+    boxed(depot, test_apple).await;
+    boxed(depot, test_server_key_state).await;
+    boxed(depot, test_ephemeral_values).await;
+    boxed(depot, audit::run).await;
+    boxed(depot, fail_closed::audit_writes_fail_closed).await;
+    boxed(depot, concurrency::run).await;
+}
+
+/// Builds a step's future on the heap, so each step's state never sits in the caller's stack frame.
+pub(crate) fn boxed<'a, F, Fut>(depot: &'a Depot, step: F) -> Pin<Box<dyn Future<Output = ()> + 'a>>
+where
+    F: FnOnce(&'a Depot) -> Fut,
+    Fut: Future<Output = ()> + 'a,
+{
+    Box::pin(step(depot))
 }
 
 /// Creates a tenant the way the API does: genesis activated.
@@ -179,13 +267,14 @@ pub(crate) async fn create_tenant(
 ) -> TenantCreate {
     ok(depot
         .tenant_create(
+            &grant_as::<TenantsCreate>(&id.clone(), &actor_for(owner.clone())),
             NewTenant {
                 id: id.clone(),
                 name: name.to_owned(),
                 created_at: test_now(),
+                audit_retention_days: 90,
             },
             genesis(&format!("config-genesis-{id}")),
-            &actor_for(owner.clone()),
         )
         .await)
 }
@@ -210,23 +299,33 @@ fn plan(force: bool, domain: Option<&str>) -> ActivationPlan {
         domain: domain.map(str::to_owned),
         management_host: None,
         warnings: Vec::new(),
+        audit_retention_days: 90,
+        verified_domain: false,
     }
 }
 
 #[tokio::test]
 async fn sqlite_memory() {
-    let depot = Depot::connect("sqlite::memory:", common::system_clock())
-        .await
-        .expect("connect sqlite depot");
+    let depot = Depot::connect(
+        "sqlite::memory:",
+        common::system_clock(),
+        Arc::new(SystemEntropy),
+    )
+    .await
+    .expect("connect sqlite depot");
     run(&depot).await;
     purge_leaves_no_tenant_rows(&depot).await;
 }
 
 #[tokio::test]
 async fn sqlite_memory_same_thread() {
-    let depot = Depot::connect_sqlite_same_thread("sqlite::memory:", common::system_clock())
-        .await
-        .expect("connect same-thread sqlite depot");
+    let depot = Depot::connect_sqlite_same_thread(
+        "sqlite::memory:",
+        common::system_clock(),
+        Arc::new(SystemEntropy),
+    )
+    .await
+    .expect("connect same-thread sqlite depot");
     run(&depot).await;
     purge_leaves_no_tenant_rows(&depot).await;
 }
@@ -237,6 +336,7 @@ async fn sqlite_file() {
     let depot = Depot::connect(
         &format!("sqlite://{}", path.display()),
         common::system_clock(),
+        Arc::new(SystemEntropy),
     )
     .await
     .expect("connect file sqlite depot");
@@ -251,7 +351,7 @@ async fn mysql() {
         return;
     };
     let (url, database) = fresh_database(&url).await;
-    let depot = Depot::connect(&url, Arc::new(SystemClock))
+    let depot = Depot::connect(&url, Arc::new(SystemClock), Arc::new(SystemEntropy))
         .await
         .expect("connect mysql depot");
     run(&depot).await;
@@ -272,20 +372,20 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
         let now = test_now();
         if depot.tenant_get(&id).await.expect("read tenant").is_some() {
             depot
-                .tenant_transition(&id, LifecycleEvent::Delete, now)
+                .tenant_delete(&grant_as::<TenantsWrite>(&id, &default_actor()), now)
                 .await
                 .expect("delete tenant")
                 .expect("delete tenant");
         }
         let later = now.add_days(31);
         depot
-            .tenant_transition(&id, LifecycleEvent::BeginPurge, later)
+            .tenant_purge_begin(&system_grant::<Purge>(&id), later)
             .await
             .expect("begin purge")
             .expect("begin purge");
         assert_eq!(
             depot
-                .tenant_transition(&id, LifecycleEvent::FinishPurge, later)
+                .tenant_purge_finish(&system_grant::<Purge>(&id), later)
                 .await
                 .expect("purge tenant"),
             Ok(None)

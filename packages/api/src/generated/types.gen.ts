@@ -280,95 +280,6 @@ export type ApplePolicyContent = {
 export type ApplePolicyKind = 'profile' | 'yaml_profile' | 'declaration' | 'certificate';
 
 /**
- * ApprovalChoice
- *
- * What the approver decided.
- */
-export type ApprovalChoice = 'approve' | 'deny';
-
-/**
- * ApprovalContext
- *
- * What an approval page shows.
- */
-export type ApprovalContext = {
-    /**
-     * When the approval stops working.
-     */
-    expires_at: string;
-    /**
-     * Sign-in options for this approval.
-     */
-    providers: Array<SignInProvider>;
-    /**
-     * The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
-     */
-    signed_in: Actor | null;
-    /**
-     * When the approval request started.
-     */
-    started_at: string;
-    subject: ApprovalSubject;
-    /**
-     * The tenant the approval is for. Absent for a tenantless sign-in, such as `mttx init`.
-     */
-    tenant: ApprovalTenant | null;
-};
-
-/**
- * ApprovalDecision
- *
- * The approver's answer. The approver types the code shown on the terminal or device.
- */
-export type ApprovalDecision = {
-    decision: ApprovalChoice;
-    /**
-     * For Android, whether the device is the approver's or shared.
-     */
-    ownership?: DeviceOwnership | null;
-    /**
-     * The code shown by the terminal or the device.
-     */
-    user_code: string;
-};
-
-/**
- * ApprovalState
- *
- * The result of an approval decision.
- */
-export type ApprovalState = 'approved' | 'denied';
-
-/**
- * ApprovalSubject
- *
- * What an approval is for.
- */
-export type ApprovalSubject = {
-    kind: 'cli';
-} | {
-    kind: 'android';
-    /**
-     * The device's model.
-     */
-    model: string;
-    /**
-     * The device's operating system.
-     */
-    os: string;
-};
-
-/**
- * ApprovalTenant
- *
- * The tenant an approval is for.
- */
-export type ApprovalTenant = {
-    id: string;
-    name: string;
-};
-
-/**
  * ApproveDeploymentError
  *
  * A typed error response, decoded by its `code`.
@@ -479,6 +390,540 @@ export type AssetFile = {
 };
 
 /**
+ * AuditActor
+ *
+ * Who or what acted.
+ */
+export type AuditActor = {
+    /**
+     * How the caller presented its credential.
+     */
+    credential: Credential;
+    /**
+     * The verified email address, when the provider asserted one.
+     */
+    email: string | null;
+    /**
+     * The identity key of the provider the caller signed in through.
+     */
+    provider: string;
+    /**
+     * A short, non-reversible prefix of the session, to correlate events of one sign-in.
+     */
+    session: SessionHint | null;
+    /**
+     * The provider's subject for the caller.
+     */
+    subject: string;
+    type: 'identity';
+} | {
+    /**
+     * The device.
+     */
+    device: string;
+    /**
+     * The device's platform.
+     */
+    platform: DevicePlatform;
+    type: 'device';
+} | {
+    /**
+     * The background task.
+     */
+    task: SystemTask;
+    type: 'system';
+};
+
+/**
+ * AuditConfig
+ *
+ * The `audit:` block: how long the tenant's audit log keeps events.
+ */
+export type AuditConfig = {
+    /**
+     * How long audit events are kept, such as `90d`. Default `90d`, from `1d` to `3650d`.
+     */
+    retention?: string;
+};
+
+/**
+ * AuditData
+ *
+ * What happened, with the details of that kind of event. Serialised as `kind`, the dotted name, and `data`.
+ */
+export type AuditData = {
+    data: {
+        /**
+         * The deployment.
+         */
+        deployment: string;
+        /**
+         * The note the author attached.
+         */
+        message: string | null;
+    };
+    kind: 'deployment.created';
+} | {
+    data: {
+        /**
+         * The deployment.
+         */
+        deployment: string;
+    };
+    kind: 'deployment.committed';
+} | {
+    data: {
+        /**
+         * The deployment.
+         */
+        deployment: string;
+        /**
+         * Whether the approver acknowledged warnings with `force`.
+         */
+        forced: boolean;
+        /**
+         * The deployment that was active before this approval.
+         */
+        previous: string | null;
+        /**
+         * The warnings the approval acknowledged.
+         */
+        warnings: Array<Issue>;
+    };
+    kind: 'deployment.approved';
+} | {
+    data: {
+        /**
+         * The deployment.
+         */
+        deployment: string;
+        /**
+         * The warnings that blocked the approval.
+         */
+        warnings: Array<Issue>;
+    };
+    kind: 'deployment.approval_rejected';
+} | {
+    data: {
+        /**
+         * The deployment.
+         */
+        deployment: string;
+    };
+    kind: 'deployment.config_read';
+} | {
+    data: {
+        /**
+         * The secret.
+         */
+        name: string;
+        /**
+         * The new version.
+         */
+        version: number;
+    };
+    kind: 'secret.version_created';
+} | {
+    data: {
+        /**
+         * The secret.
+         */
+        name: string;
+    };
+    kind: 'secret.deleted';
+} | {
+    data: {
+        /**
+         * The secret.
+         */
+        name: string;
+        /**
+         * The version read, when one was named.
+         */
+        version: number | null;
+    };
+    kind: 'secret.read';
+} | {
+    data: {
+        /**
+         * The tenant's name.
+         */
+        name: string;
+    };
+    kind: 'tenant.created';
+} | {
+    data: {
+        [key: string]: never;
+    };
+    kind: 'tenant.deleted';
+} | {
+    data: {
+        [key: string]: never;
+    };
+    kind: 'tenant.restored';
+} | {
+    data: {
+        /**
+         * The allowance after the change.
+         */
+        after: string | null;
+        /**
+         * The allowance before the change.
+         */
+        before: string | null;
+    };
+    kind: 'tenant.allowance_changed';
+} | {
+    data: {
+        /**
+         * The device.
+         */
+        device: string;
+        /**
+         * The device's platform.
+         */
+        platform: DevicePlatform;
+        /**
+         * The user the device is enrolled for, if any.
+         */
+        user: string | null;
+    };
+    kind: 'device.enrolled';
+} | {
+    data: {
+        /**
+         * The device.
+         */
+        device: string;
+        /**
+         * The device's platform.
+         */
+        platform: DevicePlatform;
+        /**
+         * Why the device unenrolled, if known.
+         */
+        reason: string | null;
+    };
+    kind: 'device.unenrolled';
+} | {
+    data: {
+        /**
+         * The device.
+         */
+        device: string;
+    };
+    kind: 'device.deleted';
+} | {
+    data: {
+        /**
+         * The device.
+         */
+        device: string;
+        /**
+         * What the check-in was.
+         */
+        message: CheckinMessage;
+        /**
+         * The device's platform.
+         */
+        platform: DevicePlatform;
+    };
+    kind: 'device.checkin';
+} | {
+    data: {
+        /**
+         * The command.
+         */
+        command: string;
+        /**
+         * The device.
+         */
+        device: string;
+        /**
+         * The request type, such as `DeviceLock`.
+         */
+        request_type: string;
+    };
+    kind: 'device.command_delivered';
+} | {
+    data: {
+        /**
+         * The command.
+         */
+        command: string;
+        /**
+         * The device.
+         */
+        device: string;
+        /**
+         * The errors the device reported.
+         */
+        errors: Array<DeviceError>;
+        /**
+         * The request type, such as `DeviceLock`, when the device named it.
+         */
+        request_type: string | null;
+        /**
+         * The status the device reported.
+         */
+        status: string;
+    };
+    kind: 'device.command_result';
+} | {
+    data: {
+        /**
+         * The changes, one per declaration.
+         */
+        changes: Array<DeclarationChange>;
+        /**
+         * The device.
+         */
+        device: string;
+    };
+    kind: 'device.declaration_status';
+} | {
+    data: {
+        /**
+         * How many settings applied.
+         */
+        applied: number;
+        /**
+         * The device.
+         */
+        device: string;
+        /**
+         * The facts that changed.
+         */
+        facts: Array<FactChange>;
+        /**
+         * The settings that failed.
+         */
+        failures: Array<SettingFailure>;
+        /**
+         * The device's platform.
+         */
+        platform: DevicePlatform;
+    };
+    kind: 'device.sync';
+} | {
+    data: {
+        /**
+         * The command that carries the action.
+         */
+        action: string;
+        /**
+         * The action and its parameters.
+         */
+        action_type: DeviceActionType;
+        /**
+         * The device.
+         */
+        device: string;
+    };
+    kind: 'device_action.created';
+} | {
+    data: {
+        /**
+         * The command that carried the action.
+         */
+        action: string;
+        /**
+         * The device.
+         */
+        device: string;
+    };
+    kind: 'device_action.cancelled';
+} | {
+    data: {
+        /**
+         * The command that carried the action.
+         */
+        action: string;
+        /**
+         * The device.
+         */
+        device: string;
+    };
+    kind: 'device_action.pin_read';
+} | {
+    data: {
+        [key: string]: never;
+    };
+    kind: 'apns.request_started';
+} | {
+    data: {
+        /**
+         * When the certificate expires.
+         */
+        expires_at: string | null;
+        /**
+         * The certificate's topic.
+         */
+        topic: string | null;
+    };
+    kind: 'apns.certificate_imported';
+} | {
+    data: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    kind: 'domain.verified';
+} | {
+    data: {
+        /**
+         * The domain after the change.
+         */
+        after: string | null;
+        /**
+         * The domain before the change.
+         */
+        before: string | null;
+    };
+    kind: 'domain.changed';
+} | {
+    data: {
+        /**
+         * The file's name, when known.
+         */
+        name: string | null;
+        /**
+         * The file's content hash.
+         */
+        sha256: string;
+    };
+    kind: 'file.downloaded';
+} | {
+    data: {
+        /**
+         * The provider signed in through.
+         */
+        provider: string;
+    };
+    kind: 'auth.signed_in';
+} | {
+    data: {
+        /**
+         * The provider signed in through.
+         */
+        provider: string;
+        /**
+         * Why the sign-in failed.
+         */
+        reason: string;
+    };
+    kind: 'auth.sign_in_failed';
+} | {
+    data: {
+        [key: string]: never;
+    };
+    kind: 'auth.session_used';
+} | {
+    data: {
+        [key: string]: never;
+    };
+    kind: 'auth.session_revoked';
+} | {
+    data: {
+        /**
+         * The request's path.
+         */
+        path: string;
+        /**
+         * The permission the request needed, when one applies.
+         */
+        permission: string | null;
+    };
+    kind: 'auth.access_denied';
+} | {
+    data: {
+        /**
+         * What the handoff was for.
+         */
+        handoff: HandoffKind;
+    };
+    kind: 'handoff.confirmed';
+} | {
+    data: {
+        /**
+         * What the handoff was for.
+         */
+        handoff: HandoffKind;
+    };
+    kind: 'handoff.denied';
+};
+
+/**
+ * AuditEvent
+ *
+ * One audit event: who did what, from where, and how it ended.
+ */
+export type AuditEvent = {
+    /**
+     * Who or what acted.
+     */
+    actor: AuditActor;
+    /**
+     * When the event happened.
+     */
+    at: string;
+    /**
+     * The event's identifier: `aud_` followed by a ULID.
+     */
+    id: string;
+    /**
+     * Where the request came from. Absent for events without a request, such as background work.
+     */
+    origin: RequestOrigin | null;
+    /**
+     * Whether the action succeeded, failed or was denied.
+     */
+    outcome: Outcome;
+    /**
+     * One line describing the event, for people and `grep`.
+     */
+    summary: string;
+    /**
+     * The tenant the event belongs to.
+     */
+    tenant: string;
+} & AuditData;
+
+/**
+ * AuditPage
+ *
+ * A page of audit events, newest first.
+ */
+export type AuditPage = {
+    items: Array<AuditEvent>;
+    /**
+     * Cursor for the next page. Absent on the last page.
+     */
+    next_cursor: string | null;
+};
+
+/**
+ * AuditQueryIssue
+ *
+ * Where an audit query stopped parsing.
+ */
+export type AuditQueryIssue = {
+    /**
+     * What is wrong with the query.
+     */
+    message: string;
+    /**
+     * The byte offset in the query where the problem starts.
+     */
+    position: number;
+    /**
+     * The closest valid spelling, such as `kind` for `knd`.
+     */
+    suggestion?: string;
+};
+
+/**
  * CancelDeviceActionError
  *
  * A typed error response, decoded by its `code`.
@@ -538,6 +983,45 @@ export type CancelDeviceActionError = {
     detail?: string;
 } | {
     code: string;
+};
+
+/**
+ * CheckinMessage
+ *
+ * What a device reported at check-in, as a structured summary. Raw message bodies are never stored.
+ */
+export type CheckinMessage = {
+    type: 'apple_authenticate';
+} | {
+    type: 'apple_token_update';
+} | {
+    type: 'apple_check_out';
+} | {
+    type: 'apple_idle';
+} | {
+    /**
+     * The endpoint the device asked for.
+     */
+    endpoint: string;
+    type: 'apple_declarative_management';
+} | {
+    type: 'apple_user_authenticate';
+} | {
+    /**
+     * The message type, as Apple names it.
+     */
+    message_type: string;
+    type: 'apple_other';
+} | {
+    type: 'windows_sync';
+} | {
+    type: 'android_sync';
+} | {
+    /**
+     * The event's name.
+     */
+    event: string;
+    type: 'android_event';
 };
 
 /**
@@ -652,6 +1136,67 @@ export type Compliance = {
      * Why the device has not converged. Empty when `converged` is true.
      */
     issues: Array<Issue>;
+};
+
+/**
+ * ConfirmHandoffError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type ConfirmHandoffError = {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'handoff-not-found';
+    detail?: string;
+} | {
+    code: 'handoff-changed';
+    detail?: string;
+} | {
+    code: 'handoff-finished';
+    detail?: string;
+} | {
+    code: 'handoff-binding';
+    detail?: string;
+} | {
+    code: 'handoff-not-signed-in';
+    detail?: string;
+} | {
+    code: 'handoff-invalid';
+    detail?: string;
+} | {
+    code: 'not-granted';
+    detail?: string;
+} | {
+    code: 'shared-needs-manage';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
+ * ConfirmHandoffRequest
+ *
+ * The request to confirm a handoff. The person types the code shown on the terminal or device.
+ */
+export type ConfirmHandoffRequest = {
+    /**
+     * For Android, whether the device is the person's or shared.
+     */
+    ownership?: DeviceOwnership | null;
+    /**
+     * The code shown by the terminal or the device.
+     */
+    user_code: string;
 };
 
 /**
@@ -1003,6 +1548,41 @@ export type CreateTenantRequest = {
 };
 
 /**
+ * Credential
+ *
+ * How an identity presented its credential.
+ */
+export type Credential = 'cookie' | 'dpop' | 'bearer' | 'mattrax_token';
+
+/**
+ * DeclarationChange
+ *
+ * A change the device reported to one declaration.
+ */
+export type DeclarationChange = {
+    /**
+     * Whether the device has the declaration active.
+     */
+    active: boolean | null;
+    /**
+     * The declaration's identifier.
+     */
+    identifier: string;
+    /**
+     * The device's reasons for any problem with the declaration.
+     */
+    reasons: Array<DeviceError>;
+    /**
+     * The server token the device reported.
+     */
+    server_token: string | null;
+    /**
+     * The declaration's validity as the device reports it.
+     */
+    valid: string | null;
+};
+
+/**
  * DeclarationReport
  *
  * The state of one declaration on a device.
@@ -1258,6 +1838,57 @@ export type DeleteTenantError = {
 };
 
 /**
+ * DenyHandoffError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type DenyHandoffError = {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'handoff-not-found';
+    detail?: string;
+} | {
+    code: 'handoff-changed';
+    detail?: string;
+} | {
+    code: 'handoff-finished';
+    detail?: string;
+} | {
+    code: 'handoff-binding';
+    detail?: string;
+} | {
+    code: 'handoff-not-signed-in';
+    detail?: string;
+} | {
+    code: 'handoff-invalid';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
+ * DenyHandoffRequest
+ *
+ * The request to deny a handoff. The person types the same code as for confirming it.
+ */
+export type DenyHandoffRequest = {
+    /**
+     * The code shown by the terminal or the device.
+     */
+    user_code: string;
+};
+
+/**
  * Deployment
  *
  * A snapshot of a tenant's configuration, files and secrets.
@@ -1510,11 +2141,11 @@ export type DeviceAuthorization = {
      */
     interval: number;
     /**
-     * Code the terminal shows and the approver types.
+     * Code the terminal shows and the person types in the browser.
      */
     user_code: string;
     /**
-     * Where the approver goes.
+     * Where the person goes to confirm the sign-in.
      */
     verification_uri_complete: string;
 };
@@ -1599,6 +2230,26 @@ export type DeviceDetail = {
 };
 
 /**
+ * DeviceError
+ *
+ * An error a device reported, with the domain and code it used.
+ */
+export type DeviceError = {
+    /**
+     * The error code within the domain.
+     */
+    code: string | null;
+    /**
+     * The error domain, such as `MDMErrorDomain`.
+     */
+    domain: string | null;
+    /**
+     * The device's message.
+     */
+    message: string;
+};
+
+/**
  * DeviceFacts
  *
  * Facts a device reported about itself, common to every platform.
@@ -1639,7 +2290,7 @@ export type DeviceMode = 'device_owner' | 'work_profile';
 /**
  * DeviceOwnership
  *
- * Which people may use an Android device, chosen on approval.
+ * Which people may use an Android device, chosen when the sign-in is confirmed.
  */
 export type DeviceOwnership = 'self' | 'shared';
 
@@ -1871,6 +2522,26 @@ export type DownloadTarget = {
 };
 
 /**
+ * FactChange
+ *
+ * A fact the device reported as changed.
+ */
+export type FactChange = {
+    /**
+     * The value after the sync.
+     */
+    after: string | null;
+    /**
+     * The value before the sync.
+     */
+    before: string | null;
+    /**
+     * The fact's name, such as `os_version`.
+     */
+    name: string;
+};
+
+/**
  * FileInfo
  *
  * A stored file.
@@ -1934,15 +2605,47 @@ export type GetAppleApnsError = {
 };
 
 /**
- * GetApprovalError
+ * GetAuditEventError
  *
  * A typed error response, decoded by its `code`.
  */
-export type GetApprovalError = {
-    code: 'approval-not-found';
+export type GetAuditEventError = {
+    code: 'audit-event-not-found';
+    detail?: string;
+} | {
+    code: 'invalid-tenant';
     detail?: string;
 } | {
     code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'no-access';
+    detail?: string;
+} | {
+    code: 'not-allowed';
+    detail?: string;
+} | {
+    code: 'insufficient-permission';
+    detail?: string;
+} | {
+    code: 'unauthorized';
+    detail?: string;
+} | {
+    code: 'session-expired';
+    detail?: string;
+    provider?: string;
+    tenant?: string;
+} | {
+    code: 'session-revoked';
+    detail?: string;
+} | {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'session-refreshing';
+    detail?: string;
+} | {
+    code: 'idp-unavailable';
     detail?: string;
 } | {
     code: 'internal-error';
@@ -2313,6 +3016,27 @@ export type GetEnrollmentError = {
 };
 
 /**
+ * GetHandoffError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type GetHandoffError = {
+    code: 'handoff-not-found';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
  * GetSecretError
  *
  * A typed error response, decoded by its `code`.
@@ -2439,10 +3163,10 @@ export type GetSsoCallbackError = {
     code: 'tenant-not-found';
     detail?: string;
 } | {
-    code: 'approval-not-found';
+    code: 'handoff-not-found';
     detail?: string;
 } | {
-    code: 'approval-finished';
+    code: 'handoff-finished';
     detail?: string;
 } | {
     code: 'not-granted';
@@ -2520,6 +3244,78 @@ export type GetTenantError = {
     detail?: string;
 } | {
     code: string;
+};
+
+/**
+ * HandoffContext
+ *
+ * What a handoff page shows.
+ */
+export type HandoffContext = {
+    /**
+     * When the handoff stops working.
+     */
+    expires_at: string;
+    /**
+     * Sign-in options for this handoff.
+     */
+    providers: Array<SignInProvider>;
+    /**
+     * The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
+     */
+    signed_in: Actor | null;
+    /**
+     * When the handoff request started.
+     */
+    started_at: string;
+    subject: HandoffSubject;
+    /**
+     * The tenant the handoff is for. Absent for a tenantless sign-in, such as `mttx init`.
+     */
+    tenant: HandoffTenant | null;
+};
+
+/**
+ * HandoffKind
+ *
+ * What a handoff was for: a CLI sign-in, or an Android device's enrollment.
+ */
+export type HandoffKind = 'cli' | 'android';
+
+/**
+ * HandoffOutcome
+ *
+ * The result of confirming or denying a handoff.
+ */
+export type HandoffOutcome = 'confirmed' | 'denied';
+
+/**
+ * HandoffSubject
+ *
+ * What a handoff is for.
+ */
+export type HandoffSubject = {
+    kind: 'cli';
+} | {
+    kind: 'android';
+    /**
+     * The device's model.
+     */
+    model: string;
+    /**
+     * The device's operating system.
+     */
+    os: string;
+};
+
+/**
+ * HandoffTenant
+ *
+ * The tenant a handoff is for.
+ */
+export type HandoffTenant = {
+    id: string;
+    name: string;
 };
 
 /**
@@ -2672,6 +3468,63 @@ export type Issue = {
      */
     pointer: string;
     severity: Severity;
+};
+
+/**
+ * ListAuditEventsError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type ListAuditEventsError = {
+    code: 'invalid-audit-query';
+    detail?: string;
+    query?: AuditQueryIssue;
+} | {
+    code: 'invalid-cursor';
+    detail?: string;
+} | {
+    code: 'invalid-tenant';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'no-access';
+    detail?: string;
+} | {
+    code: 'not-allowed';
+    detail?: string;
+} | {
+    code: 'insufficient-permission';
+    detail?: string;
+} | {
+    code: 'unauthorized';
+    detail?: string;
+} | {
+    code: 'session-expired';
+    detail?: string;
+    provider?: string;
+    tenant?: string;
+} | {
+    code: 'session-revoked';
+    detail?: string;
+} | {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'session-refreshing';
+    detail?: string;
+} | {
+    code: 'idp-unavailable';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
 };
 
 /**
@@ -2926,6 +3779,26 @@ export type ListTenantsError = {
 };
 
 /**
+ * Location
+ *
+ * Where a client is, from headers a trusted proxy sets.
+ */
+export type Location = {
+    /**
+     * The city.
+     */
+    city: string | null;
+    /**
+     * The country code, such as `AU`.
+     */
+    country: string | null;
+    /**
+     * The region or state.
+     */
+    region: string | null;
+};
+
+/**
  * OidcConfig
  *
  * OpenID Connect settings. Without `client_id` the provider is a token provider.
@@ -2961,6 +3834,31 @@ export type OidcConfig = {
  * An Apple operating system.
  */
 export type Os = string;
+
+/**
+ * Outcome
+ *
+ * Whether an action succeeded, failed or was denied, and why when it did not succeed.
+ */
+export type Outcome = {
+    type: 'success';
+} | {
+    /**
+     * A stable code for the failure, such as `MDMErrorDomain 12021`.
+     */
+    code: string;
+    /**
+     * What went wrong, for people.
+     */
+    message: string;
+    type: 'failure';
+} | {
+    /**
+     * Why it was refused.
+     */
+    reason: string;
+    type: 'denied';
+};
 
 /**
  * PartUpload
@@ -3012,51 +3910,6 @@ export type PolicyEntry = AndroidPolicy | ApplePolicy | WindowsPolicy;
  * explicit `id` of an Android policy. Never empty.
  */
 export type PolicySource = string;
-
-/**
- * PostApprovalError
- *
- * A typed error response, decoded by its `code`.
- */
-export type PostApprovalError = {
-    code: 'origin-mismatch';
-    detail?: string;
-} | {
-    code: 'approval-not-found';
-    detail?: string;
-} | {
-    code: 'approval-changed';
-    detail?: string;
-} | {
-    code: 'approval-finished';
-    detail?: string;
-} | {
-    code: 'approval-binding';
-    detail?: string;
-} | {
-    code: 'approval-not-signed-in';
-    detail?: string;
-} | {
-    code: 'approval-invalid';
-    detail?: string;
-} | {
-    code: 'not-granted';
-    detail?: string;
-} | {
-    code: 'shared-needs-manage';
-    detail?: string;
-} | {
-    code: 'tenant-not-found';
-    detail?: string;
-} | {
-    code: 'internal-error';
-    detail?: string;
-} | {
-    code: 'http-error';
-    detail?: string;
-} | {
-    code: string;
-};
 
 /**
  * PostOAuthDeviceAuthorizationError
@@ -3122,10 +3975,10 @@ export type PostSsoAcsError = {
     code: 'tenant-not-found';
     detail?: string;
 } | {
-    code: 'approval-not-found';
+    code: 'handoff-not-found';
     detail?: string;
 } | {
-    code: 'approval-finished';
+    code: 'handoff-finished';
     detail?: string;
 } | {
     code: 'not-granted';
@@ -3180,6 +4033,47 @@ export type PostSsoStartError = {
     detail?: string;
 } | {
     code: string;
+};
+
+/**
+ * Problem
+ *
+ * An error response in the RFC 9457 problem details format.
+ */
+export type Problem = {
+    /**
+     * Stable machine-readable error code for clients to match on.
+     */
+    code: string;
+    /**
+     * Human-readable explanation of this occurrence.
+     */
+    detail: string;
+    /**
+     * Problems with individual fields, or warnings that must be acknowledged. Present on `422` responses and on approval conflicts.
+     */
+    issues?: Array<Issue>;
+    /**
+     * On `401 session-expired`, the provider to sign in through again: `mattrax` or a tenant provider's `id`. Absent when no provider can renew the session.
+     */
+    provider?: string;
+    /**
+     * On `400 invalid-audit-query`, where the query stopped parsing. Absent otherwise.
+     */
+    query?: AuditQueryIssue;
+    status: number;
+    /**
+     * On `401 session-expired`, the tenant to sign in to again. Absent for `mattrax` outside a tenant.
+     */
+    tenant?: string;
+    /**
+     * Short human-readable summary of the HTTP status.
+     */
+    title: string;
+    /**
+     * URI that identifies the problem type.
+     */
+    type: string;
 };
 
 /**
@@ -3264,6 +4158,26 @@ export type RefreshDeploymentUploadsError = {
     detail?: string;
 } | {
     code: string;
+};
+
+/**
+ * RequestOrigin
+ *
+ * Where a request came from.
+ */
+export type RequestOrigin = {
+    /**
+     * The client address, after any trusted proxies.
+     */
+    ip: string;
+    /**
+     * Where the client is, when a trusted proxy supplied it.
+     */
+    location: Location | null;
+    /**
+     * The `User-Agent` header the client sent.
+     */
+    user_agent: string | null;
 };
 
 /**
@@ -3473,6 +4387,13 @@ export type ServicesHealth = {
 export type ServicesState = 'off' | 'connected' | 'disconnected';
 
 /**
+ * SessionHint
+ *
+ * The first 12 characters of a session's hash: enough to correlate events of one sign-in, not enough to use the session.
+ */
+export type SessionHint = string;
+
+/**
  * SessionInfo
  *
  * The signed-in browser or CLI session.
@@ -3486,6 +4407,26 @@ export type SessionInfo = {
      * When the claims were last checked with the provider.
      */
     claims_checked_at: string;
+};
+
+/**
+ * SettingFailure
+ *
+ * A setting the device failed to apply.
+ */
+export type SettingFailure = {
+    /**
+     * The device's error code, when it gave one.
+     */
+    code: string | null;
+    /**
+     * The device's message.
+     */
+    message: string;
+    /**
+     * The setting's name.
+     */
+    setting: string;
 };
 
 /**
@@ -3543,9 +4484,9 @@ export type SignInProvidersResponse = {
  */
 export type SsoStartRequest = {
     /**
-     * The approval this sign-in serves, if any.
+     * The handoff this sign-in serves, if any.
      */
-    approval?: string | null;
+    handoff?: string | null;
     /**
      * `mattrax`, or a tenant provider's `id` from `GET /api/v1/auth/providers`.
      */
@@ -3649,6 +4590,60 @@ export type StartAppleApnsResponse = {
 };
 
 /**
+ * StreamAuditEventsError
+ *
+ * A typed error response, decoded by its `code`.
+ */
+export type StreamAuditEventsError = {
+    code: 'invalid-audit-query';
+    detail?: string;
+    query?: AuditQueryIssue;
+} | {
+    code: 'invalid-tenant';
+    detail?: string;
+} | {
+    code: 'tenant-not-found';
+    detail?: string;
+} | {
+    code: 'no-access';
+    detail?: string;
+} | {
+    code: 'not-allowed';
+    detail?: string;
+} | {
+    code: 'insufficient-permission';
+    detail?: string;
+} | {
+    code: 'unauthorized';
+    detail?: string;
+} | {
+    code: 'session-expired';
+    detail?: string;
+    provider?: string;
+    tenant?: string;
+} | {
+    code: 'session-revoked';
+    detail?: string;
+} | {
+    code: 'origin-mismatch';
+    detail?: string;
+} | {
+    code: 'session-refreshing';
+    detail?: string;
+} | {
+    code: 'idp-unavailable';
+    detail?: string;
+} | {
+    code: 'internal-error';
+    detail?: string;
+} | {
+    code: 'http-error';
+    detail?: string;
+} | {
+    code: string;
+};
+
+/**
  * Support
  *
  * The `tenant.support:` block.
@@ -3663,6 +4658,13 @@ export type Support = {
      */
     name: Text;
 };
+
+/**
+ * SystemTask
+ *
+ * A server background task that acts on its own.
+ */
+export type SystemTask = 'purge' | 'sweep' | 'allowance_refresh' | 'genesis' | 'approval';
 
 /**
  * Tenant
@@ -3727,6 +4729,10 @@ export type TenantConfig = {
     access?: Array<AccessEntry>;
     android?: AndroidConfig;
     apple?: AppleConfig;
+    /**
+     * Audit log settings.
+     */
+    audit?: AuditConfig;
     domain?: string;
     /**
      * Image used for branding.
@@ -4615,6 +5621,194 @@ export type StartAppleApnsRequestResponses = {
 };
 
 export type StartAppleApnsRequestResponse = StartAppleApnsRequestResponses[keyof StartAppleApnsRequestResponses];
+
+export type ListAuditEventsData = {
+    body?: never;
+    path: {
+        tenant: string;
+    };
+    query?: {
+        /**
+         * The filter, in the audit query syntax, such as `kind:device.* outcome:failure after:-24h`. Terms are ANDed; `OR`, parentheses and a leading `-` group and negate them. Empty matches every event.
+         */
+        q?: string;
+        /**
+         * The `next_cursor` from the previous page.
+         */
+        cursor?: string;
+        /**
+         * Maximum number of events to return, from 1 to 500. Defaults to 100; larger values are clamped to 500.
+         */
+        limit?: number;
+    };
+    url: '/api/v1/tenants/{tenant}/audit';
+};
+
+export type ListAuditEventsErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `invalid-audit-query` — The `q` filter isn't valid, so no events were listed. `query` gives the position of the problem and a suggestion when a spelling is close; fix the filter and retry.
+     * - `invalid-cursor` — The `cursor` isn't one a previous page returned. Start again without a cursor.
+     * - `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.
+     */
+    400: DecodeError;
+    /**
+     * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
+     * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
+     */
+    401: ListAuditEventsError;
+    /**
+     * - `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.
+     * - `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.
+     * - `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.
+     */
+    403: ListAuditEventsError;
+    /**
+     * - `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.
+     */
+    404: ListAuditEventsError;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: ListAuditEventsError;
+    /**
+     * - `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.
+     * - `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.
+     */
+    503: ListAuditEventsError;
+};
+
+export type ListAuditEventsError2 = ListAuditEventsErrors[keyof ListAuditEventsErrors];
+
+export type ListAuditEventsResponses = {
+    /**
+     * A page of audit events.
+     */
+    200: AuditPage;
+};
+
+export type ListAuditEventsResponse = ListAuditEventsResponses[keyof ListAuditEventsResponses];
+
+export type StreamAuditEventsData = {
+    body?: never;
+    path: {
+        tenant: string;
+    };
+    query?: {
+        /**
+         * The filter, in the same syntax as listing. Empty streams every event.
+         */
+        q?: string;
+    };
+    url: '/api/v1/tenants/{tenant}/audit/stream';
+};
+
+export type StreamAuditEventsErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `invalid-audit-query` — The `q` filter isn't valid, so the stream wasn't started. `query` gives the position of the problem and a suggestion when a spelling is close; fix the filter and connect again.
+     * - `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.
+     */
+    400: DecodeError;
+    /**
+     * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
+     * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
+     */
+    401: StreamAuditEventsError;
+    /**
+     * - `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.
+     * - `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.
+     * - `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.
+     */
+    403: StreamAuditEventsError;
+    /**
+     * - `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.
+     */
+    404: StreamAuditEventsError;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: StreamAuditEventsError;
+    /**
+     * - `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.
+     * - `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.
+     */
+    503: StreamAuditEventsError;
+};
+
+export type StreamAuditEventsError2 = StreamAuditEventsErrors[keyof StreamAuditEventsErrors];
+
+export type StreamAuditEventsResponses = {
+    /**
+     * The audit events as server-sent events.
+     */
+    200: string;
+};
+
+export type StreamAuditEventsResponse = StreamAuditEventsResponses[keyof StreamAuditEventsResponses];
+
+export type GetAuditEventData = {
+    body?: never;
+    path: {
+        tenant: string;
+        event: string;
+    };
+    query?: never;
+    url: '/api/v1/tenants/{tenant}/audit/{event}';
+};
+
+export type GetAuditEventErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `invalid-tenant` — The tenant ID in the path isn't a valid tenant ID. Use the tenant's ID from its configuration or the tenant list.
+     */
+    400: DecodeError;
+    /**
+     * - `unauthorized` — The request has no usable credential: the `Authorization` header is missing, malformed or uses an unsupported scheme, or a DPoP token arrived without its proof. Sign in again and retry.
+     * - `session-expired` — The sign-in no longer grants access, or it has expired. Sign in again, through the provider named in `provider` for the tenant in `tenant` when they are present, then retry.
+     * - `session-revoked` — The session was signed out or revoked, for example from another device. Sign in again.
+     */
+    401: GetAuditEventError;
+    /**
+     * - `no-access` — This sign-in matches no entry in the tenant's access rules. Ask a tenant administrator to grant it access in the tenant's configuration.
+     * - `not-allowed` — This token matches no entry in the tenant's access rules. Use a token from a provider the tenant accepts.
+     * - `insufficient-permission` — The caller lacks a permission this endpoint needs in the tenant. The detail names it; ask an administrator to grant that permission.
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the browser request was refused. Send it from the server's own origin.
+     */
+    403: GetAuditEventError;
+    /**
+     * - `audit-event-not-found` — The tenant has no audit event with this ID. List the audit events to find it.
+     * - `tenant-not-found` — No tenant with this ID exists on this server, or it was deleted and this endpoint doesn't reach deleted tenants. Check the tenant ID.
+     */
+    404: GetAuditEventError;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: GetAuditEventError;
+    /**
+     * - `session-refreshing` — Another request is renewing this session with the identity provider. Wait for the `Retry-After` delay, then retry.
+     * - `idp-unavailable` — The identity provider couldn't be reached to check this session, so it can't be confirmed right now. Retry shortly; the sign-in itself isn't rejected.
+     */
+    503: GetAuditEventError;
+};
+
+export type GetAuditEventError2 = GetAuditEventErrors[keyof GetAuditEventErrors];
+
+export type GetAuditEventResponses = {
+    /**
+     * The audit event.
+     */
+    200: AuditEvent;
+};
+
+export type GetAuditEventResponse = GetAuditEventResponses[keyof GetAuditEventResponses];
 
 export type ListDeploymentsData = {
     body?: never;
@@ -6064,7 +7258,7 @@ export type PostSsoAcsErrors = {
      * - `saml-rejected` — The SAML response was refused, for example because its signature, audience or validity window doesn't match the provider. Check the provider's certificate and entity ID in the tenant's configuration.
      * - `provider-removed` — The provider was removed from the tenant's configuration during sign-in. Sign in again with another provider.
      * - `sign-in-binding` — The sign-in belongs to another browser or session. Finish it in the browser that started it.
-     * - `approval-not-found` — The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again.
+     * - `handoff-not-found` — The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again.
      */
     401: PostSsoAcsError;
     /**
@@ -6076,7 +7270,7 @@ export type PostSsoAcsErrors = {
      */
     404: PostSsoAcsError;
     /**
-     * - `approval-finished` — The device approval was already decided. Start a new device sign-in.
+     * - `handoff-finished` — The device handoff was already decided. Start a new device sign-in.
      */
     409: PostSsoAcsError;
     /**
@@ -6130,7 +7324,7 @@ export type GetSsoCallbackErrors = {
      * - `idp-no-refresh-token` — The identity provider didn't issue the refresh token a session needs. Allow offline access for the Mattrax client at the provider, then sign in again.
      * - `provider-removed` — The provider was removed from the tenant's configuration during sign-in. Sign in again with another provider.
      * - `sign-in-binding` — The sign-in belongs to another browser or session. Finish it in the browser that started it.
-     * - `approval-not-found` — The device approval this sign-in belongs to has ended or never existed. Start the device sign-in again.
+     * - `handoff-not-found` — The device handoff this sign-in belongs to has ended or never existed. Start the device sign-in again.
      */
     401: GetSsoCallbackError;
     /**
@@ -6142,7 +7336,7 @@ export type GetSsoCallbackErrors = {
      */
     404: GetSsoCallbackError;
     /**
-     * - `approval-finished` — The device approval was already decided. Start a new device sign-in.
+     * - `handoff-finished` — The device handoff was already decided. Start a new device sign-in.
      */
     409: GetSsoCallbackError;
     /**
@@ -6194,107 +7388,6 @@ export type GetSsoMetadataResponses = {
 };
 
 export type GetSsoMetadataResponse = GetSsoMetadataResponses[keyof GetSsoMetadataResponses];
-
-export type GetApprovalData = {
-    body?: never;
-    path: {
-        approval: string;
-    };
-    query?: never;
-    url: '/internal/auth/approvals/{approval}';
-};
-
-export type GetApprovalErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     */
-    400: DecodeError;
-    /**
-     * - `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.
-     */
-    401: GetApprovalError;
-    /**
-     * - `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again.
-     */
-    404: GetApprovalError;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: GetApprovalError;
-};
-
-export type GetApprovalError2 = GetApprovalErrors[keyof GetApprovalErrors];
-
-export type GetApprovalResponses = {
-    /**
-     * The approval.
-     */
-    200: ApprovalContext;
-};
-
-export type GetApprovalResponse = GetApprovalResponses[keyof GetApprovalResponses];
-
-export type PostApprovalData = {
-    body: ApprovalDecision;
-    path: {
-        approval: string;
-    };
-    query?: never;
-    url: '/internal/auth/approvals/{approval}';
-};
-
-export type PostApprovalErrors = {
-    /**
-     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
-     *
-     * - `approval-not-signed-in` — Sign in before approving: the approval has no signed-in identity yet.
-     */
-    400: DecodeError;
-    /**
-     * - `approval-not-found` — This device approval has ended or never existed. Start the device sign-in again.
-     * - `approval-binding` — The approval must be decided from the browser that signed in to it. Sign in in this browser first.
-     * - `approval-invalid` — The approval can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.
-     */
-    401: PostApprovalError;
-    /**
-     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the approval was refused. Decide it from the server's own origin.
-     * - `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.
-     * - `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission.
-     */
-    403: PostApprovalError;
-    /**
-     * - `tenant-not-found` — The tenant this approval is for no longer exists. Start the device sign-in again.
-     */
-    404: PostApprovalError;
-    /**
-     * - `approval-changed` — The approval changed while it was being decided. Reload it and decide again.
-     * - `approval-finished` — The approval was already decided. Start a new device sign-in if the device still needs one.
-     */
-    409: PostApprovalError;
-    /**
-     * The request body is larger than its limit.
-     */
-    413: unknown;
-    /**
-     * The request body is not `application/json`.
-     */
-    415: unknown;
-    /**
-     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
-     */
-    500: PostApprovalError;
-};
-
-export type PostApprovalError2 = PostApprovalErrors[keyof PostApprovalErrors];
-
-export type PostApprovalResponses = {
-    /**
-     * The decision.
-     */
-    200: ApprovalState;
-};
-
-export type PostApprovalResponse = PostApprovalResponses[keyof PostApprovalResponses];
 
 export type PostSsoStartData = {
     body: SsoStartRequest;
@@ -6355,6 +7448,167 @@ export type PostSsoStartResponses = {
 
 export type PostSsoStartResponse = PostSsoStartResponses[keyof PostSsoStartResponses];
 
+export type GetHandoffData = {
+    body?: never;
+    path: {
+        handoff: string;
+    };
+    query?: never;
+    url: '/internal/handoffs/{handoff}';
+};
+
+export type GetHandoffErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     */
+    400: DecodeError;
+    /**
+     * - `handoff-not-found` — This device handoff has ended or never existed. Start the device sign-in again.
+     */
+    401: GetHandoffError;
+    /**
+     * - `tenant-not-found` — The tenant this handoff is for no longer exists. Start the device sign-in again.
+     */
+    404: GetHandoffError;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: GetHandoffError;
+};
+
+export type GetHandoffError2 = GetHandoffErrors[keyof GetHandoffErrors];
+
+export type GetHandoffResponses = {
+    /**
+     * The handoff.
+     */
+    200: HandoffContext;
+};
+
+export type GetHandoffResponse = GetHandoffResponses[keyof GetHandoffResponses];
+
+export type ConfirmHandoffData = {
+    body: ConfirmHandoffRequest;
+    path: {
+        handoff: string;
+    };
+    query?: never;
+    url: '/internal/handoffs/{handoff}/confirm';
+};
+
+export type ConfirmHandoffErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `handoff-not-signed-in` — Sign in before confirming: the handoff has no signed-in identity yet.
+     */
+    400: DecodeError;
+    /**
+     * - `handoff-not-found` — This handoff has ended or never existed. Start the device sign-in again.
+     * - `handoff-binding` — The handoff must be confirmed from the browser that signed in to it. Sign in in this browser first.
+     * - `handoff-invalid` — The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.
+     */
+    401: ConfirmHandoffError;
+    /**
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the handoff was refused. Confirm it from the server's own origin.
+     * - `not-granted` — The signed-in identity isn't granted access to the tenant by its access rules. Ask an administrator to grant it access.
+     * - `shared-needs-manage` — Only people who manage devices can enroll a shared device. Ask an administrator with device management permission.
+     */
+    403: ConfirmHandoffError;
+    /**
+     * - `tenant-not-found` — The tenant this handoff is for no longer exists. Start the device sign-in again.
+     */
+    404: ConfirmHandoffError;
+    /**
+     * - `handoff-changed` — The handoff changed while it was being confirmed. Reload it and confirm again.
+     * - `handoff-finished` — The handoff was already decided. Start a new device sign-in if the device still needs one.
+     */
+    409: ConfirmHandoffError;
+    /**
+     * The request body is larger than its limit.
+     */
+    413: unknown;
+    /**
+     * The request body is not `application/json`.
+     */
+    415: unknown;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: ConfirmHandoffError;
+};
+
+export type ConfirmHandoffError2 = ConfirmHandoffErrors[keyof ConfirmHandoffErrors];
+
+export type ConfirmHandoffResponses = {
+    /**
+     * The outcome. `denied` when the code was wrong.
+     */
+    200: HandoffOutcome;
+};
+
+export type ConfirmHandoffResponse = ConfirmHandoffResponses[keyof ConfirmHandoffResponses];
+
+export type DenyHandoffData = {
+    body: DenyHandoffRequest;
+    path: {
+        handoff: string;
+    };
+    query?: never;
+    url: '/internal/handoffs/{handoff}/deny';
+};
+
+export type DenyHandoffErrors = {
+    /**
+     * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
+     *
+     * - `handoff-not-signed-in` — Sign in before denying: the handoff has no signed-in identity yet.
+     */
+    400: DecodeError;
+    /**
+     * - `handoff-not-found` — This handoff has ended or never existed. Start the device sign-in again.
+     * - `handoff-binding` — The handoff must be denied from the browser that signed in to it. Sign in in this browser first.
+     * - `handoff-invalid` — The handoff can't be used here: it belongs to another tenant or device, or its key doesn't match. Start the device sign-in again from the right place.
+     */
+    401: DenyHandoffError;
+    /**
+     * - `origin-mismatch` — The request's `Origin` isn't this server's origin, so the handoff was refused. Deny it from the server's own origin.
+     */
+    403: DenyHandoffError;
+    /**
+     * - `tenant-not-found` — The tenant this handoff is for no longer exists. Start the device sign-in again.
+     */
+    404: DenyHandoffError;
+    /**
+     * - `handoff-changed` — The handoff changed while it was being denied. Reload it and deny it again.
+     * - `handoff-finished` — The handoff was already decided. Start a new device sign-in if the device still needs one.
+     */
+    409: DenyHandoffError;
+    /**
+     * The request body is larger than its limit.
+     */
+    413: unknown;
+    /**
+     * The request body is not `application/json`.
+     */
+    415: unknown;
+    /**
+     * - `internal-error` — The server failed unexpectedly. The detail says what failed; retry later, and report it if it keeps happening.
+     */
+    500: DenyHandoffError;
+};
+
+export type DenyHandoffError2 = DenyHandoffErrors[keyof DenyHandoffErrors];
+
+export type DenyHandoffResponses = {
+    /**
+     * The outcome, `denied`.
+     */
+    200: HandoffOutcome;
+};
+
+export type DenyHandoffResponse = DenyHandoffResponses[keyof DenyHandoffResponses];
+
 export type OauthDeviceAuthorizationData = {
     body: DeviceAuthorizationRequest;
     path?: never;
@@ -6407,7 +7661,7 @@ export type OauthTokenErrors = {
     /**
      * The request is malformed: a path parameter, query parameter, header or body could not be decoded. The body is a `DecodeError` with a `message` and the `location` that failed (`path`, `query`, `headers` or `body`). Fix that part and retry.
      *
-     * - `authorization_pending` — The user hasn't approved the sign-in yet. Wait for the poll interval and poll again.
+     * - `authorization_pending` — The user hasn't confirmed the sign-in yet. Wait for the poll interval and poll again.
      * - `access_denied` — The user refused the sign-in. Stop polling; the device code can't be used again.
      * - `expired_token` — The device code expired or was already used. Start a new device sign-in.
      * - `invalid_grant` — The request is malformed, or its device code or DPoP proof doesn't match the sign-in. Start the device sign-in again.

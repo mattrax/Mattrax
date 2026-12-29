@@ -641,6 +641,7 @@ impl World {
         match job {
             Job::Purge => {
                 mttx_api_backend::purge::run_once(&state).await;
+                self.audit.purged_at = Some(self.shared.clock.now());
                 self.coverage.insert("job-purge");
                 self.resync_purged(true).await?;
             }

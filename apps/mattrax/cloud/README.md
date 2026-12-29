@@ -87,7 +87,7 @@ same origin, so it stays within the `connect-src 'self'` CSP and filter lists
 don't block it. The server forwards only `Content-Type`, `Content-Encoding`,
 `User-Agent` and `X-Forwarded-For`, so cookies and `Authorization` never
 reach PostHog. Autocapture, session replay and heatmaps are off, query strings
-are dropped from captured URLs and the enrollment and approval paths (`/enroll/:token` and `/approvals/:id`) are redacted from paths.
+are dropped from captured URLs and the enrollment and handoff paths (`/enroll/:token` and `/handoff/:id`) are redacted from paths.
 
 ## IAM role
 

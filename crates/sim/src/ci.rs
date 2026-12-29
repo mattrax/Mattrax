@@ -78,7 +78,7 @@ impl CiIssuer {
         }
     }
 
-    fn url(self) -> String {
+    pub(crate) fn url(self) -> String {
         format!("https://{}", self.host())
     }
 
@@ -102,7 +102,7 @@ pub enum CiAudience {
 }
 
 impl CiAudience {
-    fn value(self) -> String {
+    pub(crate) fn value(self) -> String {
         match self {
             Self::Default => PUBLIC_URL.to_owned(),
             Self::Custom => CUSTOM_AUDIENCE.to_owned(),
@@ -129,7 +129,7 @@ pub enum CiSubject {
 }
 
 impl CiSubject {
-    fn value(self) -> String {
+    pub(crate) fn value(self) -> String {
         match self {
             Self::Main => "repo:acme/fleet:ref:refs/heads/main".to_owned(),
             Self::Branch => "repo:acme/fleet:pull_request".to_owned(),
@@ -790,7 +790,7 @@ impl World {
         if let Some(body) = body {
             request = request.json(body);
         }
-        self.finish(&label, request).await
+        self.finish(path, &label, request).await
     }
 
     /// Whether the depot holds `tenant` as soft-deleted, or not at all.

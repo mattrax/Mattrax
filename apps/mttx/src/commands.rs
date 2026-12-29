@@ -21,6 +21,7 @@ use mttx_domain::TenantId;
 use crate::error::{Error, Reported, Usage};
 
 mod apple;
+mod audit;
 mod auth;
 mod definitions;
 mod deployment;
@@ -77,6 +78,7 @@ const COMMANDS: &[Node] = &[
     tenant::COMMAND,
     domains::COMMAND,
     devices::COMMAND,
+    audit::COMMAND,
     policies::COMMAND,
     definitions::COMMAND,
     version::COMMAND,

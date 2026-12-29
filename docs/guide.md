@@ -233,7 +233,7 @@ A deployment is an immutable snapshot of your configuration. It moves through a 
 | Active | The configuration devices are syncing to. Only one deployment is active at a time. |
 | Superseded | Was active, and a later approval replaced it. |
 
-Approving a deployment activates it. Every activation is recorded with who approved it, so the history shows who changed what and when.
+Approving a deployment activates it. Every activation is recorded with who approved it, so the history shows who changed what and when. The [audit log](./management/audit-log.md) keeps the same record, along with every other change, sign-in and sensitive read.
 
 Useful commands:
 
@@ -290,6 +290,7 @@ These permissions can be granted:
 | `devices:self-enroll` | Enroll a device as its user. |
 | `apns:read` | Read the APNs certificate state. |
 | `apns:write` | Create and import APNs requests. |
+| `audit:read` | List and get audit events, and follow the live stream. See the [audit log](./management/audit-log.md). |
 | `tenants:write` | Delete and restore the tenant. |
 | `billing:manage` | Manage the tenant's Mattrax Cloud billing on mattrax.app. The server never checks it; it reports it when Cloud Services asks. |
 
@@ -413,7 +414,7 @@ Other CI systems work the same way. Add a token provider for their issuer, pin `
 - Create deployments, but never approve them. To roll back, approve an earlier one only when asked.
 - Never run device actions, such as a wipe, unless asked.
 
-Agents use the same `mttx` commands you do, so they can check their own work. Approval stays with you. Edit `AGENTS.md` to add your organisation's own conventions.
+Agents use the same `mttx` commands you do, so they can check their own work. An agent with `audit:read` can also check why a device is in its current state with `mttx audit list` and `mttx audit tail`. Approval stays with you. Edit `AGENTS.md` to add your organisation's own conventions.
 
 ## Single sign-on
 

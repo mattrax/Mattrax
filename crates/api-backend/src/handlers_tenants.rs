@@ -3,27 +3,30 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mttx_api::access::{Admin, Caller, Restore, TenantCaller, TenantsWrite};
+use mttx_api::access::{Admin, Caller, Grant, TenantsWrite};
 use mttx_api::{
     CREATE_TENANT, CreateTenantRequest, DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, ListState,
-    Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView, Tenants,
+    Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantView, Tenants,
 };
+use mttx_authz::{DeletedTenant, Granted};
 use mttx_config_schema::{MATTRAX_PROVIDER, ResolvedConfig};
-use mttx_depot::machines::tenant::{Error as LifecycleError, Event as LifecycleEvent};
+use mttx_depot::machines::tenant::Error as LifecycleError;
 use mttx_depot::{NewDeployment, NewTenant, TenantCreate};
+use mttx_domain::audit::RequestOrigin;
 use mttx_domain::{Actor, Permission, Tenant, TenantId, Timestamp};
 use ruse::response::Created;
-use ruse::{Errors, Group, Handled, Responses, StatusCode};
+use ruse::{Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::json;
 
 use crate::auth::{
-    PublicLayer, SessionLayer, TenantLayer, internal, invalid_config, problem, problem_with,
-    tenant_not_found,
+    DeletedTenantLayer, PublicLayer, SessionLayer, TenantLayer, internal, invalid_config, problem,
+    problem_with, tenant_not_found,
 };
 use crate::creation::{self, Creator, GrantError, Screened, VerifiedGrant};
 use crate::deployment_prepare::{Stage, persist, prepare};
 use crate::http_util::OrInternal as _;
+use crate::origin::client_origin;
 use crate::services;
 use crate::state::ApiState;
 
@@ -78,6 +81,11 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     CREATE_TENANT.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let origin = client_origin(
+                req.peer_addr().map(|PeerAddr(addr)| addr.ip()),
+                &req.raw().headers,
+                &state.origin,
+            );
             let CreateTenantRequest {
                 tenant_id,
                 name,
@@ -142,7 +150,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 }
             };
 
-            match create_genesis(&state, &grant, &name, config).await? {
+            match create_genesis(&state, &grant, &name, config, origin).await? {
                 TenantCreated::Created(tenant) => Ok(Responses::new(tenant)),
                 TenantCreated::Exists { created_by } => {
                     existing_tenant(&state, &tenant_id, &created_by, &creator).await
@@ -230,6 +238,7 @@ pub(crate) async fn create_genesis(
     grant: &VerifiedGrant,
     name: &str,
     config: ResolvedConfig,
+    origin: Option<RequestOrigin>,
 ) -> Result<TenantCreated, Errors<()>> {
     let id = grant.tenant();
     let (checked, compilation) = prepare(state, id, config, Stage::Genesis).await?;
@@ -237,13 +246,21 @@ pub(crate) async fn create_genesis(
         .compile_access(&checked.config, &BTreeMap::new())
         .map_err(invalid_config)?;
     let bundles = persist(state, id, &checked, &compilation).await?;
+    let mattrax = state.mattrax_identity().unwrap_or_default();
+    let creator = state
+        .authority
+        .create_tenant(grant.identity(&mattrax, origin), id.clone());
     let created = state
         .depot
         .tenant_create(
+            &creator,
             NewTenant {
                 id: id.clone(),
                 name: name.to_owned(),
                 created_at: state.now(),
+                audit_retention_days: mttx_config_schema::audit_retention_days(
+                    &checked.config.tenant,
+                ),
             },
             NewDeployment {
                 id: state.new_id(),
@@ -270,7 +287,6 @@ pub(crate) async fn create_genesis(
                     .map(|android| android.policies.clone())
                     .unwrap_or_default(),
             },
-            &grant.actor(&state.mattrax_identity().unwrap_or_default()),
         )
         .await
         .or_internal()?;
@@ -291,8 +307,8 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     GET_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &TenantCaller = req.provided.get();
-            let TenantPath { tenant } = &req.path;
+            let grant: &Grant<Admin> = req.provided.get();
+            let tenant = grant.tenant();
             let record = state
                 .depot
                 .tenant_get(tenant)
@@ -319,9 +335,10 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     Some(mttx_services_sdk::Allowance::Unlimited) | None => None,
                 },
             };
+            let permissions = grant.principal().permissions();
             Ok(Responses::new(TenantView {
                 tenant: record,
-                permissions: permission_names(caller.permissions().iter().copied()),
+                permissions: permission_names(permissions.iter().copied()),
                 warnings,
                 services,
             }))
@@ -330,17 +347,10 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
 }
 
 /// The response to a lifecycle transition: the tenant after it, or why it was refused.
-async fn lifecycle_transition(
-    state: &ApiState,
-    tenant: &TenantId,
-    event: LifecycleEvent,
+fn lifecycle_outcome(
+    outcome: Result<Result<Option<Tenant>, LifecycleError>, mttx_depot::Error>,
 ) -> Result<Tenant, Errors<()>> {
-    match state
-        .depot
-        .tenant_transition(tenant, event, state.now())
-        .await
-        .or_internal()?
-    {
+    match outcome.or_internal()? {
         Ok(Some(tenant)) => Ok(tenant),
         Ok(None) => Err(tenant_not_found()),
         Err(LifecycleError::NotFound) => Err(tenant_not_found()),
@@ -365,20 +375,20 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     DELETE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let tenant =
-                lifecycle_transition(&state, &req.path.tenant, LifecycleEvent::Delete).await?;
+            let grant: &Grant<TenantsWrite> = req.provided.get();
+            let tenant = lifecycle_outcome(state.depot.tenant_delete(grant, state.now()).await)?;
             Ok(Responses::new(tenant))
         }
     })
 }
 
 fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantLayer::<Restore<TenantsWrite>>::new(&state);
+    let layer = DeletedTenantLayer::<TenantsWrite>::new(&state);
     RESTORE_TENANT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let tenant =
-                lifecycle_transition(&state, &req.path.tenant, LifecycleEvent::Restore).await?;
+            let grant: &Grant<TenantsWrite, DeletedTenant> = req.provided.get();
+            let tenant = lifecycle_outcome(state.depot.tenant_restore(grant, state.now()).await)?;
             Ok(Responses::new(tenant))
         }
     })

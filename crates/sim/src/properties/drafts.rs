@@ -25,7 +25,10 @@ impl World {
                 .map_err(|error| fail(error.to_string()))?
             {
                 let objects = depot
-                    .deployment_objects(&tenant.id, &id)
+                    .deployment_objects(
+                        &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(&tenant.id),
+                        &id,
+                    )
                     .await
                     .map_err(|error| fail(error.to_string()))?;
                 for (kind, sha256) in objects {
@@ -154,7 +157,10 @@ impl World {
         let objects = self
             .shared
             .depot
-            .deployment_objects(tenant, id)
+            .deployment_objects(
+                &mttx_testkit::tenant_grant::<mttx_authz::DeploymentsWrite>(tenant),
+                id,
+            )
             .await
             .map_err(|error| Failure::new("draft-hidden", error.to_string()))?;
         Ok(objects.is_empty())

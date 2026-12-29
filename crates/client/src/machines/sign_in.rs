@@ -40,7 +40,7 @@ pub enum GoneReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Approval {
+pub struct Handoff {
     pub user_code: String,
     pub verification_uri_complete: String,
 }
@@ -48,7 +48,7 @@ pub struct Approval {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Authorization {
     pub device_code: String,
-    pub approval: Approval,
+    pub handoff: Handoff,
     pub expires_in: u64,
     pub interval: u64,
 }
@@ -120,7 +120,7 @@ pub enum SignInState<F: Flow> {
     Starting {
         key: F::Key,
     },
-    AwaitingApproval {
+    AwaitingHandoff {
         device_code: String,
         key: F::Key,
         wait: WaitState,
@@ -147,7 +147,7 @@ pub enum SignInEvent<F: Flow> {
 pub enum SignInEffect<F: Flow> {
     CreateKey,
     RequestAuthorization { start: F::Start },
-    Announce(Approval),
+    Announce(Handoff),
     PollToken { device_code: String, key: F::Key },
     Sleep(Duration),
     Identify { pending: F::Pending },
@@ -163,7 +163,7 @@ impl<F: Flow> std::fmt::Debug for SignInEffect<F> {
             Self::RequestAuthorization { start } => {
                 f.debug_tuple("RequestAuthorization").field(start).finish()
             }
-            Self::Announce(approval) => f.debug_tuple("Announce").field(approval).finish(),
+            Self::Announce(handoff) => f.debug_tuple("Announce").field(handoff).finish(),
             Self::PollToken { .. } => f.write_str("PollToken"),
             Self::Sleep(duration) => f.debug_tuple("Sleep").field(duration).finish(),
             Self::Identify { .. } => f.write_str("Identify"),
@@ -189,7 +189,7 @@ fn gone<F: Flow>(reason: GoneReason) -> Next<SignIn<F>> {
 }
 
 fn waiting<F: Flow>(device_code: &str, key: &F::Key, wait: WaitState) -> Option<SignInState<F>> {
-    Some(SignInState::AwaitingApproval {
+    Some(SignInState::AwaitingHandoff {
         device_code: device_code.to_owned(),
         key: key.clone(),
         wait,
@@ -295,7 +295,7 @@ impl<F: Flow> Machine for SignIn<F> {
                 Ok(Next::new(
                     waiting(&authorization.device_code, key, wait),
                     vec![
-                        SignInEffect::Announce(authorization.approval),
+                        SignInEffect::Announce(authorization.handoff),
                         SignInEffect::PollToken {
                             device_code: authorization.device_code,
                             key: key.clone(),
@@ -304,7 +304,7 @@ impl<F: Flow> Machine for SignIn<F> {
                 ))
             }
             (
-                Some(SignInState::AwaitingApproval {
+                Some(SignInState::AwaitingHandoff {
                     device_code,
                     key,
                     wait,
@@ -329,7 +329,7 @@ impl<F: Flow> Machine for SignIn<F> {
                 )
             }
             (
-                Some(SignInState::AwaitingApproval {
+                Some(SignInState::AwaitingHandoff {
                     device_code,
                     key,
                     wait,
@@ -369,12 +369,12 @@ impl Flow for ServerFlow {
     const TRANSITIONS: &'static [Row] = mttx_machine::rows! {
         _ : Begin => CreatingKey,
         CreatingKey : KeyCreated => Starting,
-        Starting : Authorized => AwaitingApproval,
-        AwaitingApproval : Polled => AwaitingApproval,
-        AwaitingApproval : Polled => Saving,
-        AwaitingApproval : Polled => Gone,
-        AwaitingApproval : Due => AwaitingApproval,
-        AwaitingApproval : Due => Gone,
+        Starting : Authorized => AwaitingHandoff,
+        AwaitingHandoff : Polled => AwaitingHandoff,
+        AwaitingHandoff : Polled => Saving,
+        AwaitingHandoff : Polled => Gone,
+        AwaitingHandoff : Due => AwaitingHandoff,
+        AwaitingHandoff : Due => Gone,
         Saving : Saved => Saved,
     };
 
@@ -412,12 +412,12 @@ impl Flow for AccountFlow {
     type Saved = StoredAccount;
     const TRANSITIONS: &'static [Row] = mttx_machine::rows! {
         _ : Begin => Starting,
-        Starting : Authorized => AwaitingApproval,
-        AwaitingApproval : Polled => AwaitingApproval,
-        AwaitingApproval : Polled => Granted,
-        AwaitingApproval : Polled => Gone,
-        AwaitingApproval : Due => AwaitingApproval,
-        AwaitingApproval : Due => Gone,
+        Starting : Authorized => AwaitingHandoff,
+        AwaitingHandoff : Polled => AwaitingHandoff,
+        AwaitingHandoff : Polled => Granted,
+        AwaitingHandoff : Polled => Gone,
+        AwaitingHandoff : Due => AwaitingHandoff,
+        AwaitingHandoff : Due => Gone,
         Granted : Identified => Saving,
         Saving : Saved => Saved,
     };

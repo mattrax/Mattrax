@@ -14,7 +14,7 @@ Every setting comes from environment variables. A `.env` file in the working dir
 | Database URL | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` |
 | Storage URL | `MATTRAX_STORAGE_URL` | `fs://<data-dir>/storage` |
 | Secret key | `MATTRAX_SECRET_KEY` (base64 of 32 bytes, or `@/path`) | Debug: generated at `<data-dir>/secret.key`. Release: required. |
-| Restart handoff directory | `MATTRAX_RESTART_STATE_DIR` | `<data-dir>/run` |
+| Restart handoff directory | `MATTRAX_RESTART_STATE_DIR` | `<data-dir>/run`, or a short hashed directory under the OS temp directory when that is too long for a Unix control socket |
 | Cloud Services | `MATTRAX_SERVICES` (`on` or `off`) | `on`. The URL is `https://mattrax.app`; only debug builds read `MATTRAX_SERVICES_URL`. |
 | APNs endpoint | `MATTRAX_APNS_URL` | Apple production. For testing only. |
 | Web analytics | `MATTRAX_ANALYTICS` (`on` or `off`) | `off`. `on` loads PostHog in the web UI through the server's proxy. |
@@ -77,9 +77,11 @@ fails.
 listener and passes a duplicate to a new process over a Unix socket. Start the
 new binary with the same `MATTRAX_LISTEN_ADDR` and `MATTRAX_RESTART_STATE_DIR`
 while the old one runs; the old process keeps serving until the new process is
-ready, then drains and exits. Keep the state directory short (for example
+ready, then drains and exits. Keep an explicit state directory short (for example
 `/opt/mattrax/run`) because it holds a Unix control socket, and make it
-writable by the server user with mode `0700`.
+writable by the server user with mode `0700`. When `MATTRAX_RESTART_STATE_DIR` is
+unset and `<data-dir>/run` is too long, the server uses a short hashed directory
+under the OS temp directory derived from `MATTRAX_DATA_DIR`.
 
 SQLite uses WAL and a busy timeout, so the overlapping old/new processes can
 share the database during a handoff.

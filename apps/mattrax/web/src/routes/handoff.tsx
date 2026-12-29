@@ -3,23 +3,23 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText, errorMessage } from "~/components/layout";
-import { getApproval, isCode, postApproval, signInForm } from "~/lib/api";
-import type { ApprovalContext, DeviceOwnership } from "~/lib/api";
+import { confirmHandoff, denyHandoff, getHandoff, isCode, signInForm } from "~/lib/api";
+import type { HandoffContext, DeviceOwnership } from "~/lib/api";
 
-type Outcome = "approved" | "denied" | "wrong-code";
+type Outcome = "confirmed" | "denied" | "wrong-code";
 
-function requestLine(approval: ApprovalContext) {
-  if (approval.subject.kind === "android") {
-    const details = [approval.subject.model, approval.subject.os].filter(Boolean).join(", ");
+function requestLine(handoff: HandoffContext) {
+  if (handoff.subject.kind === "android") {
+    const details = [handoff.subject.model, handoff.subject.os].filter(Boolean).join(", ");
     const device = details ? ` (${details})` : "";
-    return `Enroll a device${device}${approval.tenant ? ` in ${approval.tenant.name}` : ""}.`;
+    return `Enroll a device${device}${handoff.tenant ? ` in ${handoff.tenant.name}` : ""}.`;
   }
-  return `This signs a terminal in to ${window.location.host} as you${approval.tenant ? ` for ${approval.tenant.name}` : ""}.`;
+  return `This signs a terminal in to ${window.location.host} as you${handoff.tenant ? ` for ${handoff.tenant.name}` : ""}.`;
 }
 
-export default function ApprovalPage() {
+export default function HandoffPage() {
   const params = useParams<{ id: string }>();
-  const [approval, setApproval] = createSignal<ApprovalContext | null | undefined>(undefined);
+  const [handoff, setHandoff] = createSignal<HandoffContext | null | undefined>(undefined);
   const [loadError, setLoadError] = createSignal<unknown>(null);
   const [code, setCode] = createSignal("");
   const [deviceUser, setDeviceUser] = createSignal<DeviceOwnership>("self");
@@ -29,29 +29,34 @@ export default function ApprovalPage() {
   const [outcome, setOutcome] = createSignal<Outcome | null>(null);
 
   const load = () =>
-    getApproval({ path: { approval: params.id } }).then(setApproval, (error_: unknown) => {
-      if (isCode(error_, "approval-not-found", "approval-finished")) setApproval(null);
+    getHandoff({ path: { handoff: params.id } }).then(setHandoff, (error_: unknown) => {
+      if (isCode(error_, "handoff-not-found", "handoff-finished")) setHandoff(null);
       else setLoadError(error_);
     });
 
   onSettled(() => {
-    document.title = "Approve · Mattrax";
+    document.title = "Confirm · Mattrax";
     void load();
   });
 
-  const decide = async (decision: "approve" | "deny") => {
+  const decide = async (decision: "confirm" | "deny") => {
     setBusy(true);
     setError(null);
     try {
-      const result = await postApproval({
-        path: { approval: params.id },
-        body: {
-          decision,
-          user_code: code().trim(),
-          ownership: approval()?.subject.kind === "android" ? deviceUser() : undefined,
-        },
-      });
-      setOutcome(decision === "approve" && result === "denied" ? "wrong-code" : result);
+      const result =
+        decision === "confirm"
+          ? await confirmHandoff({
+              path: { handoff: params.id },
+              body: {
+                user_code: code().trim(),
+                ownership: handoff()?.subject.kind === "android" ? deviceUser() : undefined,
+              },
+            })
+          : await denyHandoff({
+              path: { handoff: params.id },
+              body: { user_code: code().trim() },
+            });
+      setOutcome(decision === "confirm" && result === "denied" ? "wrong-code" : result);
     } catch (error_) {
       setError(error_);
       await load();
@@ -63,15 +68,15 @@ export default function ApprovalPage() {
   const shareBlocked = () => deviceUser() === "shared" && !confirmShared();
 
   const subtitle = () => {
-    const current = approval();
+    const current = handoff();
     return current ? requestLine(current) : undefined;
   };
 
   return (
-    <AuthCard title="Approve a request" subtitle={subtitle()}>
+    <AuthCard title="Confirm a request" subtitle={subtitle()}>
       <Show when={!loadError()} fallback={<ErrorText error={loadError()} />}>
         <Show
-          when={approval() !== null}
+          when={handoff() !== null}
           fallback={
             <div class="space-y-2 text-center">
               <p class="text-sm text-muted-foreground">
@@ -85,7 +90,7 @@ export default function ApprovalPage() {
             when={outcome()}
             fallback={
               <Show
-                when={approval()}
+                when={handoff()}
                 fallback={<p class="text-center text-sm text-muted-foreground">Loading…</p>}
               >
                 {(current) => (
@@ -107,8 +112,8 @@ export default function ApprovalPage() {
                                   signInForm({
                                     provider: provider.id,
                                     tenant: current().tenant?.id,
-                                    approval: params.id,
-                                    return_to: `/approvals/${params.id}`,
+                                    handoff: params.id,
+                                    return_to: `/handoff/${params.id}`,
                                   })
                                 }
                               >
@@ -189,9 +194,9 @@ export default function ApprovalPage() {
                             <Button
                               size="lg"
                               disabled={busy() || code().trim() === "" || shareBlocked()}
-                              onClick={() => void decide("approve")}
+                              onClick={() => void decide("confirm")}
                             >
-                              Approve
+                              Confirm
                             </Button>
                             <Button
                               size="lg"
@@ -212,8 +217,8 @@ export default function ApprovalPage() {
           >
             {(result) => (
               <p class="text-center text-sm text-muted-foreground">
-                {result() === "approved"
-                  ? "Approved. You can return to your terminal or device now."
+                {result() === "confirmed"
+                  ? "Confirmed. You can return to your terminal or device now."
                   : result() === "wrong-code"
                     ? "The code didn't match, so the request was denied. Start again from your terminal or device."
                     : "Denied. Nothing was enrolled or signed in."}
@@ -222,7 +227,7 @@ export default function ApprovalPage() {
           </Show>
         </Show>
       </Show>
-      <Show when={error() && !loadError() && approval() === null}>
+      <Show when={error() && !loadError() && handoff() === null}>
         <p class="text-center text-xs text-muted-foreground">{errorMessage(error())}</p>
       </Show>
     </AuthCard>

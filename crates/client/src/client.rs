@@ -15,14 +15,16 @@ use http::{HeaderValue, Method, StatusCode};
 use mttx_api::*;
 use mttx_config::ResolvedConfig;
 use mttx_config_schema::ProviderIdentity;
+use mttx_domain::audit::AuditEvent;
 use mttx_domain::{
-    Deployment, DeploymentDetail, SecretDetail, SecretVersionInfo, Tenant, TenantId,
+    AuditEventId, Deployment, DeploymentDetail, SecretDetail, SecretVersionInfo, Tenant, TenantId,
 };
 use mttx_egress::{Policy, Request, Response};
 use ruse::client::{Args, ClientError};
 use serde::de::DeserializeOwned;
 use url::Url;
 
+use crate::audit::AuditStream;
 use crate::context::{Context, GithubOidc};
 use crate::credentials::StoredCredential;
 use crate::dpop::DpopKey;
@@ -123,7 +125,7 @@ impl Client {
             .map(|(identity, credential)| (identity, credential))
     }
 
-    fn api_base(&self) -> String {
+    pub(crate) fn api_base(&self) -> String {
         format!("{}/api/v1", self.server)
     }
 
@@ -137,7 +139,7 @@ impl Client {
 
     /// The credential the next request presents: `MTTX_OIDC_TOKEN`, then the
     /// GitHub Actions token, then the stored session.
-    async fn current_auth(&self) -> Result<Auth, Error> {
+    pub(crate) async fn current_auth(&self) -> Result<Auth, Error> {
         if let Some(token) = &self.context.oidc_token {
             return Ok(Auth::Bearer(token.clone()));
         }
@@ -246,7 +248,7 @@ impl Client {
         }
     }
 
-    /// Starts a device sign-in. With a tenant, the approval offers that tenant's
+    /// Starts a device sign-in. With a tenant, the handoff offers that tenant's
     /// sign-in options. Without one, it offers Mattrax SSO when Cloud Services
     /// is on.
     pub async fn device_authorization(
@@ -759,6 +761,67 @@ impl Client {
             .and_then(take)
             .map_err(Error::from)
     }
+
+    /// One page of the tenant's audit events, newest first. `query` filters them in the
+    /// audit query syntax; `cursor` is the previous page's `next_cursor`.
+    pub async fn audit_list(
+        &self,
+        tenant: &TenantId,
+        query: Option<String>,
+        cursor: Option<String>,
+        limit: Option<u32>,
+    ) -> Result<AuditPage, CallError<ListAuditEventsError>> {
+        api!(
+            self,
+            LIST_AUDIT_EVENTS,
+            ListAuditEventsError,
+            TenantPath {
+                tenant: tenant.clone(),
+            },
+            ListAuditEventsQuery {
+                q: query,
+                cursor,
+                limit
+            },
+            ruse::NoPayload
+        )
+        .and_then(take)
+    }
+
+    /// The tenant's audit events as the server commits them: from now on, or after
+    /// `last_event_id` when given. `query` filters them as in [`Client::audit_list`].
+    /// The stream connects when it is first read and reconnects on its own.
+    pub fn audit_stream<'a>(
+        &'a self,
+        tenant: &TenantId,
+        query: Option<String>,
+        last_event_id: Option<AuditEventId>,
+    ) -> AuditStream<'a> {
+        AuditStream::new(
+            self,
+            tenant.clone(),
+            query,
+            last_event_id.map(|id| id.to_string()),
+        )
+    }
+
+    /// One audit event of the tenant.
+    pub async fn audit_get(
+        &self,
+        tenant: &TenantId,
+        event: &AuditEventId,
+    ) -> Result<AuditEvent, CallError<GetAuditEventError>> {
+        api!(
+            self,
+            GET_AUDIT_EVENT,
+            GetAuditEventError,
+            AuditEventPath {
+                tenant: tenant.clone(),
+                event: event.clone(),
+            }
+        )
+        .and_then(take)
+    }
 }
 
 fn take<T: 'static, E, Out, I>(responses: ruse::Responses<Out>) -> Result<T, CallError<E>>
@@ -801,6 +864,27 @@ fn map_ruse_error<E: EndpointError + DeserializeOwned, L: ruse::ResponseSet>(
 
 /// A failed response as the endpoint's typed error. A body that isn't one of
 /// its errors becomes the endpoint's HTTP error, with the body as its detail.
+/// A failed stream request or stream failure, as the stream's typed error. A
+/// session that expired is an expired session; a problem the endpoint doesn't
+/// declare is reported by its code and detail.
+pub(crate) fn stream_failure(status: StatusCode, body: &[u8]) -> CallError<StreamAuditEventsError> {
+    if let Ok(error) = serde_json::from_slice::<StreamAuditEventsError>(body) {
+        return CallError::Api(Box::new(ApiFailure { status, error }));
+    }
+    match serde_json::from_slice::<Problem>(body) {
+        Ok(problem) if problem.code == "session-expired" => {
+            CallError::Other(Error::SessionExpired {
+                detail: problem.detail,
+            })
+        }
+        Ok(problem) => CallError::Other(Error::Other(format!(
+            "{}: {}",
+            problem.code, problem.detail
+        ))),
+        Err(_) => typed_failure(status, body),
+    }
+}
+
 fn typed_failure<E: EndpointError + DeserializeOwned>(
     status: StatusCode,
     body: &[u8],

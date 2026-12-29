@@ -1,5 +1,6 @@
 use android_dm_policy::ManagementMode;
 use mttx_api::DeviceOwnership;
+use mttx_domain::audit::{AuditData, HandoffKind};
 use mttx_domain::{TenantId, Timestamp};
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 use serde::{Deserialize, Serialize};
@@ -36,7 +37,7 @@ pub struct AndroidDevice {
     pub mode: ManagementMode,
 }
 
-/// What an approval is for. A CLI approval is taken with the device secret it started with; an Android approval is granted to the device key it was started for.
+/// What a handoff is for. A CLI handoff is taken with the device secret it started with; an Android handoff is granted to the device key it was started for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Subject {
     Cli {
@@ -66,7 +67,7 @@ impl Subject {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ApprovalBase {
+pub struct HandoffBase {
     pub subject: Subject,
     pub user_code: String,
     pub started_at: Timestamp,
@@ -74,43 +75,72 @@ pub struct ApprovalBase {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Kind)]
-pub enum ApprovalState {
+pub enum HandoffState {
     Pending {
-        base: ApprovalBase,
+        base: HandoffBase,
     },
     SignedIn {
-        base: ApprovalBase,
+        base: HandoffBase,
         binding: String,
         sign_in: SignIn,
     },
-    Approved {
-        base: ApprovalBase,
+    Confirmed {
+        base: HandoffBase,
         sign_in: SignIn,
         ownership: Option<DeviceOwnership>,
     },
     Denied {
-        base: ApprovalBase,
+        base: HandoffBase,
     },
 }
 
-impl ApprovalState {
-    pub fn base(&self) -> &ApprovalBase {
+impl HandoffState {
+    pub fn base(&self) -> &HandoffBase {
         match self {
             Self::Pending { base }
             | Self::SignedIn { base, .. }
-            | Self::Approved { base, .. }
+            | Self::Confirmed { base, .. }
             | Self::Denied { base } => base,
         }
     }
 }
 
+/// A decision a browser made on a handoff, for the audit log: the handoff's tenant, the
+/// sign-in that decided it, and what the event says.
+pub struct Decided {
+    pub tenant: Option<TenantId>,
+    pub sign_in: SignIn,
+    pub data: AuditData,
+}
+
+/// The decision a transition made on a signed-in handoff, or `None` when it decided nothing.
+pub fn decided(from: &HandoffState, to: Option<&HandoffState>) -> Option<Decided> {
+    let HandoffState::SignedIn { base, sign_in, .. } = from else {
+        return None;
+    };
+    let handoff = match base.subject {
+        Subject::Cli { .. } => HandoffKind::Cli,
+        Subject::Android { .. } => HandoffKind::Android,
+    };
+    let data = match to? {
+        HandoffState::Confirmed { .. } => AuditData::HandoffConfirmed { handoff },
+        HandoffState::Denied { .. } => AuditData::HandoffDenied { handoff },
+        HandoffState::Pending { .. } | HandoffState::SignedIn { .. } => return None,
+    };
+    Some(Decided {
+        tenant: base.subject.tenant().cloned(),
+        sign_in: sign_in.clone(),
+        data,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
-    Approve,
+    Confirm,
     Deny,
 }
 
-/// Why an approver may not approve: a stable code and a message for the page.
+/// Why the handoff can't be confirmed: a stable code and a message for the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub code: &'static str,
@@ -158,33 +188,33 @@ pub enum Error {
     WrongKey,
 }
 
-pub struct Approval;
+pub struct Handoff;
 
 transitions! {
-    Approval {
+    Handoff {
         _ : Start => Pending,
         Pending : SignIn => SignedIn,
         SignedIn : SignIn => SignedIn,
-        SignedIn : Decide => Approved,
+        SignedIn : Decide => Confirmed,
         SignedIn : Decide => Denied,
-        Approved : Take => _,
-        Approved : Grant => Approved,
+        Confirmed : Take => _,
+        Confirmed : Grant => Confirmed,
     }
 }
 
-impl Machine for Approval {
-    type State = ApprovalState;
+impl Machine for Handoff {
+    type State = HandoffState;
     type Event = Event;
     type Effect = Effect;
     type Error = Error;
 
-    fn step(state: Option<&ApprovalState>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
+    fn step(state: Option<&HandoffState>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
         let now = Timestamp::from_offset_date_time(cx.now);
         let next = match (state, event) {
             (None, Event::Start { subject }) => {
                 let expires_at = now.add_seconds(subject.ttl_seconds());
-                ApprovalState::Pending {
-                    base: ApprovalBase {
+                HandoffState::Pending {
+                    base: HandoffBase {
                         subject,
                         user_code: random_code(cx),
                         started_at: now,
@@ -194,24 +224,24 @@ impl Machine for Approval {
             }
             (None, _) => return Err(Error::NotFound),
             (
-                Some(ApprovalState::Pending { base } | ApprovalState::SignedIn { base, .. }),
+                Some(HandoffState::Pending { base } | HandoffState::SignedIn { base, .. }),
                 Event::SignIn { binding, sign_in },
-            ) => ApprovalState::SignedIn {
+            ) => HandoffState::SignedIn {
                 base: base.clone(),
                 binding,
                 sign_in,
             },
             (
-                Some(ApprovalState::Approved { .. } | ApprovalState::Denied { .. }),
+                Some(HandoffState::Confirmed { .. } | HandoffState::Denied { .. }),
                 Event::SignIn { .. } | Event::Decide { .. },
             ) => {
                 return Err(Error::Finished);
             }
-            (Some(ApprovalState::Pending { .. }), Event::Decide { .. }) => {
+            (Some(HandoffState::Pending { .. }), Event::Decide { .. }) => {
                 return Err(Error::NotSignedIn);
             }
             (
-                Some(ApprovalState::SignedIn {
+                Some(HandoffState::SignedIn {
                     base,
                     binding: expected,
                     sign_in,
@@ -229,11 +259,11 @@ impl Machine for Approval {
                 }
                 if decision == Decision::Deny || normalize_code(&typed_code) != base.user_code {
                     return Ok(Next::new(
-                        Some(ApprovalState::Denied { base: base.clone() }),
+                        Some(HandoffState::Denied { base: base.clone() }),
                         Vec::new(),
                     ));
                 }
-                ApprovalState::Approved {
+                HandoffState::Confirmed {
                     base: base.clone(),
                     sign_in: sign_in.clone(),
                     ownership: ownership.map_err(Error::Forbidden)?,
@@ -256,28 +286,28 @@ impl Machine for Approval {
                     return Err(Error::InvalidGrant);
                 }
                 return match state {
-                    ApprovalState::Approved { .. } => Ok(Next::new(None, Vec::new())),
-                    ApprovalState::Denied { .. } => Err(Error::Denied),
-                    ApprovalState::Pending { .. } | ApprovalState::SignedIn { .. } => {
+                    HandoffState::Confirmed { .. } => Ok(Next::new(None, Vec::new())),
+                    HandoffState::Denied { .. } => Err(Error::Denied),
+                    HandoffState::Pending { .. } | HandoffState::SignedIn { .. } => {
                         Err(Error::Pending)
                     }
                 };
             }
             (Some(state), Event::Grant { tenant, device_key }) => {
-                let ApprovalState::Approved { base, .. } = state else {
+                let HandoffState::Confirmed { base, .. } = state else {
                     return Err(match state {
-                        ApprovalState::Denied { .. } => Error::Finished,
+                        HandoffState::Denied { .. } => Error::Finished,
                         _ => Error::Pending,
                     });
                 };
                 let Subject::Android {
-                    tenant: approval_tenant,
+                    tenant: handoff_tenant,
                     device,
                 } = &base.subject
                 else {
                     return Err(Error::InvalidGrant);
                 };
-                if approval_tenant.as_str() != tenant {
+                if handoff_tenant.as_str() != tenant {
                     return Err(Error::WrongTenant);
                 }
                 if device.device_public_key_spki != device_key {
@@ -329,17 +359,17 @@ mod tests {
         }
     }
 
-    struct ApprovalSpec;
+    struct HandoffSpec;
 
-    impl Spec for ApprovalSpec {
-        type Machine = Approval;
+    impl Spec for HandoffSpec {
+        type Machine = Handoff;
         type Key = String;
 
-        fn key(&self, state: Option<&ApprovalState>) -> String {
+        fn key(&self, state: Option<&HandoffState>) -> String {
             format!("{state:?}")
         }
 
-        fn events(&self, state: Option<&ApprovalState>, _now: OffsetDateTime) -> Vec<Event> {
+        fn events(&self, state: Option<&HandoffState>, _now: OffsetDateTime) -> Vec<Event> {
             let mut codes = vec!["WRONG".to_owned()];
             codes.extend(state.map(|state| state.base().user_code.clone()));
             let mut events = vec![
@@ -365,7 +395,7 @@ mod tests {
                 }
             }
             for binding in [Some("b1".to_owned()), Some("b2".to_owned()), None] {
-                for decision in [Decision::Approve, Decision::Deny] {
+                for decision in [Decision::Confirm, Decision::Deny] {
                     for typed_code in &codes {
                         for ownership in [
                             Ok(None),
@@ -408,7 +438,7 @@ mod tests {
             format!("{event:?}")
         }
 
-        fn invariant(&self, state: Option<&ApprovalState>) -> Result<(), String> {
+        fn invariant(&self, state: Option<&HandoffState>) -> Result<(), String> {
             let Some(state) = state else {
                 return Ok(());
             };
@@ -424,29 +454,29 @@ mod tests {
             }
         }
 
-        fn step(&self, stepped: &Stepped<'_, Approval>) -> Result<(), String> {
+        fn step(&self, stepped: &Stepped<'_, Handoff>) -> Result<(), String> {
             let Ok(next) = stepped.outcome else {
                 return Ok(());
             };
             match (stepped.from, stepped.event, next.state.as_ref()) {
                 (
-                    Some(ApprovalState::SignedIn {
+                    Some(HandoffState::SignedIn {
                         binding, sign_in, ..
                     }),
                     Event::Decide {
                         binding: decided, ..
                     },
-                    Some(ApprovalState::Approved {
-                        sign_in: approved_sign_in,
+                    Some(HandoffState::Confirmed {
+                        sign_in: confirmed_sign_in,
                         ..
                     }),
                 ) => {
                     if decided.as_deref() != Some(binding.as_str()) {
                         Err(format!(
-                            "approved under binding {decided:?}, signed in as {binding}"
+                            "confirmed under binding {decided:?}, signed in as {binding}"
                         ))
-                    } else if approved_sign_in != sign_in {
-                        Err("the approval changed the identity it was signed in with".to_owned())
+                    } else if confirmed_sign_in != sign_in {
+                        Err("the handoff changed the identity it was signed in with".to_owned())
                     } else {
                         Ok(())
                     }
@@ -458,7 +488,7 @@ mod tests {
                     },
                     None,
                 ) => match from {
-                    Some(ApprovalState::Approved { base, .. })
+                    Some(HandoffState::Confirmed { base, .. })
                         if matches!(
                             &base.subject,
                             Subject::Cli { device_secret_sha256: expected, .. }
@@ -472,13 +502,13 @@ mod tests {
                     )),
                 },
                 (Some(from), Event::Grant { tenant, device_key }, Some(to)) => {
-                    let ApprovalState::Approved { base, .. } = from else {
+                    let HandoffState::Confirmed { base, .. } = from else {
                         return Err(format!("a grant finished {from:?}"));
                     };
                     let grant_matches = matches!(
                         &base.subject,
-                        Subject::Android { tenant: approval_tenant, device }
-                            if approval_tenant.as_str() == tenant
+                        Subject::Android { tenant: handoff_tenant, device }
+                            if handoff_tenant.as_str() == tenant
                                 && device.device_public_key_spki == *device_key
                     );
                     if !grant_matches {
@@ -486,7 +516,7 @@ mod tests {
                             "a grant for {tenant}/{device_key} finished {from:?}"
                         ))
                     } else if to != from {
-                        Err("a grant changed the approval".to_owned())
+                        Err("a grant changed the handoff".to_owned())
                     } else {
                         Ok(())
                     }
@@ -495,10 +525,10 @@ mod tests {
             }
         }
 
-        fn terminal(&self, state: Option<&ApprovalState>) -> bool {
+        fn terminal(&self, state: Option<&HandoffState>) -> bool {
             match state {
-                None | Some(ApprovalState::Denied { .. }) => true,
-                Some(ApprovalState::Approved { base, .. }) => {
+                None | Some(HandoffState::Denied { .. }) => true,
+                Some(HandoffState::Confirmed { base, .. }) => {
                     matches!(base.subject, Subject::Android { .. })
                 }
                 Some(_) => false,
@@ -507,8 +537,8 @@ mod tests {
     }
 
     #[test]
-    fn approval_is_explored_without_violation_and_covers_its_table() {
-        let report = explore(&ApprovalSpec, Limits::default())
+    fn handoff_is_explored_without_violation_and_covers_its_table() {
+        let report = explore(&HandoffSpec, Limits::default())
             .unwrap_or_else(|violation| panic!("{violation}"));
         assert!(report.exhausted);
         assert_eq!(report.missing, Vec::new());

@@ -35,8 +35,8 @@ describe("renewFields", () => {
     expect(renewFields({ ...expired, signIn: undefined })).toBeNull();
   });
 
-  it("never redirects from sign-in, approval, enrollment or error pages", () => {
-    for (const pathname of ["/login", "/login/tnt_1", "/approvals/a", "/enroll/t", "/error"]) {
+  it("never redirects from sign-in, handoff, enrollment or error pages", () => {
+    for (const pathname of ["/login", "/login/tnt_1", "/handoff/a", "/enroll/t", "/error"]) {
       expect(renewFields({ ...expired, pathname })).toBeNull();
     }
   });

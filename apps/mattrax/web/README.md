@@ -1,7 +1,7 @@
 # Mattrax web UI
 
 The Solid 2 + Tailwind 4 client for the server's web UI. It contains the sign-in,
-approval and enrollment screens, and a small dashboard: create a tenant, switch
+handoff and enrollment screens, and a small dashboard: create a tenant, switch
 between tenants, account settings and one overview per tenant. Devices,
 deployments and the rest of a tenant are future work. They come once the design
 settles.
@@ -16,7 +16,7 @@ settles.
 | `/new` | Create a tenant. |
 | `/t/:tenant` | Tenant overview: name, your permissions, link status, billing and warnings. |
 | `/account` | Your identity, your permissions per tenant, theme, and sign out. |
-| `/approvals/:id` | Approve a terminal or Android device sign-in. |
+| `/handoff/:id` | Confirm a terminal or Android device sign-in. |
 | `/enroll/:token` | Enroll a device through a tenant's enrollment URL. |
 | `/error` | Error page. |
 

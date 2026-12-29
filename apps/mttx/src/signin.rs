@@ -22,11 +22,11 @@ pub fn open_browser(url: &str) {
 }
 
 /// Shows the sign-in code and link, and opens the link.
-pub fn announce(user_code: &str, approve_url: &str) {
-    println!("Open this URL in your browser and approve the sign-in:");
-    println!("  {approve_url}");
+pub fn announce(user_code: &str, confirm_url: &str) {
+    println!("Open this URL in your browser and confirm the sign-in:");
+    println!("  {confirm_url}");
     println!("Enter this code on that page: {user_code}");
-    open_browser(approve_url);
+    open_browser(confirm_url);
 }
 
 /// Reports a stored sign-in.
@@ -65,7 +65,7 @@ pub fn warn_software_key(reason: &str) {
 }
 
 /// Signs in to `server` and stores the session in place of any earlier one
-/// through the same provider. With `tenant`, the approval offers that
+/// through the same provider. With `tenant`, the handoff offers that
 /// tenant's sign-in options.
 pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Result<(), Error> {
     let context = crate::host::context()?;
@@ -75,7 +75,7 @@ pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Resul
         tenant,
         KeyStore::Hardware,
         |notice| match notice {
-            Notice::Approve(authorization) => announce(
+            Notice::Handoff(authorization) => announce(
                 &authorization.user_code,
                 &authorization.verification_uri_complete,
             ),

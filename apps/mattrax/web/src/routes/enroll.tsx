@@ -211,7 +211,7 @@ export default function EnrollPage() {
                                     <div class="space-y-4">
                                       <p class="text-sm text-muted-foreground">
                                         Install the Mattrax app on the device, then scan this code with
-                                        its camera or open the link on the device. You approve the
+                                        its camera or open the link on the device. You confirm the
                                         enrollment in the browser when the app asks.
                                       </p>
                                       <div class="flex justify-center rounded-md bg-white p-3">

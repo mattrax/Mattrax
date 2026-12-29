@@ -1,6 +1,9 @@
 //! Healing and liveness: after the faults stop and the timers run, every
 //! "eventually" holds.
 
+use mttx_authz::{Server, Sweep, System};
+use mttx_domain::audit::SystemTask;
+
 use crate::apple::REPUSH_SECONDS;
 use crate::world::{Failure, World};
 
@@ -13,10 +16,16 @@ impl World {
     pub(crate) async fn converged(&mut self) -> Result<(), Failure> {
         let now = self.now_unix();
         let at = self.shared.clock.now();
+        let sweep = mttx_authz::testing::mint::<Sweep, Server, System>(
+            System {
+                task: SystemTask::Sweep,
+            },
+            Server,
+        );
         let overdue = self
             .shared
             .depot
-            .apple_push_due(at.add_seconds(-REPUSH_SECONDS), 100)
+            .apple_push_due(&sweep, at.add_seconds(-REPUSH_SECONDS), 100)
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         if let Some((tenant, device)) = overdue.first() {
@@ -77,6 +86,7 @@ impl World {
             ));
         }
         self.converged_services().await?;
+        self.converged_audit().await?;
         self.coverage.insert("healed");
         Ok(())
     }

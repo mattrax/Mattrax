@@ -1,7 +1,7 @@
 //! Cloud Services, in process: Mattrax SSO through its IdP, what `mttx` calls
 //! with a Mattrax account (the device sign-in, the session and sign-out, ID
 //! tokens and creation grants), and the server's connection (`cloud.rs`).
-//! People act on it directly, as a browser on mattrax.app would: approving a
+//! People act on it directly, as a browser on mattrax.app would: confirming a
 //! device sign-in, opening the dashboard and a tenant's billing. Cloud Services
 //! holds no access: every answer about an account comes from the server, asked
 //! live over its connection.
@@ -56,7 +56,7 @@ const TENANTS_WRITE: &str = "tenants:write";
 struct DeviceCode {
     device_code: String,
     user_code: String,
-    /// Who approved it on mattrax.app.
+    /// Who confirmed it on mattrax.app.
     user: Option<String>,
     denied: bool,
     expires_at: i64,
@@ -342,16 +342,16 @@ impl ServicesFake {
         }
     }
 
-    /// The person signed in as `user` on mattrax.app approves or denies the
+    /// The person signed in as `user` on mattrax.app confirms or denies the
     /// device sign-in showing `user_code`.
-    pub(crate) fn decide_device(&self, user_code: &str, user: &str, approve: bool) {
+    pub(crate) fn decide_device(&self, user_code: &str, user: &str, confirm: bool) {
         let mut state = self.state();
         if let Some(device) = state
             .devices
             .iter_mut()
             .find(|device| device.user_code == user_code)
         {
-            if approve {
+            if confirm {
                 device.user = Some(user.to_owned());
             } else {
                 device.denied = true;

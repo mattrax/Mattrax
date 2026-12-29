@@ -475,8 +475,9 @@ async fn sign_in_protocol_is_its_own_group_and_internal_routes_are_marked() {
     }
     for (path, method) in [
         ("/internal/auth/sso/start", "post"),
-        ("/internal/auth/approvals/{approval}", "get"),
-        ("/internal/auth/approvals/{approval}", "post"),
+        ("/internal/handoffs/{handoff}", "get"),
+        ("/internal/handoffs/{handoff}/confirm", "post"),
+        ("/internal/handoffs/{handoff}/deny", "post"),
     ] {
         assert_eq!(
             document["paths"][path][method]["x-mattrax-internal"],
@@ -511,4 +512,47 @@ async fn public_document_leaves_out_internal_operations() {
             .all(|path| !path.starts_with("/internal"))
     );
     assert!(public["paths"]["/auth/sso/callback"]["get"].is_object());
+}
+
+fn tag_names(document: &Value) -> Vec<&str> {
+    document["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tag| tag["name"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn tags_are_in_sidebar_order_with_internal_last() {
+    let document = document().await;
+    let tags = tag_names(&document);
+    assert_eq!(
+        tags,
+        [
+            "Tenants",
+            "Deployments",
+            "Secrets",
+            "Domains",
+            "Devices",
+            "Audit",
+            "Apple",
+            "Auth",
+            "OAuth",
+            "Protocol",
+            "Internal",
+        ]
+    );
+
+    let mut public = document.clone();
+    mttx_api::openapi::hide_internal(&mut public);
+    assert_eq!(tag_names(&public), &tags[..10]);
+}
+
+#[tokio::test]
+async fn health_is_untagged() {
+    let document = document().await;
+    let health = &document["paths"]["/api/v1/health"]["get"];
+    assert_eq!(health["operationId"], "getHealth");
+    assert!(health.get("tags").is_none(), "health has tags: {health}");
 }

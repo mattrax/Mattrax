@@ -55,6 +55,7 @@ define_permissions! {
     ApnsWrite => "apns:write", "Create and import APNs requests";
     TenantsWrite => "tenants:write", "Delete and restore the tenant";
     BillingManage => "billing:manage", "Manage and cancel the tenant's subscription on Mattrax Cloud Services. The server publishes it and answers Cloud Services' checks; no server route needs it";
+    AuditRead => "audit:read", "Read the tenant's audit log";
 }
 
 /// A set of permissions.

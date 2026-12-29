@@ -9,7 +9,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 
-use super::{create_tenant, deployment_of, genesis};
+use super::{
+    bound_read, create_tenant, default_actor, deployment_of, genesis, grant_as, system_grant,
+};
+use mttx_authz::{DeploymentsWrite, Purge, SecretsWrite, TenantsCreate, TenantsWrite};
 
 use super::actor_for;
 use android_dm_policy::ManagementMode;
@@ -18,10 +21,9 @@ use mttx_domain::{DeploymentId, Sha256, TenantId};
 use mttx_domain::{SystemClock, SystemEntropy};
 
 use super::{
-    action_request, create_enrolled_device, create_test_tenant, email, envelope, ok, secret,
+    create_enrolled_device, create_test_tenant, email, envelope, ok, request_action, secret,
 };
-use super::{new_enrollment, new_id, test_now};
-use mttx_depot::machines::tenant::Event as LifecycleEvent;
+use super::{enrollment_grant, new_enrollment, new_id, test_now};
 use mttx_depot::{
     DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, Error, Expect,
     NewTenant, TenantCreate,
@@ -105,13 +107,14 @@ async fn concurrent_creates_of_one_id_create_one_tenant(depot: &Depot) {
         async move {
             depot
                 .tenant_create(
+                    &grant_as::<TenantsCreate>(&id.clone(), &actor_for(owner)),
                     NewTenant {
                         id: id.clone(),
                         name: "Race".to_owned(),
                         created_at: test_now(),
+                        audit_retention_days: 90,
                     },
                     genesis("race-genesis"),
-                    &actor_for(owner),
                 )
                 .await
         }
@@ -137,13 +140,16 @@ async fn concurrent_device_enrollments_of_one_key_create_one_device(depot: &Depo
         DeviceId::generate(&SystemClock, &SystemEntropy)
     );
     let results = race(|_| {
-        depot.device_enroll(new_enrollment(
-            &tenant,
-            ManagementMode::WorkProfile,
-            &key,
-            "race",
-            None,
-        ))
+        let grant = enrollment_grant(&tenant);
+        let key = key.clone();
+        async move {
+            depot
+                .device_enroll(
+                    &grant,
+                    new_enrollment(ManagementMode::WorkProfile, &key, "race", None),
+                )
+                .await
+        }
     })
     .await;
     assert_eq!(
@@ -166,13 +172,15 @@ async fn concurrent_device_enrollments_respect_max_devices(depot: &Depot) {
     let tenant = create_test_tenant(depot, "race limit").await;
     let results = race(|index| {
         let key = format!("spki-limit-{index}");
-        depot.device_enroll(new_enrollment(
-            &tenant,
-            ManagementMode::WorkProfile,
-            &key,
-            "limit",
-            Some(2),
-        ))
+        let grant = enrollment_grant(&tenant);
+        async move {
+            depot
+                .device_enroll(
+                    &grant,
+                    new_enrollment(ManagementMode::WorkProfile, &key, "limit", Some(2)),
+                )
+                .await
+        }
     })
     .await;
     assert_eq!(
@@ -215,18 +223,19 @@ async fn concurrent_purge_finishes_once(depot: &Depot) {
     let now = test_now();
     assert!(
         ok(depot
-            .tenant_transition(&id, LifecycleEvent::Delete, now)
+            .tenant_delete(&grant_as::<TenantsWrite>(&id, &default_actor()), now)
             .await)
         .is_ok()
     );
     let later = now.add_days(31);
-    let begun = race(|_| depot.tenant_transition(&id, LifecycleEvent::BeginPurge, later)).await;
+    let purge = system_grant::<Purge>(&id);
+    let begun = race(|_| depot.tenant_purge_begin(&purge, later)).await;
     assert_eq!(
         count(&begun, |result| matches!(result, Ok(Ok(Some(_))))),
         RACERS,
         "a racing purge begin was refused: {begun:?}"
     );
-    let finished = race(|_| depot.tenant_transition(&id, LifecycleEvent::FinishPurge, later)).await;
+    let finished = race(|_| depot.tenant_purge_finish(&purge, later)).await;
     let winners = count(&finished, |result| matches!(result, Ok(Ok(None))));
     assert_eq!(
         winners, 1,
@@ -237,9 +246,10 @@ async fn concurrent_purge_finishes_once(depot: &Depot) {
 async fn concurrent_deployments_get_distinct_versions(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Race deployments").await;
     let actor = actor_for(email("race-deployer"));
+    let writer = grant_as::<DeploymentsWrite>(&tenant, &actor);
     let results = race(|i| {
         let deployment = deployment_of(Sha256::from_bytes(format!("race-config-{i}").as_bytes()));
-        depot.deployment_create(&tenant, deployment, &actor)
+        depot.deployment_create(&writer, deployment)
     })
     .await;
     let mut versions: Vec<DeploymentId> = successes(results, "create deployment")
@@ -265,8 +275,8 @@ async fn concurrent_secret_creates_get_distinct_versions(depot: &Depot) {
     let envelopes: Vec<_> = (0..RACERS)
         .map(|i| envelope(&format!("racer-{i}")))
         .collect();
-    let author = actor_for(email("secret-author"));
-    let results = race(|i| depot.secret_create(&tenant, &name, &envelopes[i], &author)).await;
+    let writer = grant_as::<SecretsWrite>(&tenant, &actor_for(email("secret-author")));
+    let results = race(|i| depot.secret_create(&writer, &name, &envelopes[i])).await;
     let mut versions: Vec<u32> = successes(results, "create secret")
         .into_iter()
         .map(|info| info.version.get())
@@ -284,19 +294,18 @@ async fn concurrent_action_creates_queue_one_action(depot: &Depot) {
     let ids: Vec<String> = (0..RACERS)
         .map(|_| format!("race-lock-{}", new_id::<TenantId>()))
         .collect();
-    let results = race(|i| {
-        depot.device_action_create(action_request(
-            &tenant, &ids[i], &device_id, "lock", now, &actor,
-        ))
-    })
-    .await;
+    let results =
+        race(|i| request_action(depot, &tenant, &device_id, &ids[i], "lock", now, &actor)).await;
     let outcomes = successes(results, "create device action");
     let created = count(&outcomes, |o| {
         matches!(o, DeviceActionCreateOutcome::Created(_))
     });
     assert_eq!(created, 1, "queued {created} identical pending actions");
     assert_eq!(
-        ok(depot.device_action_list(&tenant, &device_id).await).len(),
+        ok(depot
+            .device_action_list(&bound_read(depot, &tenant, &device_id).await)
+            .await)
+        .len(),
         1
     );
 }

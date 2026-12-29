@@ -19,6 +19,8 @@ use crate::domain_connect;
 use crate::hosts::Hosts;
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
+use mttx_api::Grant;
+use mttx_authz::Granted;
 
 pub fn domains(state: Arc<ApiState>) -> Group<Domains> {
     Group::<Domains>::new()
@@ -230,8 +232,8 @@ fn get_domains(state: Arc<ApiState>) -> Handled<Domains> {
     GET_DOMAINS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let _caller: &mttx_api::TenantCaller = req.provided.get();
-            let id = &req.path.tenant;
+            let grant: &Grant<DeploymentsRead> = req.provided.get();
+            let id = grant.tenant();
             let tenant = state
                 .depot
                 .tenant_get(id)
@@ -263,8 +265,9 @@ fn get_domain_status(state: Arc<ApiState>) -> Handled<Domains> {
     GET_DOMAIN_STATUS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let _caller: &mttx_api::TenantCaller = req.provided.get();
-            let DomainPath { tenant: id, domain } = &req.path;
+            let grant: &Grant<DeploymentsRead> = req.provided.get();
+            let id = grant.tenant();
+            let DomainPath { domain, .. } = &req.path;
             let DomainStatusQuery { management_host } = req.query;
             let query = parse_domain_query(domain, management_host.as_deref()).map_err(
                 |error| match error {

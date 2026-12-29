@@ -6,6 +6,7 @@
 
 use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
+use mttx_authz::{DeviceProtocol, On};
 use mttx_domain::{CertificateId, DeviceId, EnrollmentSessionId, Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +19,7 @@ pub enum Resume {
     Enrolled,
 }
 
-/// The person a device is recorded against: the identity that approved its
+/// The person a device is recorded against: the identity that confirmed its
 /// enrollment. Absent for shared devices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrolledUser {
@@ -57,8 +58,8 @@ pub struct Android {
     pub mode: ManagementMode,
     /// The device's P-256 public key, base64 SPKI. Unique per tenant.
     pub public_key_spki: String,
-    /// The approval that enrolled the device.
-    pub approval_id: EnrollmentSessionId,
+    /// The handoff that enrolled the device.
+    pub handoff_id: EnrollmentSessionId,
     pub request_sequence: u64,
     pub facts: DeviceFacts,
     pub last_status_token: Option<Sha256>,
@@ -135,3 +136,14 @@ impl Device {
         }
     }
 }
+
+impl mttx_authz::Within<mttx_authz::Tenant> for Device {
+    fn within(&self, scope: &mttx_authz::Tenant) -> bool {
+        self.tenant_id == scope.id
+    }
+}
+
+/// A grant for one device's own protocol requests, bound to the device it names. The device
+/// is the grant's principal, so its events record it as the actor.
+pub type DeviceGrant =
+    mttx_authz::Grant<DeviceProtocol, On<Device, mttx_authz::Tenant>, mttx_authz::Device>;

@@ -162,12 +162,12 @@ impl From<&DiscoveryDocument> for DiscoverySnapshot {
 pub struct EnrollmentProgress {
     /// `url` for the tenant enrollment URL, `email` for work-email discovery.
     pub flow: String,
-    /// `discovering`, `starting`, `awaiting_approval` or `completing`.
+    /// `discovering`, `starting`, `awaiting_handoff` or `completing`.
     pub step: String,
     pub mode: Option<ManagementMode>,
-    /// The code the approver types in the browser. Shown on the device.
+    /// The code the person types in the browser. Shown on the device.
     pub user_code: Option<String>,
-    /// Where the approval page is.
+    /// Where the handoff page is.
     pub authorization_url: Option<String>,
     pub expires_at: Option<Timestamp>,
     pub discovery: Option<DiscoverySnapshot>,
@@ -286,11 +286,11 @@ mod tests {
             common: CommonSnapshot::default(),
             progress: EnrollmentProgress {
                 flow: "url".into(),
-                step: "awaiting_approval".into(),
+                step: "awaiting_handoff".into(),
                 mode: Some(ManagementMode::DeviceOwner),
                 user_code: Some("ABCD-1234".into()),
                 authorization_url: Some(format!(
-                    "https://mdm.example/approvals/{}",
+                    "https://mdm.example/handoff/{}",
                     android_dm_protocol::EnrollmentSessionId::from_label("ens_1")
                 )),
                 expires_at: None,

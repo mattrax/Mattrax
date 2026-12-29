@@ -3,12 +3,15 @@
 use std::future::Future;
 
 use super::*;
+use crate::auth::{DeviceGrant, device_grant, new_event_id};
+use mttx_authz::{Granted, audit_event};
 use mttx_depot::android::DeviceWake;
-use mttx_domain::EntropyRng;
+use mttx_domain::audit::{AuditData, CheckinMessage, Outcome, RequestOrigin};
+use mttx_domain::{DevicePlatform, EntropyRng};
 
 /// An authenticated, decrypted device request.
 pub(super) struct AuthenticatedRequest {
-    device: Device,
+    grant: DeviceGrant,
     payload: Vec<u8>,
     opened: envelope::OpenedRequest,
 }
@@ -18,6 +21,7 @@ pub(super) async fn authenticate_envelope(
     method: &str,
     path: &str,
     request: &EncryptedRequest,
+    origin: Option<RequestOrigin>,
 ) -> Result<AuthenticatedRequest, Response<RespBody>> {
     if request.v != envelope::ENVELOPE_VERSION {
         return Err(bad_request(
@@ -72,8 +76,15 @@ pub(super) async fn authenticate_envelope(
             "the request sequence is stale",
         ));
     }
+    let grant = device_grant(
+        state,
+        device.id.clone(),
+        DevicePlatform::Android,
+        device.tenant_id.clone(),
+        origin,
+    );
     Ok(AuthenticatedRequest {
-        device,
+        grant,
         payload: opened.payload.clone(),
         opened,
     })
@@ -106,21 +117,22 @@ async fn enveloped<Fut: Future<Output = ApiResult>>(
     method: &str,
     path: &str,
     body: &[u8],
-    handle: impl FnOnce(Device, Vec<u8>) -> Fut,
+    origin: Option<RequestOrigin>,
+    handle: impl FnOnce(DeviceGrant, Vec<u8>) -> Fut,
 ) -> Response<RespBody> {
     let request: EncryptedRequest = match decode_json(body) {
         Ok(request) => request,
         Err(response) => return response,
     };
     let AuthenticatedRequest {
-        device,
+        grant,
         payload,
         opened,
-    } = match authenticate_envelope(state, method, path, &request).await {
+    } = match authenticate_envelope(state, method, path, &request, origin).await {
         Ok(authenticated) => authenticated,
         Err(response) => return response,
     };
-    let result = handle(device, payload).await;
+    let result = handle(grant, payload).await;
     seal_http_response(state, &opened, result).await
 }
 
@@ -204,16 +216,47 @@ pub(super) async fn sync_device(
     method: &str,
     path: &str,
     body: &[u8],
+    origin: Option<RequestOrigin>,
 ) -> Response<RespBody> {
-    enveloped(state, method, path, body, |device, payload| async move {
-        sync_inner(state, &device, &payload).await
-    })
+    enveloped(
+        state,
+        method,
+        path,
+        body,
+        origin,
+        |grant, payload| async move { sync_inner(state, &grant, &payload).await },
+    )
     .await
 }
 
-async fn sync_inner(state: &ApiState, device: &Device, body: &[u8]) -> ApiResult {
+/// Records `device.checkin` for an authenticated check-in that changes no state. A check-in that
+/// changes state records it in the same transaction, in the depot.
+async fn check_in(
+    state: &ApiState,
+    grant: &DeviceGrant,
+    message: CheckinMessage,
+) -> Result<(), Response<RespBody>> {
+    let event = audit_event(
+        grant,
+        new_event_id(state),
+        state.now(),
+        Outcome::Success,
+        AuditData::DeviceCheckin {
+            device: grant.principal().device.clone(),
+            platform: DevicePlatform::Android,
+            message,
+        },
+    );
+    state
+        .depot
+        .audit_append(&event)
+        .await
+        .map_err(internal_error)
+}
+
+async fn sync_inner(state: &ApiState, grant: &DeviceGrant, body: &[u8]) -> ApiResult {
     let request: SyncRequest = decode_json(body)?;
-    let tenant = device.tenant_id.clone();
+    let tenant = grant.tenant().clone();
     let desired = desired_manifest(state, &tenant)
         .await
         .map_err(internal_error)?
@@ -255,8 +298,6 @@ async fn sync_inner(state: &ApiState, device: &Device, body: &[u8]) -> ApiResult
         .map(|statuses| StatusReport::new(statuses.clone()).token);
     let now = state.now();
     let update = DeviceSyncUpdate {
-        tenant_id: tenant.clone(),
-        device_id: device.id.clone(),
         manifest_token: request.manifest_token.clone(),
         status_token: status_token.clone(),
         statuses: request.statuses.clone(),
@@ -267,7 +308,7 @@ async fn sync_inner(state: &ApiState, device: &Device, body: &[u8]) -> ApiResult
     };
     let Some(outcome) = state
         .depot
-        .device_sync(update)
+        .device_sync(grant, update)
         .await
         .map_err(internal_error)?
     else {
@@ -300,27 +341,45 @@ pub(super) async fn unenroll_notice(
     method: &str,
     path: &str,
     body: &[u8],
+    event: &'static str,
+    origin: Option<RequestOrigin>,
 ) -> Response<RespBody> {
-    enveloped(state, method, path, body, |device, payload| async move {
-        if !payload.is_empty() {
-            let _notice: UnenrollNotice = decode_json(&payload)?;
-        }
-        let Some(unenrolled) = state
-            .depot
-            .device_unenrolled(&device.tenant_id, &device.id, state.now())
-            .await
-            .map_err(internal_error)?
-        else {
-            return Err(problem(
-                StatusCode::NOT_FOUND,
-                "device-not-found",
-                "device not found",
-            ));
-        };
-        Ok(ok(&UnenrollResponse {
-            state: unenrolled.state,
-        }))
-    })
+    enveloped(
+        state,
+        method,
+        path,
+        body,
+        origin,
+        |grant, payload| async move {
+            let reason = if payload.is_empty() {
+                None
+            } else {
+                decode_json::<UnenrollNotice>(&payload)?.reason
+            };
+            let Some(unenrolled) = state
+                .depot
+                .device_unenrolled(
+                    &grant,
+                    CheckinMessage::AndroidEvent {
+                        event: event.to_owned(),
+                    },
+                    reason,
+                    state.now(),
+                )
+                .await
+                .map_err(internal_error)?
+            else {
+                return Err(problem(
+                    StatusCode::NOT_FOUND,
+                    "device-not-found",
+                    "device not found",
+                ));
+            };
+            Ok(ok(&UnenrollResponse {
+                state: unenrolled.state,
+            }))
+        },
+    )
     .await
 }
 
@@ -329,6 +388,7 @@ pub(super) async fn events(
     method: &str,
     path: &str,
     headers: &http::HeaderMap,
+    origin: Option<RequestOrigin>,
 ) -> Response<RespBody> {
     let Some(header) = headers.get("x-mattrax-envelope") else {
         return unauthorized(
@@ -345,37 +405,46 @@ pub(super) async fn events(
     let Ok(request) = serde_json::from_slice::<EncryptedRequest>(&bytes) else {
         return bad_request("invalid-envelope", "invalid envelope JSON");
     };
-    let authenticated = match authenticate_envelope(state, method, path, &request).await {
+    let authenticated = match authenticate_envelope(state, method, path, &request, origin).await {
         Ok(authenticated) => authenticated,
         Err(response) => return response,
     };
+    let grant = authenticated.grant;
+    if let Err(response) = check_in(
+        state,
+        &grant,
+        CheckinMessage::AndroidEvent {
+            event: "events".to_owned(),
+        },
+    )
+    .await
+    {
+        return response;
+    }
     let depot = Arc::clone(&state.depot);
-    let tenant = authenticated.device.tenant_id.clone();
-    let device = authenticated.device.id.clone();
     let response_key = authenticated.opened.response_key;
     let context_hash = authenticated.opened.context_hash;
-    let initial = match depot.device_wake_get(&tenant, &device).await {
+    let initial = match depot.device_wake_get(&grant).await {
         Ok(Some(wake)) => wake.seq(),
         Ok(None) => return not_found(),
         Err(error) => return internal_error(error),
     };
     let entropy = Arc::clone(&state.entropy);
-    let stream_state = (depot, tenant, device, initial, tokio::time::Instant::now());
-    let stream = futures_util::stream::unfold(
-        stream_state,
-        move |(depot, tenant, device, last_seq, heartbeat)| {
+    let stream_state = (depot, grant, initial, tokio::time::Instant::now());
+    let stream =
+        futures_util::stream::unfold(stream_state, move |(depot, grant, last_seq, heartbeat)| {
             let response_key = response_key;
             let context_hash = context_hash;
             let entropy = Arc::clone(&entropy);
             async move {
                 loop {
-                    let wake = match depot.device_wake_get(&tenant, &device).await {
+                    let wake = match depot.device_wake_get(&grant).await {
                         Ok(Some(wake)) => wake,
                         Ok(None) => return None,
                         Err(error) => {
                             return Some((
                                 Err(std::io::Error::other(error.to_string())),
-                                (depot, tenant, device, last_seq, heartbeat),
+                                (depot, grant, last_seq, heartbeat),
                             ));
                         }
                     };
@@ -406,31 +475,24 @@ pub(super) async fn events(
                                 Ok::<_, std::io::Error>(Bytes::from(format!(
                                     "event: wake\ndata: {json}\n\n"
                                 ))),
-                                (
-                                    depot,
-                                    tenant,
-                                    device,
-                                    Some(seq),
-                                    tokio::time::Instant::now(),
-                                ),
+                                (depot, grant, Some(seq), tokio::time::Instant::now()),
                             ),
                             Err(error) => (
                                 Err(std::io::Error::other(error)),
-                                (depot, tenant, device, last_seq, heartbeat),
+                                (depot, grant, last_seq, heartbeat),
                             ),
                         });
                     }
                     if heartbeat.elapsed() >= Duration::from_secs(15) {
                         return Some((
                             Ok(Bytes::from_static(SSE_HEARTBEAT.as_bytes())),
-                            (depot, tenant, device, last_seq, tokio::time::Instant::now()),
+                            (depot, grant, last_seq, tokio::time::Instant::now()),
                         ));
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
             }
-        },
-    );
+        });
     let body = Body::from_stream(stream);
     Response::builder()
         .status(StatusCode::OK)

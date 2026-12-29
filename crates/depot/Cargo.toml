@@ -17,6 +17,7 @@ mysql = ["mttx-sql/mysql"]
 android-dm-declarations = { path = "../android-dm-declarations" }
 android-dm-policy = { path = "../android-dm-policy", default-features = false }
 android-dm-protocol = { path = "../android-dm-protocol" }
+mttx-authz.workspace = true
 mttx-domain = { workspace = true, features = ["sql"] }
 mttx-machine.workspace = true
 mttx-sql = { workspace = true, features = ["serde"] }
@@ -25,5 +26,6 @@ serde_json = "1"
 time = "0.3"
 
 [dev-dependencies]
+mttx-authz = { workspace = true, features = ["testing"] }
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
 tokio = { version = "1", features = ["macros", "rt"] }

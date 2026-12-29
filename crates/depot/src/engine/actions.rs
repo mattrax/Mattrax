@@ -1,9 +1,14 @@
 use android_dm_protocol::{CommandId, CommandOutcome, DeviceId};
-use mttx_domain::{CommandKind, DeviceActionKind, DeviceActionState};
+use mttx_authz::{DevicesManage, DevicesRead, Grant, Granted, On, Requirement, Tenant};
+use mttx_domain::audit::{AuditData, Outcome};
+use mttx_domain::{CommandKind, DeviceActionKind, DeviceActionState, DevicePlatform};
 
+use super::devices::leaves_management;
 use super::*;
 use crate::AppleStatus;
-use crate::device::Device;
+use crate::actions::{DeviceActionRequest, NewDeviceCommand};
+use crate::apple::{AppleCommandReport, apple_request_type, command_status, fact_changes};
+use crate::device::{Device, DeviceChange, DeviceGrant};
 use crate::machines::device as machine;
 use crate::machines::device_action::{DeviceAction, Event};
 use crate::machines::{Stored, step};
@@ -195,130 +200,281 @@ fn apple_commands() -> Vec<CommandKind> {
         .collect()
 }
 
+/// Applies an Apple device's answer to a command it was sent, in the caller's transaction. Returns
+/// the answered command, or `None` unless the device was sent it and it is still awaiting an answer.
+pub(super) async fn answer_command(
+    tx: &mut Transaction,
+    tenant: &TenantId,
+    device_id: &DeviceId,
+    record: DeviceActionRecord,
+    status: AppleStatus,
+    result: Option<String>,
+    now: Timestamp,
+) -> Result<Option<DeviceActionRecord>, Error> {
+    if record.delivered_at.is_none() {
+        return Ok(None);
+    }
+    let (event, point) = match status {
+        AppleStatus::NotNow => (Event::NotNow { at: now }, None),
+        AppleStatus::Acknowledged => (
+            Event::Acknowledged {
+                outcome: CommandOutcome::Completed,
+                detail: None,
+                at: now,
+            },
+            Some(machine::ActionPoint::Completed),
+        ),
+        AppleStatus::Error | AppleStatus::CommandFormatError | AppleStatus::Idle => (
+            Event::Acknowledged {
+                outcome: CommandOutcome::Failed,
+                detail: Some(result.clone().unwrap_or_else(|| status.as_str().to_owned())),
+                at: now,
+            },
+            Some(machine::ActionPoint::Failed),
+        ),
+    };
+    let Some(mut next) = step::<DeviceAction, _>(&record, event, now)? else {
+        return Ok(None);
+    };
+    if status != AppleStatus::NotNow {
+        next.result = result;
+    }
+    write_device_action_state(&mut *tx, &mut next).await?;
+    if let Some(point) = point {
+        move_for_action(&mut *tx, tenant, device_id, next.action_type, point, now).await?;
+    }
+    Ok(Some(next))
+}
+
 impl Depot {
-    /// Create a device action, or return the pending one of the same type.
-    pub async fn device_action_create(
+    /// Inserts a device action into the caller's transaction. Returns the pending
+    /// action of the same type instead when there is one, and writes nothing then.
+    async fn create_action_in(
         &self,
+        tx: &mut Transaction,
         action: NewDeviceAction,
     ) -> Result<DeviceActionCreateOutcome, Error> {
-        op("create device action", async {
-            let NewDeviceAction {
-                id,
-                tenant_id,
-                device_id,
-                action_type,
-                parameters,
-                encrypted_secret,
-                requested_at,
-                requested_by,
-            } = action;
-            let mut tx = begin_tx(&self.pool).await?;
-            let lock = self.pool.dialect().lock();
-            let device_sql = format!(
-                "SELECT {} FROM devices WHERE tenant_id = ? AND id = ?{lock}",
-                DeviceRow::COLUMNS
-            );
-            let Some(mut device) = mttx_sql::query(device_sql.as_str())
-                .bind(&tenant_id)
-                .bind(Text(device_id.clone()))
-                .fetch_optional::<DeviceRow>(&mut tx)
-                .await?
-                .map(Device::try_from)
-                .transpose()?
-            else {
-                return Ok(DeviceActionCreateOutcome::DeviceNotFound);
-            };
-            let pending = mttx_sql::query(format!(
-                "SELECT {} FROM device_actions
+        let NewDeviceAction {
+            id,
+            tenant_id,
+            device_id,
+            action_type,
+            parameters,
+            encrypted_secret,
+            requested_at,
+            requested_by,
+        } = action;
+        let lock = self.pool.dialect().lock();
+        let device_sql = format!(
+            "SELECT {} FROM devices WHERE tenant_id = ? AND id = ?{lock}",
+            DeviceRow::COLUMNS
+        );
+        let Some(mut device) = mttx_sql::query(device_sql.as_str())
+            .bind(&tenant_id)
+            .bind(Text(device_id.clone()))
+            .fetch_optional::<DeviceRow>(&mut *tx)
+            .await?
+            .map(Device::try_from)
+            .transpose()?
+        else {
+            return Ok(DeviceActionCreateOutcome::DeviceNotFound);
+        };
+        let pending = mttx_sql::query(format!(
+            "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ? AND action_type = ?
            AND state NOT IN ({terminal})
          ORDER BY requested_at, id LIMIT 1",
-                DeviceActionRow::COLUMNS,
-                terminal = sql_list(CommandState::TERMINAL, CommandState::as_str),
-            ))
-            .bind(&tenant_id)
-            .bind(Text(device_id.clone()))
-            .bind(Text(action_type))
-            .fetch_optional::<DeviceActionRow>(&mut tx)
-            .await?;
-            if let Some(row) = pending {
-                return Ok(DeviceActionCreateOutcome::AlreadyPending(row.into()));
-            }
-            let cx = crate::machines::machine_cx(requested_at);
-            let created = crate::machines::machine_run::<DeviceAction>(None, Event::Create, &cx)
-                .map_err(|_| Error::data("device action creation was refused"))?;
-            let created_state = created
-                .to()
-                .ok_or_else(|| Error::data("device action creation produced no state"))?;
-            mttx_sql::query(
-                "INSERT INTO device_actions
+            DeviceActionRow::COLUMNS,
+            terminal = sql_list(CommandState::TERMINAL, CommandState::as_str),
+        ))
+        .bind(&tenant_id)
+        .bind(Text(device_id.clone()))
+        .bind(Text(action_type))
+        .fetch_optional::<DeviceActionRow>(&mut *tx)
+        .await?;
+        if let Some(row) = pending {
+            return Ok(DeviceActionCreateOutcome::AlreadyPending(row.into()));
+        }
+        let cx = crate::machines::machine_cx(requested_at);
+        let created = crate::machines::machine_run::<DeviceAction>(None, Event::Create, &cx)
+            .map_err(|_| Error::data("device action creation was refused"))?;
+        let created_state = created
+            .to()
+            .ok_or_else(|| Error::data("device action creation produced no state"))?;
+        mttx_sql::query(
+            "INSERT INTO device_actions
             (id, tenant_id, device_id, action_type, parameters, encrypted_secret,
              requested_at, requested_by, state, version)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        )
+        .bind(Text(id.clone()))
+        .bind(&tenant_id)
+        .bind(Text(device_id.clone()))
+        .bind(Text(action_type))
+        .bind(parameters.as_str())
+        .bind(encrypted_secret.as_deref())
+        .bind(requested_at)
+        .bind(requested_by.as_ref().map(Json))
+        .bind(created_state.status().as_str())
+        .execute(&mut *tx)
+        .await?;
+        if device.android().is_some() {
+            wake_device(
+                &mut *tx,
+                &tenant_id,
+                &device_id,
+                WakeReason::CommandQueued,
+                requested_at,
             )
-            .bind(Text(id.clone()))
-            .bind(&tenant_id)
-            .bind(Text(device_id.clone()))
-            .bind(Text(action_type))
-            .bind(parameters.as_str())
-            .bind(encrypted_secret.as_deref())
-            .bind(requested_at)
-            .bind(requested_by.as_ref().map(Json))
-            .bind(created_state.status().as_str())
-            .execute(&mut tx)
             .await?;
-            if device.android().is_some() {
-                wake_device(
+        }
+        if apply_action_point(
+            &mut *tx,
+            &mut device,
+            action_type,
+            machine::ActionPoint::Created,
+            requested_at,
+        )
+        .await?
+        {
+            write_device(&mut *tx, &mut device).await?;
+        }
+        let record = load_device_action(&mut *tx, &tenant_id, &device_id, &id)
+            .await?
+            .ok_or_else(|| Error::data("created device action is missing"))?;
+        Ok(DeviceActionCreateOutcome::Created(record))
+    }
+
+    /// Queues an internal command for the grant's device, or returns the pending command of the
+    /// same type. Any grant on the device may queue one, since the command is the server's own
+    /// query. Records no event: administrator requests go through `device_action_request`.
+    pub async fn device_command_queue<R, P>(
+        &self,
+        grant: &Grant<R, On<Device, Tenant>, P>,
+        command: NewDeviceCommand,
+    ) -> Result<DeviceActionCreateOutcome, Error> {
+        op("queue device command", async {
+            let mut tx = begin_tx(&self.pool).await?;
+            let outcome = self
+                .create_action_in(
                     &mut tx,
-                    &tenant_id,
-                    &device_id,
-                    WakeReason::CommandQueued,
-                    requested_at,
+                    NewDeviceAction {
+                        id: command.id,
+                        tenant_id: grant.tenant().clone(),
+                        device_id: grant.scope().resource().id.clone(),
+                        action_type: command.action_type,
+                        parameters: command.parameters,
+                        encrypted_secret: command.encrypted_secret,
+                        requested_at: command.requested_at,
+                        requested_by: None,
+                    },
+                )
+                .await?;
+            tx.commit().await?;
+            Ok(outcome)
+        })
+        .await
+    }
+
+    /// Request an action for one device as an administrator. The `device_action.created`
+    /// event commits with a new action. A request that returns the pending action of the
+    /// same type records nothing.
+    pub async fn device_action_request(
+        &self,
+        grant: &Grant<DevicesManage, On<Device, Tenant>>,
+        request: DeviceActionRequest,
+    ) -> Result<DeviceActionCreateOutcome, Error> {
+        op("request device action", async {
+            let DeviceActionRequest {
+                id,
+                action,
+                parameters,
+                encrypted_secret,
+                requested_at,
+            } = request;
+            let device_id = grant.scope().resource().id.clone();
+            let mut tx = begin_tx(&self.pool).await?;
+            let outcome = self
+                .create_action_in(
+                    &mut tx,
+                    NewDeviceAction {
+                        id: id.clone(),
+                        tenant_id: grant.tenant().clone(),
+                        device_id: device_id.clone(),
+                        action_type: CommandKind::Action(action.kind()),
+                        parameters,
+                        encrypted_secret,
+                        requested_at,
+                        requested_by: Some(grant.principal().actor().clone()),
+                    },
+                )
+                .await?;
+            if let DeviceActionCreateOutcome::Created(_) = outcome {
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DeviceActionCreated {
+                        device: device_id,
+                        action: id,
+                        action_type: action,
+                    },
                 )
                 .await?;
             }
-            if apply_action_point(
-                &mut tx,
-                &mut device,
-                action_type,
-                machine::ActionPoint::Created,
-                requested_at,
-            )
-            .await?
-            {
-                write_device(&mut tx, &mut device).await?;
-            }
-            let record = load_device_action(&mut tx, &tenant_id, &device_id, &id)
-                .await?
-                .ok_or_else(|| Error::data("created device action is missing"))?;
             tx.commit().await?;
-            Ok(DeviceActionCreateOutcome::Created(record))
+            Ok(outcome)
         })
         .await
     }
 
-    pub async fn device_action_get(
+    /// One action of a bound device. The get-action route requires `devices:manage`,
+    /// because its response carries the PIN, so this accepts any requirement the grant holds.
+    pub async fn device_action_get<R: Requirement>(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &Grant<R, On<Device, Tenant>>,
         id: &CommandId,
     ) -> Result<Option<DeviceActionRecord>, Error> {
         op("get device action", async {
-            load_device_action(&self.pool, tenant, device_id, id).await
+            load_device_action(&self.pool, grant.tenant(), &grant.scope().resource().id, id).await
         })
         .await
     }
 
-    /// The device's requested actions, oldest first. Internal commands, such as
+    /// Records that the lock PIN of one of the bound device's actions was read, before the PIN is
+    /// returned. The read fails when the record can't be written.
+    pub async fn device_action_pin_read(
+        &self,
+        grant: &Grant<DevicesManage, On<Device, Tenant>>,
+        action: &CommandId,
+    ) -> Result<(), Error> {
+        op("record a device action PIN read", async {
+            let event = self.audit(
+                grant,
+                Outcome::Success,
+                AuditData::DeviceActionPinRead {
+                    device: grant.scope().resource().id.clone(),
+                    action: action.clone(),
+                },
+            );
+            self.audit_append(&event).await
+        })
+        .await
+    }
+
+    /// The bound device's requested actions, oldest first. Internal commands, such as
     /// Apple's DeviceInformation query, are left out.
     pub async fn device_action_list(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &Grant<DevicesRead, On<Device, Tenant>>,
     ) -> Result<Vec<DeviceActionRecord>, Error> {
         op("list device actions", async {
-            self.device_command_rows(tenant, device_id, " AND requested_by IS NOT NULL")
-                .await
+            self.device_command_rows(
+                grant.tenant(),
+                &grant.scope().resource().id,
+                " AND requested_by IS NOT NULL",
+            )
+            .await
         })
         .await
     }
@@ -352,10 +508,10 @@ impl Depot {
         Ok(rows.into_iter().map(DeviceActionRecord::from).collect())
     }
 
+    /// One page of the bound device's requested actions, newest first.
     pub async fn device_action_page(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &Grant<DevicesRead, On<Device, Tenant>>,
         filter: DeviceActionListFilter,
     ) -> Result<DeviceActionPage, Error> {
         op("list device action page", async {
@@ -364,8 +520,8 @@ impl Depot {
                 "SELECT {} FROM device_actions WHERE tenant_id = ? AND device_id = ? AND requested_by IS NOT NULL",
                 DeviceActionRow::COLUMNS
             ))
-            .bind(tenant)
-            .bind(Text(device_id.clone()));
+            .bind(grant.tenant())
+            .bind(Text(grant.scope().resource().id.clone()));
             if let Some(state) = filter.state {
                 query = match state {
                     DeviceActionState::Delivered => query.push(" AND state IN ('delivered', 'deferred')"),
@@ -392,10 +548,11 @@ impl Depot {
         .await
     }
 
-    /// Count the actions of each device that have not reached a final state. Devices with none are absent.
+    /// Count the actions of each device in the grant's tenant that have not reached a
+    /// final state. Devices with none are absent.
     pub async fn device_action_pending_counts(
         &self,
-        tenant: &TenantId,
+        grant: &Grant<DevicesRead>,
         device_ids: &[DeviceId],
     ) -> Result<std::collections::BTreeMap<DeviceId, u32>, Error> {
         op("count pending device actions", async {
@@ -411,7 +568,7 @@ impl Depot {
                 placeholders(device_ids.len()),
                 active = sql_list(CommandState::ACTIVE, CommandState::as_str),
             );
-            let mut query = mttx_sql::query(sql.as_str()).bind(tenant);
+            let mut query = mttx_sql::query(sql.as_str()).bind(grant.tenant());
             for device_id in device_ids {
                 query = query.bind(Text(device_id.clone()));
             }
@@ -428,14 +585,17 @@ impl Depot {
         .await
     }
 
+    /// Cancels a bound device's action before it is delivered. The
+    /// `device_action.cancelled` event commits with the cancel. A refused cancel records nothing.
     pub async fn device_action_cancel(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &Grant<DevicesManage, On<Device, Tenant>>,
         id: &CommandId,
         now: Timestamp,
     ) -> Result<DeviceActionCancelOutcome, Error> {
         op("cancel device action", async {
+            let tenant = grant.tenant();
+            let device_id = &grant.scope().resource().id;
             let mut tx = begin_tx(&self.pool).await?;
             let Some(record) = load_device_action(&mut tx, tenant, device_id, id).await? else {
                 return Ok(DeviceActionCancelOutcome::NotFound);
@@ -454,17 +614,26 @@ impl Depot {
                 now,
             )
             .await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceActionCancelled {
+                    device: device_id.clone(),
+                    action: id.clone(),
+                },
+            )
+            .await?;
             tx.commit().await?;
             Ok(DeviceActionCancelOutcome::Cancelled(updated))
         })
         .await
     }
 
-    /// Complete pending actions of one type when the device checks in.
+    /// Complete pending actions of one type when the grant's device checks in.
     pub async fn device_action_complete_pending(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &DeviceGrant,
         action_type: CommandKind,
         now: Timestamp,
     ) -> Result<Vec<DeviceActionRecord>, Error> {
@@ -479,8 +648,8 @@ impl Depot {
                 self.pool.dialect().lock(),
                 terminal = sql_list(CommandState::TERMINAL, CommandState::as_str),
             ))
-            .bind(tenant)
-            .bind(Text(device_id.clone()))
+            .bind(grant.tenant())
+            .bind(Text(grant.scope().resource().id.clone()))
             .bind(Text(action_type))
             .fetch_all::<DeviceActionRow>(&mut tx)
             .await?
@@ -504,23 +673,115 @@ impl Depot {
         .await
     }
 
-    /// Take the next Apple command for a device and mark it delivered. Oldest first.
-    /// Commands sent but not yet answered are sent again. With `skip_not_now`, deferred
-    /// commands wait for the device's next session.
-    pub async fn command_next(
+    /// Records an Apple device's command report in one transaction: the facts it answered, the
+    /// result of the command it named, and the next command to send. Records the check-in, then
+    /// `device.sync` for changed facts, `device.command_result` when the report names a command,
+    /// and `device.command_delivered` for a command handed out. Returns the command handed out,
+    /// or `None` when the device has none for this report. Commands sent but not yet answered
+    /// are sent again; with `NotNow`, deferred commands wait for the next session.
+    pub async fn apple_command_report(
         &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
+        grant: &DeviceGrant,
+        report: AppleCommandReport,
         now: Timestamp,
-        skip_not_now: bool,
     ) -> Result<Option<DeviceActionRecord>, Error> {
-        op("take next device command", async {
+        op("record Apple command report", async {
+            let tenant = grant.tenant();
+            let device_id = grant.scope().resource().id.clone();
             let mut tx = begin_tx(&self.pool).await?;
-            let states = if skip_not_now {
-                "'queued', 'delivered'"
-            } else {
-                "'queued', 'delivered', 'deferred'"
+            let Some(mut device) = load_device(&mut tx, tenant, &device_id)
+                .await?
+                .filter(|device| device.apple().is_some())
+            else {
+                return Err(Error::data("Apple device is missing"));
             };
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCheckin {
+                    device: device_id.clone(),
+                    platform: DevicePlatform::Apple,
+                    message: report.checkin,
+                },
+            )
+            .await?;
+            if let Some(facts) = report.facts {
+                let changed = device
+                    .apple()
+                    .map(|apple| fact_changes(&apple.facts, &facts))
+                    .unwrap_or_default();
+                apply_change(&mut device, DeviceChange::AppleFacts(facts), now)?;
+                write_device(&mut tx, &mut device).await?;
+                if !changed.is_empty() {
+                    self.record(
+                        &mut tx,
+                        grant,
+                        Outcome::Success,
+                        AuditData::DeviceSync {
+                            device: device_id.clone(),
+                            platform: DevicePlatform::Apple,
+                            applied: 0,
+                            failures: Vec::new(),
+                            facts: changed,
+                        },
+                    )
+                    .await?;
+                }
+            }
+            if let Some(command) = report.command {
+                let record = load_device_action(&mut tx, tenant, &device_id, &command).await?;
+                let request_type = record
+                    .as_ref()
+                    .and_then(|record| apple_request_type(record.action_type))
+                    .map(str::to_owned);
+                if let Some(record) = record {
+                    let before = load_device(&mut tx, tenant, &device_id)
+                        .await?
+                        .map(|device| device.state);
+                    answer_command(
+                        &mut tx,
+                        tenant,
+                        &device_id,
+                        record,
+                        report.status,
+                        report.result,
+                        now,
+                    )
+                    .await?;
+                    let after = load_device(&mut tx, tenant, &device_id)
+                        .await?
+                        .map(|device| device.state);
+                    if let (Some(before), Some(after)) = (before, after)
+                        && leaves_management(before, after)
+                    {
+                        self.record(
+                            &mut tx,
+                            grant,
+                            Outcome::Success,
+                            AuditData::DeviceUnenrolled {
+                                device: device_id.clone(),
+                                platform: DevicePlatform::Apple,
+                                reason: None,
+                            },
+                        )
+                        .await?;
+                    }
+                }
+                self.record(
+                    &mut tx,
+                    grant,
+                    Outcome::Success,
+                    AuditData::DeviceCommandResult {
+                        device: device_id.clone(),
+                        command,
+                        request_type,
+                        status: command_status(report.status),
+                        errors: report.errors,
+                    },
+                )
+                .await?;
+            }
             let next: Option<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
@@ -528,6 +789,11 @@ impl Depot {
          ORDER BY requested_at, id LIMIT 1{}",
                 DeviceActionRow::COLUMNS,
                 self.pool.dialect().lock(),
+                states = if report.status == AppleStatus::NotNow {
+                    "'queued', 'delivered'"
+                } else {
+                    "'queued', 'delivered', 'deferred'"
+                },
                 apple = sql_list(&apple_commands(), CommandKind::as_str),
             ))
             .bind(tenant)
@@ -536,69 +802,30 @@ impl Depot {
             .await?
             .map(DeviceActionRecord::from);
             let Some(record) = next else {
+                tx.commit().await?;
                 return Ok(None);
             };
             let event = Event::Delivered { at: now };
             let Some(mut delivered) = step::<DeviceAction, _>(&record, event, now)? else {
+                tx.commit().await?;
                 return Ok(None);
             };
             write_device_action_state(&mut tx, &mut delivered).await?;
+            let request_type = apple_request_type(delivered.action_type)
+                .ok_or_else(|| Error::data("Apple command has no request type"))?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::DeviceCommandDelivered {
+                    device: device_id,
+                    command: delivered.id.clone(),
+                    request_type: request_type.to_owned(),
+                },
+            )
+            .await?;
             tx.commit().await?;
             Ok(Some(delivered))
-        })
-        .await
-    }
-
-    /// Record an Apple device's answer to a command it was sent. Returns the
-    /// updated command, or None unless this device was sent it and it is still awaiting an answer.
-    pub async fn command_result(
-        &self,
-        tenant: &TenantId,
-        device_id: &DeviceId,
-        id: &CommandId,
-        status: AppleStatus,
-        result: Option<String>,
-        now: Timestamp,
-    ) -> Result<Option<DeviceActionRecord>, Error> {
-        op("record device command result", async {
-            let mut tx = begin_tx(&self.pool).await?;
-            let Some(record) = load_device_action(&mut tx, tenant, device_id, id).await? else {
-                return Ok(None);
-            };
-            if record.delivered_at.is_none() {
-                return Ok(None);
-            }
-            let (event, point) = match status {
-                AppleStatus::NotNow => (Event::NotNow { at: now }, None),
-                AppleStatus::Acknowledged => (
-                    Event::Acknowledged {
-                        outcome: CommandOutcome::Completed,
-                        detail: None,
-                        at: now,
-                    },
-                    Some(machine::ActionPoint::Completed),
-                ),
-                AppleStatus::Error | AppleStatus::CommandFormatError | AppleStatus::Idle => (
-                    Event::Acknowledged {
-                        outcome: CommandOutcome::Failed,
-                        detail: Some(result.clone().unwrap_or_else(|| status.as_str().to_owned())),
-                        at: now,
-                    },
-                    Some(machine::ActionPoint::Failed),
-                ),
-            };
-            let Some(mut next) = step::<DeviceAction, _>(&record, event, now)? else {
-                return Ok(None);
-            };
-            if status != AppleStatus::NotNow {
-                next.result = result;
-            }
-            write_device_action_state(&mut tx, &mut next).await?;
-            if let Some(point) = point {
-                move_for_action(&mut tx, tenant, device_id, next.action_type, point, now).await?;
-            }
-            tx.commit().await?;
-            Ok(Some(next))
         })
         .await
     }

@@ -2,6 +2,11 @@ use super::*;
 use crate::TenantRecord;
 use crate::machines::tenant::{self as machine, TenantState};
 use crate::machines::{machine_cx, machine_run};
+use mttx_authz::{
+    AllowanceRefresh, AuditSource, DeletedTenant, Grant, Granted, Identity, Purge, System,
+    TenantScoped, TenantsCreate, TenantsWrite,
+};
+use mttx_domain::audit::{AuditData, Outcome};
 
 sql_row! {
     struct TenantRow {
@@ -53,6 +58,8 @@ const PURGE_STATEMENTS: &[&str] = &[
     "DELETE FROM apple_issued_certificates WHERE tenant_id = ?",
     "DELETE FROM apple_ca WHERE tenant_id = ?",
     "DELETE FROM apple_user_channels WHERE tenant_id = ?",
+    "DELETE FROM audit_events WHERE tenant_id = ?",
+    "DELETE FROM audit_session_markers WHERE tenant_id = ?",
     "DELETE FROM deployment_activations WHERE tenant_id = ?",
     "DELETE FROM deployment_assets WHERE tenant_id = ?",
     "DELETE FROM deployment_object_deletions WHERE tenant_id = ?",
@@ -77,20 +84,26 @@ where
 }
 
 impl Depot {
-    /// Create a tenant with its genesis deployment, activated, in one transaction.
-    /// Returns `Exists` when the ID is already taken.
+    /// Creates a tenant with its genesis deployment, activated, in one transaction. The grant names
+    /// the tenant and its creator, and the tenant's `tenant.created` event commits with it. Returns
+    /// `Exists` when the ID is already taken, and records nothing then.
     pub async fn tenant_create(
         &self,
+        grant: &Grant<TenantsCreate, mttx_authz::Tenant, Identity>,
         tenant: NewTenant,
         genesis: NewDeployment,
-        created_by: &Actor,
     ) -> Result<TenantCreate, Error> {
         op("create tenant", async {
             let NewTenant {
                 id,
                 name,
                 created_at,
+                audit_retention_days,
             } = tenant;
+            if &id != grant.tenant() {
+                return Err(Error::data("the creation grant names another tenant"));
+            }
+            let created_by = grant.principal().actor().clone();
             let NewDeployment {
                 id: deployment,
                 config,
@@ -116,13 +129,14 @@ impl Depot {
             }
             let inserted = mttx_sql::query(
                 "INSERT INTO tenants
-            (id, name, domain, management_host, created_by, created_at, deleted_at, purge_started_at)
-         VALUES (?, ?, NULL, NULL, ?, ?, NULL, NULL)",
+            (id, name, domain, management_host, created_by, created_at, deleted_at, purge_started_at, audit_retention_days)
+         VALUES (?, ?, NULL, NULL, ?, ?, NULL, NULL, ?)",
             )
             .bind(&id)
             .bind(&name)
-            .bind(Json(created_by))
+            .bind(Json(&created_by))
             .bind(created_at)
+            .bind(i64::from(audit_retention_days))
             .execute(&mut tx)
             .await;
             if inserted.is_err() {
@@ -157,7 +171,7 @@ impl Depot {
             .bind(config)
             .bind(message.as_deref())
             .bind(created_at)
-            .bind(Json(created_by))
+            .bind(Json(&created_by))
             .bind(Json(warnings))
             .bind(android_manifest)
             .bind(apple_bundle)
@@ -168,7 +182,14 @@ impl Depot {
             .await?;
             write_policy_mappings(&mut tx, &id, &policies).await?;
             insert_objects(&mut tx, &id, &deployment, &objects).await?;
-            append_activation(&mut tx, &id, &deployment, created_by, created_at).await?;
+            append_activation(&mut tx, &id, &deployment, &created_by, created_at).await?;
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::TenantCreated { name: name.clone() },
+            )
+            .await?;
             tx.commit().await?;
 
             Ok(TenantCreate::Created(Tenant {
@@ -204,19 +225,46 @@ impl Depot {
         .await
     }
 
-    /// Replaces a tenant's Cloud Services allowance. Returns false if the tenant doesn't exist.
+    /// Replaces a tenant's Cloud Services allowance. Returns false if the tenant doesn't exist. A
+    /// value equal to the stored one changes nothing and records nothing. A change records
+    /// `tenant.allowance_changed` in the same transaction.
     pub async fn tenant_services_allowance_set(
         &self,
-        id: &TenantId,
+        grant: &Grant<AllowanceRefresh, mttx_authz::Tenant, System>,
         allowance: &str,
     ) -> Result<bool, Error> {
         op("set tenant services allowance", async {
-            let result = mttx_sql::query("UPDATE tenants SET services_allowance = ? WHERE id = ?")
+            let mut tx = begin_tx(&self.pool).await?;
+            let row: Option<(Option<String>,)> = mttx_sql::query(format!(
+                "SELECT services_allowance FROM tenants WHERE id = ?{}",
+                self.pool.dialect().lock()
+            ))
+            .bind(grant.tenant())
+            .fetch_optional::<(Option<String>,)>(&mut tx)
+            .await?;
+            let Some((before,)) = row else {
+                return Ok(false);
+            };
+            if before.as_deref() == Some(allowance) {
+                return Ok(true);
+            }
+            mttx_sql::query("UPDATE tenants SET services_allowance = ? WHERE id = ?")
                 .bind(allowance)
-                .bind(id)
-                .execute(&self.pool)
+                .bind(grant.tenant())
+                .execute(&mut tx)
                 .await?;
-            Ok(result.rows_affected() > 0)
+            self.record(
+                &mut tx,
+                grant,
+                Outcome::Success,
+                AuditData::TenantAllowanceChanged {
+                    before,
+                    after: Some(allowance.to_owned()),
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(true)
         })
         .await
     }
@@ -245,24 +293,106 @@ impl Depot {
             .filter(|tenant| tenant.deleted_at.is_none()))
     }
 
-    /// Applies a lifecycle event to a tenant at `now` in one transaction. The inner result
-    /// is the machine's verdict, and a refused event changes nothing. `Ok(None)` means the
-    /// tenant's rows are gone, which a finished purge leaves behind.
-    pub async fn tenant_transition(
+    /// Soft-deletes a live tenant. Its `tenant.deleted` event commits with the change. A refused
+    /// change returns the machine's error and records nothing.
+    pub async fn tenant_delete(
+        &self,
+        grant: &Grant<TenantsWrite>,
+        now: Timestamp,
+    ) -> Result<Result<Option<Tenant>, machine::Error>, Error> {
+        op("delete tenant", async {
+            self.recorded_transition(
+                grant,
+                machine::Event::Delete,
+                now,
+                AuditData::TenantDeleted {},
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Restores a deleted tenant inside its restore window. Its `tenant.restored` event commits with
+    /// the change.
+    pub async fn tenant_restore(
+        &self,
+        grant: &Grant<TenantsWrite, DeletedTenant>,
+        now: Timestamp,
+    ) -> Result<Result<Option<Tenant>, machine::Error>, Error> {
+        op("restore tenant", async {
+            self.recorded_transition(
+                grant,
+                machine::Event::Restore,
+                now,
+                AuditData::TenantRestored {},
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Begins the purge of a deleted tenant once its restore window has passed. The purge removes
+    /// the tenant's audit log, so it records no event.
+    pub async fn tenant_purge_begin(
+        &self,
+        grant: &Grant<Purge, mttx_authz::Tenant, System>,
+        now: Timestamp,
+    ) -> Result<Result<Option<Tenant>, machine::Error>, Error> {
+        op("begin tenant purge", async {
+            self.transition(grant.tenant(), machine::Event::BeginPurge, now)
+                .await
+        })
+        .await
+    }
+
+    /// Removes a purging tenant's rows. Returns `Ok(None)` once they are gone.
+    pub async fn tenant_purge_finish(
+        &self,
+        grant: &Grant<Purge, mttx_authz::Tenant, System>,
+        now: Timestamp,
+    ) -> Result<Result<Option<Tenant>, machine::Error>, Error> {
+        op("finish tenant purge", async {
+            self.transition(grant.tenant(), machine::Event::FinishPurge, now)
+                .await
+        })
+        .await
+    }
+
+    async fn recorded_transition<G>(
+        &self,
+        grant: &G,
+        event: machine::Event,
+        now: Timestamp,
+        data: AuditData,
+    ) -> Result<Result<Option<Tenant>, machine::Error>, Error>
+    where
+        G: Granted,
+        G::Principal: AuditSource,
+        G::Scope: TenantScoped,
+    {
+        let mut tx = begin_tx(&self.pool).await?;
+        let outcome = self
+            .tenant_step(&mut tx, grant.tenant(), event, now)
+            .await?;
+        if outcome.is_ok() {
+            self.record(&mut tx, grant, Outcome::Success, data).await?;
+            tx.commit().await?;
+        }
+        Ok(outcome)
+    }
+
+    async fn transition(
         &self,
         id: &TenantId,
         event: machine::Event,
         now: Timestamp,
     ) -> Result<Result<Option<Tenant>, machine::Error>, Error> {
-        op("transition tenant", async {
-            let mut tx = begin_tx(&self.pool).await?;
-            let outcome = self.tenant_step(&mut tx, id, event, now).await?;
-            if outcome.is_ok() {
-                tx.commit().await?;
-            }
-            Ok(outcome)
-        })
-        .await
+        let mut tx = begin_tx(&self.pool).await?;
+        let outcome = self.tenant_step(&mut tx, id, event, now).await?;
+        if outcome.is_ok() {
+            tx.commit().await?;
+        }
+        Ok(outcome)
     }
 
     async fn tenant_step(

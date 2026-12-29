@@ -1,0 +1,25 @@
+error[E0277]: the trait bound `(Read, Write): Implies<Audit, _>` is not satisfied
+  --> tests/ui/weaken_beyond_tuple.rs:32:46
+   |
+32 |     let _audit: Grant<Audit, _, _, _> = both.weaken();
+   |                                              ^^^^^^ the trait `Implies<Audit, _>` is not implemented for `(Read, Write)`
+   |
+   = help: the following other types implement trait `Implies<Q, I>`:
+             `(A,)` implements `Implies<A>`
+             `(A, B)` implements `Implies<A>`
+             `(A, B)` implements `Implies<B, There<Here>>`
+             `(A, B, C)` implements `Implies<A>`
+             `(A, B, C)` implements `Implies<B, There<Here>>`
+             `(A, B, C)` implements `Implies<C, There<There<Here>>>`
+             `(A, B, C, D)` implements `Implies<A>`
+             `(A, B, C, D)` implements `Implies<B, There<Here>>`
+           and $N others
+note: required by a bound in `Grant::<R, P, S, B>::weaken`
+  --> src/grant.rs
+   |
+   | impl<R, P, S, B> Grant<R, P, S, B> {
+...
+   |     pub fn weaken<Q, I>(&self) -> Grant<Q, P, S, B>
+   |     where
+   |         R: Implies<Q, I>,
+   |            ^^^^^^^^^^^^^ required by this bound in `Grant::<R, P, S, B>::weaken`

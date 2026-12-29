@@ -93,7 +93,7 @@ const PENDING_KEY = "mattrax.pending-tenant";
 
 function creationError(error: unknown): Error {
   if (isCode(error, "invalid-grant"))
-    return new Error("Mattrax Cloud Services' approval was not accepted. Start again.");
+    return new Error("Mattrax Cloud Services' confirmation was not accepted. Start again.");
   if (isCode(error, "tenant-id-taken"))
     return new Error("That tenant ID belongs to someone else. Start again.");
   if (isCode(error, "tenant-creation-off"))
@@ -109,7 +109,7 @@ function ServicesNotice(props: { health: ServicesHealth }) {
   return (
     <Show when={props.health.state === "disconnected"}>
       <Alert tone="warning">
-        This server isn't connected to Mattrax Cloud Services right now, so Mattrax can't approve a
+        This server isn't connected to Mattrax Cloud Services right now, so Mattrax can't create a
         new tenant until it reconnects.
       </Alert>
     </Show>
@@ -131,7 +131,7 @@ function ContinueWithMattrax(props: {
     sessionStorage.removeItem(PENDING_KEY);
     setName(grant.name);
     if (pending !== grant.tenantId) {
-      setError(new Error("This approval wasn't started from this browser tab. Start again."));
+      setError(new Error("This confirmation wasn't started from this browser tab. Start again."));
       return;
     }
     setBusy(true);

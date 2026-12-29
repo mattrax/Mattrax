@@ -103,14 +103,14 @@ fn progress_snapshot(flow: &EnrollFlow) -> EnrollmentProgress {
         }
         EnrollFlow::GeneratingKey(plan) => ("starting", plan),
         EnrollFlow::Signing { plan, .. } | EnrollFlow::Starting { plan, .. } => ("starting", plan),
-        EnrollFlow::AwaitingApproval(pending) => ("awaiting_approval", &pending.plan),
-        EnrollFlow::Approved(pending) | EnrollFlow::Completing(pending) => {
+        EnrollFlow::AwaitingHandoff(pending) => ("awaiting_handoff", &pending.plan),
+        EnrollFlow::Confirmed(pending) | EnrollFlow::Completing(pending) => {
             ("completing", &pending.plan)
         }
     };
     let pending = match flow {
-        EnrollFlow::AwaitingApproval(pending)
-        | EnrollFlow::Approved(pending)
+        EnrollFlow::AwaitingHandoff(pending)
+        | EnrollFlow::Confirmed(pending)
         | EnrollFlow::Completing(pending) => Some(pending),
         _ => None,
     };

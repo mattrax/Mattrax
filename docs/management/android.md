@@ -97,21 +97,21 @@ Each tenant has one enrollment URL, `https://mdm.example.com/enroll/<tenant ID>`
 mttx tenant show
 ```
 
-Anyone with `devices:manage` can also see it in the dashboard. Share it with the person setting up the device, or put it in your provisioning tool's extras as `url`, with `key` (the server key pin) and `mode` optional. Anyone with the URL can start an enrollment, but nothing enrolls until someone signed in approves it.
+Anyone with `devices:manage` can also see it in the dashboard. Share it with the person setting up the device, or put it in your provisioning tool's extras as `url`, with `key` (the server key pin) and `mode` optional. Anyone with the URL can start an enrollment, but nothing enrolls until someone signed in confirms it.
 
 ### Enroll a device
 
 1. Open the enrollment URL on the device, or scan its QR code. Sign in with your work account, choose Android, and the page opens the Mattrax app.
 2. The app shows a short code and an **Open in browser** button.
-3. In the browser, sign in with your work account. The page shows the device's model and the organisation's name, and says what is being approved.
-4. Type the code shown on the device. If you're allowed to, choose **My device** or **Shared device (no user)**, then approve.
-5. The app returns and finishes enrolling. The approver is recorded as the device's user, unless the device is shared.
+3. In the browser, sign in with your work account. The page shows the device's model and the organisation's name, and says what it is confirming.
+4. Type the code shown on the device. If you're allowed to, choose **My device** or **Shared device (no user)**, then confirm.
+5. The app returns and finishes enrolling. The person who confirmed is recorded as the device's user, unless the device is shared.
 
-A device enrolls only once someone with permission approves it. Someone with only `devices:self-enroll` can enroll their own device. Choosing **Shared device** needs `devices:manage`, and the approver confirms the choice explicitly. Approvals expire after 15 minutes. A wrong code cancels the approval, so start again on the device.
+A device enrolls only once someone with permission confirms it. Someone with only `devices:self-enroll` can enroll their own device. Choosing **Shared device** needs `devices:manage`, and the person confirming makes that choice explicitly. Handoffs expire after 15 minutes. A wrong code cancels the handoff, so start again on the device.
 
 ### Enroll with a work email
 
-People can enroll by typing their work email into the app. The app finds your server from the email domain, then goes through the same sign-in and approval as the enrollment URL.
+People can enroll by typing their work email into the app. The app finds your server from the email domain, then goes through the same sign-in and confirmation as the enrollment URL.
 
 To set this up:
 
@@ -127,7 +127,7 @@ To set this up:
 
 On the device, the person opens the Mattrax app, enters their work email, chooses **Company-owned device** or **Work profile**, checks that the organisation is right and signs in.
 
-The email typed on the device only finds your organisation. The person who signs in and approves the enrollment is recorded as the device's user, unless an administrator approves it as a shared device.
+The email typed on the device only finds your organisation. The person who signs in and confirms the enrollment is recorded as the device's user, unless an administrator confirms it as a shared device.
 ## Policies
 
 An Android policy is a YAML or JSON file:

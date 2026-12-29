@@ -32,6 +32,7 @@ scep = { path = "../scep" }
 plist = "1.11"
 specta = { version = "2.0.0-rc.29", features = ["derive"] }
 mttx-api.workspace = true
+mttx-authz.workspace = true
 mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-definitions.workspace = true
@@ -69,6 +70,7 @@ saml = { version = "0.1.0-alpha.6", default-features = false, features = [
 url = "2"
 
 [dev-dependencies]
+mttx-authz = { workspace = true, features = ["testing"] }
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
 pkcs1 = "0.8"
 spki = "0.8"

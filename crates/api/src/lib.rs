@@ -9,15 +9,16 @@
 use std::collections::BTreeMap;
 
 use mttx_config_schema::ResolvedConfig;
+use mttx_domain::audit::AuditEvent;
 use mttx_domain::{
-    Actor, ApnsId, CertificateId, CommandId, Deployment, DeploymentDetail, DeploymentId, DeviceId,
-    DownloadTarget, FileInfo, SecretDetail, SecretInfo, SecretName, SecretVersionInfo, Sha256,
-    Tenant, TenantId, Timestamp, UploadTarget,
+    Actor, ApnsId, AuditEventId, CertificateId, CommandId, Deployment, DeploymentDetail,
+    DeploymentId, DeviceId, DownloadTarget, FileInfo, SecretDetail, SecretInfo, SecretName,
+    SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, UploadTarget,
 };
 use mttx_machine::StoredState;
 use ruse::{
     Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Representations, Response,
-    StatusCode, With, Yaml, codec, response,
+    Sse, StatusCode, With, Yaml, codec, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,9 @@ pub struct Problem {
     /// Problems with individual fields, or warnings that must be acknowledged. Present on `422` responses and on approval conflicts.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub issues: Option<Vec<Issue>>,
+    /// On `400 invalid-audit-query`, where the query stopped parsing. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub query: Option<AuditQueryIssue>,
     /// On `401 session-expired`, the tenant to sign in to again. Absent for `mattrax` outside a tenant.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tenant: Option<TenantId>,
@@ -93,6 +97,7 @@ impl Problem {
             detail: detail.into(),
             code,
             issues: None,
+            query: None,
             tenant: None,
             provider: None,
         }
@@ -100,6 +105,12 @@ impl Problem {
 
     pub fn with_issues(mut self, issues: Vec<Issue>) -> Self {
         self.issues = Some(issues);
+        self
+    }
+
+    /// Names where an audit query stopped parsing.
+    pub fn with_query(mut self, query: AuditQueryIssue) -> Self {
+        self.query = Some(query);
         self
     }
 
@@ -132,11 +143,7 @@ macro_rules! public_group {
 /// Marks an operation as internal: the public API document leaves it out. Not `x-internal`, which Scalar hides from every page.
 const INTERNAL_OPERATION: &str = r#"{"x-mattrax-internal": true}"#;
 
-public_group!(System, "System", V1);
-
 public_group!(Tenants, "Tenants", V1);
-
-public_group!(Blobs, "Blobs", V1);
 
 public_group!(Internal, "Internal", V1);
 
@@ -147,6 +154,8 @@ public_group!(Deployments, "Deployments", V1);
 public_group!(Domains, "Domains", V1);
 
 public_group!(Secrets, "Secrets", V1);
+
+public_group!(Audit, "Audit", V1);
 
 /// The state of one server dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -293,7 +302,7 @@ pub const GET_HEALTH: Endpoint<
     Input,
     response::Ok<Health>,
     response::Of<HealthUnavailable>,
-    With<System, (Public,)>,
+    With<(), (Public,)>,
 > = Endpoint::get("getHealth", "/health")
     .annotate(OpenAPI::Summary("Check server health"))
     .annotate(OpenAPI::Description(
@@ -435,7 +444,7 @@ pub const DELETE_TENANT: OkRoute<
 pub const RESTORE_TENANT: OkRoute<
     Input<TenantPath>,
     Tenant,
-    With<Tenants, (InTenant<Restore<TenantsWrite>>,)>,
+    With<Tenants, (InDeletedTenant<TenantsWrite>,)>,
 > = described(
     Endpoint::post("restoreTenant", "/tenants/:tenant/restore"),
     "Restore a tenant",
@@ -450,7 +459,7 @@ pub struct BlobPath {
     pub token: String,
 }
 
-pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Blobs, (Public,)>> =
+pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Internal, (Public,)>> =
     described(
         Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
         "Upload a file to a signed URL",
@@ -458,7 +467,7 @@ pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Blobs,
         "The file was stored.",
     );
 
-pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Bytes<Vec<u8>>, With<Blobs, (Public,)>> =
+pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Bytes<Vec<u8>>, With<Internal, (Public,)>> =
     described(
         Endpoint::get("downloadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
         "Download a file from a signed URL",
@@ -1138,6 +1147,83 @@ pub const DELETE_DEVICE: NoContentRoute<
     "The device was removed.",
 );
 
+/// Path addressing one audit event of a tenant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AuditEventPath {
+    pub tenant: TenantId,
+    pub event: AuditEventId,
+}
+
+/// Filter and paging for listing audit events.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct ListAuditEventsQuery {
+    /// The filter, in the audit query syntax, such as `kind:device.* outcome:failure after:-24h`. Terms are ANDed; `OR`, parentheses and a leading `-` group and negate them. Empty matches every event.
+    pub q: Option<String>,
+    /// The `next_cursor` from the previous page.
+    pub cursor: Option<String>,
+    /// Maximum number of events to return, from 1 to 500. Defaults to 100; larger values are clamped to 500.
+    pub limit: Option<u32>,
+}
+
+/// A page of audit events, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AuditPage {
+    pub items: Vec<AuditEvent>,
+    /// Cursor for the next page. Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// The filter for an audit event stream.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct StreamAuditEventsQuery {
+    /// The filter, in the same syntax as listing. Empty streams every event.
+    pub q: Option<String>,
+}
+
+/// Where an audit query stopped parsing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AuditQueryIssue {
+    /// The byte offset in the query where the problem starts.
+    pub position: u32,
+    /// What is wrong with the query.
+    pub message: String,
+    /// The closest valid spelling, such as `kind` for `knd`.
+    pub suggestion: Option<String>,
+}
+
+pub const LIST_AUDIT_EVENTS: OkRoute<
+    Input<TenantPath, ListAuditEventsQuery>,
+    AuditPage,
+    With<Audit, (InTenant<AuditRead>,)>,
+> = described(
+    Endpoint::get("listAuditEvents", "/tenants/:tenant/audit"),
+    "List audit events",
+    "Lists the tenant's audit events, newest first. `q` filters them: `key:value` terms match fields such as `kind:device.*`, `outcome:failure`, `actor.email:*@acme.com`, `ip:10.0.0.0/8`, `country:AU`, `after:-24h`, `device:<id>` and `deployment:<id>`; a bare word matches the event's summary. Terms are ANDed, `OR` and parentheses group them, and `-` negates a term. An invalid query fails with `invalid-audit-query`, and `query` gives its position. Reads of the audit log are not recorded in it. The syntax and event kinds are at https://mattrax.app/docs/management/audit-log.",
+    "A page of audit events.",
+);
+
+pub const GET_AUDIT_EVENT: OkRoute<
+    Input<AuditEventPath>,
+    AuditEvent,
+    With<Audit, (InTenant<AuditRead>,)>,
+> = described(
+    Endpoint::get("getAuditEvent", "/tenants/:tenant/audit/:event"),
+    "Get an audit event",
+    "Returns one audit event of the tenant, with its actor, origin, outcome and the change it records. An event of another tenant is not found. See https://mattrax.app/docs/management/audit-log for the event kinds.",
+    "The audit event.",
+);
+
+pub const STREAM_AUDIT_EVENTS: OkRoute<
+    Input<TenantPath, StreamAuditEventsQuery>,
+    Sse<AuditEvent, Problem>,
+    With<Audit, (InTenant<AuditRead>,)>,
+> = described(
+    Endpoint::get("streamAuditEvents", "/tenants/:tenant/audit/stream"),
+    "Stream audit events",
+    "Streams the tenant's audit events matching `q` as server-sent events as they're committed. Each event's `id` is the audit event's ID. The stream polls the log about once a second and reads from 10 seconds behind the newest event it has sent, so an event committed late still arrives. A connection sends each event once, and remembers the events it sent only for that window, so an event committed more than 10 seconds after a later event can arrive after it. To resume, reconnect with `Last-Event-ID` set to the last event received: the events that sort after it are sent, from 10 seconds before it. An unknown ID starts the stream from 10 seconds ago. Access is checked on every poll against the tenant's current access rules, so a new activation that removes the caller's access ends the stream. A bearer or Mattrax SSO token ends it at its `exp`. When the caller loses access or its token expires, the stream ends with a `ruse/failure` event carrying the problem, such as `session-revoked`, `session-expired`, `token-expired`, `not-allowed`, `insufficient-permission` or `tenant-not-found`. An invalid `q` is refused with `invalid-audit-query` before the stream starts. Comment lines keep the connection open. The syntax is the same as listing; see https://mattrax.app/docs/management/audit-log.",
+    "The audit events as server-sent events.",
+);
+
 /// The platforms devices can enroll on in a tenant. Returned only to a signed-in
 /// caller who may enroll devices there.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -1217,8 +1303,8 @@ pub struct SsoStartRequest {
     pub tenant: Option<TenantId>,
     /// Path on this server to return to after signing in. Must be on the same origin.
     pub return_to: String,
-    /// The approval this sign-in serves, if any.
-    pub approval: Option<String>,
+    /// The handoff this sign-in serves, if any.
+    pub handoff: Option<String>,
 }
 
 /// The OpenID Connect authorization response.
@@ -1241,10 +1327,10 @@ pub struct SessionInfo {
     pub claims_checked_at: Timestamp,
 }
 
-/// What an approval is for.
+/// What a handoff is for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-pub enum ApprovalSubject {
+pub enum HandoffSubject {
     /// A terminal running `mttx`.
     Cli,
     /// An Android device enrolling.
@@ -1256,38 +1342,30 @@ pub enum ApprovalSubject {
     },
 }
 
-/// The tenant an approval is for.
+/// The tenant a handoff is for.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalTenant {
+pub struct HandoffTenant {
     pub id: TenantId,
     pub name: String,
 }
 
-/// What an approval page shows.
+/// What a handoff page shows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalContext {
-    pub subject: ApprovalSubject,
-    /// The tenant the approval is for. Absent for a tenantless sign-in, such as `mttx init`.
-    pub tenant: Option<ApprovalTenant>,
-    /// Sign-in options for this approval.
+pub struct HandoffContext {
+    pub subject: HandoffSubject,
+    /// The tenant the handoff is for. Absent for a tenantless sign-in, such as `mttx init`.
+    pub tenant: Option<HandoffTenant>,
+    /// Sign-in options for this handoff.
     pub providers: Vec<SignInProvider>,
     /// The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
     pub signed_in: Option<Actor>,
-    /// When the approval request started.
+    /// When the handoff request started.
     pub started_at: Timestamp,
-    /// When the approval stops working.
+    /// When the handoff stops working.
     pub expires_at: Timestamp,
 }
 
-/// What the approver decided.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalChoice {
-    Approve,
-    Deny,
-}
-
-/// Which people may use an Android device, chosen on approval.
+/// Which people may use an Android device, chosen when the sign-in is confirmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceOwnership {
@@ -1298,28 +1376,34 @@ pub enum DeviceOwnership {
     Shared,
 }
 
-/// The approver's answer. The approver types the code shown on the terminal or device.
+/// The request to confirm a handoff. The person types the code shown on the terminal or device.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalDecision {
-    pub decision: ApprovalChoice,
+pub struct ConfirmHandoffRequest {
     /// The code shown by the terminal or the device.
     pub user_code: String,
-    /// For Android, whether the device is the approver's or shared.
+    /// For Android, whether the device is the person's or shared.
     pub ownership: Option<DeviceOwnership>,
 }
 
-/// The result of an approval decision.
+/// The request to deny a handoff. The person types the same code as for confirming it.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct DenyHandoffRequest {
+    /// The code shown by the terminal or the device.
+    pub user_code: String,
+}
+
+/// The result of confirming or denying a handoff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
-pub enum ApprovalState {
-    Approved,
+pub enum HandoffOutcome {
+    Confirmed,
     Denied,
 }
 
-/// The approval to show or decide.
+/// The handoff to show or decide.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ApprovalPath {
-    pub approval: String,
+pub struct HandoffPath {
+    pub handoff: String,
 }
 
 /// The device authorization request, for `POST /oauth/device_authorization`.
@@ -1346,9 +1430,9 @@ pub struct TokenResponse {
 pub struct DeviceAuthorization {
     /// Secret the CLI polls `POST /oauth/token` with.
     pub device_code: String,
-    /// Code the terminal shows and the approver types.
+    /// Code the terminal shows and the person types in the browser.
     pub user_code: String,
-    /// Where the approver goes.
+    /// Where the person goes to confirm the sign-in.
     pub verification_uri_complete: String,
     /// Seconds until the request expires.
     pub expires_in: u64,
@@ -1383,7 +1467,7 @@ pub const GET_SSO_CALLBACK: OkRoute<Input<(), SsoCallbackQuery>, Body, With<Prot
     described(
         Endpoint::get("getSsoCallback", "/auth/sso/callback"),
         "Receive an OpenID Connect response",
-        "OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for an approval.",
+        "OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for a handoff.",
         "A redirect after signing in.",
     );
 
@@ -1416,25 +1500,37 @@ pub const DELETE_SESSION: NoContentRoute<Input, With<Auth, (Session,)>> = descri
     "The session was revoked.",
 );
 
-pub const GET_APPROVAL: OkRoute<Input<ApprovalPath>, ApprovalContext, With<Internal, (Public,)>> =
+pub const GET_HANDOFF: OkRoute<Input<HandoffPath>, HandoffContext, With<Internal, (Public,)>> =
     described(
-        Endpoint::get("getApproval", "/auth/approvals/:approval")
+        Endpoint::get("getHandoff", "/handoffs/:handoff")
             .annotate(OpenAPI::Override(INTERNAL_OPERATION)),
-        "Get an approval",
-        "Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
-        "The approval.",
+        "Get a handoff",
+        "Returns what the handoff page shows. Never returns the code, which the person types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
+        "The handoff.",
     );
 
-pub const POST_APPROVAL: OkRoute<
-    Input<ApprovalPath, (), (), Json<ApprovalDecision>>,
-    ApprovalState,
+pub const CONFIRM_HANDOFF: OkRoute<
+    Input<HandoffPath, (), (), Json<ConfirmHandoffRequest>>,
+    HandoffOutcome,
     With<Internal, (Public,)>,
 > = described(
-    Endpoint::post("postApproval", "/auth/approvals/:approval")
+    Endpoint::post("confirmHandoff", "/handoffs/:handoff/confirm")
         .annotate(OpenAPI::Override(INTERNAL_OPERATION)),
-    "Approve or deny an approval",
-    "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
-    "The decision.",
+    "Confirm a handoff",
+    "Confirms a terminal or device sign-in. Needs the handoff cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the handoff.",
+    "The outcome. `denied` when the code was wrong.",
+);
+
+pub const DENY_HANDOFF: OkRoute<
+    Input<HandoffPath, (), (), Json<DenyHandoffRequest>>,
+    HandoffOutcome,
+    With<Internal, (Public,)>,
+> = described(
+    Endpoint::post("denyHandoff", "/handoffs/:handoff/deny")
+        .annotate(OpenAPI::Override(INTERNAL_OPERATION)),
+    "Deny a handoff",
+    "Denies a terminal or device sign-in, so it can't be confirmed. Needs the handoff cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device.",
+    "The outcome, `denied`.",
 );
 
 public_group!(OAuth, "OAuth", V1);
@@ -1446,7 +1542,7 @@ pub const POST_OAUTH_DEVICE_AUTHORIZATION: OkRoute<
 > = described(
     Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization"),
     "Start device authorization",
-    "Starts the device authorization grant (RFC 8628) for `mttx`. Returns a code for the terminal to show and a URL for the approver.",
+    "Starts the device authorization grant (RFC 8628) for `mttx`. Returns a code for the terminal to show and a URL for the person to confirm the sign-in.",
     "The device code, user code and verification URL.",
 );
 
@@ -1454,7 +1550,7 @@ pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (
     described(
         Endpoint::post("oauthToken", "/oauth/token"),
         "Poll for a token",
-        "Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
+        "Exchanges a confirmed device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
         "The issued token and the identity it was issued for.",
     );
 

@@ -2,9 +2,12 @@
 //! carries to prove it: an operator's setup secret, or a short-lived ES256
 //! creation grant signed by Mattrax Cloud Services.
 
+use mttx_authz::{CallerIdentity, Identity};
+use mttx_domain::audit::{Credential, RequestOrigin};
 use mttx_domain::{Actor, Email, TenantId};
 use openidconnect::core::{CoreJsonWebKeySet, CoreJwsSigningAlgorithm};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::oidc::{self, BearerError};
 use crate::state::ApiState;
@@ -225,6 +228,24 @@ impl VerifiedGrant {
 
     pub fn creator(&self) -> &Creator {
         &self.creator
+    }
+
+    /// The principal the creation request acts as: a setup secret presents a bearer credential, and
+    /// a Mattrax account presents its Mattrax SSO token. `origin` is where the request came from.
+    pub fn identity(&self, mattrax_identity: &str, origin: Option<RequestOrigin>) -> Identity {
+        let credential = match &self.creator {
+            Creator::Secret { .. } => Credential::Bearer,
+            Creator::Account { .. } => Credential::MattraxToken,
+        };
+        Identity::new(
+            CallerIdentity {
+                actor: self.actor(mattrax_identity),
+                claims: BTreeMap::new(),
+            },
+            credential,
+            None,
+            origin,
+        )
     }
 
     /// The creator as the tenant records it. A Mattrax account is recorded

@@ -1,0 +1,11 @@
+error[E0451]: fields `principal`, `scope` and `_marker` of struct `Grant` are private
+  --> tests/ui/grant_without_minter.rs:17:9
+   |
+16 |     let _forged: Grant<Read, &str, (), Authority> = Grant {
+   |                                                     ----- in this type
+17 |         principal: "alice",
+   |         ^^^^^^^^^ private field
+18 |         scope: (),
+   |         ^^^^^ private field
+19 |         _marker: PhantomData,
+   |         ^^^^^^^ private field

@@ -13,10 +13,12 @@ members = [
     "crates/policy",
     "crates/source",
     "crates/api-backend",
+    "crates/authz",
     "crates/depot",
     "crates/sql",
     "crates/domain",
     "crates/egress",
+    "crates/grant",
     "crates/machine",
     "crates/machine-derive",
     "crates/storage",
@@ -44,9 +46,11 @@ edition = "2024"
 
 [workspace.dependencies]
 async-trait = "0.1"
+grant = { path = "crates/grant" }
 lexopt = "0.3"
 mttx-api = { path = "crates/api" }
 mttx-api-backend = { path = "crates/api-backend" }
+mttx-authz = { path = "crates/authz" }
 mttx-aws = { path = "crates/aws" }
 mttx-client = { path = "crates/client" }
 mttx-config = { path = "crates/config" }
@@ -65,13 +69,13 @@ mttx-storage-s3 = { path = "crates/storage-s3" }
 mttx-testkit = { path = "crates/testkit" }
 mttx-version = { path = "crates/version" }
 
-ruse = { version = "0.2.14", default-features = false, features = ["yaml"] }
-ruse-hyper = { version = "0.2.14", default-features = false }
-ruse-openapi = { version = "0.2.14", features = ["scalar-bundled"] }
-ruse-restart = "0.2.14"
-ruse-static = "0.2.14"
-ruse-static-build = "0.2.14"
-ruse-tracing = "0.2.14"
+ruse = { version = "0.2.16", default-features = false, features = ["yaml"] }
+ruse-hyper = { version = "0.2.16", default-features = false }
+ruse-openapi = { version = "0.2.16", features = ["scalar-bundled"] }
+ruse-restart = "0.2.16"
+ruse-static = "0.2.16"
+ruse-static-build = "0.2.16"
+ruse-tracing = "0.2.16"
 
 [patch.crates-io]
 # Specta main + syn 3 update for specta-macros.
@@ -80,7 +84,7 @@ specta = { git = "https://github.com/specta-rs/specta", rev = "f47039c3d23083f76
 reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bca285066518c7216e3ffbd3832e9" }
 # Upstream master 8c40a10: mysql_common 0.38 (sha1/sha2 0.11) and the rustls skip-domain-validation fix, before zero-config TLS added sha2 0.10 and x509-parser.
 mysql_async = { git = "https://github.com/blackbeam/mysql_async", rev = "8c40a107b8371fe45d5cb1dfbe477d1ff1f91a71" }
-# Upstream mysql_common v0.38.2 with base64 0.23; no upstream PR yet.
+# Upstream master has base64 0.23 but is v0.39.0, which mysql_async 0.38.x cannot use; keep the v0.38.2 patch until it is released/updated.
 mysql_common = { git = "https://github.com/oscartbeaumont/rust_mysql_common", rev = "3f427913750a44e44524baf898911f0787cbe412" }
 # Upstream ring main 2fe4f13 (getrandom 0.4) with windows-link 0.101; no upstream PR yet.
 ring = { git = "https://github.com/oscartbeaumont/ring", rev = "231b4c64cb15bf611737bd317d83cf56c1403397" }
@@ -91,10 +95,9 @@ opentelemetry = { git = "https://github.com/scottgerring/opentelemetry-rust", re
 opentelemetry_sdk = { git = "https://github.com/scottgerring/opentelemetry-rust", rev = "531005c4094cfbda27aa3749a20e487b660b5281" }
 # Upstream jni v0.22.5 using raw-dylib externs instead of windows-link 0.100; no upstream PR yet.
 jni = { git = "https://github.com/oscartbeaumont/jni-rs", rev = "719e4fae758b8befbedce3f0aa409acbe39a8446" }
-# Upstream der_derive v0.8.0 with syn 3; no upstream PR yet.
-der_derive = { git = "https://github.com/oscartbeaumont/formats", rev = "a8f3da4de8725e31db50f04255f1b2bf7609c3e8" }
-# Upstream main 9edc936 (rsa 0.10, fixing RUSTSEC-2023-0071) with thiserror 2, base64 0.23, rand 0.10, sha2 0.11 and
-# no serde-value; its oauth2 fork (same author) is pinned by Cargo.lock. No upstream PR yet.
+# Upstream master 2dc0391: der_derive with syn 3.
+der_derive = { git = "https://github.com/RustCrypto/formats", rev = "2dc0391f6b6bce84b3ff5c44d5460fd3ed14c425" }
+# Upstream main 6d43e67 merged the dependency bumps, but this fork also carries unmerged serde cleanup that avoids extra duplicate deps (e.g. ordered-float 2.x) and its oauth2 fork.
 openidconnect = { git = "https://github.com/explodingcamera-contrib/openidconnect-rs", rev = "c563e433d962" }
 # Upstream PR #56: jni-sys-macros with syn 3.
 jni-sys-macros = { git = "https://github.com/jni-rs/jni-sys", rev = "733f7ab59b8a298e17a40c1ab64d03c4f0fab5fd" }
@@ -103,8 +106,8 @@ prost-derive = { git = "https://github.com/oscartbeaumont/prost", rev = "f42641f
 # Upstream main: zeroize_derive and curve25519-dalek-derive on syn 3.
 zeroize_derive = { git = "https://github.com/RustCrypto/utils", rev = "5d39a06558fec48de10b0bf5b82bccbd5ef3357f" }
 curve25519-dalek-derive = { git = "https://github.com/dalek-cryptography/curve25519-dalek", rev = "0040d7b05578ea801be17184cf0017e4bc365f54" }
-# Upstream plist v1.11.0 with quick-xml 0.43; no upstream PR yet.
-plist = { git = "https://github.com/oscartbeaumont/rust-plist", rev = "11e859c5daa58c8134d718361e524496a32adbaa" }
+# Upstream master aa8bd72: plist with quick-xml 0.43.
+plist = { git = "https://github.com/ebarnard/rust-plist", rev = "aa8bd72cfa502516fd3450440925fd0a9df9b904" }
 # Upstream main: errno allows windows-sys 0.101.
 errno = { git = "https://github.com/lambda-fairy/rust-errno", rev = "909aa99f02cf6edf30002563127485c6add7db31" }
 # Upstream mio v1.2.6 allowing windows-sys 0.101; upstream PR #2061 does the same but is based on 1.2.5.

@@ -1,5 +1,12 @@
 use super::*;
-use mttx_domain::ApnsId;
+use mttx_authz::{ApnsWrite, DeviceProtocol, Grant};
+use mttx_depot::AppleCommandReport;
+use mttx_depot::NewDeviceCommand;
+use mttx_depot::device::DeviceGrant;
+use mttx_domain::audit::{
+    AuditActor, AuditData, AuditEvent, AuditFilter, CheckinMessage, DeclarationChange, DeviceError,
+};
+use mttx_domain::{ApnsId, DevicePlatform};
 
 pub(crate) fn apple_timestamp(value: &str) -> Timestamp {
     match Timestamp::parse(value) {
@@ -16,17 +23,14 @@ pub(crate) fn apple_binding() -> AppleCertificateBinding {
     }
 }
 
-/// Authenticate `udid` as a new or known device through `APPLE_LINK`, with
-/// serial number `SER-{udid}` and no device limit.
+/// Authenticate `udid` through `APPLE_LINK`, with serial number `SER-{udid}` and no
+/// device limit.
 pub(crate) fn apple_input(
-    tenant: &TenantId,
     udid: &str,
     certificate_id: &CertificateId,
     now: Timestamp,
 ) -> AppleAuthenticateInput {
     AppleAuthenticateInput {
-        tenant_id: tenant.clone(),
-        new_device_id: DeviceId::from_label(&format!("apd-{}", new_id::<TenantId>())),
         udid: udid.to_owned(),
         certificate_id: certificate_id.clone(),
         tenant_max_devices: None,
@@ -41,20 +45,58 @@ pub(crate) fn apple_input(
     }
 }
 
-/// Send `input`, first issuing its certificate if it does not exist.
+/// The device protocol's grant for `device` in `tenant`, as the API's certificate check mints it.
+pub(crate) fn device_principal(
+    tenant: &TenantId,
+    device: &DeviceId,
+) -> Grant<DeviceProtocol, Tenant, mttx_authz::Device> {
+    mint(
+        mttx_authz::Device {
+            device: device.clone(),
+            platform: DevicePlatform::Apple,
+            origin: None,
+        },
+        Tenant { id: tenant.clone() },
+    )
+}
+
+/// The device protocol's grant bound to an enrolled `device`.
+pub(crate) fn device_grant(tenant: &TenantId, device: &Device) -> DeviceGrant {
+    device_principal(tenant, &device.id)
+        .bind(device.clone())
+        .unwrap_or_else(|_| panic!("device is outside its tenant"))
+}
+
+/// Send `input` as the device that `udid` is, or as a new device when `udid` has none, first
+/// issuing its certificate if it does not exist.
 pub(crate) async fn apple_authenticate(
     depot: &Depot,
+    tenant: &TenantId,
+    input: AppleAuthenticateInput,
+) -> AppleAuthenticateOutcome {
+    let device = match ok(depot.apple_device_id_for_udid(tenant, &input.udid).await) {
+        Some(device) => device,
+        None => DeviceId::from_label(&format!("apd-{}", new_id::<TenantId>())),
+    };
+    apple_authenticate_as(depot, tenant, device, input).await
+}
+
+/// Send `input` as `device`, first issuing its certificate if it does not exist.
+pub(crate) async fn apple_authenticate_as(
+    depot: &Depot,
+    tenant: &TenantId,
+    device: DeviceId,
     input: AppleAuthenticateInput,
 ) -> AppleAuthenticateOutcome {
     if ok(depot
-        .apple_certificate_get(&input.tenant_id, &input.certificate_id)
+        .apple_certificate_get(tenant, &input.certificate_id)
         .await)
     .is_none()
     {
         ok(depot
             .apple_certificate_create(NewAppleIssuedCertificate {
                 id: input.certificate_id.clone(),
-                tenant_id: input.tenant_id.clone(),
+                tenant_id: tenant.clone(),
                 device_id: None,
                 serial: format!("apple-serial-{}", new_id::<TenantId>()),
                 issuer_id: "apple-issuer".to_owned(),
@@ -65,11 +107,29 @@ pub(crate) async fn apple_authenticate(
             })
             .await);
     }
-    ok(depot.apple_device_authenticate(input).await)
+    ok(depot
+        .apple_device_authenticate(&device_principal(tenant, &device), input)
+        .await)
 }
 
-pub(crate) async fn apple_authenticated(depot: &Depot, input: AppleAuthenticateInput) -> Device {
-    match apple_authenticate(depot, input).await {
+pub(crate) async fn apple_authenticated(
+    depot: &Depot,
+    tenant: &TenantId,
+    input: AppleAuthenticateInput,
+) -> Device {
+    match apple_authenticate(depot, tenant, input).await {
+        AppleAuthenticateOutcome::Authenticated(device) => *device,
+        other => panic!("Apple device was not authenticated: {other:?}"),
+    }
+}
+
+pub(crate) async fn apple_authenticated_as(
+    depot: &Depot,
+    tenant: &TenantId,
+    device: DeviceId,
+    input: AppleAuthenticateInput,
+) -> Device {
+    match apple_authenticate_as(depot, tenant, device, input).await {
         AppleAuthenticateOutcome::Authenticated(device) => *device,
         other => panic!("Apple device was not authenticated: {other:?}"),
     }
@@ -90,6 +150,7 @@ pub(crate) async fn test_apple(depot: &Depot) {
     test_apple_command_not_now(depot).await;
     test_apple_command_cancel_after_delivery(depot).await;
     test_apple_apns_requests(depot).await;
+    test_apple_checkin_audit(depot).await;
     test_apple_purge(depot).await;
 }
 
@@ -97,26 +158,27 @@ pub(crate) async fn test_apple_certificate_stays_with_its_device(depot: &Depot) 
     let tenant = create_test_tenant(depot, "Apple Certificate Binding").await;
     let now = test_now();
     let certificate = unique_certificate();
-    let first = apple_authenticated(depot, apple_input(&tenant, "UDID-A", &certificate, now)).await;
+    let first = apple_authenticated(depot, &tenant, apple_input("UDID-A", &certificate, now)).await;
 
     assert_eq!(
-        apple_authenticate(depot, apple_input(&tenant, "UDID-B", &certificate, now)).await,
+        apple_authenticate(depot, &tenant, apple_input("UDID-B", &certificate, now)).await,
         AppleAuthenticateOutcome::CertificateBoundToAnotherDevice
     );
     let resent =
-        apple_authenticated(depot, apple_input(&tenant, "UDID-A", &certificate, now)).await;
+        apple_authenticated(depot, &tenant, apple_input("UDID-A", &certificate, now)).await;
     assert_eq!(resent.id, first.id);
 
-    let mut other_serial = apple_input(&tenant, "UDID-A", &unique_certificate(), now);
+    let mut other_serial = apple_input("UDID-A", &unique_certificate(), now);
     other_serial.serial_number = Some("SER-OTHER".to_owned());
     assert_eq!(
-        apple_authenticate(depot, other_serial).await,
+        apple_authenticate(depot, &tenant, other_serial).await,
         AppleAuthenticateOutcome::SerialNumberMismatch
     );
     let renewed_certificate = unique_certificate();
     let reenrolled = apple_authenticated(
         depot,
-        apple_input(&tenant, "UDID-A", &renewed_certificate, now),
+        &tenant,
+        apple_input("UDID-A", &renewed_certificate, now),
     )
     .await;
     assert_eq!(reenrolled.id, first.id);
@@ -130,20 +192,22 @@ pub(crate) async fn test_apple_device_limits(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Device Limits").await;
     let now = test_now();
     let through = |udid: &str| {
-        let mut input = apple_input(&tenant, udid, &unique_certificate(), now);
+        let mut input = apple_input(udid, &unique_certificate(), now);
         input.tenant_max_devices = Some(2);
         input
     };
 
-    let first = apple_authenticated(depot, through("LIMIT-1")).await;
-    apple_authenticated(depot, through("LIMIT-2")).await;
+    let first = apple_authenticated(depot, &tenant, through("LIMIT-1")).await;
+    apple_authenticated(depot, &tenant, through("LIMIT-2")).await;
     assert_eq!(
-        apple_authenticate(depot, through("LIMIT-3")).await,
+        apple_authenticate(depot, &tenant, through("LIMIT-3")).await,
         AppleAuthenticateOutcome::DeviceLimitReached
     );
 
-    ok(depot.apple_device_checkout(&tenant, &first.id, now).await);
-    apple_authenticated(depot, through("LIMIT-3")).await;
+    ok(depot
+        .apple_device_checkout(&device_grant(&tenant, &first), now)
+        .await);
+    apple_authenticated(depot, &tenant, through("LIMIT-3")).await;
 }
 
 pub(crate) async fn test_apple_devices(depot: &Depot) {
@@ -167,11 +231,11 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
     assert_eq!(cert.device_id, None);
     assert_eq!(cert.revoked_at, None);
 
-    let first = apple_authenticated(
+    let first = apple_authenticated_as(
         depot,
+        &tenant,
+        DeviceId::from_label("apple-dev-1"),
         AppleAuthenticateInput {
-            tenant_id: tenant.clone(),
-            new_device_id: DeviceId::from_label("apple-dev-1"),
             udid: "UDID-APPLE-1".to_owned(),
             certificate_id: cert.id.clone(),
             tenant_max_devices: None,
@@ -231,20 +295,13 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
         ok(depot.device_by_certificate(&cert.id).await),
         Some(first.clone())
     );
-    assert_eq!(
-        ok(depot
-            .device_get(&tenant, &DeviceId::from_label("missing"))
-            .await),
-        None
-    );
     assert!(apple_search(depot, &tenant, "MISSING").await.is_empty());
 
     let now2 = now.add_minutes(1);
     let enrolled = some(
         ok(depot
             .apple_device_token_update(
-                &tenant,
-                &first.id,
+                &device_grant(&tenant, &first),
                 AppleTokenUpdateInput {
                     topic: "com.apple.mgmt.External.topic".to_owned(),
                     token: vec![1, 2, 3, 4],
@@ -267,34 +324,19 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
     );
     assert_eq!(pushed.push(), Some((&[1u8, 2, 3, 4][..], "magic-1")));
     assert_eq!(pushed.unlock_token, Some(vec![9, 9, 9]));
-    assert_eq!(
-        ok(depot
-            .apple_device_token_update(
-                &tenant,
-                &DeviceId::from_label("missing"),
-                AppleTokenUpdateInput {
-                    topic: "topic".to_owned(),
-                    token: vec![1],
-                    push_magic: "magic".to_owned(),
-                    unlock_token: None,
-                    awaiting_configuration: None,
-                    now: now2,
-                },
-            )
-            .await),
-        None
-    );
-
     let now3 = now.add_minutes(3);
     let supervised = some(
         ok(depot
-            .device_change(
-                &tenant,
-                &first.id,
+            .apple_device_change(
+                &device_grant(&tenant, &first),
+                CheckinMessage::AppleDeclarativeManagement {
+                    endpoint: "status".to_owned(),
+                },
                 DeviceChange::AppleFacts(AppleFacts {
                     supervised: Some(true),
                     ..AppleFacts::default()
                 }),
+                Vec::new(),
                 now3,
             )
             .await),
@@ -309,10 +351,13 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
     let manifest = sha("apple-manifest-1");
     let with_manifest = some(
         ok(depot
-            .device_change(
-                &tenant,
-                &first.id,
+            .apple_device_change(
+                &device_grant(&tenant, &first),
+                CheckinMessage::AppleDeclarativeManagement {
+                    endpoint: "tokens".to_owned(),
+                },
                 DeviceChange::Manifest(manifest.clone()),
+                Vec::new(),
                 now3,
             )
             .await),
@@ -322,10 +367,13 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
 
     let bootstrapped = some(
         ok(depot
-            .device_change(
-                &tenant,
-                &first.id,
+            .apple_device_change(
+                &device_grant(&tenant, &first),
+                CheckinMessage::AppleOther {
+                    message_type: "SetBootstrapToken".to_owned(),
+                },
                 DeviceChange::BootstrapToken(Some(vec![7, 8])),
+                Vec::new(),
                 now3,
             )
             .await),
@@ -357,23 +405,11 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
     assert_eq!(cleared_apple.topic, None);
     assert_eq!(cleared_apple.push(), None);
     assert_eq!(cleared_apple.unlock_token, Some(vec![9, 9, 9]));
-    assert_eq!(
-        ok(depot
-            .device_change(
-                &tenant,
-                &DeviceId::from_label("missing"),
-                DeviceChange::Woken,
-                now3
-            )
-            .await),
-        None
-    );
-
-    let second = apple_authenticated(
+    let second = apple_authenticated_as(
         depot,
+        &tenant,
+        DeviceId::from_label("apple-dev-2"),
         AppleAuthenticateInput {
-            tenant_id: tenant.clone(),
-            new_device_id: DeviceId::from_label("apple-dev-2"),
             udid: "UDID-APPLE-2".to_owned(),
             certificate_id: CertificateId::from_label("cert-other"),
             tenant_max_devices: None,
@@ -486,20 +522,10 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
             .await),
         None
     );
-    assert_eq!(
-        ok(depot
-            .device_lifecycle(
-                &tenant,
-                &DeviceId::from_label("missing"),
-                DeviceEvent::Revoke,
-                now8
-            )
-            .await),
-        None
-    );
-
     let checked_out = some(
-        ok(depot.apple_device_checkout(&tenant, &second.id, now8).await),
+        ok(depot
+            .apple_device_checkout(&device_grant(&tenant, &second), now8)
+            .await),
         "checked out device",
     );
     assert_eq!(checked_out.state, DeviceState::Unenrolled);
@@ -516,19 +542,11 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
         Some(now8)
     );
     assert_eq!(ok(depot.tenant_enrolled_device_count(&tenant).await), 0);
-    assert_eq!(
-        ok(depot
-            .apple_device_checkout(&tenant, &DeviceId::from_label("missing"), now8)
-            .await),
-        None
-    );
-
     let now9 = now.add_minutes(9);
     let reauthenticated = apple_authenticated(
         depot,
+        &tenant,
         AppleAuthenticateInput {
-            tenant_id: tenant.clone(),
-            new_device_id: DeviceId::from_label("should-not-be-used"),
             udid: "UDID-APPLE-1".to_owned(),
             certificate_id: CertificateId::from_label("cert-reenroll"),
             tenant_max_devices: None,
@@ -569,7 +587,7 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
     );
     let checked_out1 = some(
         ok(depot
-            .apple_device_checkout(&tenant, &first.id, now.add_minutes(10))
+            .apple_device_checkout(&device_grant(&tenant, &first), now.add_minutes(10))
             .await),
         "checked out first device",
     );
@@ -577,18 +595,19 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
 
     let channel_time = now.add_minutes(20);
     let channel = ok(depot
-        .apple_user_channel_upsert(NewAppleUserChannel {
-            tenant_id: tenant.clone(),
-            device_id: DeviceId::from_label("apple-dev-1"),
-            user_id: "user-1".to_owned(),
-            user_short_name: Some("bob".to_owned()),
-            user_long_name: Some("Bob iPad".to_owned()),
-            topic: Some("com.apple.mgmt.User.topic".to_owned()),
-            push_token: Some(vec![5, 6]),
-            push_magic: Some("user-magic".to_owned()),
-            configured: false,
-            now: channel_time,
-        })
+        .apple_user_channel_upsert(
+            &device_grant(&tenant, &reauthenticated),
+            NewAppleUserChannel {
+                user_id: "user-1".to_owned(),
+                user_short_name: Some("bob".to_owned()),
+                user_long_name: Some("Bob iPad".to_owned()),
+                topic: Some("com.apple.mgmt.User.topic".to_owned()),
+                push_token: Some(vec![5, 6]),
+                push_magic: Some("user-magic".to_owned()),
+                configured: false,
+                now: channel_time,
+            },
+        )
         .await);
     assert_eq!(channel.tenant_id, tenant);
     assert_eq!(channel.device_id, DeviceId::from_label("apple-dev-1"));
@@ -603,18 +622,19 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
     assert_eq!(channel.updated_at, channel_time);
     let channel_time2 = channel_time.add_minutes(1);
     let updated_channel = ok(depot
-        .apple_user_channel_upsert(NewAppleUserChannel {
-            tenant_id: tenant.clone(),
-            device_id: DeviceId::from_label("apple-dev-1"),
-            user_id: "user-1".to_owned(),
-            user_short_name: Some("bobby".to_owned()),
-            user_long_name: Some("Bob iPad 2".to_owned()),
-            topic: Some("com.apple.mgmt.User.topic2".to_owned()),
-            push_token: Some(vec![5, 6, 7]),
-            push_magic: Some("user-magic-2".to_owned()),
-            configured: true,
-            now: channel_time2,
-        })
+        .apple_user_channel_upsert(
+            &device_grant(&tenant, &reauthenticated),
+            NewAppleUserChannel {
+                user_id: "user-1".to_owned(),
+                user_short_name: Some("bobby".to_owned()),
+                user_long_name: Some("Bob iPad 2".to_owned()),
+                topic: Some("com.apple.mgmt.User.topic2".to_owned()),
+                push_token: Some(vec![5, 6, 7]),
+                push_magic: Some("user-magic-2".to_owned()),
+                configured: true,
+                now: channel_time2,
+            },
+        )
         .await);
     assert_eq!(updated_channel.created_at, channel_time);
     assert_eq!(updated_channel.updated_at, channel_time2);
@@ -631,18 +651,19 @@ pub(crate) async fn test_apple_devices(depot: &Depot) {
     assert_eq!(updated_channel.push_magic, Some("user-magic-2".to_owned()));
     assert!(updated_channel.configured);
     ok(depot
-        .apple_user_channel_upsert(NewAppleUserChannel {
-            tenant_id: tenant.clone(),
-            device_id: DeviceId::from_label("apple-dev-1"),
-            user_id: "user-2".to_owned(),
-            user_short_name: Some("alice".to_owned()),
-            user_long_name: None,
-            topic: None,
-            push_token: None,
-            push_magic: None,
-            configured: false,
-            now: channel_time2,
-        })
+        .apple_user_channel_upsert(
+            &device_grant(&tenant, &reauthenticated),
+            NewAppleUserChannel {
+                user_id: "user-2".to_owned(),
+                user_short_name: Some("alice".to_owned()),
+                user_long_name: None,
+                topic: None,
+                push_token: None,
+                push_magic: None,
+                configured: false,
+                now: channel_time2,
+            },
+        )
         .await);
     let channels = ok(depot
         .apple_user_channel_list(&tenant, &DeviceId::from_label("apple-dev-1"))
@@ -675,7 +696,8 @@ pub(crate) async fn test_apple_unenroll_revert_resumes_prior_state(depot: &Depot
     let now = test_now();
     let device = apple_authenticated(
         depot,
-        apple_input(&tenant, "UDID-REVERT", &unique_certificate(), now),
+        &tenant,
+        apple_input("UDID-REVERT", &unique_certificate(), now),
     )
     .await;
     let unenrolling = some(
@@ -800,14 +822,8 @@ pub(crate) async fn test_apple_ca_certs(depot: &Depot) {
     );
 }
 
-pub(crate) fn apple_command_device_input(
-    tenant: &TenantId,
-    udid: &str,
-    now: Timestamp,
-) -> AppleAuthenticateInput {
+pub(crate) fn apple_command_device_input(udid: &str, now: Timestamp) -> AppleAuthenticateInput {
     AppleAuthenticateInput {
-        tenant_id: tenant.clone(),
-        new_device_id: DeviceId::from_label(&format!("apple-{udid}")),
         udid: udid.to_owned(),
         certificate_id: CertificateId::from_label(&format!("cert-{udid}")),
         tenant_max_devices: None,
@@ -822,21 +838,13 @@ pub(crate) fn apple_command_device_input(
     }
 }
 
-pub(crate) fn internal_command(
-    tenant: &TenantId,
-    id: &str,
-    device_id: &DeviceId,
-    requested_at: Timestamp,
-) -> NewDeviceAction {
-    NewDeviceAction {
+pub(crate) fn internal_command(id: &str, requested_at: Timestamp) -> NewDeviceCommand {
+    NewDeviceCommand {
         id: CommandId::from_label(id),
-        tenant_id: tenant.clone(),
-        device_id: device_id.clone(),
         action_type: CommandKind::DeviceInformation,
         parameters: "{}".to_owned(),
         encrypted_secret: None,
         requested_at,
-        requested_by: None,
     }
 }
 
@@ -844,59 +852,63 @@ pub(crate) async fn test_apple_commands(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Commands").await;
     let actor = actor_for(email("apple-commands-actor"));
     let now = apple_timestamp("2026-03-04T00:00:00Z");
-    let device = apple_authenticated(
+    let device = apple_authenticated_as(
         depot,
-        apple_command_device_input(&tenant, "UDID-COMMANDS", now),
+        &tenant,
+        DeviceId::from_label("apple-UDID-COMMANDS"),
+        apple_command_device_input("UDID-COMMANDS", now),
     )
     .await;
-    let other = apple_authenticated(
+    let other = apple_authenticated_as(
         depot,
-        apple_command_device_input(&tenant, "UDID-OTHER", now),
+        &tenant,
+        DeviceId::from_label("apple-UDID-OTHER"),
+        apple_command_device_input("UDID-OTHER", now),
     )
     .await;
     let device_id = device.id.clone();
 
     assert!(matches!(
-        ok(depot
-            .device_action_create(action_request(
-                &tenant,
-                "apple-cmd-1",
-                &device_id,
-                "restart",
-                now,
-                &actor
-            ))
-            .await),
+        ok(request_action(
+            depot,
+            &tenant,
+            &device_id,
+            "apple-cmd-1",
+            "restart",
+            now,
+            &actor
+        )
+        .await),
         DeviceActionCreateOutcome::Created(_)
     ));
     assert!(matches!(
         ok(depot
-            .device_action_create(internal_command(
-                &tenant,
-                "apple-cmd-2",
-                &device_id,
-                now.add_seconds(1)
-            ))
+            .device_command_queue(
+                &device_grant(&tenant, &device),
+                internal_command("apple-cmd-2", now.add_seconds(1))
+            )
             .await),
         DeviceActionCreateOutcome::Created(_)
     ));
     assert!(matches!(
-        ok(depot
-            .device_action_create(action_request(
-                &tenant,
-                "apple-sync",
-                &device_id,
-                "sync",
-                now.add_seconds(2),
-                &actor
-            ))
-            .await),
+        ok(request_action(
+            depot,
+            &tenant,
+            &device_id,
+            "apple-sync",
+            "sync",
+            now.add_seconds(2),
+            &actor
+        )
+        .await),
         DeviceActionCreateOutcome::Created(_)
     ));
-    let listed: Vec<CommandId> = ok(depot.device_action_list(&tenant, &device_id).await)
-        .into_iter()
-        .map(|action| action.id)
-        .collect();
+    let listed: Vec<CommandId> = ok(depot
+        .device_action_list(&bound_read(depot, &tenant, &device_id).await)
+        .await)
+    .into_iter()
+    .map(|action| action.id)
+    .collect();
     assert_eq!(
         listed,
         [
@@ -907,79 +919,102 @@ pub(crate) async fn test_apple_commands(depot: &Depot) {
 
     let now2 = now.add_minutes(1);
     let first = some(
-        ok(depot.command_next(&tenant, &device_id, now2, false).await),
+        ok(depot
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now2,
+            )
+            .await),
         "first delivered command",
     );
     assert_eq!(first.id, CommandId::from_label("apple-cmd-1"));
     assert_eq!(first.state, CommandState::Delivered);
     assert_eq!(first.delivered_at, Some(now2));
     assert_eq!(
-        ok(depot.command_next(&tenant, &device_id, now2, false).await).map(|command| command.id),
+        ok(depot
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now2
+            )
+            .await)
+        .map(|command| command.id),
         Some(CommandId::from_label("apple-cmd-1"))
     );
 
     let now3 = now.add_minutes(2);
     assert!(
-        ok(depot
-            .command_result(
-                &tenant,
-                &other.id,
-                &CommandId::from_label("apple-cmd-2"),
-                AppleStatus::Acknowledged,
-                None,
-                now3
-            )
-            .await)
+        answer_apple_command(
+            depot,
+            &tenant,
+            &other,
+            &CommandId::from_label("apple-cmd-2"),
+            AppleStatus::Acknowledged,
+            None,
+            now3
+        )
+        .await
         .is_none()
     );
     assert!(
-        ok(depot
-            .command_result(
-                &tenant,
-                &device_id,
-                &CommandId::from_label("apple-cmd-1"),
-                AppleStatus::Acknowledged,
-                Some("{\"ok\":true}".to_owned()),
-                now3,
-            )
-            .await)
+        answer_apple_command(
+            depot,
+            &tenant,
+            &device,
+            &CommandId::from_label("apple-cmd-1"),
+            AppleStatus::Acknowledged,
+            Some("{\"ok\":true}".to_owned()),
+            now3
+        )
+        .await
         .is_some()
     );
     assert!(
-        ok(depot
-            .command_result(
-                &tenant,
-                &device_id,
-                &CommandId::from_label("apple-cmd-1"),
-                AppleStatus::Acknowledged,
-                None,
-                now3
-            )
-            .await)
+        answer_apple_command(
+            depot,
+            &tenant,
+            &device,
+            &CommandId::from_label("apple-cmd-1"),
+            AppleStatus::Acknowledged,
+            None,
+            now3
+        )
+        .await
         .is_none()
     );
     assert!(
-        ok(depot
-            .command_result(
-                &tenant,
-                &device_id,
-                &CommandId::from_label("missing"),
-                AppleStatus::Acknowledged,
-                None,
-                now3
-            )
-            .await)
+        answer_apple_command(
+            depot,
+            &tenant,
+            &device,
+            &CommandId::from_label("missing"),
+            AppleStatus::Acknowledged,
+            None,
+            now3
+        )
+        .await
         .is_none()
     );
 
     assert_eq!(
-        ok(depot.command_next(&tenant, &device_id, now3, false).await).map(|command| command.id),
+        ok(depot
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now3
+            )
+            .await)
+        .map(|command| command.id),
         Some(CommandId::from_label("apple-cmd-2"))
     );
 
     let done = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::from_label("apple-cmd-1"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &device_id).await,
+                &CommandId::from_label("apple-cmd-1"),
+            )
             .await),
         "finished command",
     );
@@ -988,7 +1023,10 @@ pub(crate) async fn test_apple_commands(depot: &Depot) {
     assert_eq!(done.result, Some("{\"ok\":true}".to_owned()));
     let pending = some(
         ok(depot
-            .device_action_get(&tenant, &device_id, &CommandId::from_label("apple-cmd-2"))
+            .device_action_get(
+                &bound_read(depot, &tenant, &device_id).await,
+                &CommandId::from_label("apple-cmd-2"),
+            )
             .await),
         "pending command",
     );
@@ -999,52 +1037,57 @@ pub(crate) async fn test_apple_command_not_now(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Command NotNow").await;
     let actor = actor_for(email("notnow-actor"));
     let now = test_now();
-    let device = apple_authenticated(
+    let device = apple_authenticated_as(
         depot,
-        apple_command_device_input(&tenant, "UDID-NOTNOW", now),
+        &tenant,
+        DeviceId::from_label("apple-UDID-NOTNOW"),
+        apple_command_device_input("UDID-NOTNOW", now),
     )
     .await;
     let device_id = device.id.clone();
     assert!(matches!(
-        ok(depot
-            .device_action_create(action_request(
-                &tenant,
-                "act-apple-notnow",
-                &device_id,
-                "restart",
-                now,
-                &actor
-            ))
-            .await),
+        ok(request_action(
+            depot,
+            &tenant,
+            &device_id,
+            "act-apple-notnow",
+            "restart",
+            now,
+            &actor
+        )
+        .await),
         DeviceActionCreateOutcome::Created(_)
     ));
 
     let delivered = some(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(1), false)
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now.add_seconds(1),
+            )
             .await),
         "initial delivery",
     );
     assert_eq!(delivered.state, CommandState::Delivered);
 
     assert!(
-        ok(depot
-            .command_result(
-                &tenant,
-                &device_id,
-                &CommandId::from_label("act-apple-notnow"),
-                AppleStatus::NotNow,
-                Some("[]".to_owned()),
-                now.add_seconds(2),
-            )
-            .await)
+        answer_apple_command(
+            depot,
+            &tenant,
+            &device,
+            &CommandId::from_label("act-apple-notnow"),
+            AppleStatus::NotNow,
+            Some("[]".to_owned()),
+            now.add_seconds(2)
+        )
+        .await
         .is_some()
     );
     let deferred = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &device_id,
+                &bound_read(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-notnow"),
             )
             .await),
@@ -1057,7 +1100,11 @@ pub(crate) async fn test_apple_command_not_now(depot: &Depot) {
 
     let redelivered = some(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(3), false)
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now.add_seconds(3),
+            )
             .await),
         "redelivered command",
     );
@@ -1066,23 +1113,22 @@ pub(crate) async fn test_apple_command_not_now(depot: &Depot) {
     assert_eq!(redelivered.delivered_at, Some(now.add_seconds(3)));
 
     assert!(
-        ok(depot
-            .command_result(
-                &tenant,
-                &device_id,
-                &CommandId::from_label("act-apple-notnow"),
-                AppleStatus::Acknowledged,
-                Some("{}".to_owned()),
-                now.add_seconds(4),
-            )
-            .await)
+        answer_apple_command(
+            depot,
+            &tenant,
+            &device,
+            &CommandId::from_label("act-apple-notnow"),
+            AppleStatus::Acknowledged,
+            Some("{}".to_owned()),
+            now.add_seconds(4)
+        )
+        .await
         .is_some()
     );
     let completed = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &device_id,
+                &bound_read(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-notnow"),
             )
             .await),
@@ -1094,42 +1140,45 @@ pub(crate) async fn test_apple_command_not_now(depot: &Depot) {
     assert_eq!(completed.failed_at, None);
 
     assert!(matches!(
-        ok(depot
-            .device_action_create(action_request(
-                &tenant,
-                "act-apple-notnow-cancel",
-                &device_id,
-                "restart",
-                now.add_seconds(5),
-                &actor
-            ))
-            .await),
+        ok(request_action(
+            depot,
+            &tenant,
+            &device_id,
+            "act-apple-notnow-cancel",
+            "restart",
+            now.add_seconds(5),
+            &actor
+        )
+        .await),
         DeviceActionCreateOutcome::Created(_)
     ));
     some(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(6), false)
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now.add_seconds(6),
+            )
             .await),
         "delivery before the not-now answer",
     );
     assert!(
-        ok(depot
-            .command_result(
-                &tenant,
-                &device_id,
-                &CommandId::from_label("act-apple-notnow-cancel"),
-                AppleStatus::NotNow,
-                None,
-                now.add_seconds(7),
-            )
-            .await)
+        answer_apple_command(
+            depot,
+            &tenant,
+            &device,
+            &CommandId::from_label("act-apple-notnow-cancel"),
+            AppleStatus::NotNow,
+            None,
+            now.add_seconds(7)
+        )
+        .await
         .is_some()
     );
     assert!(matches!(
         ok(depot
             .device_action_cancel(
-                &tenant,
-                &device_id,
+                &bound_manage(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-notnow-cancel"),
                 now.add_seconds(8)
             )
@@ -1138,7 +1187,11 @@ pub(crate) async fn test_apple_command_not_now(depot: &Depot) {
     ));
     assert!(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(9), false)
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now.add_seconds(9)
+            )
             .await)
         .is_none()
     );
@@ -1148,56 +1201,70 @@ pub(crate) async fn test_apple_command_cancel_after_delivery(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Command Cancel").await;
     let actor = actor_for(email("apple-cancel-actor"));
     let now = test_now();
-    let device = apple_authenticated(
+    let device = apple_authenticated_as(
         depot,
-        apple_command_device_input(&tenant, "UDID-CANCEL", now),
+        &tenant,
+        DeviceId::from_label("apple-UDID-CANCEL"),
+        apple_command_device_input("UDID-CANCEL", now),
     )
     .await;
     let device_id = device.id.clone();
     assert!(matches!(
-        ok(depot
-            .device_action_create(action_request(
-                &tenant,
-                "act-apple-late",
-                &device_id,
-                "restart",
-                now,
-                &actor
-            ))
-            .await),
+        ok(request_action(
+            depot,
+            &tenant,
+            &device_id,
+            "act-apple-late",
+            "restart",
+            now,
+            &actor
+        )
+        .await),
         DeviceActionCreateOutcome::Created(_)
     ));
 
     let delivered = some(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(1), false)
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now.add_seconds(1),
+            )
             .await),
         "initial delivery",
     );
     assert_eq!(delivered.id, CommandId::from_label("act-apple-late"));
     assert_eq!(delivered.state, CommandState::Delivered);
     assert!(
-        ok(depot
-            .command_result(
-                &tenant,
-                &device_id,
-                &CommandId::from_label("act-apple-late"),
-                AppleStatus::NotNow,
-                Some("[]".to_owned()),
-                now.add_seconds(2),
-            )
-            .await)
+        answer_apple_command(
+            depot,
+            &tenant,
+            &device,
+            &CommandId::from_label("act-apple-late"),
+            AppleStatus::NotNow,
+            Some("[]".to_owned()),
+            now.add_seconds(2)
+        )
+        .await
         .is_some()
     );
     assert!(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(3), true)
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::NotNow),
+                now.add_seconds(3)
+            )
             .await)
         .is_none()
     );
     let resent = some(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(4), false)
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now.add_seconds(4),
+            )
             .await),
         "resent after NotNow",
     );
@@ -1207,8 +1274,7 @@ pub(crate) async fn test_apple_command_cancel_after_delivery(depot: &Depot) {
     assert!(matches!(
         ok(depot
             .device_action_cancel(
-                &tenant,
-                &device_id,
+                &bound_manage(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-late"),
                 now.add_seconds(5),
             )
@@ -1218,8 +1284,7 @@ pub(crate) async fn test_apple_command_cancel_after_delivery(depot: &Depot) {
     let cancelled = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &device_id,
+                &bound_read(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-late"),
             )
             .await),
@@ -1229,29 +1294,32 @@ pub(crate) async fn test_apple_command_cancel_after_delivery(depot: &Depot) {
     assert_eq!(cancelled.cancelled_at, Some(now.add_seconds(5)));
     assert!(
         ok(depot
-            .command_next(&tenant, &device_id, now.add_seconds(6), false)
+            .apple_command_report(
+                &device_grant(&tenant, &device),
+                poll_report(AppleStatus::Idle),
+                now.add_seconds(6)
+            )
             .await)
         .is_none()
     );
 
     assert!(
-        ok(depot
-            .command_result(
-                &tenant,
-                &device_id,
-                &CommandId::from_label("act-apple-late"),
-                AppleStatus::Acknowledged,
-                Some("{}".to_owned()),
-                now.add_seconds(7),
-            )
-            .await)
+        answer_apple_command(
+            depot,
+            &tenant,
+            &device,
+            &CommandId::from_label("act-apple-late"),
+            AppleStatus::Acknowledged,
+            Some("{}".to_owned()),
+            now.add_seconds(7)
+        )
+        .await
         .is_some()
     );
     let healed = some(
         ok(depot
             .device_action_get(
-                &tenant,
-                &device_id,
+                &bound_read(depot, &tenant, &device_id).await,
                 &CommandId::from_label("act-apple-late"),
             )
             .await),
@@ -1267,16 +1335,17 @@ pub(crate) async fn test_apple_apns_requests(depot: &Depot) {
     let now = apple_timestamp("2026-03-05T00:00:00Z");
     let creator = account(&email("apple-apns-creator"));
     let created = ok(depot
-        .apple_apns_request_create(NewAppleApnsRequest {
-            id: ApnsId::from_label("apple-apns-1"),
-            tenant_id: tenant.clone(),
-            apple_id: "apple-id-1".to_owned(),
-            encrypted_key: "encrypted-key".to_owned(),
-            csr_der: vec![0x30, 0x82, 0x01],
-            plist: vec![0x42],
-            created_by: creator.clone(),
-            created_at: now,
-        })
+        .apple_apns_request_create(
+            &grant_as::<ApnsWrite>(&tenant, &creator),
+            NewAppleApnsRequest {
+                id: ApnsId::from_label("apple-apns-1"),
+                apple_id: "apple-id-1".to_owned(),
+                encrypted_key: "encrypted-key".to_owned(),
+                csr_der: vec![0x30, 0x82, 0x01],
+                plist: vec![0x42],
+                created_at: now,
+            },
+        )
         .await);
     assert_eq!(
         created.state,
@@ -1304,7 +1373,7 @@ pub(crate) async fn test_apple_apns_requests(depot: &Depot) {
     assert_eq!(
         ok(depot
             .apple_apns_import(
-                &tenant,
+                &grant_as::<ApnsWrite>(&tenant, &importer),
                 ApnsImportSource::Pending {
                     id: ApnsId::from_label("missing")
                 },
@@ -1316,7 +1385,7 @@ pub(crate) async fn test_apple_apns_requests(depot: &Depot) {
     assert_eq!(
         ok(depot
             .apple_apns_import(
-                &new_id::<TenantId>(),
+                &grant_as::<ApnsWrite>(&new_id::<TenantId>(), &creator),
                 ApnsImportSource::Pending {
                     id: ApnsId::from_label("apple-apns-1")
                 },
@@ -1328,7 +1397,7 @@ pub(crate) async fn test_apple_apns_requests(depot: &Depot) {
     let imported = some(
         ok(depot
             .apple_apns_import(
-                &tenant,
+                &grant_as::<ApnsWrite>(&tenant, &importer),
                 ApnsImportSource::Pending {
                     id: ApnsId::from_label("apple-apns-1"),
                 },
@@ -1342,7 +1411,7 @@ pub(crate) async fn test_apple_apns_requests(depot: &Depot) {
     assert_eq!(
         ok(depot
             .apple_apns_import(
-                &tenant,
+                &grant_as::<ApnsWrite>(&tenant, &importer),
                 ApnsImportSource::Pending {
                     id: ApnsId::from_label("apple-apns-1")
                 },
@@ -1355,12 +1424,11 @@ pub(crate) async fn test_apple_apns_requests(depot: &Depot) {
 
     let own_key = ok(depot
         .apple_apns_import(
-            &tenant,
+            &grant_as::<ApnsWrite>(&tenant, &importer),
             ApnsImportSource::OwnKey {
                 id: ApnsId::from_label("apple-apns-2"),
                 apple_id: "apple-id-2".to_owned(),
                 encrypted_key: "encrypted-key-2".to_owned(),
-                created_by: creator,
                 created_at: now.add_minutes(1),
             },
             ApnsCertificate {
@@ -1382,6 +1450,248 @@ pub(crate) async fn test_apple_apns_requests(depot: &Depot) {
     assert_eq!(listed, vec![own_key, imported]);
 }
 
+async fn audit_newest_first(depot: &Depot, tenant: &TenantId) -> Vec<AuditEvent> {
+    ok(depot.audit_list(tenant, &AuditFilter::All, None, 500).await).items
+}
+
+/// The events recorded since `mark` events were, oldest first, and moves `mark` past them.
+async fn take_new(depot: &Depot, tenant: &TenantId, mark: &mut usize) -> Vec<AuditEvent> {
+    let mut events = audit_newest_first(depot, tenant).await;
+    let fresh = events.len() - *mark;
+    events.truncate(fresh);
+    events.reverse();
+    *mark += fresh;
+    events
+}
+
+fn kinds(events: &[AuditEvent]) -> Vec<String> {
+    let mut kinds: Vec<String> = events
+        .iter()
+        .map(|event| event.data.kind().as_str().to_owned())
+        .collect();
+    kinds.sort();
+    kinds
+}
+
+pub(crate) async fn test_apple_checkin_audit(depot: &Depot) {
+    let tenant = create_test_tenant(depot, "Apple Check-in Audit").await;
+    let now = apple_timestamp("2026-03-06T00:00:00Z");
+    let certificate = unique_certificate();
+    let mut mark = audit_newest_first(depot, &tenant).await.len();
+
+    let device =
+        apple_authenticated(depot, &tenant, apple_input("UDID-AUDIT", &certificate, now)).await;
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(
+        kinds(&events),
+        ["device.checkin", "device.enrolled"].map(str::to_owned)
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event.actor, AuditActor::Device { .. }))
+    );
+
+    let grant = device_grant(&tenant, &device);
+    ok(depot
+        .apple_device_token_update(
+            &grant,
+            AppleTokenUpdateInput {
+                topic: "com.apple.mgmt.External.topic".to_owned(),
+                token: vec![1, 2, 3, 4],
+                push_magic: "magic-1".to_owned(),
+                unlock_token: None,
+                awaiting_configuration: None,
+                now: now.add_minutes(1),
+            },
+        )
+        .await);
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(kinds(&events), ["device.checkin"].map(str::to_owned));
+    assert!(matches!(
+        events[0].data,
+        AuditData::DeviceCheckin {
+            message: CheckinMessage::AppleTokenUpdate,
+            ..
+        }
+    ));
+
+    let status = CheckinMessage::AppleDeclarativeManagement {
+        endpoint: "status".to_owned(),
+    };
+    let facts = AppleFacts {
+        supervised: Some(true),
+        ..some(device.apple(), "Apple fields").facts.clone()
+    };
+    ok(depot
+        .apple_device_change(
+            &grant,
+            status.clone(),
+            DeviceChange::AppleFacts(facts.clone()),
+            Vec::new(),
+            now.add_minutes(2),
+        )
+        .await);
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(
+        kinds(&events),
+        ["device.checkin", "device.sync"].map(str::to_owned)
+    );
+    assert!(events.iter().any(|event| matches!(
+        &event.data,
+        AuditData::DeviceSync { applied: 0, facts: changes, .. } if changes.len() == 1
+    )));
+
+    ok(depot
+        .apple_device_change(
+            &grant,
+            status.clone(),
+            DeviceChange::AppleFacts(facts.clone()),
+            Vec::new(),
+            now.add_minutes(2),
+        )
+        .await);
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(kinds(&events), ["device.checkin"].map(str::to_owned));
+
+    let declaration = DeclarationChange {
+        identifier: "decl-1".to_owned(),
+        server_token: Some("token-1".to_owned()),
+        active: Some(true),
+        valid: Some("valid".to_owned()),
+        reasons: Vec::new(),
+    };
+    ok(depot
+        .apple_device_change(
+            &grant,
+            status.clone(),
+            DeviceChange::AppleFacts(facts.clone()),
+            vec![declaration],
+            now.add_minutes(3),
+        )
+        .await);
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(
+        kinds(&events),
+        ["device.checkin", "device.declaration_status"].map(str::to_owned)
+    );
+    assert!(events.iter().any(|event| matches!(
+        &event.data,
+        AuditData::DeviceDeclarationStatus { changes, .. }
+            if changes.len() == 1 && changes[0].identifier == "decl-1"
+    )));
+
+    let command = CommandId::from_label("audit-command-1");
+    assert!(matches!(
+        ok(depot
+            .device_command_queue(
+                &grant,
+                NewDeviceCommand {
+                    id: command.clone(),
+                    action_type: CommandKind::DeviceInformation,
+                    parameters: "{}".to_owned(),
+                    encrypted_secret: None,
+                    requested_at: now.add_minutes(4),
+                },
+            )
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    assert!(take_new(depot, &tenant, &mut mark).await.is_empty());
+    let delivered = some(
+        ok(depot
+            .apple_command_report(&grant, poll_report(AppleStatus::Idle), now.add_minutes(5))
+            .await),
+        "delivered command",
+    );
+    assert_eq!(delivered.id, command);
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(
+        kinds(&events),
+        ["device.checkin", "device.command_delivered"].map(str::to_owned)
+    );
+
+    let errors = vec![DeviceError {
+        domain: Some("MCMDMErrorDomain".to_owned()),
+        code: Some("12".to_owned()),
+        message: "boom".to_owned(),
+    }];
+    ok(depot
+        .apple_command_report(
+            &grant,
+            AppleCommandReport {
+                checkin: CheckinMessage::AppleOther {
+                    message_type: "CommandResults".to_owned(),
+                },
+                facts: None,
+                command: Some(command.clone()),
+                status: AppleStatus::Error,
+                result: Some("boom".to_owned()),
+                errors: errors.clone(),
+            },
+            now.add_minutes(6),
+        )
+        .await);
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(
+        kinds(&events),
+        ["device.checkin", "device.command_result"].map(str::to_owned)
+    );
+    assert!(events.iter().any(|event| matches!(
+        &event.data,
+        AuditData::DeviceCommandResult { errors: recorded, .. } if *recorded == errors
+    )));
+
+    ok(depot
+        .apple_device_checkout(&grant, now.add_minutes(7))
+        .await);
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(
+        kinds(&events),
+        ["device.checkin", "device.unenrolled"].map(str::to_owned)
+    );
+
+    let creator = account(&email("audit-apns-creator"));
+    let apns = grant_as::<ApnsWrite>(&tenant, &creator);
+    let request = ApnsId::from_label("audit-apns-1");
+    ok(depot
+        .apple_apns_request_create(
+            &apns,
+            NewAppleApnsRequest {
+                id: request.clone(),
+                apple_id: "apple-id".to_owned(),
+                encrypted_key: "encrypted".to_owned(),
+                csr_der: vec![0x30],
+                plist: vec![0x31],
+                created_at: now.add_minutes(8),
+            },
+        )
+        .await);
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(kinds(&events), ["apns.request_started"].map(str::to_owned));
+
+    ok(depot
+        .apple_apns_import(
+            &apns,
+            ApnsImportSource::Pending { id: request },
+            ApnsCertificate {
+                certificate_pem: "-----BEGIN CERTIFICATE-----".to_owned(),
+                topic: "com.apple.mgmt.External.topic".to_owned(),
+                fingerprint: "fingerprint-audit".to_owned(),
+                not_before: now.add_days(-1),
+                not_after: now.add_days(364),
+                imported_by: creator,
+                imported_at: now.add_minutes(9),
+            },
+        )
+        .await);
+    let events = take_new(depot, &tenant, &mut mark).await;
+    assert_eq!(
+        kinds(&events),
+        ["apns.certificate_imported"].map(str::to_owned)
+    );
+}
+
 pub(crate) async fn test_apple_purge(depot: &Depot) {
     let owner = email("apple-purge-owner");
     let tenant = new_id::<TenantId>();
@@ -1401,11 +1711,11 @@ pub(crate) async fn test_apple_purge(depot: &Depot) {
             binding: apple_binding(),
         })
         .await);
-    apple_authenticated(
+    let purge_device = apple_authenticated_as(
         depot,
+        &tenant,
+        DeviceId::from_label("apple-purge-device"),
         AppleAuthenticateInput {
-            tenant_id: tenant.clone(),
-            new_device_id: DeviceId::from_label("apple-purge-device"),
             udid: "apple-purge-udid".to_owned(),
             certificate_id: certificate.id.clone(),
             tenant_max_devices: None,
@@ -1421,18 +1731,19 @@ pub(crate) async fn test_apple_purge(depot: &Depot) {
     )
     .await;
     ok(depot
-        .apple_user_channel_upsert(NewAppleUserChannel {
-            tenant_id: tenant.clone(),
-            device_id: DeviceId::from_label("apple-purge-device"),
-            user_id: "apple-purge-user".to_owned(),
-            user_short_name: Some("purge".to_owned()),
-            user_long_name: None,
-            topic: Some("topic".to_owned()),
-            push_token: Some(vec![1]),
-            push_magic: Some("magic".to_owned()),
-            configured: true,
-            now,
-        })
+        .apple_user_channel_upsert(
+            &device_grant(&tenant, &purge_device),
+            NewAppleUserChannel {
+                user_id: "apple-purge-user".to_owned(),
+                user_short_name: Some("purge".to_owned()),
+                user_long_name: None,
+                topic: Some("topic".to_owned()),
+                push_token: Some(vec![1]),
+                push_magic: Some("magic".to_owned()),
+                configured: true,
+                now,
+            },
+        )
         .await);
     ok(depot
         .apple_ca_add(NewAppleCa {
@@ -1446,34 +1757,35 @@ pub(crate) async fn test_apple_purge(depot: &Depot) {
         })
         .await);
     ok(depot
-        .apple_apns_request_create(NewAppleApnsRequest {
-            id: ApnsId::from_label("apple-purge-apns"),
-            tenant_id: tenant.clone(),
-            apple_id: "apple-id".to_owned(),
-            encrypted_key: "encrypted".to_owned(),
-            csr_der: vec![0x30],
-            plist: vec![0x31],
-            created_by: account(&owner),
-            created_at: now,
-        })
+        .apple_apns_request_create(
+            &grant_as::<ApnsWrite>(&tenant, &default_actor()),
+            NewAppleApnsRequest {
+                id: ApnsId::from_label("apple-purge-apns"),
+                apple_id: "apple-id".to_owned(),
+                encrypted_key: "encrypted".to_owned(),
+                csr_der: vec![0x30],
+                plist: vec![0x31],
+                created_at: now,
+            },
+        )
         .await);
 
     let now = test_now();
     let later = now.add_days(31);
     let deleted = ok(depot
-        .tenant_transition(&tenant, LifecycleEvent::Delete, now)
+        .tenant_delete(&grant_as::<TenantsWrite>(&tenant, &default_actor()), now)
         .await);
     assert!(deleted.is_ok_and(|deleted| deleted.is_some()));
     assert!(
         ok(depot
-            .tenant_transition(&tenant, LifecycleEvent::BeginPurge, later)
+            .tenant_purge_begin(&system_grant::<Purge>(&tenant), later)
             .await)
         .is_ok()
     );
     assert!(ok(depot.tenant_purge_due(later, 10_000).await).contains(&tenant));
     assert_eq!(
         ok(depot
-            .tenant_transition(&tenant, LifecycleEvent::FinishPurge, later)
+            .tenant_purge_finish(&system_grant::<Purge>(&tenant), later)
             .await),
         Ok(None)
     );

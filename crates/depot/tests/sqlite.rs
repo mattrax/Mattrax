@@ -2,9 +2,37 @@ mod common;
 
 use std::sync::Arc;
 
-use mttx_depot::machines::tenant::Event;
+use mttx_authz::{
+    CallerIdentity, Grant, Identity, Requirement, Tenant as AuthzTenant, TenantsCreate,
+    TenantsWrite, testing::mint,
+};
 use mttx_depot::{Depot, NewTenant};
+use mttx_domain::audit::Credential;
 use mttx_domain::{Actor, Clock, Email, TenantId, Timestamp};
+use std::collections::BTreeMap;
+
+fn default_actor() -> Actor {
+    Actor {
+        provider: "oidc:https://idp.example.test#sqlite".to_owned(),
+        subject: "sqlite".to_owned(),
+        email: None,
+    }
+}
+
+fn grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R> {
+    mint(
+        Identity::new(
+            CallerIdentity {
+                actor: actor.clone(),
+                claims: BTreeMap::new(),
+            },
+            Credential::Cookie,
+            None,
+            None,
+        ),
+        AuthzTenant { id: tenant.clone() },
+    )
+}
 
 use common::{genesis, new_id, remove_database, system_clock, temp_database_path};
 
@@ -19,29 +47,37 @@ impl Clock for FixedClock {
 #[tokio::test]
 async fn time_dependent_operations_use_the_injected_clock() {
     let now = Timestamp::parse("2030-05-06T07:08:09Z").expect("parse timestamp");
-    let depot = Depot::connect("sqlite::memory:", Arc::new(FixedClock(now)))
-        .await
-        .expect("connect sqlite depot");
+    let depot = Depot::connect(
+        "sqlite::memory:",
+        Arc::new(FixedClock(now)),
+        Arc::new(mttx_domain::SystemEntropy),
+    )
+    .await
+    .expect("connect sqlite depot");
     let owner = Email::parse("clock@example.test").expect("parse email");
     let tenant: TenantId = new_id();
     depot
         .tenant_create(
+            &grant_as::<TenantsCreate>(
+                &tenant.clone(),
+                &Actor {
+                    provider: "oidc:https://idp.example.test#clock".to_owned(),
+                    subject: owner.as_str().to_owned(),
+                    email: Some(owner.clone()),
+                },
+            ),
             NewTenant {
                 id: tenant.clone(),
                 name: "Clock".to_owned(),
                 created_at: now,
+                audit_retention_days: 90,
             },
             genesis("clock-genesis"),
-            &Actor {
-                provider: "oidc:https://idp.example.test#clock".to_owned(),
-                subject: owner.as_str().to_owned(),
-                email: Some(owner.clone()),
-            },
         )
         .await
         .expect("create tenant");
     let deleted = depot
-        .tenant_transition(&tenant, Event::Delete, now)
+        .tenant_delete(&grant_as::<TenantsWrite>(&tenant, &default_actor()), now)
         .await
         .expect("delete tenant")
         .expect("delete tenant")
@@ -54,7 +90,7 @@ async fn time_dependent_operations_use_the_injected_clock() {
 async fn file_database_uses_wal_and_migrates_indexes() {
     let path = temp_database_path();
     let url = format!("sqlite://{}", path.display());
-    let depot = Depot::connect(&url, system_clock())
+    let depot = Depot::connect(&url, system_clock(), Arc::new(mttx_domain::SystemEntropy))
         .await
         .expect("connect file sqlite depot");
     let (journal_mode,): (String,) = mttx_sql::query("PRAGMA journal_mode")

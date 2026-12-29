@@ -540,8 +540,12 @@ impl World {
                     format!("{}={binding}", mttx_api_backend::sso::BINDING_COOKIE),
                 )
                 .form(&[("SAMLResponse", response), ("RelayState", relay_state)]);
-        self.finish(&format!("POST /auth/sso/acs on replica {index}"), request)
-            .await
+        self.finish(
+            "/auth/sso/acs",
+            &format!("POST /auth/sso/acs on replica {index}"),
+            request,
+        )
+        .await
     }
 
     /// What the IdP answers to the `AuthnRequest` at `location`, as the form

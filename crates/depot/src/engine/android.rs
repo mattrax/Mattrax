@@ -1,7 +1,9 @@
 use super::*;
 use crate::machines::device as machine;
 use crate::sql::{Text, sql_list};
+use mttx_authz::{Grant, Granted, Server, Sweep, System};
 use mttx_domain::DeviceActionKind;
+use mttx_domain::audit::{AuditData, Outcome};
 use std::num::NonZeroU64;
 
 sql_row! {
@@ -53,18 +55,14 @@ pub(super) async fn wake_android_devices(
 }
 
 impl Depot {
-    /// The wake state of a device, or `None` when the device does not exist.
-    pub async fn device_wake_get(
-        &self,
-        tenant: &TenantId,
-        device: &DeviceId,
-    ) -> Result<Option<DeviceWake>, Error> {
+    /// The wake state of the grant's device, or `None` when the device does not exist.
+    pub async fn device_wake_get(&self, grant: &DeviceGrant) -> Result<Option<DeviceWake>, Error> {
         op("get device wake", async {
             let row = mttx_sql::query(
                 "SELECT wake_seq, wake_reason, wake_at FROM devices WHERE tenant_id = ? AND id = ?",
             )
-            .bind(tenant)
-            .bind(Text(device.clone()))
+            .bind(grant.tenant())
+            .bind(Text(grant.principal().device.clone()))
             .fetch_optional::<WakeRecord>(&self.pool)
             .await?;
             let Some(row) = row else {
@@ -85,9 +83,11 @@ impl Depot {
     }
 
     /// Move devices whose work profile disappeared past the confirmation window
-    /// to `unenroll_unconfirmed`.
+    /// to `unenroll_unconfirmed`. The sweep spans tenants, so each `device.unenrolled`
+    /// event names its device's tenant and is written in the same transaction.
     pub async fn android_cleanup(
         &self,
+        grant: &Grant<Sweep, Server, System>,
         now: Timestamp,
         unenroll_window_cutoff: Timestamp,
     ) -> Result<(), Error> {
@@ -115,6 +115,18 @@ impl Depot {
                 };
                 if machine::step(&mut device, machine::Event::UnenrollUnconfirmed, now).is_ok() {
                     write_device(&mut tx, &mut device).await?;
+                    self.record_in(
+                        &mut tx,
+                        &tenant,
+                        grant,
+                        Outcome::Success,
+                        AuditData::DeviceUnenrolled {
+                            device: device_id,
+                            platform: DevicePlatform::Android,
+                            reason: Some("unenroll_unconfirmed".to_owned()),
+                        },
+                    )
+                    .await?;
                 }
             }
 

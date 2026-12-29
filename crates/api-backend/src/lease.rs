@@ -9,6 +9,8 @@ use std::time::Duration;
 use mttx_depot::{Depot, Expect};
 use mttx_domain::{Clock, Entropy};
 
+use crate::state::ApiState;
+
 /// Takes lease `name` for `duration_seconds` from the injected clock. Returns
 /// `false` while another holder's lease is still running.
 pub(crate) async fn try_acquire(
@@ -31,6 +33,35 @@ pub(crate) async fn try_acquire(
             now,
         )
         .await
+}
+
+/// Runs `work` while this replica holds lease `name`, and returns its result. Returns `None`
+/// when another replica holds the lease, so `work` doesn't run. A system grant is minted inside
+/// `work`, so it exists only while the lease is held.
+pub(crate) async fn while_held<T, E, Fut>(
+    state: &ApiState,
+    label: &str,
+    name: &str,
+    duration_seconds: i64,
+    work: impl FnOnce() -> Fut,
+) -> Result<Option<T>, E>
+where
+    Fut: Future<Output = Result<T, E>>,
+    E: From<mttx_depot::Error>,
+{
+    if !try_acquire(
+        &state.depot,
+        &*state.clock,
+        &*state.entropy,
+        label,
+        name,
+        duration_seconds,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    work().await.map(Some)
 }
 
 /// Polls `check` until it yields a value or `timeout` runs out, for work that
@@ -84,9 +115,13 @@ mod tests {
             Timestamp::from_unix_timestamp(1_800_000_000).unwrap(),
         ));
         let depot: Arc<Depot> = Arc::new(
-            Depot::connect("sqlite::memory:", Arc::new(SharedClock(Arc::clone(&at))))
-                .await
-                .unwrap(),
+            Depot::connect(
+                "sqlite::memory:",
+                Arc::new(SharedClock(Arc::clone(&at))),
+                Arc::new(SystemEntropy),
+            )
+            .await
+            .unwrap(),
         );
         let first_replica = SharedClock(Arc::clone(&at));
         let second_replica = SharedClock(Arc::clone(&at));

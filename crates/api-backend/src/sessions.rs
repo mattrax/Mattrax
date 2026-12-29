@@ -7,6 +7,9 @@ use std::collections::BTreeSet;
 use mttx_api::Problem;
 use mttx_api::access::{Caller, Identity, SessionKey, SessionRef};
 use mttx_depot::Expect;
+use mttx_domain::audit::{
+    AuditActor, AuditData, AuditEvent, Credential, Outcome, RequestOrigin, SessionHint,
+};
 use mttx_domain::{Actor, Email, Timestamp};
 use ruse::{Errors, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -16,8 +19,8 @@ use mttx_config_schema::MATTRAX_PROVIDER;
 
 use crate::access::{CompiledProvider, Origin};
 use crate::auth::{
-    TenantContext, internal, problem, problem_with, session_expired as expired, unauthorized,
-    unauthorized_code,
+    TenantContext, internal, new_event_id, problem, problem_with, session_expired as expired,
+    unauthorized, unauthorized_code,
 };
 use crate::crypto;
 use crate::oidc::{self, BearerError};
@@ -32,7 +35,7 @@ pub const PURGE_AFTER_SECONDS: i64 = 90 * 24 * 3600;
 
 pub const SECRET_PURPOSE: &str = "idp-refresh-token";
 
-/// A finished sign-in, as an approval or a session records it. `idp_refresh_token`
+/// A finished sign-in, as an handoff or a session records it. `idp_refresh_token`
 /// is sealed under `SECRET_PURPOSE`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignIn {
@@ -112,6 +115,16 @@ fn encode(session: &StoredSession) -> Result<Vec<u8>, Errors<()>> {
     serde_json::to_vec(session).map_err(internal)
 }
 
+/// Whether the session a secret names is still signed in: its record is stored and unexpired. Unlike
+/// `authenticate`, it checks nothing else, so a stream can call it on every poll.
+pub async fn is_signed_in(state: &ApiState, secret: &str) -> Result<bool, mttx_depot::Error> {
+    let record = state
+        .depot
+        .ephemeral_get(SESSION_KIND, &session_key(secret), state.now())
+        .await?;
+    Ok(record.is_some())
+}
+
 async fn load(state: &ApiState, key: &str) -> Result<Option<Held>, Errors<()>> {
     let Some(raw) = state
         .depot
@@ -178,10 +191,46 @@ pub async fn create(
     Ok(secret)
 }
 
-/// Revokes the session under `key` by deleting it. Revoking one that has
-/// ended does nothing.
-pub async fn revoke(state: &ApiState, key: &str) -> Result<(), Errors<()>> {
-    write(state, key, Expect::Any, None).await?;
+/// Ends the session under `key`. The revocation records `auth.session_revoked` in the tenant
+/// its sign-in came through, in the same transaction as the deletion. A session from Mattrax SSO
+/// names no tenant, so its revocation is only traced. Revoking one that has ended does nothing.
+pub async fn revoke(
+    state: &ApiState,
+    key: &str,
+    origin: Option<RequestOrigin>,
+) -> Result<(), Errors<()>> {
+    let Some(held) = load(state, key).await? else {
+        return Ok(());
+    };
+    let sign_in = &held.session.sign_in;
+    let event = sign_in.origin.tenant().map(|tenant| {
+        let credential = if held.session.jkt.is_some() {
+            Credential::Dpop
+        } else {
+            Credential::Cookie
+        };
+        AuditEvent::new(
+            new_event_id(state),
+            tenant.clone(),
+            state.now(),
+            AuditActor::identity(
+                &sign_in.identity.actor,
+                credential,
+                Some(SessionHint::from_session_hash(key)),
+            ),
+            origin,
+            Outcome::Success,
+            AuditData::AuthSessionRevoked {},
+        )
+    });
+    if event.is_none() {
+        tracing::info!("session revoked without a tenant");
+    }
+    state
+        .depot
+        .ephemeral_delete_recorded(SESSION_KIND, key, state.now(), event.as_ref())
+        .await
+        .map_err(internal)?;
     Ok(())
 }
 
@@ -479,7 +528,7 @@ pub async fn bearer(
                     .ok_or_else(|| unauthorized("the bearer token has no subject"))?
                     .to_owned();
                 let identity = identity_from_claims(identity_key, &subject, &claims);
-                return Ok(Caller::__new(identity, None));
+                return Ok(Caller::__new(identity, None).with_expiry(token_expiry(&claims)));
             }
             Err(BearerError::Unreachable(message)) => {
                 return Err(problem(
@@ -547,6 +596,7 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<C
             .ok_or_else(rejected)
     };
     let issued = time("iat")?;
+    let expires = time("exp")?;
     let now = state.now();
     Ok(Caller::__new(
         identity_from_claims(&mattrax.identity, subject, &claims),
@@ -554,5 +604,14 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<C
             key: None,
             claims_checked_at: issued.min(now),
         }),
-    ))
+    )
+    .with_expiry(Some(expires)))
+}
+
+/// The `exp` a verified token names, which ends its credential.
+fn token_expiry(claims: &Value) -> Option<Timestamp> {
+    claims
+        .get("exp")
+        .and_then(Value::as_i64)
+        .and_then(|seconds| Timestamp::from_unix_timestamp(seconds).ok())
 }

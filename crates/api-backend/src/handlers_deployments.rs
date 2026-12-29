@@ -5,8 +5,8 @@ use mttx_api::{
     CREATE_DEPLOYMENT_DOWNLOADS, CreateDeploymentDownloadsRequest,
     CreateDeploymentDownloadsResponse, CreateDeploymentRequest, DeploymentConfigBody,
     DeploymentList, DeploymentPath, DeploymentUploads, Deployments, DeploymentsApprove,
-    DeploymentsRead, DeploymentsWrite, DnsRecordType, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
-    LIST_DEPLOYMENTS, ListDeploymentsQuery, REFRESH_DEPLOYMENT_UPLOADS, TenantCaller,
+    DeploymentsRead, DeploymentsWrite, DnsRecordType, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Grant,
+    Issue, LIST_DEPLOYMENTS, ListDeploymentsQuery, REFRESH_DEPLOYMENT_UPLOADS,
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{
@@ -19,7 +19,7 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
-use crate::auth::{TenantLayer, internal, problem, tenant_not_found};
+use crate::auth::{TenantLayer, caller_of, internal, problem, tenant_not_found};
 use crate::deployment_prepare::{
     Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
     store_config,
@@ -30,6 +30,7 @@ use crate::handlers_files::{
 };
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, config_key, object_key};
+use mttx_authz::Granted;
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
     Group::<Deployments>::new()
@@ -77,14 +78,13 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     CREATE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &TenantCaller = req.provided.get();
-            let actor = caller.actor().clone();
-            let tenant = req.path.tenant.clone();
+            let grant: &Grant<DeploymentsWrite> = req.provided.get();
+            let tenant = grant.tenant().clone();
             let CreateDeploymentRequest { config, message } = req.payload;
 
             let checked = check(&state, &tenant, config, Stage::Existing)?;
             let files = unique_files(&checked.files);
-            let missing = files_to_upload(&state, &tenant, &files).await?;
+            let missing = files_to_upload(&state, grant, &files).await?;
             let planned = plan_uploads(&state, &missing)?;
             let compiled = if missing.is_empty() {
                 let compilation = compile(&state, &tenant, &checked, Stage::Existing).await?;
@@ -106,7 +106,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let result = state
                 .depot
                 .deployment_draft_create(
-                    &tenant,
+                    grant,
                     NewDraft {
                         id: id.clone(),
                         config: checked.sha.clone(),
@@ -115,7 +115,6 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         files: draft_files,
                         compiled,
                     },
-                    &actor,
                 )
                 .await
                 .or_internal()?;
@@ -142,15 +141,16 @@ fn refresh_deployment_uploads(state: Arc<ApiState>) -> Handled<Deployments> {
     REFRESH_DEPLOYMENT_UPLOADS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let grant: &Grant<DeploymentsWrite> = req.provided.get();
             let DeploymentPath { tenant, deployment } = &req.path;
-            let draft = live_draft(&state, tenant, deployment).await?;
+            let draft = live_draft(&state, grant, deployment).await?;
             let files = stored_files(&state, tenant, &draft.config).await?;
-            let missing = files_to_upload(&state, tenant, &files).await?;
+            let missing = files_to_upload(&state, grant, &files).await?;
             let planned = plan_uploads(&state, &missing)?;
             let hashes: Vec<Sha256> = missing.iter().map(|file| file.sha256.clone()).collect();
             state
                 .depot
-                .deployment_draft_mark_uploaded(tenant, deployment, &hashes)
+                .deployment_draft_mark_uploaded(grant, deployment, &hashes)
                 .await
                 .or_internal()?;
             let uploads = upload_targets(&state, tenant, planned).await?;
@@ -168,19 +168,19 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     COMMIT_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let grant: &Grant<DeploymentsWrite> = req.provided.get();
             let DeploymentPath { tenant, deployment } = &req.path;
             let Some(draft) = state
                 .depot
-                .deployment_draft(tenant, deployment)
+                .deployment_draft(grant, deployment)
                 .await
                 .or_internal()?
             else {
                 let committed = state
                     .depot
-                    .deployment_get(tenant, deployment)
+                    .deployment_is_committed(grant, deployment)
                     .await
-                    .or_internal()?
-                    .is_some();
+                    .or_internal()?;
                 return Err(if committed {
                     already_committed()
                 } else {
@@ -203,11 +203,7 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 let bundles = store_bundles(&state, tenant, &compilation).await?;
                 let recorded = state
                     .depot
-                    .deployment_draft_compile(
-                        tenant,
-                        deployment,
-                        compiled_of(bundles, &compilation),
-                    )
+                    .deployment_draft_compile(grant, deployment, compiled_of(bundles, &compilation))
                     .await
                     .or_internal()?;
                 if !recorded {
@@ -217,12 +213,12 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 
             let objects = state
                 .depot
-                .deployment_objects(tenant, deployment)
+                .deployment_objects(grant, deployment)
                 .await
                 .or_internal()?;
             let pending = state
                 .depot
-                .deployment_object_deletions_among(tenant, &objects)
+                .deployment_object_deletions_among(grant, &objects)
                 .await
                 .or_internal()?;
             if !pending.is_empty() {
@@ -243,7 +239,7 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 
             match state
                 .depot
-                .deployment_commit(tenant, deployment)
+                .deployment_commit(grant, deployment)
                 .await
                 .or_internal()?
             {
@@ -264,11 +260,12 @@ fn create_deployment_downloads(state: Arc<ApiState>) -> Handled<Deployments> {
     CREATE_DEPLOYMENT_DOWNLOADS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let grant: &Grant<DeploymentsRead> = req.provided.get();
             let DeploymentPath { tenant, deployment } = &req.path;
             let request: CreateDeploymentDownloadsRequest = req.payload;
             let referenced = state
                 .depot
-                .deployment_files(tenant, deployment)
+                .deployment_files(grant, deployment)
                 .await
                 .or_internal()?
                 .ok_or_else(deployment_not_found)?;
@@ -301,6 +298,11 @@ fn create_deployment_downloads(state: Arc<ApiState>) -> Handled<Deployments> {
                         .map_err(internal)?,
                 );
             }
+            state
+                .depot
+                .file_downloads_issued(grant, &request.sha256)
+                .await
+                .or_internal()?;
             Ok(Responses::new(CreateDeploymentDownloadsResponse {
                 downloads,
             }))
@@ -354,9 +356,10 @@ fn deployment_not_found() -> Errors<()> {
 /// upload makes present again.
 async fn files_to_upload(
     state: &ApiState,
-    tenant: &TenantId,
+    grant: &Grant<DeploymentsWrite>,
     files: &[FileInfo],
 ) -> Result<Vec<FileInfo>, Errors<()>> {
+    let tenant = grant.tenant();
     let absent = missing_in_storage(state, tenant, files)
         .await
         .map_err(internal)?;
@@ -366,7 +369,7 @@ async fn files_to_upload(
         .collect();
     let pending = state
         .depot
-        .deployment_object_deletions_among(tenant, &objects)
+        .deployment_object_deletions_among(grant, &objects)
         .await
         .or_internal()?;
     Ok(files
@@ -414,12 +417,12 @@ fn already_committed<L: ruse::ResponseSet>() -> Errors<L> {
 /// The draft with this ID. Committed, expired and unknown deployments are not found.
 async fn live_draft(
     state: &ApiState,
-    tenant: &TenantId,
+    grant: &Grant<DeploymentsWrite>,
     deployment: &DeploymentId,
 ) -> Result<DraftRecord, Errors<()>> {
     state
         .depot
-        .deployment_draft(tenant, deployment)
+        .deployment_draft(grant, deployment)
         .await
         .or_internal()?
         .ok_or_else(deployment_not_found)
@@ -465,12 +468,12 @@ fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
     LIST_DEPLOYMENTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let tenant = req.path.tenant.clone();
+            let grant: &Grant<DeploymentsRead> = req.provided.get();
             let ListDeploymentsQuery { limit, cursor } = req.query;
             let limit = limit.unwrap_or(20).clamp(1, 100);
             let page = state
                 .depot
-                .deployment_list(&tenant, Page { limit, cursor })
+                .deployment_list(grant, Page { limit, cursor })
                 .await
                 .or_internal()?;
             Ok(Responses::new(DeploymentList {
@@ -486,10 +489,11 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     GET_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let grant: &Grant<DeploymentsRead> = req.provided.get();
             let DeploymentPath { tenant, deployment } = &req.path;
             let record = state
                 .depot
-                .deployment_get(tenant, deployment)
+                .deployment_get(grant, deployment)
                 .await
                 .or_internal()?
                 .ok_or_else(|| {
@@ -529,6 +533,7 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
     GET_DEPLOYMENT_CONFIG.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let grant: &Grant<DeploymentsRead> = req.provided.get();
             let DeploymentPath { tenant, deployment } = &req.path;
             let config = state
                 .active_config(tenant, deployment.clone())
@@ -541,6 +546,11 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
                         "deployment configuration not found",
                     )
                 })?;
+            state
+                .depot
+                .deployment_config_read(grant, deployment)
+                .await
+                .or_internal()?;
             match req.negotiated::<DeploymentConfigBody>().index() {
                 0 => Ok(Responses::new(Two::A(config.config.clone()))),
                 _ => {
@@ -601,9 +611,9 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     APPROVE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &TenantCaller = req.provided.get();
-            let actor = caller.actor().clone();
-            let DeploymentPath { tenant, deployment } = &req.path;
+            let grant: &Grant<DeploymentsApprove> = req.provided.get();
+            let tenant = grant.tenant();
+            let DeploymentPath { deployment, .. } = &req.path;
             let ApproveDeploymentRequest { force } = req.payload;
             let current = state
                 .depot
@@ -629,11 +639,13 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .as_ref()
                 .map(|domain| domain.as_str().to_owned());
             let management_host = management_host_of(&target.config);
+            let mut verified_domain = false;
             if let Some(domain) = &domain
                 && !state.hosts().is_trusted(domain)
                 && current.domain.as_deref() != Some(domain.as_str())
             {
                 verify_domain(&state, tenant, domain).await?;
+                verified_domain = true;
             }
             let mut warnings = Vec::new();
             if current.management_host != management_host {
@@ -650,10 +662,19 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .cached_access(&target)
                 .await
                 .map_err(|_| internal("the deployment's configuration does not compile"))?;
-            let approver = caller.caller();
-            if !access.accepts(approver, state.now())
-                || !access.permissions(approver).contains(&Permission::DeploymentsApprove)
+            let approver = caller_of(grant);
+            if !access.accepts(&approver, state.now())
+                || !access.permissions(&approver).contains(&Permission::DeploymentsApprove)
             {
+                state
+                    .depot
+                    .deployment_approval_refused(
+                        grant,
+                        deployment,
+                        "this approval would remove the approver's access to the tenant or its deployments:approve permission",
+                    )
+                    .await
+                    .or_internal()?;
                 return Err(problem(
                     StatusCode::CONFLICT,
                     "approver-locked-out",
@@ -665,10 +686,12 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 domain,
                 management_host,
                 warnings,
+                audit_retention_days: mttx_config_schema::audit_retention_days(&target.config.tenant),
+                verified_domain,
             };
             match state
                 .depot
-                .deployment_approve(tenant, deployment.clone(), &actor, plan)
+                .deployment_approve(grant, deployment.clone(), plan)
                 .await
                 .or_internal()?
             {

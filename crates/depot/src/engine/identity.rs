@@ -1,6 +1,47 @@
+use super::audit::insert_audit;
 use super::*;
+use mttx_domain::audit::AuditEvent;
 
 impl Depot {
+    /// Deletes the live value under `kind` and `key`, and returns whether one was deleted. When
+    /// one was and `event` is given, the event commits in the same transaction, so a revocation
+    /// and its record succeed or fail together. A value that has expired counts as absent.
+    pub async fn ephemeral_delete_recorded(
+        &self,
+        kind: &str,
+        key: &str,
+        now: Timestamp,
+        event: Option<&AuditEvent>,
+    ) -> Result<bool, Error> {
+        op("delete ephemeral value", async {
+            let mut tx = begin_tx(&self.pool).await?;
+            let sql = format!(
+                "SELECT expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?{}",
+                self.pool.dialect().lock()
+            );
+            let row: Option<(String,)> = mttx_sql::query(sql.as_str())
+                .bind(kind)
+                .bind(key)
+                .fetch_optional(&mut tx)
+                .await?;
+            let live = row.is_some_and(|(expires,)| expires > now.to_sql_text());
+            if !live {
+                return Ok(false);
+            }
+            mttx_sql::query("DELETE FROM ephemeral_values WHERE kind = ? AND `key` = ?")
+                .bind(kind)
+                .bind(key)
+                .execute(&mut tx)
+                .await?;
+            if let Some(event) = event {
+                insert_audit(&mut tx, event).await?;
+            }
+            tx.commit().await?;
+            Ok(true)
+        })
+        .await
+    }
+
     /// Writes `write` (`None` deletes) when the live value under `kind` and `key`
     /// satisfies `expect`, and returns whether it did. A value whose `expires_at` is
     /// not after `now` counts as absent.
