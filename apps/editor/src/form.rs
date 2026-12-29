@@ -2,18 +2,20 @@
 //! control for each setting, and the rows for keys no definition describes.
 
 use std::collections::BTreeMap;
+use std::f32::consts::FRAC_PI_2;
 use std::sync::OnceLock;
 
 use mttx_definitions::{Definition, DefinitionKind, Setting, ValueType};
 use mttx_policy::{Catalog, DocumentKind};
-use rune::tok::type_;
-use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Field, Select, Switch, TextInput};
+use rune::{Curve, Easing, El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Select, Switch, TextInput};
+use rune_theme_opencode::icons;
 use serde_json::{Map, Value};
 
 use crate::edits::child;
 use crate::state::State;
-use crate::view::{Ctx, muted};
+use crate::ui;
+use crate::view::Ctx;
 
 const APPLE_PAYLOAD_KEYS: &[&str] = &[
     "PayloadType",
@@ -392,15 +394,19 @@ fn placeholder(setting: &Setting) -> String {
 }
 
 pub fn view(s: &State, ctx: &mut Ctx) -> El {
-    let mut body = col().gap(12.0).padding(12.0).w_full();
+    let k = ctx.k;
+    let mut body = col().w_full().max_w(760.0).self_center().px(20.0).py(24.0).gap(16.0);
     if s.form.is_empty() {
-        body = body.child(muted(
-            ctx,
-            "No settings yet. Add a payload from the library, or edit the document in Source.",
+        body = body.child(ui::empty(
+            k,
+            "No settings yet",
+            "Add a payload from the library, or switch to Source.",
         ));
     }
+    let none = Value::Null;
+    let json = s.doc.as_ref().map_or(&none, |doc| &doc.json);
     for section in &s.form {
-        body = body.child(section_view(s, ctx, section));
+        body = body.child(section_view(s, ctx, json, section));
     }
     col()
         .grow(1.0)
@@ -412,94 +418,176 @@ pub fn view(s: &State, ctx: &mut Ctx) -> El {
         .child(body)
 }
 
-fn section_view(s: &State, ctx: &mut Ctx, section: &Section) -> El {
-    let t = ctx.t;
-    let mut header = row().gap(8.0).items_center().child(
-        col()
-            .grow(1.0)
-            .gap(2.0)
-            .child(
-                text(section.title.clone())
-                    .font(type_::SECTION)
-                    .color(t.text),
-            )
-            .child(
-                text(section.subtitle.clone())
-                    .font(type_::MONO_CAPTION)
-                    .color(t.text_secondary),
-            ),
-    );
-    if let Some(remove) = &section.remove {
-        let pointer = remove.clone();
-        header = header.child(
-            Button::new("Remove")
-                .variant(ButtonVariant::Outline)
-                .on_press(move |s: &mut State| s.remove_at(&pointer))
-                .build(ctx.k),
-        );
+fn section_key(section: &Section) -> String {
+    format!("section:{}:{}", section.base, section.subtitle)
+}
+
+fn group_key(pointer: &str) -> String {
+    format!("group:{pointer}")
+}
+
+pub fn visible<'a>(section: &'a Section, json: &Value, show_all: bool) -> (Vec<&'a Setting>, usize) {
+    let default_shown = |setting: &Setting| {
+        setting.required || json.pointer(&child(&section.base, &setting.key)).is_some()
+    };
+    let shown = section
+        .rows
+        .iter()
+        .filter(|setting| show_all || default_shown(setting))
+        .collect();
+    let unset = section
+        .rows
+        .iter()
+        .filter(|setting| !default_shown(setting))
+        .count();
+    (shown, unset)
+}
+
+pub fn configured_count(section: &Section, json: &Value) -> usize {
+    section
+        .rows
+        .iter()
+        .filter(|setting| json.pointer(&child(&section.base, &setting.key)).is_some())
+        .count()
+        + section.raw.len()
+}
+
+fn footer_label(unset: usize, show_all: bool) -> Option<String> {
+    match (unset, show_all) {
+        (0, _) => None,
+        (_, true) => Some("Hide unset settings".to_owned()),
+        (1, false) => Some("Show 1 more setting".to_owned()),
+        (count, false) => Some(format!("Show {count} more settings")),
     }
+}
+
+fn section_view(s: &State, ctx: &mut Ctx, json: &Value, section: &Section) -> El {
+    let k = ctx.k;
+    let key = section_key(section);
+    let collapsed = s.collapsed.contains(&key);
+    let show_all = s.show_all.contains(&key);
+    let (shown, unset) = visible(section, json, show_all);
     let mut card = col()
-        .gap(10.0)
-        .padding(12.0)
-        .radius(8.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
+        .key(key.clone())
         .w_full()
-        .child(header);
-    for setting in &section.rows {
-        let pointer = child(&section.base, &setting.key);
-        card = card.child(field(s, ctx, &pointer, &label_of(setting), setting));
-    }
-    for key in &section.raw {
-        let pointer = child(&section.base, key);
-        card = card.child(field(s, ctx, &pointer, key, &raw_setting(key)));
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_weak)
+        .child(section_header(
+            k,
+            section,
+            &key,
+            configured_count(section, json),
+            collapsed,
+        ));
+    if !collapsed {
+        let empty = shown.is_empty() && section.raw.is_empty();
+        let mut body = col().key(format!("body:{key}")).w_full();
+        for setting in shown {
+            let pointer = child(&section.base, &setting.key);
+            body = body
+                .child(ui::hairline(k))
+                .child(field(s, ctx, &pointer, &label_of(setting), setting));
+        }
+        for raw_key in &section.raw {
+            let pointer = child(&section.base, raw_key);
+            body = body
+                .child(ui::hairline(k))
+                .child(field(s, ctx, &pointer, raw_key, &raw_setting(raw_key)));
+        }
+        if let Some(label) = footer_label(unset, show_all) {
+            body = body
+                .child(ui::hairline(k))
+                .child(footer_row(k, &key, &label, show_all, empty));
+        }
+        card = card.child(body);
     }
     card
 }
 
+fn section_header(
+    k: &Kit,
+    section: &Section,
+    key: &str,
+    configured: usize,
+    collapsed: bool,
+) -> El {
+    let toggle = key.to_owned();
+    let mut header = row()
+        .key(format!("header:{key}"))
+        .w_full()
+        .h(44.0)
+        .px(14.0)
+        .gap(8.0)
+        .items_center()
+        .hover_group()
+        .on_press(move |s: &mut State| s.toggle_collapsed(&toggle))
+        .child(chevron(k, 16.0, collapsed))
+        .child(
+            text(section.title.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong)
+                .truncate()
+                .shrink(),
+        )
+        .child(ui::mono(k, section.subtitle.clone()).truncate().shrink())
+        .child(ui::spacer())
+        .child(ui::faint(k, format!("{configured} configured")));
+    if let Some(remove) = &section.remove {
+        let pointer = remove.clone();
+        header = header.child(
+            IconButton::new(&icons::OUTLINE_TRASH)
+                .variant(IconButtonVariant::GhostDanger)
+                .help("Remove payload")
+                .on_press(move |s: &mut State| s.remove_at(&pointer))
+                .build(k)
+                .group_opacity(0.0, 1.0),
+        );
+    }
+    header
+}
+
+fn footer_row(k: &Kit, key: &str, label: &str, show_all: bool, empty: bool) -> El {
+    let toggle = key.to_owned();
+    let mut footer = row()
+        .key(format!("footer:{key}"))
+        .w_full()
+        .min_h(40.0)
+        .px(14.0)
+        .gap(8.0)
+        .items_center()
+        .hover(k.c.hover)
+        .on_press(move |s: &mut State| s.toggle_show_all(&toggle));
+    if empty {
+        footer = footer.child(ui::faint(k, "No settings configured"));
+    }
+    footer
+        .child(ui::spacer())
+        .child(ui::muted(k, label.to_owned()))
+        .child(chevron(k, 14.0, !show_all))
+}
+
+fn chevron(k: &Kit, size: f32, collapsed: bool) -> El {
+    icon(&icons::OUTLINE_CHEVRON_RIGHT, size)
+        .color(k.c.icon_muted)
+        .icon_rotation(if collapsed { 0.0 } else { FRAC_PI_2 })
+}
+
 pub fn field(s: &State, ctx: &mut Ctx, pointer: &str, label: &str, setting: &Setting) -> El {
     let value = s.value(pointer);
-    match setting.value_type {
-        ValueType::Array => array_field(s, ctx, pointer, label, setting, value),
-        ValueType::Dict => dict_field(s, ctx, pointer, label, setting, value),
-        _ if !setting.values.is_empty() => select_field(s, ctx, pointer, label, setting, value),
-        _ if value.is_some_and(|value| value.is_object() || value.is_array()) => {
-            readonly_field(ctx, pointer, label, value)
+    match (setting.value_type, value) {
+        (ValueType::Array, _) | (_, Some(Value::Array(_))) => {
+            array_field(s, ctx, pointer, label, setting, value)
         }
-        ValueType::Bool => bool_field(ctx, pointer, label, value),
-        _ => text_field(s, ctx, pointer, label, setting, value),
+        (ValueType::Dict, _) | (_, Some(Value::Object(_))) => {
+            dict_field(s, ctx, pointer, label, setting, value)
+        }
+        _ => scalar_row(s, ctx, pointer, label, setting, value),
     }
 }
 
-fn frame(ctx: &mut Ctx, pointer: &str, control: El, set: bool) -> El {
-    let focus = pointer.to_owned();
-    let clear_pointer = pointer.to_owned();
-    let clear = Button::new("Clear")
-        .variant(ButtonVariant::Ghost)
-        .disabled(!set)
-        .on_press(move |s: &mut State| s.clear_value(&clear_pointer))
-        .build(ctx.k);
-    row()
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .key(format!("field:{pointer}"))
-        .on_press(move |s: &mut State| s.focus_pointer(&focus))
-        .child(control.grow(1.0))
-        .child(clear)
-}
-
-fn bool_field(ctx: &mut Ctx, pointer: &str, label: &str, value: Option<&Value>) -> El {
-    let on = value.and_then(Value::as_bool).unwrap_or(false);
-    let toggle = pointer.to_owned();
-    let control = Switch::new(on)
-        .label(label.to_owned())
-        .on_toggle(move |s: &mut State| s.toggle_bool(&toggle))
-        .build(ctx.k);
-    frame(ctx, pointer, control, value.is_some())
-}
-
-fn text_field(
+fn scalar_row(
     s: &State,
     ctx: &mut Ctx,
     pointer: &str,
@@ -507,6 +595,184 @@ fn text_field(
     setting: &Setting,
     value: Option<&Value>,
 ) -> El {
+    let k = ctx.k;
+    let (control, error) = scalar_control(s, ctx, pointer, label, setting, value);
+    let left = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(label_block(k, label, setting.description.as_deref(), value.is_some()));
+    row_frame(
+        s,
+        k,
+        pointer,
+        48.0,
+        focus_press(pointer),
+        [
+            left,
+            slot(k, Some(control), error),
+            setting_actions(k, pointer, value.is_some()),
+        ],
+    )
+}
+
+fn scalar_control(
+    s: &State,
+    ctx: &mut Ctx,
+    pointer: &str,
+    label: &str,
+    setting: &Setting,
+    value: Option<&Value>,
+) -> (El, Option<String>) {
+    let k = ctx.k;
+    if !setting.values.is_empty() {
+        return (select_control(s, ctx, pointer, label, setting, value), None);
+    }
+    match setting.value_type {
+        ValueType::Bool => (bool_control(k, pointer, label, value), None),
+        _ => text_control(s, k, pointer, label, setting),
+    }
+}
+
+fn row_frame(
+    s: &State,
+    k: &Kit,
+    pointer: &str,
+    min_h: f32,
+    press: impl Fn(&mut State) + 'static,
+    cells: [El; 3],
+) -> El {
+    let [left, slot, actions] = cells;
+    let mut frame = row()
+        .key(format!("field:{pointer}"))
+        .w_full()
+        .min_h(min_h)
+        .px(14.0)
+        .py(10.0)
+        .gap(16.0)
+        .items_center()
+        .hover_group()
+        .on_press(press);
+    if s.focus.as_deref() == Some(pointer) {
+        frame = frame.child(
+            el().key("form-focus")
+                .matched("form-focus")
+                .matched_in_place()
+                .matched_motion(Curve::tween(0.22, Easing::EASE_OUT))
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .fill(k.c.hover),
+        );
+    }
+    frame
+        .child(left.key("label"))
+        .child(slot.key("control"))
+        .child(actions.key("actions"))
+}
+
+fn focus_press(pointer: &str) -> impl Fn(&mut State) + 'static {
+    let pointer = pointer.to_owned();
+    move |s: &mut State| s.focus_pointer(&pointer)
+}
+
+fn slot(k: &Kit, control: Option<El>, error: Option<String>) -> El {
+    let mut slot = col().w(240.0).gap(4.0).items_end();
+    if let Some(control) = control {
+        slot = slot.child(control);
+    }
+    if let Some(error) = error {
+        slot = slot.child(text(error).font(k.ty.text_xsmall).color(k.c.danger.fg));
+    }
+    slot
+}
+
+fn actions_row() -> El {
+    row()
+        .w(76.0)
+        .gap(2.0)
+        .justify_end()
+        .items_center()
+        .group_opacity(0.0, 1.0)
+}
+
+fn setting_actions(k: &Kit, pointer: &str, set: bool) -> El {
+    let mut actions = actions_row();
+    if set {
+        let clear = pointer.to_owned();
+        actions = actions.child(
+            IconButton::new(&icons::OUTLINE_RESET)
+                .variant(IconButtonVariant::GhostMuted)
+                .help("Clear value")
+                .on_press(move |s: &mut State| s.clear_value(&clear))
+                .build(k),
+        );
+    }
+    let inspect = pointer.to_owned();
+    actions.child(
+        IconButton::new(&icons::INFO)
+            .variant(IconButtonVariant::GhostMuted)
+            .help("Show details")
+            .on_press(move |s: &mut State| s.inspect(&inspect))
+            .build(k),
+    )
+}
+
+fn remove_action(k: &Kit, pointer: &str) -> El {
+    let remove = pointer.to_owned();
+    actions_row().child(
+        IconButton::new(&icons::OUTLINE_XMARK)
+            .variant(IconButtonVariant::GhostDanger)
+            .help("Remove item")
+            .on_press(move |s: &mut State| s.remove_at(&remove))
+            .build(k),
+    )
+}
+
+fn title_text(k: &Kit, label: &str, set: bool) -> El {
+    text(label.to_owned())
+        .font(k.ty.text_small_medium)
+        .color(if set { k.c.text_base } else { k.c.text_muted })
+        .truncate()
+}
+
+fn label_block(k: &Kit, label: &str, description: Option<&str>, set: bool) -> El {
+    let mut block = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(title_text(k, label, set));
+    if let Some(line) = description
+        .and_then(|description| description.lines().next())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        block = block.child(
+            text(line.to_owned())
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_faint)
+                .truncate(),
+        );
+    }
+    block
+}
+
+fn bool_control(k: &Kit, pointer: &str, label: &str, value: Option<&Value>) -> El {
+    let on = value.and_then(Value::as_bool).unwrap_or(false);
+    let toggle = pointer.to_owned();
+    Switch::new(on)
+        .label(label.to_owned())
+        .hide_label()
+        .on_toggle(move |s: &mut State| s.toggle_bool(&toggle))
+        .build(k)
+}
+
+fn text_control(
+    s: &State,
+    k: &Kit,
+    pointer: &str,
+    label: &str,
+    setting: &Setting,
+) -> (El, Option<String>) {
     let empty = TextEdit::new("");
     let edit = s.buffers.get(pointer).unwrap_or(&empty);
     let error = parse_text(setting, &edit.text).err();
@@ -514,7 +780,9 @@ fn text_field(
     let change_pointer = pointer.to_owned();
     let change_setting = setting.clone();
     let input = TextInput::new(edit)
+        .label(label.to_owned())
         .placeholder(placeholder(setting))
+        .width(None)
         .on_edit(move |s: &mut State| {
             s.editing = Some(edit_pointer.clone());
             s.buffers
@@ -524,16 +792,11 @@ fn text_field(
         .on_change(move |s: &mut State, _tx: &mut Tx| {
             s.commit_text(&change_pointer, &change_setting)
         })
-        .build(ctx.k);
-    let control = Field::new()
-        .label(label.to_owned())
-        .control(input)
-        .error_opt(error)
-        .build(ctx.k);
-    frame(ctx, pointer, control, value.is_some())
+        .build(k);
+    (input, error)
 }
 
-fn select_field(
+fn select_control(
     s: &State,
     ctx: &mut Ctx,
     pointer: &str,
@@ -541,6 +804,7 @@ fn select_field(
     setting: &Setting,
     value: Option<&Value>,
 ) -> El {
+    let k = ctx.k;
     let labels: Vec<String> = setting
         .values
         .iter()
@@ -564,7 +828,8 @@ fn select_field(
     let choose = pointer.to_owned();
     let choose_labels = labels.clone();
     let choose_values = values.clone();
-    let select = Select::new(pointer.to_owned(), labels.as_slice())
+    Select::new(pointer.to_owned(), labels.as_slice())
+        .label(label.to_owned())
         .current(current.as_deref())
         .open(open)
         .on_toggle(move |s: &mut State| s.toggle_select(&toggle))
@@ -572,24 +837,17 @@ fn select_field(
         .on_choose(move |s: &mut State, picked: &str, _tx: &mut Tx| {
             s.choose(&choose, &choose_labels, &choose_values, picked);
         })
-        .build(ctx.k, &mut *ctx.layer);
-    let control = Field::new()
-        .label(label.to_owned())
-        .control(select)
-        .build(ctx.k);
-    frame(ctx, pointer, control, value.is_some())
+        .build(k, &mut *ctx.layer)
+        .w_full()
 }
 
-fn readonly_field(ctx: &mut Ctx, pointer: &str, label: &str, value: Option<&Value>) -> El {
-    let json = value.map(Value::to_string).unwrap_or_default();
-    let control = text(json)
-        .font(type_::BODY.mono())
-        .color(ctx.t.text_secondary);
-    let control = Field::new()
-        .label(label.to_owned())
-        .control(control)
-        .build(ctx.k);
-    frame(ctx, pointer, control, value.is_some())
+fn guide(k: &Kit, children: El) -> El {
+    row()
+        .w_full()
+        .pl(22.0)
+        .items_stretch()
+        .child(el().w(1.0).fill(k.c.border_weak))
+        .child(col().grow(1.0).min_w(0.0).child(children))
 }
 
 fn array_field(
@@ -600,40 +858,88 @@ fn array_field(
     setting: &Setting,
     value: Option<&Value>,
 ) -> El {
+    let k = ctx.k;
     let item = setting
         .items
         .as_deref()
         .cloned()
         .unwrap_or_else(|| raw_setting(""));
     let count = items(value).len();
-    let t = ctx.t;
-    let header = row()
-        .gap(8.0)
-        .items_center()
-        .child(text(label.to_owned()).font(type_::BODY).color(t.text))
-        .child(
-            text(format!("{count} items"))
-                .font(type_::MONO_CAPTION)
-                .color(t.text_secondary),
-        );
-    let mut list = col().gap(8.0).w_full().child(header);
-    for index in 0..count {
-        let item_pointer = child(pointer, &index.to_string());
-        list = list.child(field(
-            s,
-            ctx,
-            &item_pointer,
-            &format!("{label} {}", index + 1),
-            &item,
-        ));
-    }
+    let key = group_key(pointer);
+    let collapsed = s.collapsed.contains(&key);
     let add_pointer = pointer.to_owned();
     let default = default_value(&item);
-    list.child(
-        Button::new("Add item")
-            .variant(ButtonVariant::Outline)
-            .on_press(move |s: &mut State| s.push_item(&add_pointer, default.clone()))
-            .build(ctx.k),
+    let add = Button::new("Add")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .leading(icon(&icons::PLUS_SMALL, 14.0).color(k.c.icon_muted))
+        .on_press(move |s: &mut State| s.push_item(&add_pointer, default.clone()))
+        .build(k);
+    let toggle = key.clone();
+    let left = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(6.0)
+        .items_center()
+        .child(chevron(k, 14.0, collapsed))
+        .child(title_text(k, label, value.is_some()).shrink())
+        .child(ui::count(k, count, ui::Tone::Neutral));
+    let header = row_frame(
+        s,
+        k,
+        pointer,
+        48.0,
+        move |s: &mut State| s.toggle_collapsed(&toggle),
+        [
+            left,
+            slot(k, Some(add), None),
+            setting_actions(k, pointer, value.is_some()),
+        ],
+    );
+    let mut group = col().key(format!("list:{pointer}")).w_full().child(header);
+    if !collapsed && count > 0 {
+        let mut list = col().w_full();
+        for index in 0..count {
+            let item_pointer = child(pointer, &index.to_string());
+            list = list.child(item_row(s, ctx, &item_pointer, index, label, &item));
+        }
+        group = group.child(guide(k, list));
+    }
+    group
+}
+
+fn item_row(
+    s: &State,
+    ctx: &mut Ctx,
+    pointer: &str,
+    index: usize,
+    label: &str,
+    item: &Setting,
+) -> El {
+    let k = ctx.k;
+    let name = format!("{label} {}", index + 1);
+    let value = s.value(pointer);
+    if matches!(item.value_type, ValueType::Array | ValueType::Dict)
+        || value.is_some_and(|value| value.is_object() || value.is_array())
+    {
+        return field(s, ctx, pointer, &name, item);
+    }
+    let (control, error) = scalar_control(s, ctx, pointer, &name, item, value);
+    let left = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(ui::faint(k, (index + 1).to_string()));
+    row_frame(
+        s,
+        k,
+        pointer,
+        36.0,
+        focus_press(pointer),
+        [
+            left,
+            slot(k, Some(control), error),
+            remove_action(k, pointer),
+        ],
     )
 }
 
@@ -645,29 +951,52 @@ fn dict_field(
     setting: &Setting,
     value: Option<&Value>,
 ) -> El {
-    let t = ctx.t;
-    let mut group = col()
-        .gap(8.0)
-        .w_full()
-        .child(text(label.to_owned()).font(type_::BODY).color(t.text));
-    for child_setting in &setting.settings {
-        let child_pointer = child(pointer, &child_setting.key);
-        group = group.child(field(
-            s,
-            ctx,
-            &child_pointer,
-            &label_of(child_setting),
-            child_setting,
-        ));
-    }
-    if let Some(map) = value.and_then(Value::as_object) {
-        for key in map
-            .keys()
-            .filter(|key| !setting.settings.iter().any(|known| &known.key == *key))
-        {
-            let key_pointer = child(pointer, key);
-            group = group.child(field(s, ctx, &key_pointer, key, &raw_setting(key)));
+    let k = ctx.k;
+    let key = group_key(pointer);
+    let collapsed = s.collapsed.contains(&key);
+    let toggle = key.clone();
+    let left = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(6.0)
+        .items_center()
+        .child(chevron(k, 14.0, collapsed))
+        .child(title_text(k, label, value.is_some()).shrink());
+    let header = row_frame(
+        s,
+        k,
+        pointer,
+        48.0,
+        move |s: &mut State| s.toggle_collapsed(&toggle),
+        [
+            left,
+            slot(k, None, None),
+            setting_actions(k, pointer, value.is_some()),
+        ],
+    );
+    let mut group = col().key(format!("dict:{pointer}")).w_full().child(header);
+    if !collapsed {
+        let mut children = col().w_full();
+        for child_setting in &setting.settings {
+            let child_pointer = child(pointer, &child_setting.key);
+            children = children.child(field(
+                s,
+                ctx,
+                &child_pointer,
+                &label_of(child_setting),
+                child_setting,
+            ));
         }
+        if let Some(map) = value.and_then(Value::as_object) {
+            for name in map
+                .keys()
+                .filter(|name| !setting.settings.iter().any(|known| &known.key == *name))
+            {
+                let name_pointer = child(pointer, name);
+                children = children.child(field(s, ctx, &name_pointer, name, &raw_setting(name)));
+            }
+        }
+        group = group.child(guide(k, children));
     }
     group
 }

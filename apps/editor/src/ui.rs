@@ -1,4 +1,4 @@
-use rune::{Color, El, Icon, TextStyle, col, el, icon, row, text};
+use rune::{Color, El, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::document::Kind;
@@ -33,10 +33,6 @@ pub fn heading(k: &Kit, value: impl Into<String>) -> El {
         .color(k.c.text_faint)
 }
 
-pub fn glyph(k: &Kit, i: &'static Icon) -> El {
-    icon(i, 16.0).color(k.c.icon_muted)
-}
-
 pub fn dot(color: Color, size: f32) -> El {
     el().size(size, size).radius(size / 2.0).fill(color)
 }
@@ -66,7 +62,6 @@ pub enum Tone {
     Neutral,
     Danger,
     Warning,
-    Success,
 }
 
 impl Tone {
@@ -75,7 +70,6 @@ impl Tone {
             Tone::Neutral => (k.c.layer_02, k.c.text_muted),
             Tone::Danger => (k.c.danger.bg, k.c.danger.fg),
             Tone::Warning => (k.c.warning.bg, k.c.warning.fg),
-            Tone::Success => (k.c.success.bg, k.c.success.fg),
         }
     }
 }

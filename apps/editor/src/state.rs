@@ -153,7 +153,7 @@ impl State {
             open_select: None,
             extra: Vec::new(),
             open_popup: None,
-            collapsed: BTreeSet::new(),
+            collapsed: BTreeSet::from([crate::inspector::SECTION_KEY.to_owned()]),
             show_all: BTreeSet::new(),
             problems_open: false,
             problems_height: 200.0,
@@ -399,13 +399,6 @@ impl State {
             }
             Err(error) => self.status = format!("Could not save {}: {error}", path.display()),
         }
-    }
-
-    pub fn toggle_view(&mut self) {
-        self.view = match self.view {
-            View::Form => View::Source,
-            View::Source => View::Form,
-        };
     }
 
     pub fn set_source_text(&mut self) {

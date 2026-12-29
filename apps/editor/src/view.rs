@@ -1,23 +1,16 @@
-//! The window: the split panes, the toolbar and the main panel.
+//! The window: the split panes and the main panel.
 
-use rune::tok::{Theme, theme, type_};
-use rune::{Cx, El, col, row, text};
-use rune_kit::Kit;
+use rune::{Cx, El, TextStyle, Transition, Tx, col, icon, row, text};
 use rune_kit::shell::SplitView;
+use rune_kit::{Keybind, Kit};
+use rune_theme_opencode::icons;
 
-use crate::state::{State, View};
-use crate::{form, inspector, problems, sidebar, source, target, toolbar};
+use crate::state::{State, Template, View};
+use crate::{form, inspector, problems, sidebar, source, toolbar, ui};
 
-/// What the panels need while they are built: the kit, the theme and the overlay layer.
 pub struct Ctx<'a> {
     pub k: &'a Kit,
-    pub t: Theme,
     pub layer: &'a mut Vec<El>,
-}
-
-pub fn muted(ctx: &Ctx, value: impl Into<String>) -> El {
-    let value: String = value.into();
-    text(value).font(type_::BODY).color(ctx.t.text_secondary)
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -27,13 +20,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let body = {
         let mut ctx = Ctx {
             k,
-            t: theme(dark),
             layer: &mut layer,
         };
         let sidebar_panel = sidebar::view(s, &mut ctx);
         let inspector_panel = inspector::view(s, &mut ctx);
         let main_panel = main_panel(s, &mut ctx);
-        let toolbar_bar = toolbar::bar(s, &mut ctx);
         SplitView::new(main_panel)
             .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar_panel)
             .inspector(
@@ -41,7 +32,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 |s: &mut State| &mut s.inspector,
                 inspector_panel,
             )
-            .toolbar(toolbar_bar)
             .titlebar_inset(cx.titlebar_inset())
             .build(k)
     };
@@ -50,59 +40,103 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 fn main_panel(s: &State, ctx: &mut Ctx) -> El {
     let mut panel = col().w_full().h_full().min_h(0.0);
-    panel = panel.child(target::bar(s, ctx));
-    if s.open_popup == Some(crate::state::Popup::Signature) {
-        panel = panel.child(crate::signature::panel(s, ctx));
-    }
     let body = match s.doc.as_ref().map(|doc| doc.kind) {
-        None => empty_state(ctx),
-        Some(_) if s.view == View::Form => form::view(s, ctx),
-        Some(_) => source::view(s, ctx),
+        None => keyed("body-empty", empty_state(ctx)),
+        Some(_) => {
+            panel = panel.child(toolbar::header(s, ctx));
+            match s.view {
+                View::Form => keyed("body-form", form::view(s, ctx)),
+                View::Source => keyed("body-source", source::view(s, ctx)),
+            }
+        }
     };
-    panel
-        .child(body)
-        .child(problems::view(s, ctx))
-        .child(status_bar(s, ctx))
+    panel.child(body).child(problems::view(s, ctx))
+}
+
+fn keyed(key: &str, child: El) -> El {
+    col()
+        .key(key)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .transition(Transition::opacity())
+        .child(child)
 }
 
 fn empty_state(ctx: &mut Ctx) -> El {
+    let k = ctx.k;
+    let mark = col()
+        .size(40.0, 40.0)
+        .radius(k.radius.md)
+        .fill(k.c.icon_base)
+        .center()
+        .child(
+            text("M")
+                .font(TextStyle::new(20.0, 600.0).lh(24.0))
+                .color(k.c.bg_base),
+        );
+    let title = text("Mattrax Policy Editor")
+        .font(TextStyle::new(20.0, 600.0).lh(28.0))
+        .color(k.c.text_strong);
+    let list = col()
+        .w_full()
+        .gap(2.0)
+        .child(action(
+            k,
+            &icons::OPEN_FILE,
+            "Open policy",
+            &["⌘", "O"],
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| s.ask_open(tx, false)))
+        .child(action(
+            k,
+            &icons::FOLDER,
+            "Open folder",
+            &["⇧", "⌘", "O"],
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| s.ask_open_folder(tx)))
+        .child(action(k, &icons::PLUS, "New Apple profile", &[])
+            .on_press(|s: &mut State, _tx: &mut Tx| s.new_document(Template::AppleYaml)))
+        .child(action(k, &icons::PLUS, "New Windows policy", &[])
+            .on_press(|s: &mut State, _tx: &mut Tx| s.new_document(Template::Windows)))
+        .child(action(k, &icons::PLUS, "New Android policy", &[])
+            .on_press(|s: &mut State, _tx: &mut Tx| s.new_document(Template::Android)));
     col()
         .grow(1.0)
+        .min_h(0.0)
+        .w_full()
         .center()
-        .gap(8.0)
         .child(
-            text("Mattrax Policy Editor")
-                .font(type_::TITLE)
-                .color(ctx.t.text),
+            col()
+                .w(300.0)
+                .gap(8.0)
+                .items_center()
+                .child(mark)
+                .child(title)
+                .child(ui::muted(
+                    k,
+                    "Edit Apple, Windows and Android policies with live validation.",
+                ))
+                .child(col().h(16.0))
+                .child(list),
         )
-        .child(muted(
-            ctx,
-            "Open a policy (⌘O), or a folder with mattrax.yaml (⌘⇧O).",
-        ))
 }
 
-fn status_bar(s: &State, ctx: &mut Ctx) -> El {
-    let definitions = match &s.defs {
-        crate::state::Defs::Idle => "Definitions: not loaded".to_owned(),
-        crate::state::Defs::Loading => "Definitions: loading…".to_owned(),
-        crate::state::Defs::Ready(count) => format!("Definitions: {count}"),
-        crate::state::Defs::Failed(error) => format!("Definitions: {error}"),
-    };
-    let saving = s
-        .doc
-        .as_ref()
-        .filter(|doc| doc.signed && doc.dirty)
-        .map(|_| "Saving removes the profile's signature.");
-    let mut bar = row()
+fn action(k: &Kit, glyph: &'static rune::Icon, label: &str, keys: &[&str]) -> El {
+    let mut row = row()
         .w_full()
-        .gap(16.0)
-        .padding(8.0)
+        .h(32.0)
+        .px(8.0)
+        .gap(10.0)
         .items_center()
-        .child(text(s.status.clone()).font(type_::BODY).color(ctx.t.text))
-        .child(col().grow(1.0))
-        .child(muted(ctx, definitions));
-    if let Some(warning) = saving {
-        bar = bar.child(text(warning).font(type_::BODY).color(ctx.t.text));
+        .radius(k.radius.md)
+        .hover_fill(k.c.hover)
+        .focusable(true)
+        .child(icon(glyph, 16.0).color(k.c.icon_muted))
+        .child(ui::label(k, label))
+        .child(ui::spacer());
+    if !keys.is_empty() {
+        row = row.child(Keybind::new(keys).build(k));
     }
-    bar
+    row
 }
