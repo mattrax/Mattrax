@@ -31,10 +31,6 @@ pub fn view(s: &State, ctx: &mut Ctx) -> El {
                 .font(TextStyle::new(20.0, 600.0).lh(28.0))
                 .color(k.c.text_strong),
         )
-        .child(ui::muted(
-            k,
-            "Edit Apple, Windows and Android policies with live validation.",
-        ))
         .child(col().h(24.0));
     page = if s.recents.items().is_empty() {
         page.child(start_actions(k))
