@@ -132,16 +132,6 @@ fn cwd() -> Result<PathBuf, String> {
         .map_err(|error| format!("could not read the current directory: {error}"))
 }
 
-/// Where definition sources are cached: `XDG_CACHE_HOME` or ``/.cache`, then `mattrax/definitions`.
-pub fn definitions_cache_dir() -> Result<PathBuf, String> {
-    if let Some(xdg) = env_value("XDG_CACHE_HOME") {
-        return Ok(PathBuf::from(xdg).join("mattrax/definitions"));
-    }
-    let home = env_value("HOME")
-        .ok_or_else(|| "HOME is not set; cannot locate the definitions cache".to_owned())?;
-    Ok(PathBuf::from(home).join(".cache/mattrax/definitions"))
-}
-
 fn credentials_path() -> Result<PathBuf, String> {
     if let Some(xdg) = env_value("XDG_CONFIG_HOME") {
         return Ok(PathBuf::from(xdg).join("mattrax/credentials.json"));

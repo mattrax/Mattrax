@@ -2,28 +2,48 @@
 //! document goes through `apply`, which re-parses, re-lints and refreshes the
 //! form, the problems and the source view.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mttx_config::{DiskFiles, PolicyEntry, Resolved, discover, resolve};
 use mttx_definitions::{Scope, Setting, Source};
 use mttx_policy::{Catalog, DocumentKind, Edit, Target};
 use mttx_source::Diagnostic;
-use rune::{AppHandle, FileDialogOptions, FileDialogResult, TextEdit, Tx};
+use rune::{AppHandle, FileDialogOptions, FileDialogResult, Image, ImageCache, TextEdit, Tx};
 use rune_kit::shell::PaneState;
 use serde_json::{Map, Value};
 
-use crate::definitions::{self, Origin, Overlay};
+use crate::definitions::{self, Origin, Overlay, Preload};
 use crate::document::{self, Doc, Kind, Problem};
 use crate::edits;
 use crate::form::{self, Section};
+use crate::menus::{self, Availability, Cmd, MAC};
+use crate::recents::{self, RecentKind, Recents};
 use crate::target::TargetForm;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Form,
     Source,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Home,
+    Document,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popup {
+    Target,
+    Signature,
+    New,
+    Open,
+    AppMenu,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +101,13 @@ impl Workspace {
             },
         }
     }
+
+    pub fn folder_name(&self) -> Option<String> {
+        self.config
+            .parent()?
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    }
 }
 
 /// The devices a policy in `mattrax.yaml` is meant for, from its entry.
@@ -92,8 +119,34 @@ fn entry_target(entry: &PolicyEntry) -> Target {
     }
 }
 
+const WORDMARK: &[u8] = include_bytes!("../assets/mattrax-wordmark.png");
+
+/// How long the window waits, when it opens, for definitions preloaded from the command line.
+const PRELOAD_WAIT: Duration = Duration::from_millis(250);
+
+struct PendingDefinitions {
+    generation: u64,
+    origin: Origin,
+    receiver: Receiver<Result<Vec<Source>, String>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusTone {
+    #[default]
+    Info,
+    Error,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub text: String,
+    pub tone: StatusTone,
+}
+
 pub struct State {
     pub handle: Option<AppHandle<State>>,
+    pub preload: Option<Preload>,
+    pending: Option<PendingDefinitions>,
     pub sidebar: PaneState,
     pub inspector: PaneState,
     pub view: View,
@@ -111,11 +164,21 @@ pub struct State {
     pub focus: Option<String>,
     pub open_select: Option<String>,
     pub extra: Vec<String>,
-    pub show_signature: bool,
+    pub open_popup: Option<Popup>,
+    pub collapsed: BTreeSet<String>,
+    pub show_all: BTreeSet<String>,
+    pub problems_open: bool,
+    pub problems_height: f32,
     pub line: Option<usize>,
-    pub status: String,
+    pub status: Status,
     pub form: Vec<Section>,
     pub problems: Vec<Problem>,
+    pub images: Option<ImageCache>,
+    pub wordmark: Option<Image>,
+    pub route: Route,
+    pub recents: Recents,
+    recents_file: Option<PathBuf>,
+    menu: Cell<Option<Availability>>,
     counter: u64,
 }
 
@@ -124,8 +187,10 @@ impl State {
     pub fn blank() -> Self {
         Self {
             handle: None,
-            sidebar: PaneState::new(230.0),
-            inspector: PaneState::new(300.0),
+            preload: None,
+            pending: None,
+            sidebar: PaneState::new(248.0).range(200.0, 380.0),
+            inspector: PaneState::new(320.0).range(260.0, 520.0).collapsed(),
             view: View::Form,
             workspace: None,
             doc: None,
@@ -141,24 +206,80 @@ impl State {
             focus: None,
             open_select: None,
             extra: Vec::new(),
-            show_signature: false,
+            open_popup: None,
+            collapsed: BTreeSet::from([crate::inspector::SECTION_KEY.to_owned()]),
+            show_all: BTreeSet::new(),
+            problems_open: false,
+            problems_height: 200.0,
             line: None,
-            status: String::new(),
+            status: Status::default(),
             form: Vec::new(),
             problems: Vec::new(),
+            images: None,
+            wordmark: None,
+            route: Route::Home,
+            recents: Recents::default(),
+            recents_file: None,
+            menu: Cell::new(None),
             counter: 0,
         }
     }
 
-    pub fn start(handle: AppHandle<State>, initial: Option<PathBuf>) -> Self {
+    pub fn start(
+        handle: AppHandle<State>,
+        initial: Option<PathBuf>,
+        preload: Option<Preload>,
+    ) -> Self {
         let mut state = Self::blank();
+        let wake = handle.clone();
+        let images = ImageCache::new(Arc::new(move || wake.wake()));
+        state.wordmark = Some(images.load(WORDMARK));
+        state.images = Some(images);
         state.handle = Some(handle);
+        state.preload = preload;
+        state.recents_file = recents::state_file().ok();
+        state.recents = state
+            .recents_file
+            .as_deref()
+            .map(recents::load)
+            .unwrap_or_default()
+            .prune(|path| path.exists());
         match initial {
-            Some(path) if path.is_dir() => state.open_folder(path),
-            Some(path) => state.open_standalone(path, false),
+            Some(path) => {
+                let path = path.canonicalize().unwrap_or(path);
+                if path.is_dir() {
+                    state.open_folder(path);
+                } else {
+                    state.open_standalone(path, false);
+                }
+            }
             None => state.set_standalone(),
         }
+        state.settle_definitions();
         state
+    }
+
+    /// Waits briefly for preloaded definitions, so the first frame already has them. Past the
+    /// deadline the wait moves to a background thread, which reports back like any other load.
+    fn settle_definitions(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        match pending.receiver.recv_timeout(PRELOAD_WAIT) {
+            Ok(result) => self.finish_definitions(pending.generation, result),
+            Err(RecvTimeoutError::Timeout) => definitions::spawn(
+                handle,
+                pending.generation,
+                pending.origin,
+                Some(pending.receiver),
+            ),
+            Err(RecvTimeoutError::Disconnected) => {
+                definitions::spawn(handle, pending.generation, pending.origin, None);
+            }
+        }
     }
 
     pub fn document_kind(&self) -> Option<Kind> {
@@ -195,6 +316,7 @@ impl State {
     fn load_definitions(&mut self, root: Option<PathBuf>) {
         self.generation += 1;
         self.definitions_root = root.clone();
+        let standalone = root.is_none();
         let origin = match root {
             None => Origin::Standalone,
             Some(_) => match self
@@ -213,14 +335,160 @@ impl State {
             },
         };
         self.defs = Defs::Loading;
-        if let Some(handle) = self.handle.clone() {
-            definitions::spawn(handle, self.generation, origin);
+        match self
+            .preload
+            .take()
+            .filter(|preload| preload.standalone == standalone)
+        {
+            Some(preload) => {
+                self.pending = Some(PendingDefinitions {
+                    generation: self.generation,
+                    origin,
+                    receiver: preload.receiver,
+                });
+            }
+            None => {
+                if let Some(handle) = self.handle.clone() {
+                    definitions::spawn(handle, self.generation, origin, None);
+                }
+            }
         }
+    }
+
+    pub fn show_home(&mut self) {
+        self.route = Route::Home;
+        self.close_popup();
+    }
+
+    /// Brings the macOS menu bar's enabled items up to date with the window. Called each
+    /// frame, and retried until the event loop accepts the menu.
+    pub fn sync_menu(&self) {
+        if !MAC {
+            return;
+        }
+        let availability = Availability::of(self);
+        if self.menu.get() == Some(availability) {
+            return;
+        }
+        let synced = self
+            .handle
+            .as_ref()
+            .is_some_and(|handle| handle.set_menu(menus::native_items(availability)).is_ok());
+        if synced {
+            self.menu.set(Some(availability));
+        }
+    }
+
+    pub fn focus_filter(&mut self, tx: &mut Tx) {
+        self.sidebar.set_open(true);
+        self.collapsed.remove("sidebar:library");
+        tx.focus("library-filter", true);
+    }
+
+    pub fn step_file(&mut self, forward: bool) {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return;
+        };
+        let files: Vec<PathBuf> = std::iter::once(workspace.config.clone())
+            .chain(workspace.policies.iter().map(|(path, _)| path.clone()))
+            .collect();
+        let current = self
+            .doc
+            .as_ref()
+            .and_then(|doc| doc.path.as_ref())
+            .and_then(|path| files.iter().position(|file| file == path));
+        let Some(index) = neighbour(files.len(), current, forward) else {
+            return;
+        };
+        self.open_from_sidebar(files[index].clone());
+    }
+
+    pub fn ask_open_any(&mut self, tx: &mut Tx) {
+        tx.open_file(
+            open_options().allow_directories(true),
+            |s: &mut State, result: FileDialogResult, _tx: &mut Tx| match result {
+                Ok(Some(path)) => s.open_chosen(path),
+                Ok(None) => {}
+                Err(error) => s.fail(format!("Could not open: {error:?}")),
+            },
+        );
+    }
+
+    fn open_chosen(&mut self, path: PathBuf) {
+        match RecentKind::of_dir(path.is_dir()) {
+            RecentKind::Folder => self.open_folder(path),
+            RecentKind::File => self.open_standalone(path, false),
+        }
+    }
+
+    pub fn open_recent(&mut self, path: PathBuf, kind: RecentKind) {
+        if !path.exists() {
+            let name = recents::name_of(&path);
+            self.forget_recent(path);
+            self.fail(format!("{name} was moved or deleted"));
+            return;
+        }
+        match kind {
+            RecentKind::Folder => self.open_folder(path),
+            RecentKind::File => self.open_standalone(path, false),
+        }
+    }
+
+    pub fn forget_recent(&mut self, path: PathBuf) {
+        self.recents = std::mem::take(&mut self.recents).remove(&path);
+        self.persist_recents();
+    }
+
+    fn remember(&mut self, path: PathBuf, kind: RecentKind) {
+        let path = path.canonicalize().unwrap_or(path);
+        self.recents = std::mem::take(&mut self.recents).touch(path, kind, recents::now());
+        self.persist_recents();
+    }
+
+    fn persist_recents(&mut self) {
+        let Some(file) = self.recents_file.as_deref() else {
+            return;
+        };
+        if let Err(error) = recents::save(file, &self.recents) {
+            self.fail(format!("Could not save recent files: {error}"));
+        }
+    }
+
+    fn inform(&mut self, text: impl Into<String>) {
+        self.status = Status {
+            text: text.into(),
+            tone: StatusTone::Info,
+        };
+    }
+
+    fn fail(&mut self, text: impl Into<String>) {
+        self.status = Status {
+            text: text.into(),
+            tone: StatusTone::Error,
+        };
+    }
+
+    fn folder(&self) -> Option<&Path> {
+        self.workspace
+            .as_ref()
+            .and_then(|workspace| workspace.config.parent())
+    }
+
+    fn shown(&self, path: &Path) -> String {
+        let home = recents::home_dir();
+        shown_in(path, self.folder(), home.as_deref())
+    }
+
+    fn opened_label(&self, path: &Path) -> String {
+        opened_in(path, self.folder())
     }
 
     fn may_replace(&mut self) -> bool {
         if self.doc.as_ref().is_some_and(|doc| doc.dirty) {
-            self.status = "Save (⌘S) the open file before opening another".to_owned();
+            self.fail(format!(
+                "Save ({}) the open file before opening another",
+                save_key()
+            ));
             return false;
         }
         true
@@ -232,7 +500,7 @@ impl State {
             move |s: &mut State, result: FileDialogResult, _tx: &mut Tx| match result {
                 Ok(Some(path)) => s.open_standalone(path, declaration),
                 Ok(None) => {}
-                Err(error) => s.status = format!("Could not open a file: {error:?}"),
+                Err(error) => s.fail(format!("Could not open a file: {error:?}")),
             },
         );
     }
@@ -243,7 +511,7 @@ impl State {
             |s: &mut State, result: FileDialogResult, _tx: &mut Tx| match result {
                 Ok(Some(path)) => s.open_folder(path),
                 Ok(None) => {}
-                Err(error) => s.status = format!("Could not open a folder: {error:?}"),
+                Err(error) => s.fail(format!("Could not open a folder: {error:?}")),
             },
         );
     }
@@ -266,9 +534,11 @@ impl State {
             Some(kind) => {
                 self.workspace = None;
                 self.set_standalone();
-                self.load_file(path, kind);
+                if self.load_file(path.clone(), kind) {
+                    self.remember(path, RecentKind::File);
+                }
             }
-            None => self.status = format!("{} is not a policy file", path.display()),
+            None => self.fail(format!("{} is not a policy file", self.shown(&path))),
         }
     }
 
@@ -277,13 +547,20 @@ impl State {
             return;
         }
         let Some(config) = discover(&DiskFiles, &dir) else {
-            self.status = format!("No mattrax.yaml in {}", dir.display());
+            self.fail(format!(
+                "No mattrax.yaml in {}",
+                recents::tilde(&dir, recents::home_dir().as_deref())
+            ));
             return;
         };
         self.workspace = Some(Workspace::load(config.clone(), None));
         let root = config.parent().map(Path::to_path_buf);
-        self.load_definitions(root);
-        self.load_file(config, Kind::Config);
+        self.load_definitions(root.clone());
+        if self.load_file(config, Kind::Config)
+            && let Some(folder) = root
+        {
+            self.remember(folder, RecentKind::Folder);
+        }
     }
 
     pub fn open_from_sidebar(&mut self, path: PathBuf) {
@@ -291,23 +568,30 @@ impl State {
             return;
         }
         match Kind::from_path(&path) {
-            Some(kind) => self.load_file(path, kind),
-            None => self.status = format!("{} is not a policy file", path.display()),
+            Some(kind) => {
+                self.load_file(path, kind);
+            }
+            None => self.fail(format!("{} is not a policy file", self.shown(&path))),
         }
     }
 
-    fn load_file(&mut self, path: PathBuf, kind: Kind) {
+    fn load_file(&mut self, path: PathBuf, kind: Kind) -> bool {
         match std::fs::read(&path) {
             Ok(bytes) => {
                 let doc = Doc::open(path.clone(), kind, bytes);
                 self.source = TextEdit::new(doc.text.clone());
-                self.status = format!("Opened {}", path.display());
+                self.inform(format!("Opened {}", self.opened_label(&path)));
                 self.target = self.entry_target_form(&path);
                 self.doc = Some(doc);
                 self.reset_document();
+                self.route = Route::Document;
                 self.recheck();
+                true
             }
-            Err(error) => self.status = format!("Could not read {}: {error}", path.display()),
+            Err(error) => {
+                self.fail(format!("Could not read {}: {error}", self.shown(&path)));
+                false
+            }
         }
     }
 
@@ -332,7 +616,8 @@ impl State {
         self.source = TextEdit::new(text);
         self.doc = Some(Doc::unsaved(Kind::Policy(kind), text.to_owned()));
         self.reset_document();
-        self.status = "New document; saving asks where to put it".to_owned();
+        self.route = Route::Document;
+        self.inform("New document; saving asks where to put it".to_owned());
         if matches!(self.defs, Defs::Idle) {
             self.load_definitions(self.definitions_root.clone());
         }
@@ -346,25 +631,46 @@ impl State {
         self.open_select = None;
         self.extra.clear();
         self.line = None;
-        self.show_signature = false;
+        self.open_popup = None;
+        self.show_all.clear();
+    }
+
+    pub fn close_document(&mut self) {
+        if let Some(message) = close_refusal(self.doc.as_ref().is_some_and(|doc| doc.dirty)) {
+            self.fail(message);
+            return;
+        }
+        self.workspace = None;
+        self.doc = None;
+        self.route = Route::Home;
+        self.source = TextEdit::new("");
+        self.target = TargetForm::default();
+        self.reset_document();
+        self.status = Status::default();
+        self.recheck();
     }
 
     pub fn save(&mut self, tx: &mut Tx) {
-        let Some(path) = self.doc.as_ref().map(|doc| doc.path.clone()) else {
-            return;
-        };
-        match path {
-            Some(path) => self.write(path),
-            None => tx.save_file(
-                FileDialogOptions::new()
-                    .filter("Policy", &["yaml", "yml", "json", "mobileconfig", "plist"]),
-                |s: &mut State, result: FileDialogResult, _tx: &mut Tx| match result {
-                    Ok(Some(path)) => s.write(path),
-                    Ok(None) => {}
-                    Err(error) => s.status = format!("Could not save: {error:?}"),
-                },
-            ),
+        match self.doc.as_ref().map(|doc| doc.path.clone()) {
+            Some(Some(path)) => self.write(path),
+            Some(None) => self.save_as(tx),
+            None => {}
         }
+    }
+
+    pub fn save_as(&mut self, tx: &mut Tx) {
+        if self.doc.is_none() {
+            return;
+        }
+        tx.save_file(
+            FileDialogOptions::new()
+                .filter("Policy", &["yaml", "yml", "json", "mobileconfig", "plist"]),
+            |s: &mut State, result: FileDialogResult, _tx: &mut Tx| match result {
+                Ok(Some(path)) => s.write(path),
+                Ok(None) => {}
+                Err(error) => s.fail(format!("Could not save: {error:?}")),
+            },
+        );
     }
 
     fn write(&mut self, path: PathBuf) {
@@ -378,18 +684,11 @@ impl State {
                 doc.pristine = Some(bytes);
                 doc.dirty = false;
                 doc.signed = false;
-                self.status = format!("Saved {}", path.display());
+                self.inform(format!("Saved {}", self.shown(&path)));
                 self.recheck();
             }
-            Err(error) => self.status = format!("Could not save {}: {error}", path.display()),
+            Err(error) => self.fail(format!("Could not save {}: {error}", self.shown(&path))),
         }
-    }
-
-    pub fn toggle_view(&mut self) {
-        self.view = match self.view {
-            View::Form => View::Source,
-            View::Source => View::Form,
-        };
     }
 
     pub fn set_source_text(&mut self) {
@@ -418,6 +717,43 @@ impl State {
 
     pub fn focus_pointer(&mut self, pointer: &str) {
         self.focus = Some(pointer.to_owned());
+    }
+
+    pub fn inspect(&mut self, pointer: &str) {
+        self.focus = Some(pointer.to_owned());
+        self.inspector.set_open(true);
+    }
+
+    pub fn toggle_popup(&mut self, popup: Popup) {
+        self.open_popup = if self.open_popup == Some(popup) {
+            None
+        } else {
+            Some(popup)
+        };
+    }
+
+    pub fn close_popup(&mut self) {
+        self.open_popup = None;
+    }
+
+    pub fn toggle_collapsed(&mut self, key: &str) {
+        if !self.collapsed.remove(key) {
+            self.collapsed.insert(key.to_owned());
+        }
+    }
+
+    pub fn toggle_show_all(&mut self, key: &str) {
+        if !self.show_all.remove(key) {
+            self.show_all.insert(key.to_owned());
+        }
+    }
+
+    pub fn toggle_problems(&mut self) {
+        self.problems_open = !self.problems_open;
+    }
+
+    pub fn resize_problems(&mut self, height: f32) {
+        self.problems_height = height.clamp(96.0, 560.0);
     }
 
     /// Shows the problem's line and focuses its setting, opening its file first when
@@ -451,9 +787,11 @@ impl State {
                 return false;
             }
             match Kind::from_path(&file) {
-                Some(kind) => self.load_file(file.clone(), kind),
+                Some(kind) => {
+                    self.load_file(file.clone(), kind);
+                }
                 None => {
-                    self.status = format!("{} is not a policy file", file.display());
+                    self.fail(format!("{} is not a policy file", self.shown(&file)));
                     return false;
                 }
             }
@@ -484,7 +822,7 @@ impl State {
                 self.source = TextEdit::new(text);
                 self.recheck();
             }
-            Err(error) => self.status = error,
+            Err(error) => self.fail(error),
         }
     }
 
@@ -787,6 +1125,43 @@ impl State {
     }
 }
 
+fn neighbour(len: usize, current: Option<usize>, forward: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    Some(match (current.map(|index| index % len), forward) {
+        (Some(index), true) if index == last => 0,
+        (Some(index), true) => index + 1,
+        (Some(0), false) => last,
+        (Some(index), false) => index - 1,
+        (None, true) => 0,
+        (None, false) => last,
+    })
+}
+
+fn shown_in(path: &Path, folder: Option<&Path>, home: Option<&Path>) -> String {
+    match folder.and_then(|folder| path.strip_prefix(folder).ok()) {
+        Some(rest) if !rest.as_os_str().is_empty() => rest.display().to_string(),
+        _ => recents::tilde(path, home),
+    }
+}
+
+fn opened_in(path: &Path, folder: Option<&Path>) -> String {
+    match folder.and_then(|folder| path.strip_prefix(folder).ok()) {
+        Some(rest) if !rest.as_os_str().is_empty() => rest.display().to_string(),
+        _ => recents::name_of(path),
+    }
+}
+
+fn close_refusal(dirty: bool) -> Option<String> {
+    dirty.then(|| format!("Save ({}) or discard changes before closing", save_key()))
+}
+
+fn save_key() -> String {
+    menus::shortcut_label(menus::key_of(Cmd::Save), MAC)
+}
+
 fn open_options() -> FileDialogOptions {
     FileDialogOptions::new().filter(
         "Policies",
@@ -831,5 +1206,68 @@ fn same_text(text: &str, value: &Value) -> bool {
     match value {
         Value::Number(number) => text.trim().parse::<f64>().ok() == number.as_f64(),
         other => text == form::display_value(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{neighbour, opened_in, shown_in};
+
+    #[tear_pbt::test]
+    fn a_path_inside_the_folder_is_shown_relative_to_it(segments: Vec<String>) {
+        let rest: PathBuf = segments
+            .iter()
+            .map(|segment| {
+                segment
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect::<String>()
+            })
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        if rest.as_os_str().is_empty() {
+            return;
+        }
+        let folder = Path::new("/work/project");
+        assert_eq!(
+            shown_in(&folder.join(&rest), Some(folder), None),
+            rest.display().to_string()
+        );
+    }
+
+    #[tear_pbt::test]
+    fn a_standalone_file_is_opened_under_its_name(name: String) {
+        let name: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+        if name.is_empty() {
+            return;
+        }
+        assert_eq!(
+            opened_in(
+                &Path::new("/elsewhere").join(&name),
+                Some(Path::new("/work/project"))
+            ),
+            name
+        );
+    }
+
+    #[tear_pbt::test]
+    fn a_neighbour_is_always_a_file_in_the_folder(
+        len: usize,
+        current: Option<usize>,
+        forward: bool,
+    ) {
+        match neighbour(len, current, forward) {
+            None => assert_eq!(len, 0),
+            Some(index) => assert!(index < len),
+        }
+    }
+
+    #[tear_pbt::test]
+    fn stepping_forward_then_back_returns_to_the_same_file(len: usize, current: usize) {
+        let there = neighbour(len, Some(current), true);
+        let back = there.and_then(|index| neighbour(len, Some(index), false));
+        assert_eq!(back, (len > 0).then(|| current % len));
     }
 }

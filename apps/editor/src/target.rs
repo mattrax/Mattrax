@@ -2,12 +2,13 @@
 
 use mttx_definitions::Scope;
 use mttx_policy::{DocumentKind, Platform, Target};
-use rune::{El, TextEdit, Tx, col, row};
-use rune_kit::{Field, Select, TextInput};
+use rune::{El, TextEdit, Tx, col, icon, row};
+use rune_kit::{Button, ButtonVariant, Popover, Select, TextInput};
+use rune_theme_opencode::icons;
 use serde_json::Value;
 
-use crate::document::Kind;
-use crate::state::State;
+use crate::state::{Popup, State};
+use crate::ui;
 use crate::view::Ctx;
 
 pub struct TargetForm {
@@ -60,6 +61,29 @@ pub fn label(field: &str) -> &'static str {
         "android_mode" => "Android mode",
         _ => "",
     }
+}
+
+pub fn option_label(value: &str) -> String {
+    let named = match value {
+        "unknown" => "Any",
+        "macos" => "macOS",
+        "ios" => "iOS",
+        "ipados" => "iPadOS",
+        "tvos" => "tvOS",
+        "visionos" => "visionOS",
+        "se" => "SE",
+        "iot_enterprise" => "IoT Enterprise",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return named.to_owned();
+    }
+    let spaced = value.replace('_', " ");
+    let mut chars = spaced.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 pub fn options(field: &str) -> &'static [&'static str] {
@@ -208,35 +232,54 @@ fn apple_platform(value: &str) -> Option<Platform> {
     }
 }
 
-pub fn bar(s: &State, ctx: &mut Ctx) -> El {
-    let fields: &[&str] = match s.document_kind() {
-        Some(Kind::Policy(
-            DocumentKind::AppleProfile | DocumentKind::AppleYaml | DocumentKind::AppleDeclaration,
-        )) => APPLE_FIELDS,
-        Some(Kind::Policy(DocumentKind::WindowsPolicy)) => WINDOWS_FIELDS,
-        Some(Kind::Policy(DocumentKind::AndroidPolicy)) => ANDROID_FIELDS,
-        Some(Kind::Config) | None => return col(),
-    };
-    let mut bar = col().w_full().gap(8.0).padding(8.0);
-    for chunk in fields.chunks(3) {
-        let mut line = row().w_full().gap(12.0).items_center();
-        for field in chunk {
-            let control = if *field == "os_version" {
-                os_version(s, ctx)
-            } else {
-                select(s, ctx, field)
-            };
-            line = line.child(
-                Field::new()
-                    .label(label(field))
-                    .control(control)
-                    .build(ctx.k)
-                    .grow(1.0),
-            );
+pub fn fields_for(kind: DocumentKind) -> &'static [&'static str] {
+    match kind {
+        DocumentKind::AppleProfile | DocumentKind::AppleYaml | DocumentKind::AppleDeclaration => {
+            APPLE_FIELDS
         }
-        bar = bar.child(line);
+        DocumentKind::WindowsPolicy => WINDOWS_FIELDS,
+        DocumentKind::AndroidPolicy => ANDROID_FIELDS,
     }
-    bar
+}
+
+pub fn control(s: &State, ctx: &mut Ctx, kind: DocumentKind) -> El {
+    let k = ctx.k;
+    let chip = Button::new(s.target.summary(kind))
+        .variant(ButtonVariant::Ghost)
+        .leading(icon(&icons::MONITOR, 16.0).color(k.c.icon_muted))
+        .trailing(icon(&icons::OUTLINE_CHEVRON_DOWN, 16.0).color(k.c.icon_muted))
+        .on_press(|s: &mut State| s.toggle_popup(Popup::Target))
+        .build(k);
+    let body = popover_body(s, ctx, fields_for(kind));
+    Popover::new("target")
+        .trigger(chip)
+        .title("Target")
+        .open(s.open_popup == Some(Popup::Target))
+        .on_close(|s: &mut State| s.close_popup())
+        .min_width(346.0)
+        .child(body)
+        .build(k, &mut *ctx.layer)
+}
+
+fn popover_body(s: &State, ctx: &mut Ctx, fields: &[&str]) -> El {
+    let k = ctx.k;
+    let mut body = col().w_full().gap(8.0);
+    for field in fields {
+        let control = if *field == "os_version" {
+            os_version(s, ctx)
+        } else {
+            select(s, ctx, field)
+        };
+        body = body.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .items_center()
+                .child(ui::label(k, label(field)).w(140.0))
+                .child(control.w(170.0)),
+        );
+    }
+    body
 }
 
 fn os_version(s: &State, ctx: &mut Ctx) -> El {
@@ -252,11 +295,89 @@ fn select(s: &State, ctx: &mut Ctx, field: &str) -> El {
     let open = s.open_select.as_deref() == Some(field.as_str());
     let toggle = field.clone();
     let choose = field.clone();
-    Select::new(field.clone(), options(&field))
-        .current(Some(s.target.value(&field)))
+    let values = options(&field);
+    let labels: Vec<String> = values.iter().map(|value| option_label(value)).collect();
+    let current = option_label(s.target.value(&field));
+    Select::new(field.clone(), labels.as_slice())
+        .label(label(&field))
+        .current(Some(current.as_str()))
         .open(open)
         .on_toggle(move |s: &mut State| s.toggle_select(&toggle))
         .on_close(|s: &mut State| s.open_select = None)
-        .on_choose(move |s: &mut State, picked: &str, _tx: &mut Tx| s.set_target(&choose, picked))
+        .on_choose(move |s: &mut State, picked: &str, _tx: &mut Tx| {
+            if let Some(value) = options(&choose)
+                .iter()
+                .find(|value| option_label(value) == picked)
+            {
+                s.set_target(&choose, value);
+            }
+        })
         .build(ctx.k, &mut *ctx.layer)
+}
+
+impl TargetForm {
+    pub fn summary(&self, kind: DocumentKind) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        match kind {
+            DocumentKind::AppleProfile
+            | DocumentKind::AppleYaml
+            | DocumentKind::AppleDeclaration => {
+                if let Some(platform) = apple_platform_label(&self.platform) {
+                    let version = self.os_version.text.trim();
+                    parts.push(if version.is_empty() {
+                        platform.to_owned()
+                    } else {
+                        format!("{platform} {version}")
+                    });
+                }
+                match self.supervised.as_str() {
+                    "yes" => parts.push("Supervised".to_owned()),
+                    "no" => parts.push("Unsupervised".to_owned()),
+                    _ => {}
+                }
+            }
+            DocumentKind::WindowsPolicy if self.edition != "unknown" => {
+                parts.push(words(&self.edition));
+            }
+            DocumentKind::AndroidPolicy if self.android_mode != "unknown" => {
+                parts.push(words(&self.android_mode));
+            }
+            DocumentKind::WindowsPolicy | DocumentKind::AndroidPolicy => {}
+        }
+        if self.scope == "user" {
+            parts.push("User".to_owned());
+        } else if !parts.is_empty() {
+            parts.push("Device".to_owned());
+        }
+        if parts.is_empty() {
+            "Any device".to_owned()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
+fn apple_platform_label(value: &str) -> Option<&'static str> {
+    match value {
+        "macos" => Some("macOS"),
+        "ios" => Some("iOS"),
+        "ipados" => Some("iPadOS"),
+        "tvos" => Some("tvOS"),
+        "visionos" => Some("visionOS"),
+        _ => None,
+    }
+}
+
+fn words(value: &str) -> String {
+    value
+        .split('_')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }

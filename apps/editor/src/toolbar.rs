@@ -1,59 +1,123 @@
-//! The toolbar: open, save, the form and source switch, and the signature padlock.
+//! The main panel's header: the document's breadcrumb and its controls.
 
 use mttx_policy::DocumentKind;
-use rune::{Tx, row};
+use rune::{El, Tx, el, icon, row};
 use rune_kit::shell::Toolbar;
-use rune_kit::{Button, ButtonVariant};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, SegmentedControl};
+use rune_theme_opencode::icons;
 
 use crate::document::Kind;
-use crate::state::State;
+use crate::menus::{self, Cmd, MAC};
+use crate::state::{Route, State, View, Workspace};
+use crate::ui::SIDE_SPRING;
 use crate::view::Ctx;
+use crate::{signature, target, ui};
 
 pub fn bar(s: &State, ctx: &mut Ctx) -> Toolbar {
     let k = ctx.k;
-    let dirty = s.doc.as_ref().is_some_and(|doc| doc.dirty);
-    let save_label = if dirty { "Save •" } else { "Save" };
-    let switch_label = match s.view {
-        crate::state::View::Form => "Source",
-        crate::state::View::Source => "Form",
-    };
-    let mut buttons = row()
-        .gap(6.0)
-        .items_center()
-        .child(
-            Button::new("Open…")
-                .variant(ButtonVariant::Outline)
-                .on_press(|s: &mut State, tx: &mut Tx| s.ask_open(tx, false))
-                .build(k),
-        )
-        .child(
-            Button::new("Folder…")
-                .variant(ButtonVariant::Outline)
-                .on_press(|s: &mut State, tx: &mut Tx| s.ask_open_folder(tx))
-                .build(k),
-        )
-        .child(
-            Button::new(save_label)
-                .variant(ButtonVariant::Outline)
-                .disabled(s.doc.is_none())
-                .on_press(|s: &mut State, tx: &mut Tx| s.save(tx))
-                .build(k),
-        );
-    if s.doc.is_some() {
-        buttons = buttons.child(
-            Button::new(switch_label)
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut State| s.toggle_view())
-                .build(k),
-        );
+    if s.route != Route::Document || s.doc.is_none() {
+        return Toolbar::new();
+    }
+    let mut trailing = row().gap(8.0).items_center();
+    if let Some(Kind::Policy(kind)) = s.document_kind() {
+        trailing = trailing.child(target::control(s, ctx, kind));
     }
     if matches!(
         s.document_kind(),
         Some(Kind::Policy(DocumentKind::AppleProfile))
     ) {
-        buttons = buttons.child(crate::signature::padlock(s, ctx));
+        trailing = trailing.child(signature::control(s, ctx));
     }
-    Toolbar::new()
-        .title("Mattrax Policy Editor")
-        .trailing(buttons)
+    if s.doc.as_ref().is_some_and(|doc| doc.dirty) {
+        trailing = trailing.child(
+            Button::new("Save")
+                .variant(ButtonVariant::Submit)
+                .on_press(|s: &mut State, tx: &mut Tx| s.save(tx))
+                .build(k)
+                .key("save"),
+        );
+    }
+    trailing = trailing
+        .child(segmented(s, k))
+        .child(inspector_toggle(s, k));
+    Toolbar::new().leading(breadcrumb(s, k)).trailing(trailing)
+}
+
+fn breadcrumb(s: &State, k: &Kit) -> El {
+    let Some(doc) = s.doc.as_ref() else {
+        return row();
+    };
+    let path = doc.path.as_ref().map(|path| path.display().to_string());
+    let file = doc
+        .path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled".to_owned());
+    let folder = s.workspace.as_ref().and_then(Workspace::folder_name);
+    let platform = ui::platform(doc.kind);
+    let close = if s.workspace.is_some() {
+        "Close folder"
+    } else {
+        "Close file"
+    };
+    let mut crumb = row()
+        .gap(6.0)
+        .items_center()
+        .help(path.unwrap_or_else(|| "Untitled".to_owned()))
+        .child(ui::mark(k, platform.mark, false).help(platform.name));
+    if let Some(folder) = folder {
+        crumb = crumb.child(ui::muted(k, folder)).child(ui::faint(k, " / "));
+    }
+    crumb = crumb.child(ui::strong(k, file));
+    if doc.dirty {
+        crumb = crumb.child(ui::dot(k.c.text_muted, 6.0));
+    }
+    crumb.child(ui::close_button(k, close, "close-document"))
+}
+
+fn segmented(s: &State, k: &Kit) -> El {
+    let selected = match s.view {
+        View::Form => 0,
+        View::Source => 1,
+    };
+    SegmentedControl::new(&["Form", "Source"], Some(selected))
+        .icons(&[Some(&icons::SLIDERS), Some(&icons::CODE)])
+        .shortcut(0, menus::shortcut_label(menus::key_of(Cmd::Form), MAC))
+        .shortcut(1, menus::shortcut_label(menus::key_of(Cmd::Source), MAC))
+        .fit()
+        .on_pick(|s: &mut State, index: usize, _tx: &mut Tx| {
+            s.view = if index == 0 { View::Form } else { View::Source };
+        })
+        .build(k)
+}
+
+fn inspector_toggle(s: &State, k: &Kit) -> El {
+    let open = s.inspector.is_open();
+    IconButton::from_el_with(move |ink| {
+        el().size(16.0, 16.0)
+            .child(
+                icon(&icons::LAYOUT_RIGHT_FULL, 16.0)
+                    .color(ink)
+                    .absolute(0.0, 0.0)
+                    .opacity(if open { 1.0 } else { 0.0 })
+                    .opacity_motion(SIDE_SPRING),
+            )
+            .child(
+                icon(&icons::LAYOUT_RIGHT, 16.0)
+                    .color(ink)
+                    .absolute(0.0, 0.0)
+                    .opacity(if open { 0.0 } else { 1.0 })
+                    .opacity_motion(SIDE_SPRING),
+            )
+    })
+    .variant(IconButtonVariant::GhostMuted)
+    .help("Toggle details")
+    .shortcut(menus::shortcut_label(
+        menus::key_of(Cmd::ToggleDetails),
+        MAC,
+    ))
+    .on_press(|s: &mut State| s.inspector.toggle())
+    .build(k)
+    .key("inspector-toggle")
 }

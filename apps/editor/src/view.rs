@@ -1,107 +1,92 @@
-//! The window: the split panes, the toolbar and the main panel.
+//! The window: the split panes and the main panel.
 
-use rune::tok::{Theme, theme, type_};
-use rune::{Cx, El, col, row, text};
-use rune_kit::Kit;
-use rune_kit::shell::SplitView;
+use rune::{Cx, El, Transition, col, el, row};
+use rune_kit::shell::{SidebarToggle, SplitView, WindowTitlebar};
+use rune_kit::{ControlSize, Kit};
 
-use crate::state::{State, View};
-use crate::{form, inspector, problems, sidebar, source, target, toolbar};
+use crate::state::{Route, State, View};
+use crate::{chrome, form, home, inspector, menus, problems, sidebar, source, toolbar};
 
-/// What the panels need while they are built: the kit, the theme and the overlay layer.
 pub struct Ctx<'a> {
     pub k: &'a Kit,
-    pub t: Theme,
     pub layer: &'a mut Vec<El>,
 }
 
-pub fn muted(ctx: &Ctx, value: impl Into<String>) -> El {
-    let value: String = value.into();
-    text(value).font(type_::BODY).color(ctx.t.text_secondary)
-}
-
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.sync_menu();
     let dark = cx.system_dark();
-    let k = Kit::neutral(dark);
+    let k = rune_theme_opencode::kit(dark);
+    let chrome = chrome::plan(chrome::platform(), cx.chrome_insets().height > 0.0);
+    chrome::apply(cx, chrome, k);
     let mut layer = Vec::new();
     let body = {
         let mut ctx = Ctx {
-            k: &k,
-            t: theme(dark),
+            k,
             layer: &mut layer,
         };
         let sidebar_panel = sidebar::view(s, &mut ctx);
-        let inspector_panel = inspector::view(s, &mut ctx);
         let main_panel = main_panel(s, &mut ctx);
-        let toolbar_bar = toolbar::bar(s, &mut ctx);
-        SplitView::new(main_panel)
+        let details = inspector::panel(s, &mut ctx, chrome::FRAME);
+        let split = SplitView::new(main_panel)
             .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar_panel)
-            .inspector(
-                &s.inspector,
-                |s: &mut State| &mut s.inspector,
-                inspector_panel,
+            .sidebar_toggle(
+                SidebarToggle::new()
+                    .edge(chrome::toggle_edge(chrome))
+                    .size(ControlSize::Large)
+                    .shortcut(menus::sidebar_shortcut())
+                    .in_header(),
             )
-            .toolbar(toolbar_bar)
-            .build(&k)
+            .sidebar_padding(0.0, 12.0)
+            .titlebar_inset(chrome::lights_inset(chrome, cx.titlebar_inset()))
+            .toolbar(toolbar::bar(s, &mut ctx))
+            .toolbar_in_panel()
+            .build(k);
+        let panes = row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(col().grow(1.0).min_w(0.0).h_full().child(split))
+            .child(details);
+        let mut root = col().w_full().h_full().fill(k.c.bg_deep);
+        if chrome::caption_row(chrome) {
+            let menu = menus::app_menu(s, &mut ctx);
+            root = root.child(
+                WindowTitlebar::from_insets(cx.chrome_insets())
+                    .key("titlebar")
+                    .height(chrome::CAPTION_ROW)
+                    .fill(k.c.bg_deep)
+                    .leading(menu)
+                    .build(k),
+            );
+        }
+        root = root.child(panes);
+        if chrome.app_menu && !chrome::caption_row(chrome) {
+            let (x, y) = chrome::menu_origin();
+            root = root.child(el().absolute(x, y).child(menus::app_menu(s, &mut ctx)));
+        }
+        root
     };
-    rune_kit::root(body, layer)
+    menus::actions(rune_kit::root(body, layer))
 }
 
 fn main_panel(s: &State, ctx: &mut Ctx) -> El {
-    let mut panel = col().w_full().h_full().min_h(0.0);
-    panel = panel.child(target::bar(s, ctx));
-    if s.show_signature {
-        panel = panel.child(crate::signature::panel(s, ctx));
+    let panel = col().w_full().h_full().min_h(0.0);
+    if s.route == Route::Home {
+        return panel.child(keyed("body-home", home::view(s, ctx)));
     }
-    let body = match s.doc.as_ref().map(|doc| doc.kind) {
-        None => empty_state(ctx),
-        Some(_) if s.view == View::Form => form::view(s, ctx),
-        Some(_) => source::view(s, ctx),
+    let body = match s.view {
+        View::Form => keyed("body-form", form::view(s, ctx)),
+        View::Source => keyed("body-source", source::view(s, ctx)),
     };
-    panel
-        .child(body)
-        .child(problems::view(s, ctx))
-        .child(status_bar(s, ctx))
+    panel.child(body).child(problems::view(s, ctx))
 }
 
-fn empty_state(ctx: &mut Ctx) -> El {
+fn keyed(key: &str, child: El) -> El {
     col()
+        .key(key)
         .grow(1.0)
-        .center()
-        .gap(8.0)
-        .child(
-            text("Mattrax Policy Editor")
-                .font(type_::TITLE)
-                .color(ctx.t.text),
-        )
-        .child(muted(
-            ctx,
-            "Open a policy (⌘O), or a folder with mattrax.yaml (⌘⇧O).",
-        ))
-}
-
-fn status_bar(s: &State, ctx: &mut Ctx) -> El {
-    let definitions = match &s.defs {
-        crate::state::Defs::Idle => "Definitions: not loaded".to_owned(),
-        crate::state::Defs::Loading => "Definitions: loading…".to_owned(),
-        crate::state::Defs::Ready(count) => format!("Definitions: {count}"),
-        crate::state::Defs::Failed(error) => format!("Definitions: {error}"),
-    };
-    let saving = s
-        .doc
-        .as_ref()
-        .filter(|doc| doc.signed && doc.dirty)
-        .map(|_| "Saving removes the profile's signature.");
-    let mut bar = row()
+        .min_h(0.0)
         .w_full()
-        .gap(16.0)
-        .padding(8.0)
-        .items_center()
-        .child(text(s.status.clone()).font(type_::BODY).color(ctx.t.text))
-        .child(col().grow(1.0))
-        .child(muted(ctx, definitions));
-    if let Some(warning) = saving {
-        bar = bar.child(text(warning).font(type_::BODY).color(ctx.t.text));
-    }
-    bar
+        .transition(Transition::opacity())
+        .child(child)
 }
