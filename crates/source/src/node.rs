@@ -240,7 +240,8 @@ pub fn parse_document(
     }
 
     let mut converter = Converter { map, diagnostics };
-    Some(converter.convert(&documents[0]))
+    let document = documents.into_iter().next()?;
+    Some(converter.convert(document))
 }
 
 struct Converter<'a> {
@@ -253,33 +254,33 @@ impl Converter<'_> {
         self.map.span(start_marker.index(), end_marker.index())
     }
 
-    fn convert(&mut self, node: &MarkedYamlOwned) -> Node {
+    fn convert(&mut self, node: MarkedYamlOwned) -> Node {
         let span = self.span(node.span.start, node.span.end);
-        let kind = match &node.data {
+        let kind = match node.data {
             YamlDataOwned::Value(scalar) => match scalar {
                 ScalarOwned::Null => NodeKind::Null,
-                ScalarOwned::Boolean(value) => NodeKind::Bool(*value),
-                ScalarOwned::Integer(value) => NodeKind::Int(*value),
+                ScalarOwned::Boolean(value) => NodeKind::Bool(value),
+                ScalarOwned::Integer(value) => NodeKind::Int(value),
                 ScalarOwned::FloatingPoint(value) => NodeKind::Float(value.0),
-                ScalarOwned::String(value) => NodeKind::String(value.clone()),
+                ScalarOwned::String(value) => NodeKind::String(value),
             },
             YamlDataOwned::Representation(value, _, tag) => match tag {
                 Some(tag) if !tag.is_yaml_core_schema() => NodeKind::Tagged {
                     tag: tag.to_string(),
-                    value: Box::new(Node::new(NodeKind::String(value.clone()), span.clone())),
+                    value: Box::new(Node::new(NodeKind::String(value), span.clone())),
                 },
-                _ => NodeKind::String(value.clone()),
+                _ => NodeKind::String(value),
             },
             YamlDataOwned::Sequence(items) => {
-                NodeKind::Seq(items.iter().map(|item| self.convert(item)).collect())
+                NodeKind::Seq(items.into_iter().map(|item| self.convert(item)).collect())
             }
             YamlDataOwned::Mapping(map) => {
                 let mut entries = Vec::with_capacity(map.len());
                 for (key, value) in map {
                     let key_span = self.span(key.span.start, key.span.end);
-                    let key_text = match &key.data {
-                        YamlDataOwned::Value(ScalarOwned::String(text)) => Some(text.clone()),
-                        YamlDataOwned::Representation(text, _, _) => Some(text.clone()),
+                    let key_text = match key.data {
+                        YamlDataOwned::Value(ScalarOwned::String(text)) => Some(text),
+                        YamlDataOwned::Representation(text, _, _) => Some(text),
                         _ => None,
                     };
                     let Some(key_text) = key_text else {
@@ -299,7 +300,7 @@ impl Converter<'_> {
                 NodeKind::Map(entries)
             }
             YamlDataOwned::Tagged(tag, inner) => {
-                let mut value = self.convert(inner);
+                let mut value = self.convert(*inner);
                 value.span = span.clone();
                 NodeKind::Tagged {
                     tag: tag.to_string(),
