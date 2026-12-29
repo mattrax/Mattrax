@@ -2,9 +2,9 @@
 
 use mttx_definitions::{
     Allowance, AndroidMode, AndroidSupport, AppleSupport, Availability, Choice, Definition,
-    DefinitionKind, FORMAT, MANIFEST_FILE, Manifest, Scope, Setting, Source, ValueType, WindowsAccess,
-    WindowsEdition, WindowsFormat, WindowsNode, WindowsSupport, bundle, check_definition,
-    check_source, load, load_bundle,
+    DefinitionKind, FORMAT, MANIFEST_FILE, Manifest, Scope, Setting, Source, ValueType,
+    WindowsAccess, WindowsEdition, WindowsFormat, WindowsNode, WindowsSupport, bundle,
+    check_definition, check_source, load, load_bundle,
 };
 use std::path::Path;
 
@@ -126,14 +126,14 @@ fn availability(input: &mut Input<'_>, kind: DefinitionKind) -> Availability {
     }
     match kind {
         DefinitionKind::ApplePayload | DefinitionKind::AppleDeclaration => {
-            availability.ios = Some(apple_support(input));
+            availability.ios = Some(Box::new(apple_support(input)));
             if input.flag() {
-                availability.macos = Some(apple_support(input));
+                availability.macos = Some(Box::new(apple_support(input)));
             }
         }
-        DefinitionKind::WindowsCsp => availability.windows = Some(windows_support(input)),
+        DefinitionKind::WindowsCsp => availability.windows = Some(Box::new(windows_support(input))),
         DefinitionKind::AndroidSetting | DefinitionKind::AndroidAppConfig => {
-            availability.android = Some(android_support(input));
+            availability.android = Some(Box::new(android_support(input)));
         }
         DefinitionKind::MattraxConfig => {}
     }
@@ -551,4 +551,3 @@ fn load_bundle_agrees_with_the_value_path_on_any_format_number(bytes: Vec<u8>) {
     let encoded = bundle(&source);
     assert_eq!(load_bundle(&encoded), reference_load_bundle(&encoded));
 }
-

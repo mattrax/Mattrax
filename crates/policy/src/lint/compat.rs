@@ -276,14 +276,14 @@ impl Linter<'_> {
 
 fn entry_for(availability: &Availability, platform: Platform) -> Option<Entry<'_>> {
     match platform {
-        Platform::Ios => availability.ios.as_ref().map(Entry::Apple),
-        Platform::Ipados => availability.ipados.as_ref().map(Entry::Apple),
-        Platform::Macos => availability.macos.as_ref().map(Entry::Apple),
-        Platform::Tvos => availability.tvos.as_ref().map(Entry::Apple),
-        Platform::Visionos => availability.visionos.as_ref().map(Entry::Apple),
-        Platform::Watchos => availability.watchos.as_ref().map(Entry::Apple),
-        Platform::Windows => availability.windows.as_ref().map(Entry::Windows),
-        Platform::Android => availability.android.as_ref().map(Entry::Android),
+        Platform::Ios => availability.ios.as_deref().map(Entry::Apple),
+        Platform::Ipados => availability.ipados.as_deref().map(Entry::Apple),
+        Platform::Macos => availability.macos.as_deref().map(Entry::Apple),
+        Platform::Tvos => availability.tvos.as_deref().map(Entry::Apple),
+        Platform::Visionos => availability.visionos.as_deref().map(Entry::Apple),
+        Platform::Watchos => availability.watchos.as_deref().map(Entry::Apple),
+        Platform::Windows => availability.windows.as_deref().map(Entry::Windows),
+        Platform::Android => availability.android.as_deref().map(Entry::Android),
     }
 }
 

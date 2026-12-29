@@ -227,7 +227,7 @@ fn check_availability(
         let pointer = format!("{pointer}/{platform}");
         check_platform(platform, kind, &pointer, problems);
         if !support.supported
-            && *support
+            && **support
                 != (AppleSupport {
                     supported: false,
                     ..AppleSupport::default()
@@ -251,7 +251,7 @@ fn check_availability(
         let pointer = format!("{pointer}/windows");
         check_platform("windows", kind, &pointer, problems);
         if !support.supported
-            && *support
+            && **support
                 != (WindowsSupport {
                     supported: false,
                     ..WindowsSupport::default()
@@ -275,7 +275,7 @@ fn check_availability(
         let pointer = format!("{pointer}/android");
         check_platform("android", kind, &pointer, problems);
         if !support.supported
-            && *support
+            && **support
                 != (AndroidSupport {
                     supported: false,
                     ..AndroidSupport::default()
@@ -909,7 +909,7 @@ mod tests {
             ..Default::default()
         };
         let availability = Availability {
-            ios: Some(support),
+            ios: Some(Box::new(support)),
             ..Default::default()
         };
         let problems = check_definition(&definition(
