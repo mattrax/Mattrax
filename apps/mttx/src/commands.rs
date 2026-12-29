@@ -170,7 +170,7 @@ pub fn selected_config_with_definitions(
 ) -> Result<(std::path::PathBuf, Resolved, Vec<mttx_definitions::Source>), Error> {
     let (path, mut resolved) = selected_config()?;
     let context = crate::host::context()?;
-    let cache = crate::host::definitions_cache_dir()?;
+    let cache = mttx_client::definitions::cache_dir()?;
     let sources = block_on(async {
         mttx_client::definitions::attach(&context, &mut resolved, &cache, offline)
             .await

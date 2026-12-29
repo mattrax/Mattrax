@@ -96,7 +96,7 @@ Each entry is one of these:
 
 Mattrax reads each source, bundles it into one file and uploads the bundles with every deployment. Each deployment keeps the bundles it was made with.
 
-Releases and commits don't change, so Mattrax caches GitHub and git sources in `~/.cache/mattrax/definitions`, or in `$XDG_CACHE_HOME/mattrax/definitions` when that's set. Path sources are read every time. To check your configuration without going online, run `mttx validate --offline`. It uses only cached sources, and a source that isn't cached is an error. Run `mttx validate` once while online to fill the cache.
+Releases and commits don't change, so Mattrax caches GitHub and git sources in `$XDG_CACHE_HOME/mattrax/definitions` when that's set. Otherwise the cache is `~/Library/Caches/Mattrax/definitions` on macOS, `%LOCALAPPDATA%\Mattrax\cache\definitions` on Windows, and `~/.cache/mattrax/definitions` elsewhere. Path sources are read every time. To check your configuration without going online, run `mttx validate --offline`. It uses only cached sources, and a source that isn't cached is an error. Run `mttx validate` once while online to fill the cache.
 
 To move your GitHub sources to the newest release, run:
 
