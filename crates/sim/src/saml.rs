@@ -14,6 +14,8 @@
     reason = "the key cache lock guards plain data and is never held across an await"
 )]
 
+use crate::trace::SamlAction;
+use crate::trace::SamlTwist;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::grants::{SamlAge, SamlEntry, SamlGrant, SamlGroup, SamlMatch};
@@ -31,7 +33,6 @@ use saml::{
     IdpLogoutWantSigned, IssueResponse, KeyPair, NameId, NameIdFormat, PeerCryptoPolicy,
     SpDescriptor, SsoResponseDispatch, WireDirection, X509Certificate, decode_wire,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::PUBLIC_URL;
@@ -65,48 +66,6 @@ const MAX_SESSIONS: usize = 4;
 
 fn system_time(unix: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(u64::try_from(unix).unwrap_or(0))
-}
-
-/// What else happens around a SAML sign-in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SamlTwist {
-    #[default]
-    None,
-    /// After it's accepted, the same response is posted again to another replica.
-    Replay,
-    /// The IdP answers with a transient NameID.
-    Transient,
-    /// The assertion is changed after signing.
-    Tampered,
-    /// The response isn't a SAML response at all.
-    Garbage,
-    /// The assertion is signed by a key the metadata doesn't carry.
-    ForeignKey,
-}
-
-/// This module's actions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SamlAction {
-    /// Sign in at `/login/:tenant` through the tenant's SAML provider.
-    SignIn {
-        actor: Actor,
-        tenant: usize,
-        replica: usize,
-        #[serde(default)]
-        twist: SamlTwist,
-    },
-    /// Post the last accepted response again, later.
-    ReplayLast { replica: usize },
-    /// The IdP signs with a new key from now on.
-    RotateKey,
-    /// The IdP refuses the user's sign-ins.
-    RemoveUser { actor: Actor },
-    /// The IdP knows the user again.
-    RestoreUser { actor: Actor },
-    /// The IdP adds the user to a group, or removes them from it.
-    ToggleGroup { actor: Actor, group: SamlGroup },
 }
 
 /// One generation of the IdP: its signing key and the metadata naming it.

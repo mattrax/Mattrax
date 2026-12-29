@@ -2,6 +2,7 @@
 //! model of tenants and what the trial records. Its fields are private, so the
 //! domains reach them through the operations below.
 
+use crate::trace::Intent;
 use mttx_machine::sim::CallFate;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +29,7 @@ use crate::seams::Background;
 use crate::services::ServicesWorld;
 use crate::tenant::TenantModel;
 use crate::world::{
-    CliModel, Intent, MAX_SESSION_AGE, REFRESH_AFTER, Replica, Session, SessionRef, Shared,
+    CliModel, MAX_SESSION_AGE, REFRESH_AFTER, Replica, Session, SessionRef, Shared,
 };
 use mttx_api_backend::identity::sessions;
 use mttx_machine::sim::Picker;

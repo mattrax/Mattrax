@@ -25,12 +25,12 @@ use mttx_domain::audit::{
 };
 use mttx_domain::{AuditEventId, DeviceState, TenantId, Timestamp};
 
-use crate::ci::CiAction;
 use crate::env::Env;
 use crate::failure::Failure;
 use crate::people::Actor;
 use crate::people::Role;
 use crate::tenant::TenantModel;
+use crate::trace::CiAction;
 use mttx_config_schema::DEFAULT_AUDIT_RETENTION_DAYS;
 use mttx_depot::ObjectKind;
 use mttx_domain::audit::query;
@@ -380,7 +380,7 @@ impl AuditLedger {
 
     /// Who an action's committed changes are made by.
     pub(crate) fn doer_of(&self, env: &Env, action: &crate::trace::Action) -> Doer {
-        use crate::apple::AppleAction;
+        use crate::trace::AppleAction;
         use crate::trace::{Action, Job};
         match action {
             Action::Approve { actor, .. }

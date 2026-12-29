@@ -950,7 +950,7 @@ impl crate::env::Env {
             let index = match self.tenant_index_where(|tenant| tenant.id == id && !tenant.purged) {
                 Some(index) => index,
                 None => {
-                    let Some(crate::world::Intent::Creation {
+                    let Some(crate::trace::Intent::Creation {
                         id: created,
                         actor,
                         created_by,
@@ -993,7 +993,7 @@ impl crate::env::Env {
             ids.retain(|id| self.tenant(index).deployment_by_id(id).is_none());
             for id in ids {
                 match &intent {
-                    Some(crate::world::Intent::Deployment { tenant, deployment })
+                    Some(crate::trace::Intent::Deployment { tenant, deployment })
                         if *tenant == index =>
                     {
                         self.tenant_mut(index).record_deployment(id, deployment);

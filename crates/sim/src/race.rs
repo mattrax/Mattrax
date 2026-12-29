@@ -23,7 +23,7 @@ use crate::services::ServicesWorld;
 use crate::tenant::DeploymentModel;
 use crate::tenant::TenantModel;
 use crate::trace::Action;
-use crate::world::Intent;
+use crate::trace::Intent;
 use crate::world::deploy_access;
 use mttx_domain::{DeviceActionKind, DevicePlatform};
 use serde_json::json;

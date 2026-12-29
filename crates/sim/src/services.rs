@@ -15,6 +15,7 @@ use crate::creators::{Creator, OPERATOR_SECRET, WRONG_SECRET};
 use crate::grants::Extras;
 use crate::saml::SamlWorld;
 use crate::tenant::CreatedBy;
+use crate::trace::ServicesAction;
 use mttx_services_sdk::Allowance;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,7 +29,6 @@ use mttx_services_sdk::{
     ResponseFrame, ServerInbound, ServerRequest, SigningKey, TenantAccess, decode_server_inbound,
     encode,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cloud::BILLING_PERMISSION;
@@ -79,45 +79,6 @@ impl ServicesWorld {
             allowance: None,
         }
     }
-}
-
-/// This module's actions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ServicesAction {
-    /// Cloud Services' API goes down or comes back.
-    Outage { down: bool },
-    /// Cloud Services closes the replica's socket. With `block`, it also
-    /// refuses the replica's upgrades until `reconnect`: a partition.
-    Disconnect {
-        replica: usize,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        block: bool,
-    },
-    /// Cloud Services accepts the replica's upgrades again.
-    Reconnect { replica: usize },
-    /// The actor opens mattrax.app's dashboard: every server it is routed to,
-    /// with the answers the connected ones give live.
-    Dashboard { actor: Actor },
-    /// The actor opens the tenant's billing on mattrax.app. Cloud Services asks
-    /// the server live first; Checkout or the portal follows when allowed.
-    Billing { actor: Actor, tenant: usize },
-    /// Stripe ends the tenant's subscription.
-    Lapse { tenant: usize },
-    /// A hosted server reports its tenants' usage from the replica.
-    Usage { replica: usize },
-    /// A server key that isn't the world's connects and announces the world's origin,
-    /// or disconnects. The dashboard never asks it about the world's accounts.
-    Squat { on: bool },
-    /// The actor has the server ask Cloud Services to sign an APNs request.
-    SignApns {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-    },
-    /// The operator adds the world's key to `HOSTED_SERVER_KEYS`, or removes it,
-    /// and deploys Cloud Services.
-    Rehost { hosted: bool },
 }
 
 /// Labels a bounded run must reach.

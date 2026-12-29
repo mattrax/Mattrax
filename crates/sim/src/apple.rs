@@ -9,6 +9,8 @@
 )]
 
 use crate::tenant::AppleDevice;
+use crate::trace::AppleAction;
+use crate::trace::{Answer, ScepTwist, Stage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -21,7 +23,6 @@ use mttx_depot::{CommandState, DeviceListFilter, DevicePlatform};
 use mttx_domain::{ApnsId, Clock, DeviceActionKind, DeviceState, EntropyRng, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::{Credential, TestRequest};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::PUBLIC_URL;
@@ -274,116 +275,6 @@ impl DeviceModel {
             DeviceState::Enrolling
         }
     }
-}
-
-/// What happens around an enrollment's SCEP request.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScepTwist {
-    #[default]
-    None,
-    /// A request with a made-up challenge first, which must fail.
-    WrongChallenge,
-    /// The challenge is sent again after it was used, which must fail.
-    Replay,
-    /// Two requests with the same challenge race on two replicas: one wins.
-    Concurrent,
-}
-
-/// How far an enrollment goes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Stage {
-    /// Stop with the SCEP certificate, before Authenticate.
-    Certificate,
-    /// Stop after Authenticate, before TokenUpdate.
-    Authenticated,
-    /// TokenUpdate, then the first check-in, as a woken device does.
-    #[default]
-    Enrolled,
-}
-
-/// The device's answer to the first command of a check-in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Answer {
-    #[default]
-    Acknowledged,
-    Error,
-    NotNow,
-    Lost,
-}
-
-impl Answer {
-    fn status(self) -> &'static str {
-        match self {
-            Self::Acknowledged => "Acknowledged",
-            Self::Error => "Error",
-            Self::NotNow => "NotNow",
-            Self::Lost => "Lost",
-        }
-    }
-}
-
-/// This module's actions. Devices are named by their index among the tenant's
-/// simulated Apple devices, modulo their count.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AppleAction {
-    /// The tenant's creator deploys and approves its active configuration with
-    /// Apple enrollment turned on.
-    EnableApple { replica: usize, tenant: usize },
-    /// The tenant gets an APNs certificate.
-    InstallApns { tenant: usize },
-    /// A device enrolls: `actor` downloads the profile, the device answers the
-    /// Profile Service, asks SCEP for a certificate and checks in. With
-    /// `device`, an existing device enrolls again.
-    Enroll {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        shared: bool,
-        #[serde(default)]
-        device: Option<usize>,
-        #[serde(default)]
-        scep: ScepTwist,
-        #[serde(default)]
-        stage: Stage,
-    },
-    /// The device sends TokenUpdate.
-    TokenUpdate {
-        replica: usize,
-        tenant: usize,
-        device: usize,
-    },
-    /// The device checks in with `Idle` and answers what it gets.
-    CheckIn {
-        replica: usize,
-        tenant: usize,
-        device: usize,
-        answer: Answer,
-    },
-    /// `actor` queues an action for the device through the tenant API.
-    QueueAction {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        device: usize,
-        action: DeviceActionKind,
-    },
-    /// `actor` cancels the device's oldest pending action.
-    CancelAction {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        device: usize,
-    },
-    /// The device removes its MDM profile and sends CheckOut.
-    CheckOut {
-        replica: usize,
-        tenant: usize,
-        device: usize,
-    },
 }
 
 /// Labels a bounded run must reach. The directed trace

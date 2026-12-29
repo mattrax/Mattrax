@@ -11,9 +11,8 @@ use crate::model::{Tick, crashable, destination, tick};
 use crate::saml::SamlWorld;
 use crate::seams::Prng;
 use crate::services::ServicesWorld;
-use crate::tenant::{
-    AndroidDevice, DeploymentModel, DeviceModel, Platform, ServerDevice, TenantModel,
-};
+use crate::tenant::{AndroidDevice, DeviceModel, Platform, ServerDevice, TenantModel};
+use crate::trace::Intent;
 
 use crate::config::{
     PUBLIC_HOST, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode, WorldConfig,
@@ -110,23 +109,6 @@ pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;
 
 /// The most days one `AgeDays` step moves the clock: past the 90-day default retention.
 pub const MAX_AGE_DAYS: u64 = 120;
-
-/// What a request sent to the server is meant to make the model record.
-#[derive(Clone, Debug)]
-pub(crate) enum Intent {
-    /// A tenant creation: the ID it asks for, who asked, and the creator the
-    /// server records if it trusts the grant.
-    Creation {
-        id: TenantId,
-        actor: Actor,
-        created_by: Option<CreatedBy>,
-    },
-    /// A deployment on tenant index `tenant`. Its version is 0 until the depot names it.
-    Deployment {
-        tenant: usize,
-        deployment: DeploymentModel,
-    },
-}
 
 pub(crate) struct Replica {
     pub state: Arc<ApiState>,

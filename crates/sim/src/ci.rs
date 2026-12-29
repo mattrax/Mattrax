@@ -13,6 +13,8 @@
 use crate::grants::{
     AWS_ACCOUNT, CUSTOM_AUDIENCE, CiAudience, CiGrant, CiIssuer, CiRole, CiSubject, Permission,
 };
+use crate::trace::CiAction;
+use crate::trace::{CiRoute, CiToken};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -27,7 +29,6 @@ use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::TestRequest;
 use p256::ecdsa::signature::Signer as _;
 use p256::elliptic_curve::Generate as _;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ctx::Ctx;
@@ -48,48 +49,6 @@ const REPOSITORY_ID: i64 = 123_456_789;
 const AWS_NAMESPACE: &str = "https://sts.amazonaws.com/";
 /// The group a custom issuer's narrowing entry pins.
 const CI_GROUP: &str = "deployers";
-
-/// A token a CI job presents.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CiToken {
-    pub issuer: CiIssuer,
-    pub audience: CiAudience,
-    pub subject: CiSubject,
-    /// Whether the token carries the value its issuer's narrowing entries pin.
-    #[serde(default)]
-    pub claim: bool,
-    /// Whether `exp` is already past.
-    #[serde(default)]
-    pub expired: bool,
-    /// Whether the payload was changed after signing.
-    #[serde(default)]
-    pub tampered: bool,
-}
-
-/// The tenant route a CI job calls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CiRoute {
-    /// `GET /tenants/:tenant/deployments`.
-    Read,
-    /// `POST /tenants/:tenant/deployments` with the active configuration.
-    Write,
-    /// `POST /tenants/:tenant/deployments/:deployment/approve`.
-    Approve { version: u32, force: bool },
-}
-
-/// This module's actions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CiAction {
-    /// A CI job calls a tenant route with a bearer token.
-    Call {
-        tenant: usize,
-        replica: usize,
-        route: CiRoute,
-        token: CiToken,
-    },
-}
 
 /// How an issuer signs.
 enum Signer {

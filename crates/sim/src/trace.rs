@@ -3,8 +3,11 @@
 use mttx_domain::DeviceActionKind;
 use serde::{Deserialize, Serialize};
 
-use crate::grants::Extras;
+use mttx_domain::TenantId;
+
+use crate::grants::{CiAudience, CiIssuer, CiSubject, Extras, SamlGroup};
 use crate::people::{Actor, Grant};
+use crate::tenant::{CreatedBy, DeploymentModel};
 
 /// One step of a trial. Tenants are named by their creation order, and a
 /// deployment by its version. An index that names nothing yet makes the step a
@@ -188,15 +191,15 @@ pub enum Action {
         target: CsrfTarget,
     },
     /// Cloud Services: its own outages.
-    Services(crate::services::ServicesAction),
+    Services(ServicesAction),
     /// An Apple device and its enrollment.
-    Apple(crate::apple::AppleAction),
+    Apple(AppleAction),
     /// CI calling tenant routes with workload tokens.
-    Ci(crate::ci::CiAction),
+    Ci(CiAction),
     /// A tenant's SAML sign-in provider.
-    Saml(crate::saml::SamlAction),
+    Saml(SamlAction),
     /// Deployments created as drafts: uploaded to, committed, abandoned or expired.
-    Draft(crate::drafts::DraftAction),
+    Draft(DraftAction),
 }
 
 /// A periodic job the server runs under a lease.
@@ -251,4 +254,289 @@ pub struct Trace {
     /// The property the trace failed, or `None` for a trace that passes.
     pub property: Option<String>,
     pub actions: Vec<Action>,
+}
+
+/// This module's actions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CiAction {
+    /// A CI job calls a tenant route with a bearer token.
+    Call {
+        tenant: usize,
+        replica: usize,
+        route: CiRoute,
+        token: CiToken,
+    },
+}
+
+/// This module's actions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SamlAction {
+    /// Sign in at `/login/:tenant` through the tenant's SAML provider.
+    SignIn {
+        actor: Actor,
+        tenant: usize,
+        replica: usize,
+        #[serde(default)]
+        twist: SamlTwist,
+    },
+    /// Post the last accepted response again, later.
+    ReplayLast { replica: usize },
+    /// The IdP signs with a new key from now on.
+    RotateKey,
+    /// The IdP refuses the user's sign-ins.
+    RemoveUser { actor: Actor },
+    /// The IdP knows the user again.
+    RestoreUser { actor: Actor },
+    /// The IdP adds the user to a group, or removes them from it.
+    ToggleGroup { actor: Actor, group: SamlGroup },
+}
+
+/// This module's actions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ServicesAction {
+    /// Cloud Services' API goes down or comes back.
+    Outage { down: bool },
+    /// Cloud Services closes the replica's socket. With `block`, it also
+    /// refuses the replica's upgrades until `reconnect`: a partition.
+    Disconnect {
+        replica: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        block: bool,
+    },
+    /// Cloud Services accepts the replica's upgrades again.
+    Reconnect { replica: usize },
+    /// The actor opens mattrax.app's dashboard: every server it is routed to,
+    /// with the answers the connected ones give live.
+    Dashboard { actor: Actor },
+    /// The actor opens the tenant's billing on mattrax.app. Cloud Services asks
+    /// the server live first; Checkout or the portal follows when allowed.
+    Billing { actor: Actor, tenant: usize },
+    /// Stripe ends the tenant's subscription.
+    Lapse { tenant: usize },
+    /// A hosted server reports its tenants' usage from the replica.
+    Usage { replica: usize },
+    /// A server key that isn't the world's connects and announces the world's origin,
+    /// or disconnects. The dashboard never asks it about the world's accounts.
+    Squat { on: bool },
+    /// The actor has the server ask Cloud Services to sign an APNs request.
+    SignApns {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+    },
+    /// The operator adds the world's key to `HOSTED_SERVER_KEYS`, or removes it,
+    /// and deploys Cloud Services.
+    Rehost { hosted: bool },
+}
+
+/// This module's actions. Devices are named by their index among the tenant's
+/// simulated Apple devices, modulo their count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AppleAction {
+    /// The tenant's creator deploys and approves its active configuration with
+    /// Apple enrollment turned on.
+    EnableApple { replica: usize, tenant: usize },
+    /// The tenant gets an APNs certificate.
+    InstallApns { tenant: usize },
+    /// A device enrolls: `actor` downloads the profile, the device answers the
+    /// Profile Service, asks SCEP for a certificate and checks in. With
+    /// `device`, an existing device enrolls again.
+    Enroll {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        shared: bool,
+        #[serde(default)]
+        device: Option<usize>,
+        #[serde(default)]
+        scep: ScepTwist,
+        #[serde(default)]
+        stage: Stage,
+    },
+    /// The device sends TokenUpdate.
+    TokenUpdate {
+        replica: usize,
+        tenant: usize,
+        device: usize,
+    },
+    /// The device checks in with `Idle` and answers what it gets.
+    CheckIn {
+        replica: usize,
+        tenant: usize,
+        device: usize,
+        answer: Answer,
+    },
+    /// `actor` queues an action for the device through the tenant API.
+    QueueAction {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        device: usize,
+        action: DeviceActionKind,
+    },
+    /// `actor` cancels the device's oldest pending action.
+    CancelAction {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        device: usize,
+    },
+    /// The device removes its MDM profile and sends CheckOut.
+    CheckOut {
+        replica: usize,
+        tenant: usize,
+        device: usize,
+    },
+}
+
+/// One step with drafts. Tenants are named by their creation order, and a draft
+/// by its index among the tenant's abandoned drafts, so a shrink can't name a
+/// draft that isn't there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DraftAction {
+    /// An administrator starts a deployment whose icon is one of `FILES`, or no
+    /// file. `upload` sends the files the server asks for; `commit` commits
+    /// the draft, and without it the draft is abandoned.
+    Create {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<usize>,
+        upload: bool,
+        commit: bool,
+    },
+    /// Commits an abandoned draft, as a client does.
+    Resume {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        draft: usize,
+    },
+    /// Commits an abandoned draft while a purge runs on `purge`.
+    ResumeRacingPurge {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        draft: usize,
+        purge: usize,
+    },
+}
+
+/// What a request sent to the server is meant to make the model record.
+#[derive(Clone, Debug)]
+pub(crate) enum Intent {
+    /// A tenant creation: the ID it asks for, who asked, and the creator the
+    /// server records if it trusts the grant.
+    Creation {
+        id: TenantId,
+        actor: Actor,
+        created_by: Option<CreatedBy>,
+    },
+    /// A deployment on tenant index `tenant`. Its version is 0 until the depot names it.
+    Deployment {
+        tenant: usize,
+        deployment: DeploymentModel,
+    },
+}
+
+/// The tenant route a CI job calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiRoute {
+    /// `GET /tenants/:tenant/deployments`.
+    Read,
+    /// `POST /tenants/:tenant/deployments` with the active configuration.
+    Write,
+    /// `POST /tenants/:tenant/deployments/:deployment/approve`.
+    Approve { version: u32, force: bool },
+}
+
+/// A token a CI job presents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiToken {
+    pub issuer: CiIssuer,
+    pub audience: CiAudience,
+    pub subject: CiSubject,
+    /// Whether the token carries the value its issuer's narrowing entries pin.
+    #[serde(default)]
+    pub claim: bool,
+    /// Whether `exp` is already past.
+    #[serde(default)]
+    pub expired: bool,
+    /// Whether the payload was changed after signing.
+    #[serde(default)]
+    pub tampered: bool,
+}
+
+/// What else happens around a SAML sign-in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SamlTwist {
+    #[default]
+    None,
+    /// After it's accepted, the same response is posted again to another replica.
+    Replay,
+    /// The IdP answers with a transient NameID.
+    Transient,
+    /// The assertion is changed after signing.
+    Tampered,
+    /// The response isn't a SAML response at all.
+    Garbage,
+    /// The assertion is signed by a key the metadata doesn't carry.
+    ForeignKey,
+}
+
+/// What happens around an enrollment's SCEP request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScepTwist {
+    #[default]
+    None,
+    /// A request with a made-up challenge first, which must fail.
+    WrongChallenge,
+    /// The challenge is sent again after it was used, which must fail.
+    Replay,
+    /// Two requests with the same challenge race on two replicas: one wins.
+    Concurrent,
+}
+
+/// How far an enrollment goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Stop with the SCEP certificate, before Authenticate.
+    Certificate,
+    /// Stop after Authenticate, before TokenUpdate.
+    Authenticated,
+    /// TokenUpdate, then the first check-in, as a woken device does.
+    #[default]
+    Enrolled,
+}
+
+/// The device's answer to the first command of a check-in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    #[default]
+    Acknowledged,
+    Error,
+    NotNow,
+    Lost,
+}
+
+impl Answer {
+    pub(crate) fn status(self) -> &'static str {
+        match self {
+            Self::Acknowledged => "Acknowledged",
+            Self::Error => "Error",
+            Self::NotNow => "NotNow",
+            Self::Lost => "Lost",
+        }
+    }
 }

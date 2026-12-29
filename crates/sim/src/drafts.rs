@@ -8,12 +8,12 @@
 use crate::env::Env;
 use crate::saml::SamlWorld;
 use crate::services::ServicesWorld;
+use crate::trace::DraftAction;
 use std::sync::Arc;
 
 use http::Method;
 use mttx_domain::{DeploymentId, Sha256, TenantId};
 use mttx_testkit::{Credential, TestRequest};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::PUBLIC_URL;
@@ -44,41 +44,6 @@ pub(crate) const REQUIRED: &[&str] = &[
     "missing-files-converged",
     "commit-after-expiry",
 ];
-
-/// One step with drafts. Tenants are named by their creation order, and a draft
-/// by its index among the tenant's abandoned drafts, so a shrink can't name a
-/// draft that isn't there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DraftAction {
-    /// An administrator starts a deployment whose icon is one of `FILES`, or no
-    /// file. `upload` sends the files the server asks for; `commit` commits
-    /// the draft, and without it the draft is abandoned.
-    Create {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        file: Option<usize>,
-        upload: bool,
-        commit: bool,
-    },
-    /// Commits an abandoned draft, as a client does.
-    Resume {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        draft: usize,
-    },
-    /// Commits an abandoned draft while a purge runs on `purge`.
-    ResumeRacingPurge {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        draft: usize,
-        purge: usize,
-    },
-}
 
 /// How a draft's commit ended.
 pub(crate) enum Outcome {
