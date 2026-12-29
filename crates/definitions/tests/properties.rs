@@ -2,7 +2,7 @@
 
 use mttx_definitions::{
     Allowance, AndroidMode, AndroidSupport, AppleSupport, Availability, Choice, Definition,
-    DefinitionKind, MANIFEST_FILE, Manifest, Scope, Setting, Source, ValueType, WindowsAccess,
+    DefinitionKind, FORMAT, MANIFEST_FILE, Manifest, Scope, Setting, Source, ValueType, WindowsAccess,
     WindowsEdition, WindowsFormat, WindowsNode, WindowsSupport, bundle, check_definition,
     check_source, load, load_bundle,
 };
@@ -477,3 +477,78 @@ fn direct_decoding_agrees_with_the_json_form_on_mutated_text(bytes: Vec<u8>) {
 fn load_bundle_never_panics_on_arbitrary_bytes(bytes: Vec<u8>) {
     let _ = load_bundle(&bytes);
 }
+
+const BUNDLE_MUTATIONS: &[u8] = b"0123456789-.eE+:,\"{}[]ntf ";
+
+fn mutated_bundle(encoded: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let mut out = encoded.to_vec();
+    for pair in bytes.chunks_exact(2) {
+        if out.is_empty() {
+            break;
+        }
+        let position = usize::from(pair[0]) % out.len();
+        out[position] = BUNDLE_MUTATIONS[usize::from(pair[1]) % BUNDLE_MUTATIONS.len()];
+    }
+    out
+}
+
+fn reference_load_bundle(bytes: &[u8]) -> Result<Source, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    if let Some(format) = value
+        .pointer("/manifest/format")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|format| *format > FORMAT)
+    {
+        return Err(format!(
+            "this source uses definition format {format}, but this version of mttx only understands format {FORMAT}; upgrade mttx to use this source"
+        ));
+    }
+    let source: Source =
+        serde_path_to_error::deserialize(value).map_err(|error| error.to_string())?;
+    let mut problems = Vec::new();
+    for (position, definition) in source.definitions.iter().enumerate() {
+        for problem in check_definition(definition) {
+            problems.push(format!(
+                "definitions/{position}{}: {}",
+                problem.pointer, problem.message
+            ));
+        }
+    }
+    for (owner, problem) in check_source(&source.manifest, &source.definitions) {
+        let location = match owner {
+            Some(position) => format!("definitions/{position}"),
+            None => "manifest".to_owned(),
+        };
+        problems.push(format!(
+            "{location}{}: {}",
+            problem.pointer, problem.message
+        ));
+    }
+    if problems.is_empty() {
+        Ok(source)
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+#[tear_pbt::test]
+fn load_bundle_agrees_with_the_value_path_on_arbitrary_bytes(bytes: Vec<u8>) {
+    assert_eq!(load_bundle(&bytes), reference_load_bundle(&bytes));
+}
+
+#[tear_pbt::test]
+fn load_bundle_agrees_with_the_value_path_on_mutated_bundles(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    let mutated = mutated_bundle(&bundle(&source), &bytes);
+    assert_eq!(load_bundle(&mutated), reference_load_bundle(&mutated));
+}
+
+#[tear_pbt::test]
+fn load_bundle_agrees_with_the_value_path_on_any_format_number(bytes: Vec<u8>) {
+    let mut source = source(&mut Input::new(&bytes));
+    source.manifest.format = u64::from(bytes.first().copied().unwrap_or(0));
+    let encoded = bundle(&source);
+    assert_eq!(load_bundle(&encoded), reference_load_bundle(&encoded));
+}
+

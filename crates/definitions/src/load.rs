@@ -194,6 +194,13 @@ fn parse_file(file: &SourceFile, diagnostics: &mut Vec<Diagnostic>) -> Option<No
 
 /// Reads a processed bundle.
 pub fn load_bundle(bytes: &[u8]) -> Result<Source, String> {
+    match serde_json::from_slice::<Source>(bytes) {
+        Ok(source) if source.manifest.format <= FORMAT => check_bundle(source),
+        _ => load_bundle_from_value(bytes),
+    }
+}
+
+fn load_bundle_from_value(bytes: &[u8]) -> Result<Source, String> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
     if let Some(format) = unsupported_format(value.pointer("/manifest/format")) {
@@ -204,7 +211,10 @@ pub fn load_bundle(bytes: &[u8]) -> Result<Source, String> {
     }
     let source: Source =
         serde_path_to_error::deserialize(value).map_err(|error| error.to_string())?;
+    check_bundle(source)
+}
 
+fn check_bundle(source: Source) -> Result<Source, String> {
     let mut problems = Vec::new();
     for (position, definition) in source.definitions.iter().enumerate() {
         for problem in check_definition(definition) {
