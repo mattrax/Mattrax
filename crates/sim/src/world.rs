@@ -35,6 +35,7 @@ use crate::base::people::{Actor, Grant, Role};
 use crate::base::seams::{Background, SimEntropy, VirtualClock};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
 use crate::creators::{Creator, OPERATOR_SECRET, WRONG_SECRET};
+use crate::ctx::Ctx;
 use crate::faults::CrashGate;
 use crate::idp;
 use crate::idp::SimIdp;
@@ -154,15 +155,6 @@ impl Drop for Replica {
     fn drop(&mut self) {
         self.connection.abort();
     }
-}
-
-/// What a module needs to build its part of a world.
-pub(crate) struct Ctx<'a> {
-    pub clock: &'a Arc<dyn Clock>,
-    pub entropy: &'a Arc<dyn Entropy>,
-    pub net: &'a Arc<Net>,
-    pub idp: &'a Arc<SimIdp>,
-    pub config: WorldConfig,
 }
 
 /// The session a CLI holds through the people's provider, as the world knows it.
@@ -322,7 +314,7 @@ impl World {
         });
         let mut settings = Settings::for_tests(PUBLIC_URL);
         let net = Arc::new(Net::default());
-        let dns = Arc::new(crate::lifecycle::Dns::default());
+        let dns = Arc::new(crate::fakes::dns::Dns::default());
         net.register(
             crate::lifecycle::DNS_HOST,
             Arc::clone(&dns) as Arc<dyn mttx_egress::Egress>,

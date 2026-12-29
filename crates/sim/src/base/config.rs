@@ -135,3 +135,6 @@ pub const CLIENT_ID: &str = "mattrax";
 
 /// The ID of the tenants' own OIDC provider in every generated configuration.
 pub const PROVIDER_ID: &str = "sso";
+
+/// The domain the tenants claim.
+pub(crate) const DOMAIN: &str = "example.test";

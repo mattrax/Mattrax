@@ -19,7 +19,8 @@ use crate::base::config::ServicesMode;
 use crate::base::failure::Failure;
 use crate::base::people::Actor;
 use crate::fakes::cloud::FREE_DEVICES;
-use crate::services::{DashboardEntry, account};
+use crate::fakes::services::account;
+use crate::services::DashboardEntry;
 use crate::world::World;
 
 /// A check of the Cloud Services allowance.
