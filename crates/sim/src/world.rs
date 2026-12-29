@@ -7,6 +7,7 @@ use crate::apple::AppleWorld;
 use crate::audit::AuditLedger;
 use crate::ci::CiWorld;
 use crate::env::Env;
+use crate::model::{Tick, crashable, destination, resync, tick};
 use crate::saml::SamlWorld;
 use crate::seams::Prng;
 use crate::services::ServicesWorld;
@@ -25,6 +26,7 @@ use crate::failure::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
+use time::OffsetDateTime;
 
 use http::{Method, StatusCode};
 use mttx_api_backend::Authority;
@@ -34,6 +36,7 @@ use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{app_router, identity::sessions, install_tls_provider, validate_app_access};
 use mttx_depot::{CommandState, Depot};
 use mttx_domain::{Clock, DeviceActionKind, DevicePlatform, DeviceState, Entropy, TenantId};
+use mttx_machine::sim::{CallFate, Delivery};
 use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey};
 use serde_json::{Value, json};
@@ -2709,4 +2712,129 @@ pub(crate) async fn check_in(
         crate::lifecycle::device_leaves(env, services, replica, tenant, index).await?;
     }
     Ok(())
+}
+
+impl World {
+    pub(crate) fn now(&self) -> OffsetDateTime {
+        self.env.clock().now().to_offset_date_time()
+    }
+
+    pub(crate) async fn catch_up(&mut self) -> Result<(), Failure> {
+        self.env.load_refresh_claims().await
+    }
+
+    pub(crate) async fn quiet(&self) -> Result<(), Failure> {
+        crate::properties::quiet::quiet(&self.env, &self.services, &self.audit).await
+    }
+
+    pub(crate) async fn converged(&mut self) -> Result<(), Failure> {
+        crate::properties::liveness::converged(
+            &mut self.env,
+            &mut self.services,
+            &mut self.apple,
+            &mut self.audit,
+        )
+        .await
+    }
+
+    pub(crate) fn can_race(&self, msg: &Action) -> bool {
+        crate::race::can_race(&self.env, msg)
+    }
+
+    pub(crate) async fn heal(&mut self) -> Result<(), Failure> {
+        self.env.idp().set_down(false);
+        self.services.heal_services(&mut self.env);
+        self.set_outage(false);
+        Ok(())
+    }
+
+    pub(crate) async fn fire_timer(&mut self, timer: Tick) -> Result<(), Failure> {
+        tick(
+            &mut self.env,
+            &mut self.services,
+            &mut self.apple,
+            &mut self.audit,
+            timer,
+        )
+        .await
+    }
+
+    pub(crate) async fn race_round(
+        &mut self,
+        racing: &[(Action, Delivery, u32)],
+        actions: &[Action],
+    ) -> Result<Vec<bool>, Failure> {
+        if racing.iter().any(|(_, _, copy)| *copy > 0) {
+            self.env.cover("duplicate-delivery");
+        }
+        self.arm_crash(None);
+        let raced = crate::race::race(
+            &mut self.env,
+            &mut self.services,
+            &mut self.saml,
+            &mut self.audit,
+            &actions,
+        )
+        .await;
+        let report = self.disarm_crash();
+        let applied = raced?;
+        let mut retry = Vec::with_capacity(applied.len());
+        for ((_, delivery, _), applied) in racing.iter().zip(applied) {
+            let lost = applied && delivery.drop_response;
+            if lost && report.commits > 0 {
+                self.env.cover("response-dropped-after-commit");
+            }
+            retry.push(lost);
+        }
+        Ok(retry)
+    }
+
+    pub(crate) async fn deliver(
+        &mut self,
+        msg: &Action,
+        delivery: &Delivery,
+        copy: u32,
+    ) -> Result<bool, Failure> {
+        let faulty = crashable(msg);
+        let delivery = if faulty {
+            delivery.clone()
+        } else {
+            Delivery::default()
+        };
+        let msg = msg.clone();
+        if copy > 0 {
+            self.env.cover("duplicate-delivery");
+        }
+        let timeouts = delivery.calls.contains(&CallFate::TimeOut);
+        self.env.net().set_fates(delivery.calls.clone());
+        self.set_outage(timeouts);
+        self.arm_crash(delivery.crash_after_commit);
+        let acted = self.act(&msg).await;
+        let report = self.disarm_crash();
+        self.env.net().set_fates(Vec::new());
+        let timed_out = !self.env.net().take_timed_out().is_empty();
+        self.set_outage(false);
+        if report.crashed {
+            self.env.cover("crash-after-commit");
+            restart_replica(&mut self.env, destination(&msg).unwrap_or(0)).await?;
+            resync(&mut self.env, &mut self.audit).await?;
+            self.env.load_refresh_claims().await?;
+            return Ok(true);
+        }
+        match acted {
+            Ok(_) if delivery.drop_response => {
+                if report.commits > 0 {
+                    self.env.cover("response-dropped-after-commit");
+                }
+                Ok(true)
+            }
+            Ok(_) => Ok(false),
+            Err(_) if timed_out => {
+                self.env.cover("call-timed-out");
+                resync(&mut self.env, &mut self.audit).await?;
+                Ok(true)
+            }
+            Err(failure) => Err(failure),
+        }
+    }
 }

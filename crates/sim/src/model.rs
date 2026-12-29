@@ -124,7 +124,7 @@ pub fn crashable(action: &Action) -> bool {
 /// The replica a client action goes to, or `None` for an action the world
 /// applies at once (the clock, the IdP, restarts, periodic jobs, multi-request
 /// flows such as enrollment and the CLI).
-fn destination(action: &Action) -> Option<usize> {
+pub(crate) fn destination(action: &Action) -> Option<usize> {
     match action {
         Action::CreateTenant { replica, .. }
         | Action::Deploy { replica, .. }
@@ -218,14 +218,9 @@ impl SimModel {
     ///
     /// Returns the `no-quiet` failure.
     pub fn settle(&mut self) -> Result<(), String> {
-        let inner = self.inner.get_mut();
-        let world = &inner.world;
+        let world = &self.inner.get_mut().world;
         self.rt
-            .block_on(crate::properties::quiet::quiet(
-                &world.env,
-                &world.services,
-                &world.audit,
-            ))
+            .block_on(world.quiet())
             .map_err(|failure| failure.to_string())
     }
 
@@ -254,13 +249,13 @@ impl SimModel {
         if inner.failure.is_some() {
             return None;
         }
-        let current = inner.world.env.clock().now().to_offset_date_time();
+        let current = inner.world.now();
         let world = &mut inner.world;
         let result = self.rt.block_on(async {
             if env.now > current {
                 let ahead = (env.now - current).unsigned_abs();
                 tokio::time::advance(ahead).await;
-                world.env.load_refresh_claims().await?;
+                world.catch_up().await?;
             }
             let value = match tokio::time::timeout(STEP_DEADLINE, f(world)).await {
                 Ok(value) => value?,
@@ -271,10 +266,10 @@ impl SimModel {
                     ));
                 }
             };
-            crate::properties::quiet::quiet(&world.env, &world.services, &world.audit).await?;
+            world.quiet().await?;
             Ok(value)
         });
-        env.advance_to(inner.world.env.clock().now().to_offset_date_time());
+        env.advance_to(inner.world.now());
         match result {
             Ok(value) => Some(value),
             Err(failure) => {
@@ -335,7 +330,7 @@ impl sim::Model for SimModel {
                     delivery,
                     copy,
                     ..
-                } if crate::race::can_race(&self.inner.get_mut().world.env, &msg) => {
+                } if self.inner.get_mut().world.can_race(&msg) => {
                     racing.push((msg, delivery, copy));
                 }
                 Work::Deliver {
@@ -355,29 +350,7 @@ impl sim::Model for SimModel {
         }
         let actions: Vec<Action> = racing.iter().map(|(msg, _, _)| msg.clone()).collect();
         let retries = self.step(env, async |world: &mut World| {
-            if racing.iter().any(|(_, _, copy)| *copy > 0) {
-                world.env.cover("duplicate-delivery");
-            }
-            world.arm_crash(None);
-            let raced = crate::race::race(
-                &mut world.env,
-                &mut world.services,
-                &mut world.saml,
-                &mut world.audit,
-                &actions,
-            )
-            .await;
-            let report = world.disarm_crash();
-            let applied = raced?;
-            let mut retry = Vec::with_capacity(applied.len());
-            for ((_, delivery, _), applied) in racing.iter().zip(applied) {
-                let lost = applied && delivery.drop_response;
-                if lost && report.commits > 0 {
-                    world.env.cover("response-dropped-after-commit");
-                }
-                retry.push(lost);
-            }
-            Ok(retry)
+            world.race_round(&racing, &actions).await
         });
         for (action, retry) in actions.into_iter().zip(retries.unwrap_or_default()) {
             if retry {
@@ -388,16 +361,7 @@ impl sim::Model for SimModel {
     }
 
     fn fire(&mut self, env: &mut Env<'_, Self>, timer: Tick) {
-        self.step(env, async |world: &mut World| {
-            tick(
-                &mut world.env,
-                &mut world.services,
-                &mut world.apple,
-                &mut world.audit,
-                timer,
-            )
-            .await
-        });
+        self.step(env, async |world: &mut World| world.fire_timer(timer).await);
         env.after(timer.every(), timer.label(), timer);
     }
 
@@ -435,12 +399,7 @@ impl sim::Model for SimModel {
     }
 
     fn heal(&mut self, env: &mut Env<'_, Self>) {
-        self.step(env, async |world: &mut World| {
-            world.env.idp().set_down(false);
-            world.services.heal_services(&mut world.env);
-            world.set_outage(false);
-            Ok(())
-        });
+        self.step(env, async |world: &mut World| world.heal().await);
     }
 
     fn check(&self, _now: OffsetDateTime) -> Result<(), String> {
@@ -461,12 +420,7 @@ impl sim::Model for SimModel {
         let mut inner = self.inner.borrow_mut();
         let world = &mut inner.world;
         self.rt
-            .block_on(crate::properties::liveness::converged(
-                &mut world.env,
-                &mut world.services,
-                &mut world.apple,
-                &mut world.audit,
-            ))
+            .block_on(world.converged())
             .map_err(|failure| reason(&failure))
     }
 }
@@ -481,48 +435,8 @@ impl SimModel {
         delivery: &Delivery,
         copy: u32,
     ) {
-        let faulty = crashable(&msg);
-        let delivery = if faulty {
-            delivery.clone()
-        } else {
-            Delivery::default()
-        };
         let retry = self.step(env, async |world: &mut World| {
-            if copy > 0 {
-                world.env.cover("duplicate-delivery");
-            }
-            let timeouts = delivery.calls.contains(&CallFate::TimeOut);
-            world.env.net().set_fates(delivery.calls.clone());
-            world.set_outage(timeouts);
-            world.arm_crash(delivery.crash_after_commit);
-            let acted = world.act(&msg).await;
-            let report = world.disarm_crash();
-            world.env.net().set_fates(Vec::new());
-            let timed_out = !world.env.net().take_timed_out().is_empty();
-            world.set_outage(false);
-            if report.crashed {
-                world.env.cover("crash-after-commit");
-                crate::world::restart_replica(&mut world.env, destination(&msg).unwrap_or(0))
-                    .await?;
-                resync(&mut world.env, &mut world.audit).await?;
-                world.env.load_refresh_claims().await?;
-                return Ok(true);
-            }
-            match acted {
-                Ok(_) if delivery.drop_response => {
-                    if report.commits > 0 {
-                        world.env.cover("response-dropped-after-commit");
-                    }
-                    Ok(true)
-                }
-                Ok(_) => Ok(false),
-                Err(_) if timed_out => {
-                    world.env.cover("call-timed-out");
-                    resync(&mut world.env, &mut world.audit).await?;
-                    Ok(true)
-                }
-                Err(failure) => Err(failure),
-            }
+            world.deliver(&msg, delivery, copy).await
         });
         if retry == Some(true) {
             let to = destination(&msg).unwrap_or(0);
