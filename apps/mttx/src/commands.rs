@@ -32,13 +32,9 @@ mod lint;
 mod policies;
 mod secret;
 mod services;
-mod setup_secret;
 mod tenant;
 mod tenants;
 mod validate;
-mod version;
-
-pub use version::print_version;
 
 /// An entry in the command tree: a top-level command, a group of subcommands,
 /// or an action.
@@ -68,7 +64,7 @@ pub type RunFn = fn(&mut lexopt::Parser, &'static Node) -> Result<(), Error>;
 const COMMANDS: &[Node] = &[
     apple::COMMAND,
     auth::COMMAND,
-    setup_secret::COMMAND,
+    auth::SETUP_SECRET,
     init::COMMAND,
     validate::COMMAND,
     deployment::COMMAND,
@@ -81,7 +77,7 @@ const COMMANDS: &[Node] = &[
     audit::COMMAND,
     policies::COMMAND,
     definitions::COMMAND,
-    version::COMMAND,
+    VERSION,
 ];
 
 /// The root of the tree. Every command line is dispatched through it.
@@ -405,6 +401,31 @@ fn print_rows<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) {
     for (name, about) in rows {
         println!("  {name:width$}  {about}");
     }
+}
+
+const VERSION: Node = Node {
+    name: "version",
+    about: "Print the CLI version",
+    usage: "mttx version",
+    kind: Kind::Leaf(version),
+};
+
+fn version(parser: &mut lexopt::Parser, node: &'static Node) -> Result<(), Error> {
+    match parser.next()? {
+        Some(Short('h') | Long("help")) => {
+            print_help(node);
+            Ok(())
+        }
+        Some(arg) => Err(Usage::unexpected(arg).into()),
+        None => {
+            print_version();
+            Ok(())
+        }
+    }
+}
+
+pub fn print_version() {
+    println!("{} {}", env!("CARGO_PKG_NAME"), mttx_version::version!());
 }
 
 #[cfg(test)]

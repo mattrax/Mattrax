@@ -1,4 +1,6 @@
 //! `mttx auth ...`: the Mattrax account and the sessions held on each server.
+//! `mttx setup-secret` sits here too: it makes the secret that lets an operator
+//! create tenants on a self-hosted server, which the server keeps only the hash of.
 //!
 //! `mttx auth login` signs in to a Mattrax account on Cloud Services, which
 //! stands in for a session on any tenant that offers `mattrax`. With
@@ -7,11 +9,13 @@
 
 use lexopt::prelude::*;
 use mttx_api::TenantPath;
+use mttx_client::setup_secret::{SETUP_SECRET_ENV, SetupSecret};
 use mttx_client::{Credentials, ProviderIdentity, StoredCredential, auth, normalise_server};
 use mttx_domain::TenantId;
 
 use super::{
-    Configured, Kind, Node, block_on, print_help, selected_config, target_server, tenant_client,
+    Configured, Kind, Node, block_on, no_args, print_help, selected_config, target_server,
+    tenant_client,
 };
 use crate::error::{Error, Usage};
 use crate::signin;
@@ -24,6 +28,13 @@ pub const COMMAND: Node = Node {
         children: &[LOGIN, LOGOUT, STATUS],
         default: None,
     },
+};
+
+pub const SETUP_SECRET: Node = Node {
+    name: "setup-secret",
+    about: "Make a setup secret that lets you create tenants on a self-hosted server",
+    usage: "mttx setup-secret",
+    kind: Kind::Leaf(setup_secret),
 };
 
 const LOGIN: Node = Node {
@@ -227,4 +238,20 @@ fn status(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
         }
         Ok(())
     })
+}
+
+fn setup_secret(parser: &mut lexopt::Parser, node: &'static Node) -> Result<(), Error> {
+    if !no_args(parser, node)? {
+        return Ok(());
+    }
+    let context = crate::host::context()?;
+    let secret = SetupSecret::generate(&*context.entropy);
+    println!("Setup secret (shown once, keep it safe):");
+    println!("  {}", secret.expose());
+    println!();
+    println!("Add this to the server's environment to let the secret create tenants:");
+    println!("  MATTRAX_TENANT_CREATORS={}", secret.creators_entry());
+    println!("Separate several entries with commas. Then run:");
+    println!("  {SETUP_SECRET_ENV}=<secret> mttx init --server <url>");
+    Ok(())
 }
