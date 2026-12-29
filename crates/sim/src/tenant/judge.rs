@@ -3,7 +3,7 @@
 use mttx_domain::DeploymentId;
 use serde_json::Value;
 
-use crate::run::failure::{Failure, Reply};
+use crate::reply::{Failure, Reply};
 
 /// The version a deployment's reply names.
 pub(crate) fn id_of(reply: &Reply) -> Result<DeploymentId, Failure> {

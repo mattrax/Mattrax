@@ -22,9 +22,9 @@ use crate::infra::cli::{MemFiles, Routers};
 use crate::infra::dns::Dns;
 use crate::infra::idp::SimIdp;
 use crate::infra::net::Net;
+use crate::reply::Failure;
 use crate::run::config::Provider;
 use crate::run::config::WorldConfig;
-use crate::run::failure::Failure;
 use crate::seams::faults::{CrashGate, GateReport, Sched, Task};
 use crate::seams::source::Background;
 use crate::tenant::model::TenantModel;
@@ -259,7 +259,7 @@ impl Env {
         match self.config().provider {
             Provider::Tenant => mttx_config_schema::oidc_identity(
                 crate::run::config::ISSUER,
-                crate::run::config::CLIENT_ID,
+                crate::access::grants::CLIENT_ID,
             ),
             Provider::Mattrax => self
                 .replicas()

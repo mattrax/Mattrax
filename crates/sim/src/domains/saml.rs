@@ -17,6 +17,7 @@
 use crate::run::config::Provider;
 use crate::run::trace::SamlAction;
 use crate::run::trace::SamlTwist;
+use crate::seams::source::{Prng, SimEntropy};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::access::grants::{SamlAge, SamlEntry, SamlGrant, SamlGroup, SamlMatch};
@@ -37,16 +38,14 @@ use saml::{
 use serde_json::{Value, json};
 
 use crate::access::grants::Extras;
+use crate::access::grants::PUBLIC_URL;
 use crate::access::people::{Actor, Role};
 use crate::infra::ctx::Ctx;
 use crate::infra::fake_services::ServicesFake;
-use crate::run::config::PUBLIC_URL;
+use crate::reply::{Failure, Reply};
 use crate::run::config::SESSION_COOKIE;
 use crate::run::config::config_json;
-use crate::run::failure::{Failure, Reply};
 use crate::run::trace::Action;
-use crate::seams::source::Prng;
-use crate::seams::source::{SimEntropy, splitmix};
 use crate::seams::util::lock;
 use crate::state::env::Env;
 use crate::tenant::model::TenantModel;
@@ -265,7 +264,7 @@ impl SamlWorld {
         if let Some(found) = lock(&self.keys).get(&generation) {
             return Ok(Arc::clone(found));
         }
-        let entropy = SimEntropy::new(self.key_seed ^ splitmix(u64::from(generation) + 1));
+        let entropy = SimEntropy::new(self.key_seed ^ Prng::mix(u64::from(generation) + 1));
         let mut rng = EntropyRng::new(&entropy);
         let private = apple_certs::PrivateKey::generate_rsa_2048(&mut rng)
             .map_err(|error| error.to_string())?;

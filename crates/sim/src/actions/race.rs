@@ -14,7 +14,7 @@ use crate::access::people::{Actor, Role};
 use crate::domains::dispatch::request_for;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
-use crate::run::failure::{Auth, Failure, Reply};
+use crate::reply::{Auth, Failure, Reply};
 use crate::run::trace::Action;
 use crate::run::trace::Intent;
 use crate::seams::faults::Task;
@@ -374,7 +374,7 @@ pub(crate) fn judge_raced(
     reply: &Reply,
     before: Option<bool>,
 ) -> Result<(), Failure> {
-    if crate::run::failure::refreshing(reply) {
+    if crate::reply::refreshing(reply) {
         env.cover("session-refreshing");
         return Ok(());
     }

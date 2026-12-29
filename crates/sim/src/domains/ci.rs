@@ -36,7 +36,7 @@ use crate::access::grants::Extras;
 use crate::domains::saml::SamlWorld;
 use crate::infra::ctx::Ctx;
 use crate::infra::fake_services::ServicesFake;
-use crate::run::failure::{Failure, Reply};
+use crate::reply::{Failure, Reply};
 use crate::run::trace::Action;
 use crate::seams::source::Prng;
 use crate::state::env::Env;

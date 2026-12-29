@@ -14,6 +14,7 @@ mod domains;
 mod drive;
 mod infra;
 mod properties;
+mod reply;
 mod run;
 mod seams;
 mod state;
@@ -25,14 +26,15 @@ pub use drive::{model, tear, world};
 pub use run::trace;
 
 pub use access::creators::Creator;
+pub use access::creators::ServicesMode;
 pub use access::people::{Actor, Grant, Role};
 pub use drive::model::{
     ActionRun, ChoiceRun, Recorded, RecordedRun, explore, explore_choices, property_of, replay,
     replay_choices, replay_run, shrink, shrink_choices,
 };
 pub use drive::world::World;
-pub use run::config::{Provider, REPLICAS, ServicesMode, WorldConfig};
-pub use run::failure::Failure;
+pub use reply::Failure;
+pub use run::config::{Provider, REPLICAS, WorldConfig};
 pub use run::trace::{Action, EnrollTwist, Trace};
 
 /// The notable events every bounded run must reach, under tear and under

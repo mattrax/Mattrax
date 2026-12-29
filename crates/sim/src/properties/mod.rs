@@ -8,7 +8,7 @@ use crate::domains::audit::AuditLedger;
 use crate::domains::ci::CiWorld;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
-use crate::run::failure::Failure;
+use crate::reply::Failure;
 use crate::state::env::Env;
 
 pub(crate) mod access;

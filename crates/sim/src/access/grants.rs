@@ -6,7 +6,11 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::access::people::{Actor, Grant, Role};
-use crate::run::config::PUBLIC_URL;
+
+/// The public URL the replicas answer for. DPoP proofs name it.
+pub const PUBLIC_URL: &str = "http://mattrax.test";
+/// The client ID the tenants' `sso` provider is configured with.
+pub const CLIENT_ID: &str = "mattrax";
 use serde_json::{Value, json};
 
 /// Parts of a generated configuration that other modules own and test.
@@ -94,7 +98,7 @@ impl CiAudience {
             Self::Default => PUBLIC_URL.to_owned(),
             Self::Custom => CUSTOM_AUDIENCE.to_owned(),
             Self::Wrong => WRONG_AUDIENCE.to_owned(),
-            Self::SignIn => crate::run::config::CLIENT_ID.to_owned(),
+            Self::SignIn => CLIENT_ID.to_owned(),
         }
     }
 }

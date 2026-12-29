@@ -9,7 +9,7 @@ use mttx_authz::{Server, Sweep, System};
 use mttx_domain::audit::SystemTask;
 
 use crate::domains::apple::REPUSH_SECONDS;
-use crate::run::failure::Failure;
+use crate::reply::Failure;
 
 /// Liveness after healing: every action on a device the server can still
 /// reach finished. Every Apple device with a due command was pushed within

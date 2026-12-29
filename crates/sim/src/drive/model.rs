@@ -24,8 +24,8 @@ use time::{Duration, OffsetDateTime};
 
 use crate::drive::world::Tick;
 use crate::drive::world::World;
+use crate::reply::Failure;
 use crate::run::config::REPLICAS;
-use crate::run::failure::Failure;
 use crate::run::trace::{Action, crashable, destination};
 use crate::seams::source::Prng;
 

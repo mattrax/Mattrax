@@ -1,7 +1,7 @@
 //! Sessions follow the IdP and the clock, and sign-out is immediate (02).
 
 use crate::domains::services::ServicesWorld;
-use crate::run::failure::{Auth, Failure};
+use crate::reply::{Auth, Failure};
 use crate::state::env::Env;
 use crate::state::env::MAX_SESSION_AGE;
 use http::Method;

@@ -14,14 +14,6 @@ use time::OffsetDateTime;
 /// 2026-01-01T00:00:00Z. Every world's clock starts here.
 const EPOCH_UNIX_SECONDS: i64 = 1_767_225_600;
 
-/// One step of SplitMix64. Good enough to spread seeds; not for secrets outside
-/// the simulation.
-pub(crate) fn splitmix(mut value: u64) -> u64 {
-    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    value ^ (value >> 31)
-}
-
 pub(crate) const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// The clock: a fixed epoch plus the paused runtime's elapsed time, so timers
@@ -72,7 +64,7 @@ impl SimEntropy {
 impl Entropy for SimEntropy {
     fn fill_bytes(&self, dst: &mut [u8]) {
         for chunk in dst.chunks_mut(8) {
-            let word = splitmix(
+            let word = Prng::mix(
                 self.state
                     .fetch_add(GAMMA, Ordering::Relaxed)
                     .wrapping_add(GAMMA),
@@ -126,13 +118,21 @@ impl Background {
 pub struct Prng(u64);
 
 impl Prng {
+    /// One step of SplitMix64. Good enough to spread seeds; not for secrets outside
+    /// the simulation.
+    pub(crate) fn mix(mut value: u64) -> u64 {
+        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        value ^ (value >> 31)
+    }
+
     pub fn new(seed: u64) -> Self {
-        Self(splitmix(seed ^ 0xA5A5_5A5A_1234_5678))
+        Self(Prng::mix(seed ^ 0xA5A5_5A5A_1234_5678))
     }
 
     pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(GAMMA);
-        splitmix(self.0)
+        Prng::mix(self.0)
     }
 
     /// A number in `0..n`. `n` must be positive.

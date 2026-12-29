@@ -48,7 +48,7 @@ const GOALS: [(Goal, u64); 6] = [
 
 fn goal(env: &Env) -> Goal {
     let total: u64 = GOALS.iter().map(|(_, weight)| weight).sum();
-    let mut draw = crate::seams::source::splitmix(env.seed() ^ 0x6041_0000) % total;
+    let mut draw = Prng::mix(env.seed() ^ 0x6041_0000) % total;
     for (goal, weight) in GOALS {
         if draw < weight {
             return goal;

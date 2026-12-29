@@ -6,7 +6,7 @@
 
 use crate::domains::audit::AuditLedger;
 use crate::domains::services::ServicesWorld;
-use crate::run::failure::Failure;
+use crate::reply::Failure;
 use crate::state::env::Env;
 
 /// Drains background work and checks that nothing else is still running.

@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use mttx_machine::sim::{FirstReady, Picker, Recording, interleave};
 use mttx_sql::sqlite::CommitGate;
 
-use crate::run::failure::Failure;
+use crate::reply::Failure;
 
 #[derive(Debug, Default)]
 struct GateState {

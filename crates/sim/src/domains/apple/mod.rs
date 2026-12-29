@@ -20,7 +20,7 @@ use mttx_domain::{Clock, EntropyRng, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 
 use crate::infra::ctx::Ctx;
-use crate::run::failure::Failure;
+use crate::reply::Failure;
 use crate::seams::source::SimEntropy;
 use crate::seams::util::lock;
 

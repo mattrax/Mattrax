@@ -13,7 +13,7 @@ use super::{device::*, profiles::*};
 use crate::access::people::{Actor, Role};
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
-use crate::run::failure::{Auth, Failure, expect, expect_code};
+use crate::reply::{Auth, Failure, expect, expect_code};
 use crate::run::trace::Action;
 use crate::state::env::Env;
 use crate::tenant::judge::id_of;

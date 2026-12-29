@@ -7,7 +7,18 @@ use mttx_api_backend::identity::creation::SecretHash;
 use serde::{Deserialize, Serialize};
 
 use crate::access::people::Actor;
-use crate::run::config::ServicesMode;
+
+/// How a world's server uses Cloud Services, chosen from the seed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServicesMode {
+    /// `MATTRAX_SERVICES=off`.
+    Off,
+    /// A self-hosted server connected to Cloud Services.
+    SelfHosted,
+    /// Mattrax Cloud: Cloud Services lists the server's key as hosted.
+    Cloud,
+}
 
 /// The operator's setup secret.
 pub(crate) const OPERATOR_SECRET: &str = "sim-operator-setup-secret";

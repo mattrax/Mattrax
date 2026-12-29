@@ -6,10 +6,9 @@ use android_dm_policy::ManagementMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::access::creators::ServicesMode;
+use crate::access::grants::CLIENT_ID;
 use crate::access::people::{Actor, Role};
-
-/// The public URL the replicas answer for. DPoP proofs name it.
-pub const PUBLIC_URL: &str = "http://mattrax.test";
 
 pub(crate) const PUBLIC_HOST: &str = "mattrax.test";
 
@@ -20,18 +19,6 @@ pub const SERVICES_URL: &str = "https://services.test";
 
 /// Cloud Services' host.
 pub const SERVICES_HOST: &str = "services.test";
-
-/// How a world's server uses Cloud Services, chosen from the seed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ServicesMode {
-    /// `MATTRAX_SERVICES=off`.
-    Off,
-    /// A self-hosted server connected to Cloud Services.
-    SelfHosted,
-    /// Mattrax Cloud: Cloud Services lists the server's key as hosted.
-    Cloud,
-}
 
 /// The provider the people sign in through. There is no server-level
 /// provider: a tenant's own OIDC provider, or the built-in `mattrax`, which
@@ -66,7 +53,7 @@ impl WorldConfig {
     /// Most seeds keep Cloud Services off, which exercises the most flows; the
     /// rest cover a self-hosted server, Mattrax SSO and Mattrax Cloud.
     pub fn from_seed(seed: u64) -> Self {
-        match crate::seams::source::splitmix(seed ^ 0x5EED_C0DE) % 8 {
+        match crate::seams::source::Prng::mix(seed ^ 0x5EED_C0DE) % 8 {
             0..=3 => Self::default(),
             4 | 5 => Self {
                 services: ServicesMode::SelfHosted,
@@ -129,9 +116,6 @@ pub const REPLICAS: usize = 3;
 
 /// The issuer of the tenants' own OIDC provider, `sso`.
 pub const ISSUER: &str = "https://sso.example.test";
-
-/// The client ID the tenants' `sso` provider is configured with.
-pub const CLIENT_ID: &str = "mattrax";
 
 /// The ID of the tenants' own OIDC provider in every generated configuration.
 pub const PROVIDER_ID: &str = "sso";
