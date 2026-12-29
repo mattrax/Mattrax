@@ -17,7 +17,7 @@ use crate::forms::{
     Section, default_value, display_value, file_ref_path, is_asset_setting, item_label, items,
     label_of, parse_text, placeholder, raw_setting,
 };
-use crate::state::{State, Template};
+use crate::state::State;
 use crate::ui;
 use crate::ui::ctx::Ctx;
 
@@ -119,12 +119,6 @@ impl State {
             && matches!(pointer, "/tenant/apple" | "/tenant/android")
         {
             return s.form_management_field(ctx, pointer, label, setting, value);
-        }
-        if s.document_kind() == Some(crate::document::Kind::Config)
-            && pointer.starts_with("/policies/")
-            && pointer.ends_with("/path")
-        {
-            return s.form_policy_path_row(ctx, pointer, label, setting, value);
         }
         match (setting.value_type, value) {
             (ValueType::Array, _) | (_, Some(Value::Array(_))) => {
@@ -319,43 +313,12 @@ impl State {
         let collapsed = s.collapsed.contains(&key);
         let add_pointer = pointer.to_owned();
         let default = default_value(&item);
-        let add =
-            if s.document_kind() == Some(crate::document::Kind::Config) && pointer == "/policies" {
-                row()
-                    .gap(2.0)
-                    .center_y()
-                    .child(
-                        Button::new("Apple")
-                            .variant(ButtonVariant::Ghost)
-                            .control_size(ControlSize::Small)
-                            .help("New Apple policy")
-                            .on_press(|s: &mut State| s.new_document(Template::AppleYaml))
-                            .build(k),
-                    )
-                    .child(
-                        Button::new("Windows")
-                            .variant(ButtonVariant::Ghost)
-                            .control_size(ControlSize::Small)
-                            .help("New Windows policy")
-                            .on_press(|s: &mut State| s.new_document(Template::Windows))
-                            .build(k),
-                    )
-                    .child(
-                        Button::new("Android")
-                            .variant(ButtonVariant::Ghost)
-                            .control_size(ControlSize::Small)
-                            .help("New Android policy")
-                            .on_press(|s: &mut State| s.new_document(Template::Android))
-                            .build(k),
-                    )
-            } else {
-                Button::new("Add")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .leading(icon(&icons::PLUS_SMALL, 14.0).color(k.c.icon_muted))
-                    .on_press(move |s: &mut State| s.push_item(&add_pointer, default.clone()))
-                    .build(k)
-            };
+        let add = Button::new("Add")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .leading(icon(&icons::PLUS_SMALL, 14.0).color(k.c.icon_muted))
+            .on_press(move |s: &mut State| s.push_item(&add_pointer, default.clone()))
+            .build(k);
         let toggle = key.clone();
         let left = row()
             .grow(1.0)
@@ -614,71 +577,6 @@ impl State {
             group = group.child(s.form_guide(k, children));
         }
         group
-    }
-
-    fn form_policy_path_row(
-        &self,
-        ctx: &mut Ctx,
-        pointer: &str,
-        label: &str,
-        setting: &Setting,
-        value: Option<&Value>,
-    ) -> El {
-        let s = self;
-        let k = ctx.k;
-        let (control, error) = s.form_text_control(k, pointer, label, setting);
-        let left = row().grow(1.0).min_w(0.0).child(s.form_label_block(
-            k,
-            label,
-            setting.description.as_deref(),
-            value.is_some(),
-        ));
-        let mut actions = s.form_actions_row();
-        if let Some(path) = value
-            .and_then(Value::as_str)
-            .filter(|path| !path.is_empty())
-        {
-            let path = path.to_owned();
-            actions = actions.child(
-                IconButton::new(&icons::OPEN_FILE)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .help("Open policy")
-                    .on_press(move |s: &mut State| s.open_relative(&path))
-                    .build(k)
-                    .key("open-policy"),
-            );
-        }
-        if value.is_some() {
-            let clear = pointer.to_owned();
-            actions = actions.child(
-                IconButton::new(&icons::OUTLINE_RESET)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .help("Clear value")
-                    .on_press(move |s: &mut State| s.clear_value(&clear))
-                    .build(k)
-                    .key("clear"),
-            );
-        }
-        let inspect = pointer.to_owned();
-        actions = actions
-            .child(
-                IconButton::new(&icons::INFO)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .help("Show details")
-                    .on_press(move |s: &mut State| s.inspect(&inspect))
-                    .build(k)
-                    .key("inspect"),
-            )
-            .key("actions")
-            .group_opacity(1.0, 1.0);
-        let _ = ctx;
-        s.form_row_frame(
-            k,
-            pointer,
-            48.0,
-            s.form_focus_press(pointer),
-            [left, s.form_slot(k, Some(control), error), actions],
-        )
     }
 
     fn form_section_key(&self, section: &Section) -> String {

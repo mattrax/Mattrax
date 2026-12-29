@@ -15,6 +15,7 @@ await_holding_refcell_ref = "allow"
 await_holding_invalid_type = "allow"
 
 [dependencies]
+apple-dm-policy = { path = "../../crates/protocols/apple-dm-policy" }
 mttx-client.workspace = true
 mttx-config.workspace = true
 mttx-config-schema = { workspace = true, features = ["schema"] }

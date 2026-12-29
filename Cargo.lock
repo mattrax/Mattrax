@@ -2676,6 +2676,7 @@ dependencies = [
 name = "mattrax-editor"
 version = "0.1.0"
 dependencies = [
+ "apple-dm-policy",
  "mttx-client",
  "mttx-config",
  "mttx-config-schema",

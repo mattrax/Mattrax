@@ -1,13 +1,250 @@
 //! The target a policy is linted for: the devices it is meant to reach.
 
+use apple_dm_policy::VersionConstraint;
 use mttx_definitions::Scope;
 use mttx_policy::{DocumentKind, Platform, Target};
 use rune::TextEdit;
 use serde_json::Value;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VersionMode {
+    #[default]
+    Any,
+    Exact,
+    AtLeast,
+    Newer,
+    AtMost,
+    Older,
+    Between,
+    Custom,
+}
+
+impl VersionMode {
+    pub const ALL: &'static [VersionMode] = &[
+        VersionMode::Any,
+        VersionMode::Exact,
+        VersionMode::AtLeast,
+        VersionMode::Newer,
+        VersionMode::AtMost,
+        VersionMode::Older,
+        VersionMode::Between,
+        VersionMode::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VersionMode::Any => "Any version",
+            VersionMode::Exact => "Exactly",
+            VersionMode::AtLeast => "At least",
+            VersionMode::Newer => "Newer than",
+            VersionMode::AtMost => "At most",
+            VersionMode::Older => "Older than",
+            VersionMode::Between => "Between",
+            VersionMode::Custom => "Custom rule",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<VersionMode> {
+        Self::ALL.iter().copied().find(|mode| mode.label() == label)
+    }
+}
+
+#[derive(Clone)]
+pub struct VersionRangeForm {
+    pub mode: VersionMode,
+    pub min: TextEdit,
+    pub max: TextEdit,
+    pub raw: TextEdit,
+}
+
+impl Default for VersionRangeForm {
+    fn default() -> Self {
+        Self {
+            mode: VersionMode::Any,
+            min: TextEdit::new(""),
+            max: TextEdit::new(""),
+            raw: TextEdit::new(""),
+        }
+    }
+}
+
+impl VersionRangeForm {
+    pub fn from_constraint(text: &str) -> Self {
+        let mut form = VersionRangeForm::default();
+        let text = text.trim();
+        if text.is_empty() {
+            return form;
+        }
+        let Ok(constraint) = VersionConstraint::parse(text) else {
+            form.mode = VersionMode::Custom;
+            form.raw = TextEdit::new(text.to_owned());
+            return form;
+        };
+        let normalized = constraint.to_string();
+        let clauses: Vec<&str> = normalized.split(", ").collect();
+        if clauses.len() == 1 {
+            let clause = clauses[0];
+            let parsed = if let Some(value) = clause.strip_prefix(">= ") {
+                Some((VersionMode::AtLeast, value))
+            } else if let Some(value) = clause.strip_prefix("<= ") {
+                Some((VersionMode::AtMost, value))
+            } else if let Some(value) = clause.strip_prefix("> ") {
+                Some((VersionMode::Newer, value))
+            } else if let Some(value) = clause.strip_prefix("< ") {
+                Some((VersionMode::Older, value))
+            } else {
+                clause
+                    .strip_prefix("== ")
+                    .or_else(|| clause.strip_prefix("= "))
+                    .map(|value| (VersionMode::Exact, value))
+            };
+            if let Some((mode, value)) = parsed {
+                form.mode = mode;
+                form.min = TextEdit::new(value.to_owned());
+                return form;
+            }
+        } else if clauses.len() == 2
+            && let (Some(low), Some(high)) = (
+                clauses[0].strip_prefix(">= "),
+                clauses[1].strip_prefix("<= "),
+            )
+        {
+            form.mode = VersionMode::Between;
+            form.min = TextEdit::new(low.to_owned());
+            form.max = TextEdit::new(high.to_owned());
+            return form;
+        }
+        form.mode = VersionMode::Custom;
+        form.raw = TextEdit::new(normalized);
+        form
+    }
+
+    pub fn constraint(&self) -> Result<Option<String>, String> {
+        match self.mode {
+            VersionMode::Any => Ok(None),
+            VersionMode::Custom => {
+                let raw = self.raw.text.trim();
+                if raw.is_empty() {
+                    return Ok(None);
+                }
+                VersionConstraint::parse(raw)?;
+                Ok(Some(raw.to_owned()))
+            }
+            VersionMode::Between => {
+                let low = self.min.text.trim();
+                let high = self.max.text.trim();
+                if low.is_empty() && high.is_empty() {
+                    return Ok(None);
+                }
+                if low.is_empty() {
+                    return Err("Enter the lowest version".to_owned());
+                }
+                if high.is_empty() {
+                    return Err("Enter the highest version".to_owned());
+                }
+                let expression = format!(">= {low}, <= {high}");
+                VersionConstraint::parse(&expression)?;
+                Ok(Some(expression))
+            }
+            mode => {
+                let value = self.min.text.trim();
+                if value.is_empty() {
+                    return Ok(None);
+                }
+                let operator = match mode {
+                    VersionMode::Exact => "=",
+                    VersionMode::AtLeast => ">=",
+                    VersionMode::Newer => ">",
+                    VersionMode::AtMost => "<=",
+                    VersionMode::Older => "<",
+                    VersionMode::Any | VersionMode::Between | VersionMode::Custom => unreachable!(),
+                };
+                let expression = format!("{operator} {value}");
+                VersionConstraint::parse(&expression)?;
+                Ok(Some(expression))
+            }
+        }
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.constraint().err()
+    }
+
+    pub fn summary(&self) -> String {
+        if self.constraint().is_err() {
+            return String::new();
+        }
+        let bound = |text: &TextEdit| text.text.trim().to_owned();
+        match self.mode {
+            VersionMode::Any => String::new(),
+            VersionMode::Exact => bound(&self.min),
+            VersionMode::AtLeast => {
+                let value = bound(&self.min);
+                if value.is_empty() {
+                    String::new()
+                } else {
+                    format!("≥ {value}")
+                }
+            }
+            VersionMode::Newer => {
+                let value = bound(&self.min);
+                if value.is_empty() {
+                    String::new()
+                } else {
+                    format!("> {value}")
+                }
+            }
+            VersionMode::AtMost => {
+                let value = bound(&self.min);
+                if value.is_empty() {
+                    String::new()
+                } else {
+                    format!("≤ {value}")
+                }
+            }
+            VersionMode::Older => {
+                let value = bound(&self.min);
+                if value.is_empty() {
+                    String::new()
+                } else {
+                    format!("< {value}")
+                }
+            }
+            VersionMode::Between => {
+                let low = bound(&self.min);
+                let high = bound(&self.max);
+                if low.is_empty() || high.is_empty() {
+                    String::new()
+                } else {
+                    format!("{low}–{high}")
+                }
+            }
+            VersionMode::Custom => self.raw.text.trim().to_owned(),
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: VersionMode) {
+        if mode == self.mode {
+            return;
+        }
+        let previous = self.constraint().ok().flatten();
+        if mode == VersionMode::Custom && self.raw.text.trim().is_empty() {
+            if let Some(constraint) = previous {
+                self.raw = TextEdit::new(constraint);
+            }
+        } else if self.mode == VersionMode::Custom
+            && let Some(constraint) = previous
+        {
+            *self = VersionRangeForm::from_constraint(&constraint);
+        }
+        self.mode = mode;
+    }
+}
+
+#[derive(Clone)]
 pub struct TargetForm {
     pub platform: String,
-    pub os_version: TextEdit,
+    pub version: VersionRangeForm,
     pub supervised: String,
     pub automated: String,
     pub user_enrollment: String,
@@ -20,7 +257,7 @@ impl Default for TargetForm {
     fn default() -> Self {
         Self {
             platform: "unknown".to_owned(),
-            os_version: TextEdit::new(""),
+            version: VersionRangeForm::default(),
             supervised: "unknown".to_owned(),
             automated: "unknown".to_owned(),
             user_enrollment: "unknown".to_owned(),
@@ -112,8 +349,8 @@ impl TargetForm {
         };
         Self {
             platform: target.platform.map_or("unknown", platform_name).to_owned(),
-            os_version: TextEdit::new(
-                target
+            version: VersionRangeForm::from_constraint(
+                &target
                     .os_version
                     .as_ref()
                     .map(ToString::to_string)
@@ -159,6 +396,26 @@ impl TargetForm {
         }
     }
 
+    pub fn version_mode(&self) -> VersionMode {
+        self.version.mode
+    }
+
+    pub fn set_version_mode(&mut self, mode: VersionMode) {
+        self.version.set_mode(mode);
+    }
+
+    pub fn version_min_mut(&mut self) -> &mut TextEdit {
+        &mut self.version.min
+    }
+
+    pub fn version_max_mut(&mut self) -> &mut TextEdit {
+        &mut self.version.max
+    }
+
+    pub fn version_raw_mut(&mut self) -> &mut TextEdit {
+        &mut self.version.raw
+    }
+
     pub fn target(&self, kind: DocumentKind) -> Target {
         let tri = |value: &str| match value {
             "yes" => Some(true),
@@ -175,7 +432,12 @@ impl TargetForm {
             | DocumentKind::AppleYaml
             | DocumentKind::AppleDeclaration => Target {
                 platform: apple_platform(&self.platform),
-                os_version: self.os_version.text.trim().parse().ok(),
+                os_version: self
+                    .version
+                    .constraint()
+                    .ok()
+                    .flatten()
+                    .and_then(|constraint| constraint.parse().ok()),
                 supervised: tri(&self.supervised),
                 automated_enrollment: tri(&self.automated),
                 user_enrollment: tri(&self.user_enrollment),
@@ -244,7 +506,7 @@ impl TargetForm {
             | DocumentKind::AppleYaml
             | DocumentKind::AppleDeclaration => {
                 if let Some(platform) = apple_platform_label(&self.platform) {
-                    let version = self.os_version.text.trim();
+                    let version = self.version.summary();
                     parts.push(if version.is_empty() {
                         platform.to_owned()
                     } else {
@@ -301,4 +563,48 @@ fn words(value: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_range_forms_parse_and_emit_constraints() {
+        let between = VersionRangeForm::from_constraint(">= 14, <= 18");
+        assert_eq!(between.mode, VersionMode::Between);
+        assert_eq!(between.min.text, "14");
+        assert_eq!(between.max.text, "18");
+        assert_eq!(
+            between.constraint().unwrap().as_deref(),
+            Some(">= 14, <= 18")
+        );
+        assert_eq!(between.summary(), "14–18");
+
+        let exact = VersionRangeForm::from_constraint("15.0");
+        assert_eq!(exact.mode, VersionMode::Exact);
+        assert_eq!(exact.min.text, "15.0");
+        assert_eq!(exact.summary(), "15.0");
+
+        let at_least = VersionRangeForm::from_constraint(">= 17");
+        assert_eq!(at_least.mode, VersionMode::AtLeast);
+        assert_eq!(at_least.summary(), "≥ 17");
+
+        let custom = VersionRangeForm {
+            mode: VersionMode::Custom,
+            raw: TextEdit::new(">= 14, < 18"),
+            ..VersionRangeForm::default()
+        };
+        assert_eq!(custom.constraint().unwrap().as_deref(), Some(">= 14, < 18"));
+    }
+
+    #[test]
+    fn between_requires_both_bounds() {
+        let mut form = VersionRangeForm::default();
+        form.set_mode(VersionMode::Between);
+        form.min = TextEdit::new("14");
+        assert!(form.error().is_some());
+        form.max = TextEdit::new("18");
+        assert_eq!(form.constraint().unwrap().as_deref(), Some(">= 14, <= 18"));
+    }
 }

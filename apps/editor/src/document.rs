@@ -179,6 +179,7 @@ pub fn check_bytes(
     }
 }
 
+#[derive(Clone)]
 /// A document open in the editor. `text` is what the form and source edit; for a
 /// signed profile it is the signed content, and `pristine` holds the file's bytes
 /// for as long as `text` still matches them.

@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mttx_config::{DiskFiles, PolicyEntry, Resolved, discover, resolve};
-use mttx_definitions::{Scope, Setting, Source};
+use mttx_definitions::{DefinitionKind, Scope, Setting, Source};
 use mttx_policy::{Catalog, DocumentKind, Edit, Target};
 use mttx_source::{Diagnostic, Node, NodeKind, Span};
 use rune::{
@@ -26,7 +26,7 @@ use crate::document::{self, Doc, Kind, Problem};
 use crate::edits;
 use crate::forms::{self, Section};
 use crate::recents::{self, RecentKind, Recents};
-use crate::target::TargetForm;
+use crate::target::{TargetForm, VersionMode, VersionRangeForm};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -71,11 +71,24 @@ pub struct Workspace {
     pub diagnostics: Vec<Diagnostic>,
     /// Each policy the configuration lists, with the target its entry gives it.
     pub policies: Vec<(PathBuf, Target)>,
+    /// The configuration file's source document as JSON, for per-component options.
+    pub source_json: Value,
     specs: String,
 }
 
 impl Workspace {
     fn load(config: PathBuf, text: Option<Vec<u8>>) -> Self {
+        let source_bytes = text.clone().or_else(|| std::fs::read(&config).ok());
+        let source_json = source_bytes
+            .as_deref()
+            .map(|bytes| {
+                let text = String::from_utf8_lossy(bytes);
+                let mut diagnostics = Vec::new();
+                Node::parse(&config, &text, &mut diagnostics)
+                    .and_then(|node| node.to_json(&mut Vec::new()))
+                    .unwrap_or(Value::Null)
+            })
+            .unwrap_or(Value::Null);
         let overlay = Overlay::new(&config, text);
         match resolve(&config, &overlay) {
             Ok(resolved) => {
@@ -92,6 +105,7 @@ impl Workspace {
                     resolved: Some(resolved),
                     diagnostics,
                     policies,
+                    source_json,
                     specs,
                 }
             }
@@ -100,6 +114,7 @@ impl Workspace {
                 resolved: None,
                 diagnostics: diagnostics.diagnostics().to_vec(),
                 policies: Vec::new(),
+                source_json,
                 specs: String::new(),
             },
         }
@@ -146,6 +161,17 @@ pub struct Status {
     pub tone: StatusTone,
 }
 
+#[derive(Clone)]
+pub(crate) struct Draft {
+    doc: Doc,
+    target: TargetForm,
+    extra: Vec<String>,
+    outdated: bool,
+    source: TextEdit,
+    buffers: BTreeMap<String, TextEdit>,
+    focus: Option<String>,
+}
+
 pub struct State {
     pub(crate) handle: Option<AppHandle<State>>,
     pub(crate) preload: Option<Preload>,
@@ -161,7 +187,11 @@ pub struct State {
     pub(crate) generation: u64,
     pub(crate) definitions_root: Option<PathBuf>,
     pub(crate) library_query: TextEdit,
+    pub(crate) library_open: bool,
+    pub(crate) expanded_component: Option<usize>,
+    pub(crate) component_versions: BTreeMap<usize, VersionRangeForm>,
     pub(crate) buffers: BTreeMap<String, TextEdit>,
+    pub(crate) drafts: BTreeMap<PathBuf, Draft>,
     pub(crate) editing: Option<String>,
     pub(crate) source: TextEdit,
     pub(crate) focus: Option<String>,
@@ -206,7 +236,11 @@ impl State {
             generation: 0,
             definitions_root: None,
             library_query: TextEdit::new(""),
+            library_open: false,
+            expanded_component: None,
+            component_versions: BTreeMap::new(),
             buffers: BTreeMap::new(),
+            drafts: BTreeMap::new(),
             editing: None,
             source: TextEdit::new(""),
             focus: None,
@@ -419,10 +453,6 @@ impl State {
         &mut self.inspector
     }
 
-    pub fn target_os_version(&mut self) -> &mut TextEdit {
-        &mut self.target.os_version
-    }
-
     pub fn source_edit(&mut self) -> &mut TextEdit {
         &mut self.source
     }
@@ -546,15 +576,79 @@ impl State {
         shown_in(path, self.folder(), home.as_deref())
     }
 
-    fn may_replace(&mut self) -> bool {
-        if self.doc.as_ref().is_some_and(|doc| doc.dirty) {
-            self.fail(format!(
-                "Save ({}) the open file before opening another",
-                save_key()
-            ));
+    pub fn has_unsaved(&self) -> bool {
+        self.doc.as_ref().is_some_and(|doc| doc.dirty)
+            || self.drafts.values().any(|draft| draft.doc.dirty)
+    }
+
+    pub fn require_save(&mut self, action: &str) {
+        self.fail(format!("Save ({}) or cancel before {action}", save_key()));
+    }
+
+    fn may_change_project(&mut self) -> bool {
+        if self.has_unsaved() {
+            self.require_save("changing project");
             return false;
         }
         true
+    }
+
+    fn stash_draft(&mut self) {
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        if !doc.dirty {
+            return;
+        }
+        let Some(path) = doc.path.clone() else {
+            return;
+        };
+        let doc = doc.clone();
+        self.stop_watching();
+        self.drafts.insert(
+            path,
+            Draft {
+                doc,
+                target: self.target.clone(),
+                extra: self.extra.clone(),
+                outdated: self.outdated,
+                source: self.source.clone(),
+                buffers: self.buffers.clone(),
+                focus: self.focus.clone(),
+            },
+        );
+    }
+
+    fn restore_draft(&mut self, draft: Draft) {
+        self.stop_watching();
+        self.doc = Some(draft.doc);
+        self.target = draft.target;
+        self.extra = draft.extra;
+        self.outdated = draft.outdated;
+        self.source = draft.source;
+        self.buffers = draft.buffers;
+        self.focus = draft.focus;
+        self.editing = None;
+        self.open_select = None;
+        self.line = None;
+        self.open_popup = None;
+        self.route = Route::Document;
+        if let Some(path) = self.doc.as_ref().and_then(|doc| doc.path.clone()) {
+            match std::fs::read(&path) {
+                Ok(disk) => {
+                    if self
+                        .doc
+                        .as_ref()
+                        .is_some_and(|doc| doc.pristine.as_deref() != Some(disk.as_slice()))
+                    {
+                        self.outdated = true;
+                    }
+                    self.watch_document(path, &disk);
+                }
+                Err(_) => self.outdated = true,
+            }
+        }
+        self.recheck();
     }
 
     pub fn ask_open(&mut self, tx: &mut Tx, declaration: bool) {
@@ -580,7 +674,7 @@ impl State {
     }
 
     pub fn open_standalone(&mut self, path: PathBuf, declaration: bool) {
-        if !self.may_replace() {
+        if !self.may_change_project() {
             return;
         }
         let kind = if declaration {
@@ -596,6 +690,7 @@ impl State {
             }
             Some(kind) => {
                 self.workspace = None;
+                self.drafts.clear();
                 self.set_standalone();
                 if self.load_file(path.clone(), kind) {
                     self.remember(path, RecentKind::File);
@@ -606,7 +701,7 @@ impl State {
     }
 
     pub fn open_folder(&mut self, dir: PathBuf) {
-        if !self.may_replace() {
+        if !self.may_change_project() {
             return;
         }
         let Some(config) = discover(&DiskFiles, &dir) else {
@@ -617,6 +712,8 @@ impl State {
             return;
         };
         self.workspace = Some(Workspace::load(config.clone(), None));
+        self.drafts.clear();
+        self.expanded_component = None;
         let root = config.parent().map(Path::to_path_buf);
         self.load_definitions(root.clone());
         if self.load_file(config, Kind::Config)
@@ -627,7 +724,8 @@ impl State {
     }
 
     pub fn open_from_sidebar(&mut self, path: PathBuf) {
-        if !self.may_replace() {
+        if self.doc.as_ref().and_then(|doc| doc.path.as_deref()) == Some(path.as_path()) {
+            self.route = Route::Document;
             return;
         }
         match Kind::from_path(&path) {
@@ -639,6 +737,14 @@ impl State {
     }
 
     fn load_file(&mut self, path: PathBuf, kind: Kind) -> bool {
+        let same = self.doc.as_ref().and_then(|doc| doc.path.as_deref()) == Some(path.as_path());
+        if !same {
+            self.stash_draft();
+            if let Some(draft) = self.drafts.remove(&path) {
+                self.restore_draft(draft);
+                return true;
+            }
+        }
         match std::fs::read(&path) {
             Ok(bytes) => {
                 let doc = Doc::open(path.clone(), kind, bytes);
@@ -675,17 +781,11 @@ impl State {
     }
 
     pub fn new_document(&mut self, template: Template) {
-        let editing_config = self.workspace.as_ref().is_some_and(|workspace| {
-            self.doc.as_ref().and_then(|doc| doc.path.as_deref())
-                == Some(workspace.config.as_path())
-        });
-        if editing_config && self.workspace.is_some() && self.new_folder_policy(template) {
+        if self.workspace.is_some() {
+            self.new_folder_policy(template);
             return;
         }
-        if !self.may_replace() {
-            return;
-        }
-        if self.workspace.is_some() && self.new_folder_policy(template) {
+        if !self.may_change_project() {
             return;
         }
         let (kind, text) = match template {
@@ -695,6 +795,7 @@ impl State {
         };
         self.stop_watching();
         self.outdated = false;
+        self.expanded_component = None;
         self.source = TextEdit::new(text);
         self.doc = Some(Doc::unsaved(Kind::Policy(kind), text.to_owned()));
         self.reset_document();
@@ -841,12 +942,14 @@ impl State {
     }
 
     pub fn close_document(&mut self) {
-        if let Some(message) = close_refusal(self.doc.as_ref().is_some_and(|doc| doc.dirty)) {
-            self.fail(message);
+        if self.has_unsaved() {
+            self.require_save("closing the project");
             return;
         }
         self.stop_watching();
+        self.drafts.clear();
         self.outdated = false;
+        self.expanded_component = None;
         self.workspace = None;
         self.doc = None;
         self.route = Route::Home;
@@ -911,6 +1014,11 @@ impl State {
         {
             doc.edit(text);
         }
+        self.recheck();
+    }
+
+    pub fn set_target_version_mode(&mut self, mode: VersionMode) {
+        self.target.set_version_mode(mode);
         self.recheck();
     }
 
@@ -1000,9 +1108,6 @@ impl State {
         if let Some(file) =
             file.filter(|file| self.doc.as_ref().and_then(|doc| doc.path.as_ref()) != Some(file))
         {
-            if !self.may_replace() {
-                return false;
-            }
             match Kind::from_path(&file) {
                 Some(kind) => {
                     self.load_file(file.clone(), kind);
@@ -1197,14 +1302,6 @@ impl State {
         self.set_at(pointer, Some(value));
     }
 
-    pub fn open_relative(&mut self, relative: &str) {
-        let Some(dir) = self.document_dir() else {
-            return;
-        };
-        let path = dir.join(relative);
-        self.open_from_sidebar(path);
-    }
-
     pub fn set_at(&mut self, pointer: &str, value: Option<Value>) {
         let Some(doc) = self.doc.as_ref() else {
             return;
@@ -1280,6 +1377,410 @@ impl State {
             self.focus = None;
         }
         self.set_at(pointer, None);
+    }
+
+    pub fn toggle_library(&mut self) {
+        self.library_open = !self.library_open;
+    }
+
+    pub fn toggle_component_options(&mut self, index: usize) {
+        if self.expanded_component == Some(index) {
+            self.expanded_component = None;
+        } else {
+            self.expanded_component = Some(index);
+        }
+    }
+
+    fn ensure_component_object(&mut self, index: usize) {
+        let pointer = format!("/policies/{index}");
+        let config_open = self.doc.as_ref().and_then(|doc| doc.path.as_deref())
+            == self
+                .workspace
+                .as_ref()
+                .map(|workspace| workspace.config.as_path());
+        let path = if config_open {
+            self.doc
+                .as_ref()
+                .and_then(|doc| doc.json.pointer(&pointer))
+                .and_then(|entry| entry.as_str().map(str::to_owned))
+        } else {
+            self.workspace
+                .as_ref()
+                .and_then(|workspace| workspace.source_json.pointer(&pointer))
+                .and_then(|entry| entry.as_str().map(str::to_owned))
+        };
+        if let Some(path) = path {
+            self.edit_config_value(&pointer, Some(serde_json::json!({ "path": path })));
+        }
+    }
+
+    fn edit_config_value(&mut self, pointer: &str, value: Option<Value>) -> bool {
+        let Some(config) = self
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.config.clone())
+        else {
+            return false;
+        };
+        let config_open =
+            self.doc.as_ref().and_then(|doc| doc.path.as_deref()) == Some(config.as_path());
+        if config_open {
+            let exists = self
+                .doc
+                .as_ref()
+                .is_some_and(|doc| doc.json.pointer(pointer).is_some());
+            match value {
+                None if exists => self.set_at(pointer, None),
+                None => {}
+                Some(value) => self.set_at(pointer, Some(value)),
+            }
+            return true;
+        }
+        let Some(source) = self
+            .workspace
+            .as_ref()
+            .map(|workspace| &workspace.source_json)
+        else {
+            return false;
+        };
+        let exists = source.pointer(pointer).is_some();
+        let edit = match value {
+            None if exists => Edit::Remove {
+                pointer: pointer.to_owned(),
+            },
+            None => return true,
+            Some(value) if exists => Edit::Replace {
+                pointer: pointer.to_owned(),
+                value,
+            },
+            Some(value) => edits::insert_path(source, pointer, value),
+        };
+        let Ok(text) = std::fs::read_to_string(&config) else {
+            self.fail(format!("Could not read {}", self.shown(&config)));
+            return false;
+        };
+        match mttx_policy::apply_edit(DocumentKind::AndroidPolicy, &text, &edit) {
+            Ok(text) => match std::fs::write(&config, text) {
+                Ok(()) => {
+                    self.workspace = Some(Workspace::load(config, None));
+                    self.recheck();
+                    true
+                }
+                Err(error) => {
+                    self.fail(format!("Could not update {}: {error}", self.shown(&config)));
+                    false
+                }
+            },
+            Err(error) => {
+                self.fail(format!("Could not update {}: {error}", self.shown(&config)));
+                false
+            }
+        }
+    }
+
+    pub fn set_component_bool(&mut self, index: usize, key: &str, value: bool, default: bool) {
+        self.ensure_component_object(index);
+        let pointer = format!("/policies/{index}/{key}");
+        let stored = (value != default).then_some(Value::Bool(value));
+        self.edit_config_value(&pointer, stored);
+    }
+
+    pub fn set_component_string(&mut self, index: usize, path: &str, value: Option<&str>) {
+        self.ensure_component_object(index);
+        let pointer = format!("/policies/{index}/{path}");
+        let stored = value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| Value::String(value.to_owned()));
+        if self.edit_config_value(&pointer, stored) && path.starts_with("conditions/") {
+            let conditions = format!("/policies/{index}/conditions");
+            let empty = self
+                .workspace
+                .as_ref()
+                .and_then(|workspace| workspace.source_json.pointer(&conditions))
+                .and_then(Value::as_object)
+                .is_some_and(serde_json::Map::is_empty);
+            if empty {
+                self.edit_config_value(&conditions, None);
+            }
+        }
+    }
+
+    pub fn component_version(&self, index: usize) -> Option<&VersionRangeForm> {
+        self.component_versions.get(&index)
+    }
+
+    fn ensure_component_version(&mut self, index: usize) -> &mut VersionRangeForm {
+        self.component_versions.entry(index).or_default()
+    }
+
+    pub fn set_component_version_mode(&mut self, index: usize, mode: VersionMode) {
+        self.ensure_component_version(index).set_mode(mode);
+        self.apply_component_version(index);
+    }
+
+    pub fn component_version_min_mut(&mut self, index: usize) -> &mut TextEdit {
+        &mut self.ensure_component_version(index).min
+    }
+
+    pub fn component_version_max_mut(&mut self, index: usize) -> &mut TextEdit {
+        &mut self.ensure_component_version(index).max
+    }
+
+    pub fn component_version_raw_mut(&mut self, index: usize) -> &mut TextEdit {
+        &mut self.ensure_component_version(index).raw
+    }
+
+    pub fn apply_component_version(&mut self, index: usize) {
+        let Some(result) = self
+            .component_versions
+            .get(&index)
+            .map(VersionRangeForm::constraint)
+        else {
+            return;
+        };
+        match result {
+            Ok(None) => self.set_component_string(index, "conditions/os_version", None),
+            Ok(Some(constraint)) => {
+                self.set_component_string(index, "conditions/os_version", Some(&constraint))
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn sync_component_versions(&mut self) {
+        let entries: Vec<String> = self
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.source_json.get("policies"))
+            .and_then(Value::as_array)
+            .map(|policies| {
+                policies
+                    .iter()
+                    .map(|entry| {
+                        entry
+                            .pointer("/conditions/os_version")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.component_versions
+            .retain(|index, _| *index < entries.len());
+        for (index, text) in entries.into_iter().enumerate() {
+            match self.component_versions.get(&index) {
+                None => {
+                    self.component_versions
+                        .insert(index, VersionRangeForm::from_constraint(&text));
+                }
+                Some(form) => {
+                    if let Ok(Some(constraint)) = form.constraint()
+                        && constraint != text
+                    {
+                        self.component_versions
+                            .insert(index, VersionRangeForm::from_constraint(&text));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn remove_component(&mut self, index: usize, path: &Path) {
+        let open = self.doc.as_ref().and_then(|doc| doc.path.as_deref()) == Some(path);
+        if open && self.doc.as_ref().is_some_and(|doc| doc.dirty) {
+            self.fail(format!(
+                "Save ({}) {} before removing it from the project",
+                save_key(),
+                self.shown(path)
+            ));
+            return;
+        }
+        if !self.edit_config_value(&format!("/policies/{index}"), None) {
+            return;
+        }
+        self.expanded_component = None;
+        if open {
+            let Some(config) = self
+                .workspace
+                .as_ref()
+                .map(|workspace| workspace.config.clone())
+            else {
+                return;
+            };
+            self.load_file(config, Kind::Config);
+        } else {
+            self.inform(format!("Removed {} from the project", self.shown(path)));
+        }
+    }
+
+    pub fn library_present(&self, target: &str) -> bool {
+        let Some(Kind::Policy(kind)) = self.document_kind() else {
+            return false;
+        };
+        match kind {
+            DocumentKind::AppleYaml => self
+                .doc
+                .as_ref()
+                .and_then(|doc| doc.json.get("payloads"))
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.get("type").and_then(Value::as_str) == Some(target))
+                }),
+            DocumentKind::AppleProfile => self
+                .doc
+                .as_ref()
+                .and_then(|doc| doc.json.get("PayloadContent"))
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.get("PayloadType").and_then(Value::as_str) == Some(target))
+                }),
+            DocumentKind::AppleDeclaration => {
+                self.value("/Type").and_then(Value::as_str) == Some(target)
+            }
+            DocumentKind::WindowsPolicy => {
+                if self.extra.iter().any(|added| added == target) {
+                    return true;
+                }
+                self.doc
+                    .as_ref()
+                    .and_then(|doc| doc.json.pointer("/settings"))
+                    .and_then(Value::as_object)
+                    .is_some_and(|settings| {
+                        settings.keys().any(|key| {
+                            key == target
+                                || key
+                                    .strip_prefix(target)
+                                    .is_some_and(|rest| rest.starts_with('/'))
+                        })
+                    })
+            }
+            DocumentKind::AndroidPolicy => {
+                if self.extra.iter().any(|added| added == target) {
+                    return true;
+                }
+                let definition = self
+                    .catalog
+                    .definition(DefinitionKind::AndroidSetting, target)
+                    .or_else(|| {
+                        self.catalog
+                            .definition(DefinitionKind::AndroidAppConfig, target)
+                    });
+                definition.is_some_and(|definition| {
+                    definition.settings.iter().any(|setting| {
+                        self.doc.as_ref().is_some_and(|doc| {
+                            doc.json.pointer(&edits::child("", &setting.key)).is_some()
+                        })
+                    })
+                })
+            }
+        }
+    }
+
+    pub fn toggle_library_entry(&mut self, target: &str, title: &str) {
+        if self.library_present(target) {
+            self.remove_library_entry(target);
+        } else {
+            self.pick_library(target, title);
+        }
+    }
+
+    fn remove_library_entry(&mut self, target: &str) {
+        let Some(Kind::Policy(kind)) = self.document_kind() else {
+            return;
+        };
+        match kind {
+            DocumentKind::AppleYaml => {
+                self.remove_array_items("payloads", "type", target);
+            }
+            DocumentKind::AppleProfile => {
+                self.remove_array_items("PayloadContent", "PayloadType", target);
+            }
+            DocumentKind::AppleDeclaration => {
+                if self.value("/Type").and_then(Value::as_str) == Some(target) {
+                    self.remove_at("/Type");
+                }
+            }
+            DocumentKind::WindowsPolicy => {
+                let keys: Vec<String> = self
+                    .doc
+                    .as_ref()
+                    .and_then(|doc| doc.json.pointer("/settings"))
+                    .and_then(Value::as_object)
+                    .map(|settings| {
+                        settings
+                            .keys()
+                            .filter(|key| {
+                                key.as_str() == target
+                                    || key
+                                        .strip_prefix(target)
+                                        .is_some_and(|rest| rest.starts_with('/'))
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for key in keys {
+                    self.remove_at(&edits::child("/settings", &key));
+                }
+            }
+            DocumentKind::AndroidPolicy => {
+                let keys: Vec<String> = self
+                    .catalog
+                    .definition(DefinitionKind::AndroidSetting, target)
+                    .or_else(|| {
+                        self.catalog
+                            .definition(DefinitionKind::AndroidAppConfig, target)
+                    })
+                    .map(|definition| {
+                        definition
+                            .settings
+                            .iter()
+                            .filter(|setting| {
+                                self.doc.as_ref().is_some_and(|doc| {
+                                    doc.json.pointer(&edits::child("", &setting.key)).is_some()
+                                })
+                            })
+                            .map(|setting| setting.key.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for key in keys {
+                    self.remove_at(&edits::child("", &key));
+                }
+            }
+        }
+        let before = self.extra.len();
+        self.extra.retain(|added| added != target);
+        if self.extra.len() != before {
+            self.recheck();
+        }
+    }
+
+    fn remove_array_items(&mut self, array: &str, field: &str, target: &str) {
+        let indices: Vec<usize> = self
+            .doc
+            .as_ref()
+            .and_then(|doc| doc.json.get(array))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, item)| {
+                        (item.get(field).and_then(Value::as_str) == Some(target)).then_some(index)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for index in indices.into_iter().rev() {
+            self.remove_at(&format!("/{array}/{index}"));
+        }
     }
 
     pub fn pick_library(&mut self, target: &str, title: &str) {
@@ -1404,6 +1905,7 @@ impl State {
             _ => Vec::new(),
         };
         self.problems = problems;
+        self.sync_component_versions();
         self.sync_buffers();
     }
 
@@ -1510,8 +2012,12 @@ impl State {
             let Some(Kind::Policy(kind)) = Kind::from_path(path) else {
                 continue;
             };
-            let Ok(bytes) = std::fs::read(path) else {
-                continue;
+            let bytes = match self.drafts.get(path) {
+                Some(draft) => draft.doc.text.clone().into_bytes(),
+                None => match std::fs::read(path) {
+                    Ok(bytes) => bytes,
+                    Err(_) => continue,
+                },
             };
             problems.extend(
                 document::check_bytes(kind, path, &bytes, target, &self.catalog)
@@ -1599,10 +2105,6 @@ fn opened_in(path: &Path, folder: Option<&Path>) -> String {
         Some(rest) if !rest.as_os_str().is_empty() => rest.display().to_string(),
         _ => recents::name_of(path),
     }
-}
-
-fn close_refusal(dirty: bool) -> Option<String> {
-    dirty.then(|| format!("Save ({}) or discard changes before closing", save_key()))
 }
 
 fn save_key() -> String {
@@ -1742,7 +2244,7 @@ mod tests {
 
     use serde_json::Value;
 
-    use super::{Kind, State, neighbour, opened_in, shown_in};
+    use super::{Kind, State, StatusTone, neighbour, opened_in, shown_in};
     use mttx_policy::DocumentKind;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -1751,6 +2253,119 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    #[test]
+    fn switching_files_keeps_drafts_and_only_project_change_requires_saving() {
+        let dir = temp_dir("draft-switch");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/folder");
+        std::fs::create_dir_all(dir.join("policies")).expect("policies dir");
+        std::fs::copy(fixture.join("mattrax.yaml"), dir.join("mattrax.yaml"))
+            .expect("write config");
+        let apple = dir.join("policies/restrictions.apple.yaml");
+        let windows = dir.join("policies/device-lock.windows.yaml");
+        std::fs::copy(fixture.join("policies/restrictions.apple.yaml"), &apple)
+            .expect("write apple policy");
+        std::fs::copy(fixture.join("policies/device-lock.windows.yaml"), &windows)
+            .expect("write windows policy");
+        let mut state = State::blank();
+        state.open_folder(dir.clone());
+        state.open_from_sidebar(apple.clone());
+        state.set_at("/name", Some(Value::from("Draft name")));
+        assert!(state.doc.as_ref().expect("doc").dirty);
+        state.open_from_sidebar(windows.clone());
+        assert_eq!(
+            state.doc.as_ref().and_then(|doc| doc.path.as_deref()),
+            Some(windows.as_path())
+        );
+        assert!(state.drafts.contains_key(&apple));
+        assert!(state.has_unsaved());
+        state.open_from_sidebar(apple.clone());
+        let doc = state.doc.as_ref().expect("doc");
+        assert!(doc.dirty);
+        assert!(doc.text.contains("Draft name"), "{}", doc.text);
+        state.open_folder(dir.clone());
+        assert!(matches!(state.status.tone, StatusTone::Error));
+        assert_eq!(
+            state
+                .workspace
+                .as_ref()
+                .map(|workspace| workspace.config.clone()),
+            Some(dir.join("mattrax.yaml"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn component_options_edit_and_remove_update_the_config_file() {
+        let dir = temp_dir("component-options");
+        let config = dir.join("mattrax.yaml");
+        std::fs::create_dir_all(dir.join("policies")).expect("policies dir");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/folder");
+        let fixture_config =
+            std::fs::read_to_string(fixture.join("mattrax.yaml")).expect("fixture config");
+        std::fs::write(&config, fixture_config).expect("write config");
+        let policy = dir.join("policies/restrictions.apple.yaml");
+        std::fs::copy(fixture.join("policies/restrictions.apple.yaml"), &policy)
+            .expect("write policy");
+        std::fs::copy(
+            fixture.join("policies/device-lock.windows.yaml"),
+            dir.join("policies/device-lock.windows.yaml"),
+        )
+        .expect("write windows policy");
+        let mut state = State::blank();
+        state.open_folder(dir.clone());
+        state.open_from_sidebar(policy.clone());
+        assert_eq!(state.workspace.as_ref().map(|w| w.policies.len()), Some(2));
+        state.set_component_bool(0, "raw", true, false);
+        state.set_component_string(0, "kind", Some("profile"));
+        state.set_component_string(0, "conditions/os", Some("macos"));
+        state.set_component_string(0, "conditions/os_version", Some("15.0"));
+        let text = std::fs::read_to_string(&config).expect("read config");
+        assert!(text.contains("raw: true"), "{text}");
+        assert!(text.contains("kind: profile"), "{text}");
+        assert!(text.contains("os: macos"), "{text}");
+        assert!(text.contains("os_version: \"15.0\""), "{text}");
+        assert_eq!(
+            state
+                .workspace
+                .as_ref()
+                .and_then(|w| w.source_json.pointer("/policies/0/raw"))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        state.remove_component(0, &policy);
+        assert_eq!(state.workspace.as_ref().map(|w| w.policies.len()), Some(1));
+        assert!(policy.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn library_entry_toggles_component_in_open_policy() {
+        let dir = temp_dir("library-toggle");
+        let path = dir.join("test.apple.yaml");
+        std::fs::write(&path, "name: Test\npayloads: []\n").expect("write fixture");
+        let mut state = State::blank();
+        assert!(state.load_file(path.clone(), Kind::Policy(DocumentKind::AppleYaml)));
+        let target = "com.apple.applicationaccess";
+        assert!(!state.library_present(target));
+        state.toggle_library_entry(target, "Restrictions");
+        assert!(state.library_present(target));
+        assert_eq!(
+            state
+                .doc
+                .as_ref()
+                .expect("doc")
+                .json
+                .get("payloads")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        state.toggle_library_entry(target, "Restrictions");
+        assert!(!state.library_present(target));
+        assert!(!state.doc.as_ref().expect("doc").dirty);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,18 +1,23 @@
-//! The sidebar: the top actions, the folder's files, and the library of definitions for the open document.
+//! The sidebar: the top actions and the project's files and components.
 
 use std::path::Path;
 
-use rune::{Cursor, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, Placement, Popover, TextInput};
+use serde_json::Value;
+
+use mttx_policy::DocumentKind;
+use rune::{Cursor, El, Icon, Tx, col, el, icon, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
+    Select, Switch, TextInput,
+};
 use rune_theme_opencode::icons::{
-    MAGNIFYING_GLASS, OPEN_FILE, OUTLINE_CHEVRON_DOWN, OUTLINE_CHEVRON_RIGHT, PLUS, PLUS_SMALL,
-    XMARK_SMALL,
+    OPEN_FILE, OUTLINE_CHEVRON_DOWN, OUTLINE_CHEVRON_RIGHT, OUTLINE_TRASH, PLUS, SLIDERS,
 };
 
 use crate::commands::{self, Cmd, MAC};
 use crate::document::Kind;
-use crate::library;
-use crate::state::{Defs, Popup, Route, State, Workspace};
+use crate::state::{Popup, Route, State, Workspace};
+use crate::target::VersionMode;
 use crate::ui::ctx::Ctx;
 use crate::ui::{Mark, ROW_H, Tone, glyphs, logos};
 
@@ -32,9 +37,50 @@ impl State {
             .gap(8.0)
             .child(s.sidebar_actions(k, ctx.layer));
         if let Some(workspace) = &s.workspace {
-            panel = panel.child(s.sidebar_files(k, workspace));
+            panel = panel.child(s.sidebar_files(k, ctx.layer, workspace));
+        } else if s.doc.is_some() {
+            panel = panel.child(s.sidebar_standalone(k));
         }
-        panel.child(s.sidebar_library_section(k))
+        panel
+    }
+
+    fn sidebar_standalone(&self, k: &Kit) -> El {
+        let s = self;
+        let collapsed = s.collapsed.contains("sidebar:files");
+        let mut section =
+            col()
+                .key("sidebar:files-section")
+                .w_full()
+                .gap(2.0)
+                .child(s.sidebar_disclosure(
+                    k,
+                    "sidebar:files".to_owned(),
+                    "Project",
+                    s.mod_heading(k, "Project"),
+                    None,
+                    collapsed,
+                ));
+        if !collapsed {
+            let mut list = col().key("sidebar:files-list").w_full().gap(2.0);
+            if let Some(doc) = &s.doc {
+                if let Some(path) = &doc.path {
+                    list = list.child(s.sidebar_file_row(k, None, path, Some(doc.kind)));
+                } else {
+                    list = list.child(
+                        row()
+                            .w_full()
+                            .h(ROW_H)
+                            .px(6.0)
+                            .gap(8.0)
+                            .center_y()
+                            .child(s.mod_mark(k, s.mod_platform(doc.kind).mark, true))
+                            .child(s.mod_strong(k, "Untitled")),
+                    );
+                }
+            }
+            section = section.child(list);
+        }
+        section
     }
 
     fn sidebar_actions(&self, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -140,7 +186,7 @@ impl State {
             .build(k, layer)
     }
 
-    fn sidebar_files(&self, k: &Kit, workspace: &Workspace) -> El {
+    fn sidebar_files(&self, k: &Kit, layer: &mut Vec<El>, workspace: &Workspace) -> El {
         let s = self;
         let collapsed = s.collapsed.contains("sidebar:files");
         let mut section = col().key("sidebar:files-section").w_full().gap(2.0).child(
@@ -160,33 +206,59 @@ impl State {
                 .key("sidebar:files-list")
                 .w_full()
                 .gap(2.0)
-                .child(s.sidebar_file_row(k, &workspace.config, Some(Kind::Config)));
-            for (path, _) in &workspace.policies {
-                list = list.child(s.sidebar_file_row(k, path, Kind::from_path(path)));
+                .child(s.sidebar_file_row(k, None, &workspace.config, Some(Kind::Config)));
+            if !workspace.policies.is_empty() {
+                list = list.child(
+                    row()
+                        .w_full()
+                        .h(24.0)
+                        .px(6.0)
+                        .items_end()
+                        .child(s.mod_heading(k, "Components")),
+                );
+            }
+            for (index, (path, _)) in workspace.policies.iter().enumerate() {
+                list = list.child(s.sidebar_file_row(k, Some(index), path, Kind::from_path(path)));
+                if s.expanded_component == Some(index) {
+                    list =
+                        list.child(s.sidebar_component_options(k, layer, workspace, index, path));
+                }
             }
             section = section.child(list);
         }
         section
     }
 
-    fn sidebar_file_row(&self, k: &Kit, path: &Path, kind: Option<Kind>) -> El {
+    fn sidebar_file_row(
+        &self,
+        k: &Kit,
+        component: Option<usize>,
+        path: &Path,
+        kind: Option<Kind>,
+    ) -> El {
         let s = self;
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let open = s.doc.as_ref().and_then(|doc| doc.path.as_deref()) == Some(path);
-        let dirty = open && s.doc.as_ref().is_some_and(|doc| doc.dirty);
+        let dirty =
+            s.drafts.contains_key(path) || (open && s.doc.as_ref().is_some_and(|doc| doc.dirty));
         let glyph = kind.map_or(Mark::Tile("?"), |kind| s.mod_platform(kind).mark);
         let path_buf = path.to_path_buf();
+        let row_key = match component {
+            Some(index) => format!("sidebar:component:{index}"),
+            None => format!("sidebar:file:{}", path.display()),
+        };
         let mut item = row()
-            .key(format!("sidebar:file:{}", path.display()))
+            .key(row_key)
             .w_full()
             .h(ROW_H)
-            .px(6.0)
-            .gap(8.0)
+            .px(5.0)
+            .gap(6.0)
             .center_y()
             .radius(RADIUS)
+            .hover_group()
             .hover(k.c.hover)
             .press(k.c.pressed)
             .focusable(true)
@@ -214,6 +286,18 @@ impl State {
                 .grow(1.0)
                 .min_w(0.0),
         );
+        if let Some(index) = component {
+            item = item.child(
+                IconButton::new(&SLIDERS)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .help("Component options")
+                    .on_press(move |s: &mut State| s.toggle_component_options(index))
+                    .build(k)
+                    .key(format!("component-options-toggle:{index}"))
+                    .group_opacity(0.0, 1.0),
+            );
+        }
         let (count, error) = s.sidebar_problems(path, open);
         if count > 0 {
             let tone = if error { Tone::Danger } else { Tone::Warning };
@@ -223,6 +307,289 @@ impl State {
             item = item.child(s.mod_dot(k.c.icon_base, 6.0).key("dirty"));
         }
         item
+    }
+
+    fn sidebar_component_options(
+        &self,
+        k: &Kit,
+        layer: &mut Vec<El>,
+        workspace: &Workspace,
+        index: usize,
+        path: &Path,
+    ) -> El {
+        let s = self;
+        let entry = workspace
+            .source_json
+            .get("policies")
+            .and_then(Value::as_array)
+            .and_then(|policies| policies.get(index))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let path_kind = Kind::from_path(path);
+        let explicit_kind = entry.pointer("/kind").and_then(Value::as_str);
+        let apple = match path_kind {
+            Some(Kind::Policy(
+                DocumentKind::AppleYaml
+                | DocumentKind::AppleProfile
+                | DocumentKind::AppleDeclaration,
+            )) => true,
+            Some(Kind::Policy(_)) => false,
+            _ => explicit_kind.is_some(),
+        };
+        let effective_kind = explicit_kind.or(match path_kind {
+            Some(Kind::Policy(DocumentKind::AppleProfile)) => Some("profile"),
+            Some(Kind::Policy(DocumentKind::AppleYaml)) => Some("yaml_profile"),
+            Some(Kind::Policy(DocumentKind::AppleDeclaration)) => Some("declaration"),
+            _ => None,
+        });
+        let raw = entry
+            .pointer("/raw")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let show_raw = effective_kind == Some("profile") || raw;
+        let validate = entry
+            .pointer("/validate")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let raw_switch = Switch::new(raw)
+            .label("Raw")
+            .hide_label()
+            .on_toggle(move |s: &mut State| s.set_component_bool(index, "raw", !raw, false))
+            .build(k);
+        let validate_switch = Switch::new(validate)
+            .label("Validate")
+            .hide_label()
+            .on_toggle(move |s: &mut State| {
+                s.set_component_bool(index, "validate", !validate, true)
+            })
+            .build(k);
+        let mut options = col()
+            .key(format!("component-options:{index}"))
+            .w_full()
+            .gap(4.0)
+            .pl(14.0)
+            .py(4.0);
+        if show_raw {
+            options = options.child(s.component_switch_row(k, "Raw", raw_switch));
+        }
+        options = options.child(s.component_switch_row(k, "Validate", validate_switch));
+        if apple {
+            let kind_key = format!("component:{index}:kind");
+            let kind_value = entry
+                .pointer("/kind")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            let kind_labels: Vec<String> = [
+                "Auto",
+                "Profile",
+                "YAML profile",
+                "Declaration",
+                "Certificate",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            let kind_current = match kind_value {
+                "profile" => "Profile",
+                "yaml_profile" => "YAML profile",
+                "declaration" => "Declaration",
+                "certificate" => "Certificate",
+                _ => "Auto",
+            };
+            let kind_toggle = kind_key.clone();
+            let kind_select = Select::new(kind_key.clone(), kind_labels.as_slice())
+                .label("Kind")
+                .current(Some(kind_current))
+                .open(s.open_select.as_deref() == Some(kind_key.as_str()))
+                .on_toggle(move |s: &mut State| s.toggle_select(&kind_toggle))
+                .on_close(|s: &mut State| s.close_select())
+                .on_choose(move |s: &mut State, picked: &str, _tx: &mut Tx| {
+                    let value = match picked {
+                        "Profile" => Some("profile"),
+                        "YAML profile" => Some("yaml_profile"),
+                        "Declaration" => Some("declaration"),
+                        "Certificate" => Some("certificate"),
+                        _ => None,
+                    };
+                    s.set_component_string(index, "kind", value);
+                })
+                .build(k, layer)
+                .w_full();
+            options = options.child(s.component_select_row(k, "Kind", kind_select));
+            let os_key = format!("component:{index}:conditions-os");
+            let os_value = entry
+                .pointer("/conditions/os")
+                .and_then(Value::as_str)
+                .unwrap_or("any");
+            let os_labels: Vec<String> = ["Any", "macOS", "iOS", "iPadOS", "tvOS", "visionOS"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let os_current = match os_value {
+                "macos" => "macOS",
+                "ios" => "iOS",
+                "ipados" => "iPadOS",
+                "tvos" => "tvOS",
+                "visionos" => "visionOS",
+                _ => "Any",
+            };
+            let os_toggle = os_key.clone();
+            let os_select = Select::new(os_key.clone(), os_labels.as_slice())
+                .label("OS")
+                .current(Some(os_current))
+                .open(s.open_select.as_deref() == Some(os_key.as_str()))
+                .on_toggle(move |s: &mut State| s.toggle_select(&os_toggle))
+                .on_close(|s: &mut State| s.close_select())
+                .on_choose(move |s: &mut State, picked: &str, _tx: &mut Tx| {
+                    let value = match picked {
+                        "macOS" => Some("macos"),
+                        "iOS" => Some("ios"),
+                        "iPadOS" => Some("ipados"),
+                        "tvOS" => Some("tvos"),
+                        "visionOS" => Some("visionos"),
+                        _ => None,
+                    };
+                    s.set_component_string(index, "conditions/os", value);
+                })
+                .build(k, layer)
+                .w_full();
+            options = options.child(s.component_select_row(k, "OS", os_select));
+            if let Some(form) = s.component_version(index) {
+                let mode = form.mode;
+                let mode_key = format!("component:{index}:version-mode");
+                let labels: Vec<String> = VersionMode::ALL
+                    .iter()
+                    .map(|mode| mode.label().to_owned())
+                    .collect();
+                let toggle = mode_key.clone();
+                let select = Select::new(mode_key.clone(), labels.as_slice())
+                    .label("Version range")
+                    .current(Some(mode.label()))
+                    .open(s.open_select.as_deref() == Some(mode_key.as_str()))
+                    .on_toggle(move |s: &mut State| s.toggle_select(&toggle))
+                    .on_close(|s: &mut State| s.close_select())
+                    .on_choose(move |s: &mut State, picked: &str, _tx: &mut Tx| {
+                        if let Some(mode) = VersionMode::from_label(picked) {
+                            s.set_component_version_mode(index, mode);
+                        }
+                    })
+                    .build(k, layer)
+                    .w_full();
+                options = options.child(s.component_select_row(k, "Range", select));
+                match mode {
+                    VersionMode::Any => {}
+                    VersionMode::Custom => {
+                        let input = TextInput::new(&form.raw)
+                            .label("Version rule")
+                            .placeholder(">= 14, < 18")
+                            .plain()
+                            .height(ROW_H)
+                            .width(None)
+                            .on_edit(move |s: &mut State| s.component_version_raw_mut(index))
+                            .on_change(move |s: &mut State, _tx: &mut Tx| {
+                                s.apply_component_version(index)
+                            })
+                            .build(k);
+                        options = options.child(s.component_input_row(k, "Rule", input));
+                    }
+                    VersionMode::Between => {
+                        let low = TextInput::new(&form.min)
+                            .label("Lowest version")
+                            .placeholder("14.0")
+                            .plain()
+                            .height(ROW_H)
+                            .width(None)
+                            .on_edit(move |s: &mut State| s.component_version_min_mut(index))
+                            .on_change(move |s: &mut State, _tx: &mut Tx| {
+                                s.apply_component_version(index)
+                            })
+                            .build(k);
+                        let high = TextInput::new(&form.max)
+                            .label("Highest version")
+                            .placeholder("18.0")
+                            .plain()
+                            .height(ROW_H)
+                            .width(None)
+                            .on_edit(move |s: &mut State| s.component_version_max_mut(index))
+                            .on_change(move |s: &mut State, _tx: &mut Tx| {
+                                s.apply_component_version(index)
+                            })
+                            .build(k);
+                        options = options.child(
+                            row()
+                                .w_full()
+                                .gap(4.0)
+                                .child(low.grow(1.0).min_w(0.0))
+                                .child(high.grow(1.0).min_w(0.0)),
+                        );
+                    }
+                    _ => {
+                        let input = TextInput::new(&form.min)
+                            .label("Version")
+                            .placeholder("14.0")
+                            .plain()
+                            .height(ROW_H)
+                            .width(None)
+                            .on_edit(move |s: &mut State| s.component_version_min_mut(index))
+                            .on_change(move |s: &mut State, _tx: &mut Tx| {
+                                s.apply_component_version(index)
+                            })
+                            .build(k);
+                        options = options.child(s.component_input_row(k, "Version", input));
+                    }
+                }
+                if let Some(error) = form.error() {
+                    options =
+                        options.child(text(error).font(k.ty.text_xsmall).color(k.c.danger.fg));
+                } else if let Ok(Some(constraint)) = form.constraint() {
+                    options = options.child(s.mod_faint(k, format!("Matches {constraint}")));
+                }
+            }
+        }
+        let remove_path = path.to_path_buf();
+        options = options.child(
+            Button::new("Remove from project")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .leading(icon(&OUTLINE_TRASH, 14.0).color(k.c.danger.fg))
+                .on_press(move |s: &mut State| s.remove_component(index, &remove_path))
+                .build(k)
+                .key(format!("component-remove:{index}")),
+        );
+        options
+    }
+
+    fn component_switch_row(&self, k: &Kit, label: &str, control: El) -> El {
+        let s = self;
+        row()
+            .w_full()
+            .h(ROW_H)
+            .gap(8.0)
+            .center_y()
+            .child(s.mod_muted(k, label.to_owned()).grow(1.0))
+            .child(control)
+    }
+
+    fn component_select_row(&self, k: &Kit, label: &str, control: El) -> El {
+        let s = self;
+        row()
+            .w_full()
+            .min_h(ROW_H)
+            .gap(8.0)
+            .center_y()
+            .child(s.mod_muted(k, label.to_owned()).w(64.0))
+            .child(control.grow(1.0).min_w(0.0))
+    }
+
+    fn component_input_row(&self, k: &Kit, label: &str, control: El) -> El {
+        let s = self;
+        row()
+            .w_full()
+            .min_h(ROW_H)
+            .gap(8.0)
+            .center_y()
+            .child(s.mod_muted(k, label.to_owned()).w(64.0))
+            .child(control.grow(1.0).min_w(0.0))
     }
 
     fn sidebar_problems(&self, path: &Path, open: bool) -> (usize, bool) {
@@ -236,108 +603,6 @@ impl State {
             .fold((0, false), |(count, error), problem| {
                 (count + 1, error || problem.error)
             })
-    }
-
-    fn sidebar_library_section(&self, k: &Kit) -> El {
-        let s = self;
-        let collapsed = s.collapsed.contains("sidebar:library");
-        let groups = library::groups(s.document_kind(), &s.library_query.text, &s.catalog);
-        let total: usize = groups.iter().map(|group| group.entries.len()).sum();
-        let mut section = col()
-            .key("sidebar:library-section")
-            .w_full()
-            .min_h(0.0)
-            .gap(4.0)
-            .grow(if collapsed { 0.0 } else { 1.0 })
-            .child(s.sidebar_disclosure(
-                k,
-                "sidebar:library".to_owned(),
-                "Library",
-                s.mod_heading(k, "Library"),
-                (total > 0).then(|| s.mod_faint(k, total.to_string())),
-                collapsed,
-            ));
-        if collapsed {
-            return section;
-        }
-        section = section.child(s.sidebar_filter_field(k));
-        let filtering = !s.library_query.text.is_empty();
-        let body = if matches!(s.document_kind(), None | Some(Kind::Config)) {
-            s.mod_empty(k, "Open a policy", "to browse its definitions")
-        } else if matches!(s.defs, Defs::Idle | Defs::Loading) {
-            s.mod_empty(
-                k,
-                "Loading definitions",
-                "This takes a moment the first time",
-            )
-        } else if matches!(s.defs, Defs::Failed(_)) {
-            s.mod_empty(
-                k,
-                "Definitions unavailable",
-                "See the status bar for details",
-            )
-        } else if groups.is_empty() {
-            s.mod_empty(k, "No matches", "Try another search")
-        } else {
-            s.sidebar_library_groups(k, groups, filtering)
-        };
-        section.child(
-            col()
-                .key("sidebar:library-body")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(body),
-        )
-    }
-
-    fn sidebar_filter_field(&self, k: &Kit) -> El {
-        let s = self;
-        let quiet = s.sidebar_quiet_palette(k);
-        let mut field = TextInput::new(&s.library_query)
-            .placeholder("Filter definitions")
-            .leading_icon(&MAGNIFYING_GLASS)
-            .plain()
-            .height(ROW_H)
-            .width(None)
-            .on_edit(|s: &mut State| s.library_filter_mut());
-        if !s.library_query.text.is_empty() {
-            field = field.trailing(s.sidebar_clear_filter(k));
-        }
-        field.build(&quiet).key("library-filter")
-    }
-
-    fn sidebar_library_groups(&self, k: &Kit, groups: Vec<library::Group>, filtering: bool) -> El {
-        let s = self;
-        let mut body = col().w_full().gap(2.0);
-        for group in groups {
-            let key = format!("library:{}", group.header);
-            let collapsed = !filtering && s.collapsed.contains(&key);
-            let count = group.entries.len();
-            body = body.child(
-                s.sidebar_disclosure(
-                    k,
-                    key,
-                    group.header,
-                    text(group.header)
-                        .font(k.ty.text_small_medium)
-                        .color(k.c.text_weak)
-                        .group_color(k.c.text_base),
-                    Some(s.mod_faint(k, count.to_string())),
-                    collapsed,
-                ),
-            );
-            if collapsed {
-                continue;
-            }
-            for entry in group.entries {
-                body = body.child(s.sidebar_entry_row(k, entry));
-            }
-        }
-        body
     }
 }
 
@@ -473,59 +738,5 @@ impl State {
             item = item.child(end);
         }
         item
-    }
-    fn sidebar_quiet_palette(&self, k: &Kit) -> Kit {
-        let mut quiet = k.clone();
-        quiet.c.text_base = k.c.text_weak;
-        quiet.c.icon_muted = k.c.icon_faint;
-        quiet
-    }
-    fn sidebar_clear_filter(&self, k: &Kit) -> El {
-        el().size(20.0, 20.0)
-            .radius(RADIUS)
-            .center()
-            .hover(k.c.hover)
-            .press(k.c.pressed)
-            .focusable(true)
-            .label("Clear filter")
-            .cursor(Cursor::Pointer)
-            .on_press(|s: &mut State| s.clear_library_filter())
-            .child(icon(&XMARK_SMALL, 16.0).color(k.c.icon_muted))
-    }
-    fn sidebar_entry_row(&self, k: &Kit, entry: library::Entry) -> El {
-        let target = entry.target;
-        let title = entry.title;
-        let press_title = title.clone();
-        let press_target = target.clone();
-        row()
-            .key(format!("entry:{target}"))
-            .w_full()
-            .h(ROW_H)
-            .px(8.0)
-            .gap(8.0)
-            .center_y()
-            .radius(RADIUS)
-            .hover_group()
-            .hover(k.c.hover)
-            .press(k.c.pressed)
-            .focusable(true)
-            .label(format!("Add {title}"))
-            .cursor(Cursor::Pointer)
-            .help(target)
-            .on_press(move |s: &mut State| s.pick_library(&press_target, &press_title))
-            .child(
-                text(title)
-                    .font(k.ty.text_small)
-                    .color(k.c.text_weak)
-                    .group_color(k.c.text_base)
-                    .truncate()
-                    .grow(1.0)
-                    .min_w(0.0),
-            )
-            .child(
-                icon(&PLUS_SMALL, 16.0)
-                    .color(k.c.icon_muted)
-                    .group_opacity(0.0, 1.0),
-            )
     }
 }

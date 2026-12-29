@@ -103,7 +103,13 @@ impl State {
             View::Form => s.view_keyed("body-form", s.form_view(ctx)),
             View::Source => s.view_keyed("body-source", s.source_view(ctx)),
         };
-        panel.child(body).child(s.problems_view(ctx))
+        let panel = panel.child(body);
+        let panel = if matches!(s.document_kind(), Some(crate::document::Kind::Policy(_))) {
+            panel.child(s.library_bar_view(ctx))
+        } else {
+            panel
+        };
+        panel.child(s.problems_view(ctx))
     }
 }
 

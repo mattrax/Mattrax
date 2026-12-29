@@ -37,15 +37,19 @@ impl State {
                         .key("reload"),
                 );
             }
-            if s.doc.as_ref().is_some_and(|doc| doc.dirty) {
-                trailing = trailing.child(
-                    Button::new("Save")
-                        .variant(ButtonVariant::Submit)
-                        .on_press(|s: &mut State, tx: &mut Tx| s.save(tx))
-                        .build(k)
-                        .key("save"),
-                );
+            let dirty = s.doc.as_ref().is_some_and(|doc| doc.dirty);
+            let mut save = Button::new("Save")
+                .variant(ButtonVariant::Submit)
+                .disabled(!dirty)
+                .on_press(|s: &mut State, tx: &mut Tx| s.save(tx))
+                .build(k)
+                .key("save")
+                .opacity(if dirty { 1.0 } else { 0.0 })
+                .opacity_motion(SIDE_SPRING);
+            if !dirty {
+                save = save.a11y_hidden();
             }
+            trailing = trailing.child(save);
             trailing = trailing.child(s.toolbar_segmented(k));
         }
         trailing = trailing.child(s.toolbar_inspector_toggle(k));

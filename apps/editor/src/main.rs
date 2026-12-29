@@ -11,7 +11,7 @@ mod ui;
 
 use std::path::PathBuf;
 
-use rune::{App, AppSpec};
+use rune::{App, AppSpec, CloseResponse, QuitResponse};
 
 use state::State;
 
@@ -28,7 +28,24 @@ fn main() {
     );
     spec.fonts = rune_theme_opencode::FONTS;
     spec.families = rune_theme_opencode::FAMILIES;
-    let app = ui::menus::install(App::new(spec));
+    let app = App::new(spec)
+        .on_close_request(|s: &mut State, _tx| {
+            if s.has_unsaved() {
+                s.require_save("quitting");
+                CloseResponse::Defer
+            } else {
+                CloseResponse::Close
+            }
+        })
+        .on_quit_request(|s: &mut State, _tx| {
+            if s.has_unsaved() {
+                s.require_save("quitting");
+                QuitResponse::Defer
+            } else {
+                QuitResponse::Quit
+            }
+        });
+    let app = ui::menus::install(app);
     let handle = app.handle();
     app.init(move || State::start(handle, initial, preload))
         .run();

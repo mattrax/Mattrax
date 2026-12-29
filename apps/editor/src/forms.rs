@@ -96,7 +96,7 @@ pub fn config(json: &Value) -> Vec<Section> {
         definition
     });
     let mut definitions = definition.settings.clone();
-    let policies = take_setting(&mut definitions, "policies");
+    let _ = take_setting(&mut definitions, "policies");
     let definition_rows = take_setting(&mut definitions, "definitions");
     let mut tenant = take_setting(&mut definitions, "tenant");
     let tenant_json = json.get("tenant");
@@ -162,16 +162,6 @@ pub fn config(json: &Value) -> Vec<Section> {
                 definition,
             ));
         }
-    }
-    if let Some(policies) = policies {
-        sections.push(config_section(
-            "Policies",
-            "policies",
-            "",
-            vec![policies],
-            Vec::new(),
-            definition,
-        ));
     }
     if let Some(definition_rows) = definition_rows {
         sections.push(config_section(

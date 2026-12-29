@@ -21,6 +21,7 @@ pub mod form;
 pub mod glyphs;
 pub mod home;
 pub mod inspector;
+pub mod library;
 pub mod logos;
 pub mod menus;
 pub mod problems;
