@@ -11,6 +11,7 @@
 pub mod actions;
 mod apple;
 mod audit;
+mod base;
 mod ci;
 mod cli;
 mod cloud;
@@ -25,21 +26,22 @@ mod net;
 mod properties;
 mod race;
 mod saml;
-mod seams;
 mod services;
 pub mod tear;
 pub mod trial;
-mod util;
 pub mod world;
 
-pub use actions::{Action, Actor, EnrollTwist, Grant, Role};
+pub use actions::{Action, EnrollTwist};
+pub use base::config::{Provider, REPLICAS, ServicesMode, WorldConfig};
+pub use base::failure::Failure;
+pub use base::people::{Actor, Grant, Role};
 pub use creators::Creator;
 pub use model::{
     ActionRun, ChoiceRun, Recorded, RecordedRun, explore_choices, property_of, replay_choices,
     shrink_choices,
 };
-pub use trial::{REPLICAS, Trace, explore, replay, replay_run, shrink};
-pub use world::{Failure, Provider, ServicesMode, World, WorldConfig};
+pub use trial::{Trace, explore, replay, replay_run, shrink};
+pub use world::World;
 
 /// The notable events every bounded run must reach, under tear and under
 /// `cargo test` (the random trials, the choice trials and the recorded

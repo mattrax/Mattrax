@@ -15,10 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mttx_services_sdk::{AccessReply, AccessRequest, CloudRequest, Outcome as CloudOutcome};
 
-use crate::actions::Actor;
+use crate::base::config::ServicesMode;
+use crate::base::failure::Failure;
+use crate::base::people::Actor;
 use crate::cloud::FREE_DEVICES;
 use crate::services::{DashboardEntry, account};
-use crate::world::{Failure, ServicesMode, World};
+use crate::world::World;
 
 /// A check of the Cloud Services allowance.
 pub(crate) struct AllowanceCheck {

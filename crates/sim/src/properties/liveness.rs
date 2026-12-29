@@ -5,7 +5,8 @@ use mttx_authz::{Server, Sweep, System};
 use mttx_domain::audit::SystemTask;
 
 use crate::apple::REPUSH_SECONDS;
-use crate::world::{Failure, World};
+use crate::base::failure::Failure;
+use crate::world::World;
 
 impl World {
     /// Liveness after healing: every action on a device the server can still

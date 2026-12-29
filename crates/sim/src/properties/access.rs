@@ -1,8 +1,9 @@
 //! Effective access (02, 03), tenant list soundness (03), activation is atomic
 //! (04) and always administrable (03, 04), probed through the API.
 
-use crate::actions::{Actor, Role};
-use crate::world::{Auth, Failure, World, expect, expect_denied};
+use crate::base::failure::{Auth, Failure, expect, expect_denied};
+use crate::base::people::{Actor, Role};
+use crate::world::World;
 use http::Method;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};

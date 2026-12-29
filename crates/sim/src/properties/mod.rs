@@ -21,7 +21,8 @@ pub(crate) mod stored;
 
 pub(crate) use services::AllowanceCheck;
 
-use crate::world::{Failure, World};
+use crate::base::failure::Failure;
+use crate::world::World;
 
 impl World {
     /// The properties checked after every step. They read the world through the

@@ -6,8 +6,8 @@
 use mttx_api_backend::identity::creation::SecretHash;
 use serde::{Deserialize, Serialize};
 
-use crate::actions::Actor;
-use crate::world::ServicesMode;
+use crate::base::config::ServicesMode;
+use crate::base::people::Actor;
 
 /// The operator's setup secret.
 pub(crate) const OPERATOR_SECRET: &str = "sim-operator-setup-secret";

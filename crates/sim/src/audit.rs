@@ -25,8 +25,8 @@ use mttx_domain::audit::{
 };
 use mttx_domain::{AuditEventId, DeviceState, TenantId, Timestamp};
 
-use crate::Failure;
-use crate::actions::Actor;
+use crate::base::failure::Failure;
+use crate::base::people::Actor;
 use crate::ci::CiAction;
 use crate::world::{TenantModel, World};
 

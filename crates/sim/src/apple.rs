@@ -23,16 +23,16 @@ use mttx_testkit::{Credential, TestRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Actor, Extras, Role};
+use crate::actions::{Action, Extras};
+use crate::base::config::PUBLIC_URL;
+use crate::base::failure::{Auth, Failure, expect, expect_code};
+use crate::base::people::{Actor, Role};
+use crate::base::seams::Prng;
+use crate::base::seams::SimEntropy;
+use crate::base::util::lock;
 use crate::properties::judge_unrecorded_checkin;
 use crate::race::id_of;
-use crate::seams::SimEntropy;
-use crate::trial::Prng;
-use crate::util::lock;
-use crate::world::{
-    ActionModel, Auth, Ctx, DeploymentModel, DeviceModel, Failure, PUBLIC_URL, Platform,
-    ServerDevice, World, expect, expect_code,
-};
+use crate::world::{ActionModel, Ctx, DeploymentModel, DeviceModel, Platform, ServerDevice, World};
 
 /// The topic in the APNs certificate every tenant gets.
 const APPLE_TOPIC: &str = "com.apple.mgmt.sim";
@@ -1977,7 +1977,7 @@ impl World {
             )
             .await?;
         if !allowed {
-            crate::world::expect_denied(&reply, "effective-access")?;
+            crate::base::failure::expect_denied(&reply, "effective-access")?;
             return Ok(());
         }
         let code = reply.code();
@@ -2094,7 +2094,7 @@ impl World {
             )
             .await?;
         let Some(before) = before else {
-            crate::world::expect_denied(&reply, "effective-access")?;
+            crate::base::failure::expect_denied(&reply, "effective-access")?;
             return Ok(());
         };
         let finished = ["completed_at", "failed_at", "cancelled_at"]

@@ -4,8 +4,9 @@
 use mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER;
 use mttx_domain::TenantId;
 
+use crate::base::failure::Failure;
 use crate::creators::{CreatedBy, operator_subject};
-use crate::world::{Failure, World};
+use crate::world::World;
 
 impl World {
     /// Every tenant the depot holds, deleted or not, was created with a credential

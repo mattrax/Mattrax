@@ -13,13 +13,14 @@ use mttx_testkit::{Credential, TestRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Actor, Extras, Role};
+use crate::actions::{Action, Extras};
+use crate::base::config::PUBLIC_URL;
+use crate::base::failure::{Auth, Failure, Reply, expect, expect_denied};
+use crate::base::people::{Actor, Role};
+use crate::base::seams::Prng;
 use crate::faults::Task;
 use crate::race::id_of;
-use crate::trial::Prng;
-use crate::world::{
-    Auth, DeploymentModel, Failure, PUBLIC_URL, Reply, World, expect, expect_denied,
-};
+use crate::world::{DeploymentModel, World};
 
 /// The files a configuration can reference, each small enough to upload whole.
 pub(crate) const FILES: [&[u8]; 3] = [b"sim icon one", b"sim icon two", b"sim icon three"];

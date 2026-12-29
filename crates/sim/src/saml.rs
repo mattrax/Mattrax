@@ -32,11 +32,14 @@ use saml::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Actor, Extras, Role};
-use crate::seams::{SimEntropy, splitmix};
-use crate::trial::Prng;
-use crate::util::lock;
-use crate::world::{Ctx, Failure, PUBLIC_URL, Reply, SESSION_COOKIE, World};
+use crate::actions::{Action, Extras};
+use crate::base::config::PUBLIC_URL;
+use crate::base::failure::{Failure, Reply};
+use crate::base::people::{Actor, Role};
+use crate::base::seams::Prng;
+use crate::base::seams::{SimEntropy, splitmix};
+use crate::base::util::lock;
+use crate::world::{Ctx, SESSION_COOKIE, World};
 
 /// The IdP's entity ID, which every assertion's `Issuer` names.
 pub const IDP_ENTITY_ID: &str = "https://saml.example.test/idp";

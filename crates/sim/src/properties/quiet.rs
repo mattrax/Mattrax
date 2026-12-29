@@ -4,7 +4,8 @@
 //! connections, such as a stream or timer nobody cancelled, fails the step as
 //! `no-quiet`.
 
-use crate::world::{Failure, World};
+use crate::base::failure::Failure;
+use crate::world::World;
 
 impl World {
     /// Drains background work and checks that nothing else is still running.

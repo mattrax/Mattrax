@@ -6,10 +6,11 @@
 //! the state the world is in. The plain `act` choice still runs alongside,
 //! so the goal's chain is interleaved with everything else.
 
-use crate::actions::{Action, Actor, EnrollTwist, Extras, Grant, Job, Role};
+use crate::actions::{Action, EnrollTwist, Extras, Job};
+use crate::base::people::{Actor, Grant, Role};
+use crate::base::seams::Prng;
 use crate::creators::Creator;
 use crate::drafts::DraftAction;
-use crate::trial::Prng;
 use crate::world::{DeploymentModel, World};
 
 /// What a trial steers toward.
@@ -42,7 +43,7 @@ const GOALS: [(Goal, u64); 6] = [
 
 fn goal(world: &World) -> Goal {
     let total: u64 = GOALS.iter().map(|(_, weight)| weight).sum();
-    let mut draw = crate::seams::splitmix(world.seed ^ 0x6041_0000) % total;
+    let mut draw = crate::base::seams::splitmix(world.seed ^ 0x6041_0000) % total;
     for (goal, weight) in GOALS {
         if draw < weight {
             return goal;

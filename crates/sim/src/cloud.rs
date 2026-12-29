@@ -24,9 +24,9 @@ use mttx_services_sdk::{
 use serde_json::json;
 use tokio::sync::oneshot;
 
+use crate::base::config::SERVICES_URL;
 use crate::net::REPLICA_HEADER;
 use crate::services::ServicesFake;
-use crate::world::SERVICES_URL;
 
 /// The devices a hosted tenant without a live subscription may have, Cloud Services'
 /// `FREE_DEVICES`. Landing defaults to 5; the simulation allows 1 so a short trial

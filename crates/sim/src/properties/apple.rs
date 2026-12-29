@@ -2,7 +2,8 @@
 //! no record for answers only Authenticate.
 
 use crate::apple::Raw;
-use crate::world::{DeviceModel, Failure};
+use crate::base::failure::Failure;
+use crate::world::DeviceModel;
 
 /// A check-in from a device the server holds no record for is answered only
 /// for Authenticate: any other message is refused as an unknown device.

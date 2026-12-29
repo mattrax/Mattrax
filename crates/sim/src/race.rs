@@ -12,11 +12,11 @@ use http::Method;
 use mttx_testkit::Credential;
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Actor, Role};
+use crate::actions::Action;
+use crate::base::failure::{Auth, Failure, Reply};
+use crate::base::people::{Actor, Role};
 use crate::faults::Task;
-use crate::world::{
-    Auth, DeploymentModel, Failure, Intent, Reply, TenantModel, World, deploy_access,
-};
+use crate::world::{DeploymentModel, Intent, TenantModel, World, deploy_access};
 use mttx_domain::{DeploymentId, DeviceActionKind, DevicePlatform};
 
 /// One action's request, built from the model as it stood before anything was
@@ -579,7 +579,7 @@ impl World {
         reply: &Reply,
         before: Option<bool>,
     ) -> Result<(), Failure> {
-        if crate::world::refreshing(reply) {
+        if crate::base::failure::refreshing(reply) {
             self.coverage.insert("session-refreshing");
             return Ok(());
         }

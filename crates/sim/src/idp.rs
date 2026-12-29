@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::base::config::{CLIENT_ID, ISSUER};
 use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -19,14 +20,8 @@ use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::{IssuerKeys, discovery};
 use serde_json::{Value, json};
 
-/// The issuer of the tenants' own OIDC provider, `sso`.
-pub const ISSUER: &str = "https://sso.example.test";
 /// The host the tenants' IdP's endpoints live on.
 pub const HOST: &str = "sso.example.test";
-/// The client ID the tenants' `sso` provider is configured with.
-pub const CLIENT_ID: &str = "mattrax";
-/// The ID of the tenants' own OIDC provider in every generated configuration.
-pub const PROVIDER_ID: &str = "sso";
 /// How long an ID token Cloud Services mints for `mttx` lives.
 const ACCOUNT_TOKEN_LIFETIME: i64 = 300;
 /// How long a creation grant from Cloud Services lives.

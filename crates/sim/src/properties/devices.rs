@@ -4,8 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::actions::Role;
-use crate::world::{Auth, Failure, World, expect};
+use crate::base::failure::{Auth, Failure, expect};
+use crate::base::people::Role;
+use crate::world::World;
 use http::Method;
 use mttx_depot::CommandState;
 use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, still_managed};

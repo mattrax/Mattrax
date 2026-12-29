@@ -21,8 +21,8 @@ use tear_host::{
 };
 
 use crate::actions::Action;
+use crate::base::seams::Prng;
 use crate::model::{Input, Node, SimModel};
-use crate::trial::Prng;
 
 /// The test's id.
 pub const TEST_ID: &str = "mattrax";

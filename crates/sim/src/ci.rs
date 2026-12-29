@@ -26,9 +26,12 @@ use p256::elliptic_curve::Generate as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Actor, Extras, Role};
-use crate::trial::Prng;
-use crate::world::{Ctx, DeploymentModel, Failure, PUBLIC_URL, Reply, World};
+use crate::actions::{Action, Extras};
+use crate::base::config::PUBLIC_URL;
+use crate::base::failure::{Failure, Reply};
+use crate::base::people::{Actor, Role};
+use crate::base::seams::Prng;
+use crate::world::{Ctx, DeploymentModel, World};
 
 /// The audience a token provider names when it isn't the default.
 const CUSTOM_AUDIENCE: &str = "https://ci.mattrax.test";
@@ -107,7 +110,7 @@ impl CiAudience {
             Self::Default => PUBLIC_URL.to_owned(),
             Self::Custom => CUSTOM_AUDIENCE.to_owned(),
             Self::Wrong => WRONG_AUDIENCE.to_owned(),
-            Self::SignIn => crate::idp::CLIENT_ID.to_owned(),
+            Self::SignIn => crate::base::config::CLIENT_ID.to_owned(),
         }
     }
 }

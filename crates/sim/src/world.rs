@@ -3,8 +3,15 @@
 //! step. Everything runs on the calling task, so a trial is a pure function of
 //! its seed and its actions.
 
+use crate::base::config::{
+    PUBLIC_HOST, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode, TENANT_NAME,
+    WorldConfig, config_json, sso_provider,
+};
+use crate::base::failure::{
+    Auth, Failure, Reply, confirmed, expect, expect_code, expect_denied, refreshing,
+};
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,19 +27,20 @@ use mttx_domain::{
 };
 use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey, TestRequest};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::actions::Action;
 use crate::actions::EnrollTwist;
 use crate::actions::Extras;
-use crate::actions::{Action, Actor, Grant, Role};
+use crate::base::people::{Actor, Grant, Role};
+use crate::base::seams::{Background, SimEntropy, VirtualClock};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
 use crate::creators::{CreatedBy, Creator, OPERATOR_SECRET, WRONG_SECRET};
 use crate::faults::{CrashGate, Sched};
-use crate::idp::{self, SimIdp};
+use crate::idp;
+use crate::idp::SimIdp;
 use crate::net::Net;
 use crate::race::{Prepared, genesis_of, id_of};
-use crate::seams::{Background, SimEntropy, VirtualClock};
 use android_dm_policy::DeviceFacts;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
@@ -48,15 +56,11 @@ use mttx_domain::EntropyRng;
 use mttx_services_sdk::Allowance;
 use mttx_testkit::{DeviceKey, EnrollmentStart};
 
-/// The public URL the replicas answer for. DPoP proofs name it.
-pub const PUBLIC_URL: &str = "http://mattrax.test";
-pub(crate) const PUBLIC_HOST: &str = "mattrax.test";
 const CLI_CREDENTIALS: &str = "/home/sim/.config/mattrax/credentials.json";
 
 const CRYPTO_KEY: [u8; 32] = [7; 32];
 /// The home tenant's administrator, who is none of the actors.
 const HOME_ADMIN: &str = "operator@example.test";
-pub(crate) const TENANT_NAME: &str = "Acme";
 pub(crate) const EVIL_ORIGIN: &str = "https://evil.example";
 pub(crate) const SESSION_COOKIE: &str = "__Host-mattrax_session";
 /// The server provider's `max_session_age` (the default, 12 hours).
@@ -93,28 +97,6 @@ pub const MAX_ADVANCE: u64 = 2 * 24 * 3600;
 
 /// The most days one `AgeDays` step moves the clock: past the 90-day default retention.
 pub const MAX_AGE_DAYS: u64 = 120;
-
-/// A property that failed, and where.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Failure {
-    pub property: &'static str,
-    pub detail: String,
-}
-
-impl Failure {
-    pub(crate) fn new(property: &'static str, detail: impl fmt::Display) -> Self {
-        Self {
-            property,
-            detail: detail.to_string(),
-        }
-    }
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} failed: {}", self.property, self.detail)
-    }
-}
 
 /// The world's own record of what each tenant should look like.
 #[derive(Clone, Debug)]
@@ -412,47 +394,6 @@ impl TenantModel {
     }
 }
 
-/// The authentication a request carries.
-#[derive(Clone, Copy)]
-pub(crate) enum Auth<'a> {
-    /// A session bearer token with a DPoP proof.
-    Bearer(&'a Credential),
-    /// A browser's session cookie, sent with an `Origin` header.
-    Cookie(&'a Credential, &'a str),
-}
-
-/// A response: its status and its JSON body (or `null` when it isn't JSON).
-#[derive(Clone)]
-pub(crate) struct Reply {
-    pub status: u16,
-    pub headers: http::HeaderMap,
-    pub body: Value,
-}
-
-impl Reply {
-    pub(crate) fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).and_then(|value| value.to_str().ok())
-    }
-
-    /// The error code in the response's JSON body, when it has one.
-    pub(crate) fn code(&self) -> Option<&str> {
-        self.body.get("code").and_then(Value::as_str)
-    }
-
-    /// The value of the cookie `name` this response sets.
-    pub(crate) fn cookie(&self, name: &str) -> Option<String> {
-        self.headers
-            .get_all(http::header::SET_COOKIE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .find_map(|value| {
-                let (pair, _) = value.split_once(';').unwrap_or((value, ""));
-                let (key, value) = pair.split_once('=')?;
-                (key == name && !value.is_empty()).then(|| value.to_owned())
-            })
-    }
-}
-
 pub(crate) struct Replica {
     pub state: Arc<ApiState>,
     pub authority: Authority,
@@ -487,69 +428,6 @@ impl Replica {
 impl Drop for Replica {
     fn drop(&mut self) {
         self.connection.abort();
-    }
-}
-
-/// How a world's server uses Cloud Services, chosen from the seed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ServicesMode {
-    /// `MATTRAX_SERVICES=off`.
-    Off,
-    /// A self-hosted server connected to Cloud Services.
-    SelfHosted,
-    /// Mattrax Cloud: Cloud Services lists the server's key as hosted.
-    Cloud,
-}
-
-/// The provider the people sign in through. There is no server-level
-/// provider: a tenant's own OIDC provider, or the built-in `mattrax`, which
-/// needs Cloud Services.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Provider {
-    /// Each tenant's own OIDC provider, `sso`, on the world's IdP. Every
-    /// tenant names the same identity, so one session serves them all.
-    Tenant,
-    /// Mattrax SSO, the built-in `mattrax` provider on Cloud Services.
-    Mattrax,
-}
-
-/// The environment a world starts with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorldConfig {
-    pub services: ServicesMode,
-    pub provider: Provider,
-}
-
-impl Default for WorldConfig {
-    fn default() -> Self {
-        Self {
-            services: ServicesMode::Off,
-            provider: Provider::Tenant,
-        }
-    }
-}
-
-impl WorldConfig {
-    /// Most seeds keep Cloud Services off, which exercises the most flows; the
-    /// rest cover a self-hosted server, Mattrax SSO and Mattrax Cloud.
-    pub fn from_seed(seed: u64) -> Self {
-        match crate::seams::splitmix(seed ^ 0x5EED_C0DE) % 8 {
-            0..=3 => Self::default(),
-            4 | 5 => Self {
-                services: ServicesMode::SelfHosted,
-                provider: Provider::Tenant,
-            },
-            6 => Self {
-                services: ServicesMode::SelfHosted,
-                provider: Provider::Mattrax,
-            },
-            _ => Self {
-                services: ServicesMode::Cloud,
-                provider: Provider::Mattrax,
-            },
-        }
     }
 }
 
@@ -728,11 +606,6 @@ pub struct World {
     pub(crate) audit: crate::audit::AuditLedger,
 }
 
-/// Cloud Services' base URL in every world.
-pub const SERVICES_URL: &str = "https://services.test";
-/// Cloud Services' host.
-pub const SERVICES_HOST: &str = "services.test";
-
 impl World {
     /// Builds `replicas` servers on one in-memory depot, with the environment
     /// the seed picks, and signs every actor in.
@@ -867,7 +740,7 @@ impl World {
         let mut config = json!({ "tenant": {
             "id": id,
             "name": "Home",
-            "access": [{ "provider": idp::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
+            "access": [{ "provider": crate::base::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
         } });
         config["tenant"]["providers"] = json!([sso_provider()]);
         let reply = self
@@ -889,7 +762,10 @@ impl World {
     /// The identity key of the people's provider, as sessions record it.
     pub(crate) fn people_identity(&self) -> String {
         match self.config().provider {
-            Provider::Tenant => mttx_config_schema::oidc_identity(idp::ISSUER, idp::CLIENT_ID),
+            Provider::Tenant => mttx_config_schema::oidc_identity(
+                crate::base::config::ISSUER,
+                crate::base::config::CLIENT_ID,
+            ),
             Provider::Mattrax => self
                 .replicas
                 .iter()
@@ -901,7 +777,7 @@ impl World {
     /// The provider ID access entries for the people name.
     pub(crate) fn people_provider(&self) -> &'static str {
         match self.config().provider {
-            Provider::Tenant => idp::PROVIDER_ID,
+            Provider::Tenant => crate::base::config::PROVIDER_ID,
             Provider::Mattrax => mttx_config_schema::MATTRAX_PROVIDER,
         }
     }
@@ -915,7 +791,7 @@ impl World {
             tenant.or(self.home.as_ref().map(TenantId::as_str)),
         ) {
             (Provider::Tenant, Some(tenant)) => json!({
-                "provider": idp::PROVIDER_ID,
+                "provider": crate::base::config::PROVIDER_ID,
                 "tenant": tenant,
                 "return_to": "/",
             }),
@@ -957,7 +833,7 @@ impl World {
         let identity =
             sign_in::identity_from_claims(&self.people_identity(), email.as_str(), &claims);
         let origin = match &self.home {
-            Some(home) => Origin::Tenant(home.clone(), idp::PROVIDER_ID.to_owned()),
+            Some(home) => Origin::Tenant(home.clone(), crate::base::config::PROVIDER_ID.to_owned()),
             None => Origin::Mattrax,
         };
         let sealed = state
@@ -3469,54 +3345,6 @@ pub(crate) fn deploy_access(creator: Actor, grants: &[Grant]) -> BTreeMap<Actor,
     access
 }
 
-/// Whether the server said another request is refreshing the session.
-pub(crate) fn refreshing(reply: &Reply) -> bool {
-    reply.status == 503 && reply.code() == Some("session-refreshing")
-}
-
-/// Whether a handoff decision confirmed it.
-pub(crate) fn confirmed(reply: &Reply) -> bool {
-    (200..300).contains(&reply.status) && reply.body == json!("confirmed")
-}
-
-pub(crate) fn expect(
-    reply: &Reply,
-    property: &'static str,
-    ok: impl Fn(u16) -> bool,
-) -> Result<(), Failure> {
-    if ok(reply.status) {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            property,
-            format!("status {} with body {}", reply.status, reply.body),
-        ))
-    }
-}
-
-pub(crate) fn expect_denied(reply: &Reply, property: &'static str) -> Result<(), Failure> {
-    expect(reply, property, |status| status == 403 || status == 404)
-}
-
-pub(crate) fn expect_code(
-    reply: &Reply,
-    status: u16,
-    code: &str,
-    property: &'static str,
-) -> Result<(), Failure> {
-    if reply.status == status && reply.code() == Some(code) {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            property,
-            format!(
-                "status {} with body {}, expected {status} {code}",
-                reply.status, reply.body
-            ),
-        ))
-    }
-}
-
 impl World {
     /// A configuration whose access grants `access` through the people's
     /// provider, with each module's part from `extras`.
@@ -3543,43 +3371,4 @@ impl World {
         crate::saml::extend_config(self, tenant.as_str(), extras, &mut config);
         config
     }
-}
-
-/// The tenants' own OIDC provider, a public client on the world's IdP.
-pub(crate) fn sso_provider() -> Value {
-    json!({
-        "id": idp::PROVIDER_ID,
-        "name": "Acme SSO",
-        "oidc": { "issuer": idp::ISSUER, "client_id": idp::CLIENT_ID },
-    })
-}
-
-/// A configuration whose access grants `access` through the people's provider.
-pub(crate) fn config_json(
-    provider: Provider,
-    tenant: &str,
-    access: &BTreeMap<Actor, Role>,
-    max_devices: Option<u32>,
-    android: bool,
-) -> Value {
-    let id = match provider {
-        Provider::Tenant => idp::PROVIDER_ID,
-        Provider::Mattrax => mttx_config_schema::MATTRAX_PROVIDER,
-    };
-    let entries: Vec<Value> = access
-        .iter()
-        .map(|(actor, role)| json!({ "provider": id, "email": actor.email(), "role": role.name() }))
-        .collect();
-    let mut config = json!({ "tenant": { "id": tenant, "name": TENANT_NAME, "access": entries } });
-    if provider == Provider::Tenant {
-        config["tenant"]["providers"] = json!([sso_provider()]);
-    }
-    if let Some(max_devices) = max_devices {
-        config["tenant"]["max_devices"] = json!(max_devices);
-    }
-    if android {
-        config["tenant"]["android"] =
-            json!({ "enrollment": { "mode": ManagementMode::DeviceOwner.as_str() } });
-    }
-    config
 }

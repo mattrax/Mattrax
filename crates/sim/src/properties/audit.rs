@@ -12,11 +12,12 @@ use mttx_config_schema::DEFAULT_AUDIT_RETENTION_DAYS;
 use mttx_domain::audit::{AuditData, AuditEvent, AuditFilter, AuditKind, query};
 use mttx_domain::{AuditEventId, TenantId, Timestamp};
 
-use crate::actions::{Actor, Role};
 use crate::audit::{
     Names, OBSERVED, actor_key, denial_route, event_key, key, locked, poll_connections,
 };
-use crate::world::{Failure, World};
+use crate::base::failure::Failure;
+use crate::base::people::{Actor, Role};
+use crate::world::World;
 
 /// The most events one read pages through at a time.
 const PAGE: u32 = 500;

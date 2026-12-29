@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::util::lock;
+use crate::base::util::lock;
 use mttx_client::{Files, Mode};
 use mttx_domain::{Clock, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
