@@ -1070,7 +1070,11 @@ pub(super) async fn asset_response(
     let Some(asset) = manifest.asset_by_identifier(policy) else {
         return problem(StatusCode::NOT_FOUND, "not-found", "asset not found");
     };
-    let bytes = match state.storage.get(&asset_key(&tenant, &asset.sha256)).await {
+    let bytes = match state
+        .storage
+        .get(&crate::keys::apple_asset_key(&tenant, &asset.sha256))
+        .await
+    {
         Ok(Some(bytes)) => bytes,
         Ok(None) => {
             return problem(

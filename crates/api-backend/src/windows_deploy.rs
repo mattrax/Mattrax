@@ -10,7 +10,8 @@ use mttx_policy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::deployment_prepare::{invalid_issues, lint_issues, parse_issues};
+use crate::deployment_lint::{invalid_issues, lint_issues, parse_issues};
+use crate::keys::windows_bundle_key;
 use crate::state::ApiState;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,10 +28,6 @@ pub struct WindowsDeploymentBundle {
 pub struct PreparedWindows {
     pub bundle: WindowsDeploymentBundle,
     pub warnings: Vec<Issue>,
-}
-
-pub fn bundle_key(tenant: &TenantId, sha: &Sha256) -> String {
-    format!("tenants/{tenant}/windows/bundles/{}.json", sha.as_hex())
 }
 
 /// Compile every Windows policy in a config and lint the validated ones.
@@ -106,7 +103,7 @@ pub async fn store_windows_compilation(
     let sha = Sha256::from_bytes(&bytes);
     state
         .storage
-        .put(&bundle_key(tenant, &sha), &bytes)
+        .put(&windows_bundle_key(tenant, &sha), &bytes)
         .await
         .map_err(|error| format!("store Windows bundle: {error}"))?;
     Ok(Some(sha))
@@ -124,7 +121,7 @@ pub async fn load_bundle(
     };
     let bytes = state
         .storage
-        .get(&bundle_key(tenant, sha))
+        .get(&windows_bundle_key(tenant, sha))
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("Windows bundle {} is missing from storage", sha.as_hex()))?;

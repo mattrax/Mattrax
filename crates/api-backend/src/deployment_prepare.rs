@@ -10,15 +10,13 @@ use mttx_api::{Issue, Problem};
 use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
 use mttx_depot::SecretRejection;
 use mttx_domain::{FileInfo, SecretRef, Sha256, TenantId};
-use mttx_policy::{Invalid, Lint};
-use mttx_source::Diagnostic;
 use ruse::{Errors, StatusCode};
 
 use crate::android_deploy::{
     PreparedCompilation, prepare_android_compilation, store_android_compilation,
 };
 use crate::apple_deploy::{PreparedApple, prepare_apple_compilation, store_apple_compilation};
-use crate::handlers_deployments::{management_host_of, split_validation};
+use crate::deployment_lint::{management_host_of, split_validation};
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, invalid_config, problem_with};
 use crate::keys::config_key;
@@ -217,57 +215,6 @@ pub(crate) async fn prepare(
     let checked = check(state, tenant, config, stage)?;
     let compilation = compile(state, tenant, &checked, stage).await?;
     Ok((checked, compilation))
-}
-
-/// The validity errors a policy's parse diagnostics become, at `pointer`.
-pub(crate) fn parse_issues(
-    pointer: &str,
-    source: &str,
-    diagnostics: Vec<Diagnostic>,
-) -> Vec<Issue> {
-    diagnostics
-        .into_iter()
-        .map(|diagnostic| {
-            Issue::error(
-                "policy-parse",
-                pointer,
-                format!("{source}: {}", diagnostic.issue.message),
-            )
-        })
-        .collect()
-}
-
-/// The validity errors a policy that doesn't compile becomes, at `pointer`.
-pub(crate) fn invalid_issues(pointer: &str, source: &str, invalids: Vec<Invalid>) -> Vec<Issue> {
-    invalids
-        .into_iter()
-        .map(|invalid| {
-            Issue::error(
-                "policy-schema",
-                format!("{pointer}{}", invalid.pointer),
-                format!("{source}: {}", invalid.message),
-            )
-        })
-        .collect()
-}
-
-/// The warnings a policy's lints become, for the policy at `index`.
-pub(crate) fn lint_issues(index: usize, source: &str, lints: Vec<Lint>) -> Vec<Issue> {
-    lints
-        .into_iter()
-        .map(|lint| {
-            let detail = if lint.pointer.is_empty() {
-                lint.message
-            } else {
-                format!("{}: {}", lint.pointer, lint.message)
-            };
-            Issue::warning(
-                lint.code,
-                format!("/policies/{index}"),
-                format!("{source}: {detail}"),
-            )
-        })
-        .collect()
 }
 
 /// Stores a checked configuration. Content-addressed, so a refused or abandoned deployment leaves

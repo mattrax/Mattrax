@@ -5,6 +5,7 @@ use mttx_api::Issue;
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_domain::{Sha256, TenantId};
 
+use crate::keys::{android_declaration_key, android_manifest_key};
 use crate::state::ApiState;
 
 /// A validated, compiled deployment ready to persist.
@@ -97,19 +98,6 @@ pub async fn prepare_android_compilation(
     })
 }
 
-/// Storage key for a compiled Android declaration.
-pub fn declaration_key(tenant: &TenantId, sha: &Sha256) -> String {
-    format!(
-        "tenants/{tenant}/android/declarations/{}.json",
-        sha.as_hex()
-    )
-}
-
-/// Storage key for a compiled Android manifest.
-pub fn manifest_key(tenant: &TenantId, token: &Sha256) -> String {
-    format!("tenants/{tenant}/android/manifests/{}.json", token.as_hex())
-}
-
 /// Write the compiled declarations and manifest to storage before the deployment
 /// that references them is created. They are content-addressed, so a deployment
 /// that fails afterwards leaves only unreferenced objects.
@@ -119,7 +107,7 @@ pub async fn store_android_compilation(
     prepared: &PreparedCompilation,
 ) -> Result<(), String> {
     for declaration in &prepared.compilation.declarations {
-        let key = declaration_key(tenant, declaration.token());
+        let key = android_declaration_key(tenant, declaration.token());
         let bytes = serde_json::to_vec(declaration).map_err(|error| error.to_string())?;
         state
             .storage
@@ -131,7 +119,10 @@ pub async fn store_android_compilation(
     let manifest_bytes = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
     state
         .storage
-        .put(&manifest_key(tenant, &manifest.token), &manifest_bytes)
+        .put(
+            &android_manifest_key(tenant, &manifest.token),
+            &manifest_bytes,
+        )
         .await
         .map_err(|error| error.to_string())
 }

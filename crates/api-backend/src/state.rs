@@ -9,10 +9,9 @@ use std::time::Duration;
 
 use mttx_authz::Authority;
 use mttx_config_schema::{ResolvedConfig, ServerContext};
-use mttx_depot::{Depot, ObjectKind};
+use mttx_depot::Depot;
 use mttx_domain::{
-    Clock, Entropy, Identifier, Issue, SecretRef, Sha256, SystemClock, SystemEntropy, Tenant,
-    TenantId, Timestamp,
+    Clock, Entropy, Identifier, Issue, SecretRef, SystemClock, SystemEntropy, Tenant, Timestamp,
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
@@ -27,7 +26,6 @@ use crate::crypto::SecretCrypto;
 use crate::env::Env;
 use crate::fetch_cache::FetchCache;
 use crate::hosts::Hosts;
-use crate::keys::{config_key, file_key};
 use crate::management_key::ManagementKey;
 use crate::oidc::Issuers;
 use crate::providers::{ProviderRuntime, mattrax_runtime};
@@ -337,17 +335,5 @@ impl ApiState {
     /// Mattrax Cloud Services' URL, when it is on.
     pub fn services_url(&self) -> Option<&str> {
         self.settings.services_url.as_deref()
-    }
-}
-
-pub fn object_key(tenant: &TenantId, kind: ObjectKind, sha: &Sha256) -> String {
-    match kind {
-        ObjectKind::File => file_key(tenant, sha),
-        ObjectKind::Config => config_key(tenant, sha),
-        ObjectKind::AndroidManifest => crate::android_deploy::manifest_key(tenant, sha),
-        ObjectKind::AndroidDeclaration => crate::android_deploy::declaration_key(tenant, sha),
-        ObjectKind::AppleBundle => crate::apple_deploy::bundle_key(tenant, sha),
-        ObjectKind::AppleAsset => crate::apple_deploy::asset_key(tenant, sha.as_hex()),
-        ObjectKind::WindowsBundle => crate::windows_deploy::bundle_key(tenant, sha),
     }
 }

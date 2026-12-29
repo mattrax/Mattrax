@@ -18,7 +18,8 @@ use mttx_domain::{Sha256, TenantId};
 use mttx_policy::{Catalog, DocumentKind, Target, check_policy, compile_apple_yaml};
 use serde::{Deserialize, Serialize};
 
-use crate::deployment_prepare::{invalid_issues, lint_issues, parse_issues};
+use crate::deployment_lint::{invalid_issues, lint_issues, parse_issues};
+use crate::keys::{apple_asset_key, apple_bundle_key};
 use crate::state::ApiState;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,14 +59,6 @@ impl PreparedApple {
             .map(|(sha256, _)| sha256.clone())
             .collect()
     }
-}
-
-pub fn bundle_key(tenant: &TenantId, sha: &Sha256) -> String {
-    format!("tenants/{tenant}/apple/bundles/{}.json", sha.as_hex())
-}
-
-pub fn asset_key(tenant: &TenantId, sha256: &str) -> String {
-    format!("tenants/{tenant}/apple/assets/{sha256}")
 }
 
 /// Validate, sign (when needed) and compile every Apple policy in a config.
@@ -261,7 +254,7 @@ pub async fn store_apple_compilation(
     for (sha256, bytes) in &prepared.assets {
         state
             .storage
-            .put(&asset_key(tenant, sha256.as_hex()), bytes)
+            .put(&apple_asset_key(tenant, sha256.as_hex()), bytes)
             .await
             .map_err(|error| format!("store Apple asset: {error}"))?;
     }
@@ -270,7 +263,7 @@ pub async fn store_apple_compilation(
     let sha = Sha256::from_bytes(&bytes);
     state
         .storage
-        .put(&bundle_key(tenant, &sha), &bytes)
+        .put(&apple_bundle_key(tenant, &sha), &bytes)
         .await
         .map_err(|error| format!("store Apple bundle: {error}"))?;
     Ok(Some(sha))
@@ -288,7 +281,7 @@ pub async fn load_bundle(
     };
     let bytes = state
         .storage
-        .get(&bundle_key(tenant, sha))
+        .get(&apple_bundle_key(tenant, sha))
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("Apple bundle {} is missing from storage", sha.as_hex()))?;

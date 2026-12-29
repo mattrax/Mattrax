@@ -32,7 +32,7 @@ impl World {
                     .await
                     .map_err(|error| fail(error.to_string()))?;
                 for (kind, sha256) in objects {
-                    let key = mttx_api_backend::state::object_key(&tenant.id, kind, &sha256);
+                    let key = mttx_api_backend::keys::object_key(&tenant.id, kind, &sha256);
                     let stored = self
                         .shared
                         .storage

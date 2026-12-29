@@ -8,8 +8,9 @@ use mttx_depot::{DraftExpiry, ObjectKind};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 
 use crate::handlers_files::UPLOAD_LIFETIME_DAYS;
+use crate::keys::object_key;
 use crate::lease;
-use crate::state::{ApiState, object_key};
+use crate::state::ApiState;
 
 const CLAIM_LIMIT: u32 = 10;
 const DRAFT_CLAIM_LIMIT: u32 = 100;

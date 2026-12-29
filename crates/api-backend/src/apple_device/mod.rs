@@ -30,9 +30,7 @@ use ruse::{Body, Endpoint, ErasedEndpoint, Input, PeerAddr, Responses, status};
 use ruse_openapi::OpenAPI;
 use serde::Deserialize;
 
-use crate::apple_deploy::{
-    active_manifest_for_device, asset_key, build_manifest, facts_from_status_items,
-};
+use crate::apple_deploy::{active_manifest_for_device, build_manifest, facts_from_status_items};
 use crate::apple_push;
 use crate::auth::{device_grant, new_event_id};
 use crate::crypto;

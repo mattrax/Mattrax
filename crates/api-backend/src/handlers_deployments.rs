@@ -6,7 +6,7 @@ use mttx_api::{
     CreateDeploymentDownloadsResponse, CreateDeploymentRequest, DeploymentConfigBody,
     DeploymentList, DeploymentPath, DeploymentUploads, Deployments, DeploymentsApprove,
     DeploymentsRead, DeploymentsWrite, DnsRecordType, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Grant,
-    Issue, LIST_DEPLOYMENTS, ListDeploymentsQuery, REFRESH_DEPLOYMENT_UPLOADS,
+    LIST_DEPLOYMENTS, ListDeploymentsQuery, REFRESH_DEPLOYMENT_UPLOADS,
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{
@@ -17,9 +17,9 @@ use mttx_domain::{DeploymentDetail, DeploymentId, FileInfo, Permission, Sha256, 
 use ruse::one_of::Two;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
-use serde_json::Value;
 
 use crate::auth::{TenantLayer, caller_of};
+use crate::deployment_lint::{management_host_of, render_yaml};
 use crate::deployment_prepare::{
     Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
     store_config,
@@ -30,8 +30,8 @@ use crate::handlers_files::{
 };
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem, tenant_not_found};
-use crate::keys::config_key;
-use crate::state::{ApiState, object_key};
+use crate::keys::{config_key, object_key};
+use crate::state::ApiState;
 use mttx_authz::Granted;
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
@@ -47,32 +47,6 @@ pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
         .with(get_deployment(Arc::clone(&state)))
         .with(get_deployment_config(Arc::clone(&state)))
         .with(approve_deployment(state))
-}
-
-/// Splits the configuration's validation results into errors, which refuse
-/// the deployment, and warnings, which the deployment records for approval.
-pub(crate) fn split_validation(
-    config: &ResolvedConfig,
-    server: &mttx_config_schema::ServerContext,
-) -> (Vec<Issue>, Vec<Issue>) {
-    config
-        .validate(server)
-        .map_or_else(
-            |issues| issues,
-            mttx_config_schema::Validated::into_warnings,
-        )
-        .into_iter()
-        .partition(Issue::is_error)
-}
-
-/// The configuration's plain `tenant.management_host`, normalised.
-pub(crate) fn management_host_of(config: &ResolvedConfig) -> Option<String> {
-    config
-        .tenant
-        .management_host
-        .as_ref()
-        .and_then(|text| text.as_plain())
-        .and_then(mttx_config_schema::normalise_hostname)
 }
 
 fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
@@ -564,21 +538,6 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
             }
         }
     })
-}
-
-/// The deployment's configuration as the YAML a tenant repository holds: `tenant.id` and
-/// `tenant.server` are removed, since the client writes those, and definition sources are written
-/// as their specs, without their bundles. Optional and empty values are left out by the
-/// serialisation itself.
-pub fn render_yaml(config: &ResolvedConfig) -> Result<Value, String> {
-    let mut value = config
-        .to_source_value()
-        .map_err(|error| error.to_string())?;
-    if let Some(tenant) = value.get_mut("tenant").and_then(Value::as_object_mut) {
-        tenant.remove("id");
-        tenant.remove("server");
-    }
-    Ok(value)
 }
 
 /// Whether the tenant's domain has a `_mattrax.<domain>` TXT record naming the tenant.
