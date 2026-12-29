@@ -670,7 +670,7 @@ dependencies = [
 [[package]]
 name = "der_derive"
 version = "0.8.0"
-source = "git+https://github.com/oscartbeaumont/formats?rev=a8f3da4de8725e31db50f04255f1b2bf7609c3e8#a8f3da4de8725e31db50f04255f1b2bf7609c3e8"
+source = "git+https://github.com/RustCrypto/formats?rev=2dc0391f6b6bce84b3ff5c44d5460fd3ed14c425#2dc0391f6b6bce84b3ff5c44d5460fd3ed14c425"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2533,7 +2533,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "plist"
 version = "1.11.0"
-source = "git+https://github.com/oscartbeaumont/rust-plist?rev=11e859c5daa58c8134d718361e524496a32adbaa#11e859c5daa58c8134d718361e524496a32adbaa"
+source = "git+https://github.com/ebarnard/rust-plist?rev=aa8bd72cfa502516fd3450440925fd0a9df9b904#aa8bd72cfa502516fd3450440925fd0a9df9b904"
 dependencies = [
  "base64",
  "indexmap",
