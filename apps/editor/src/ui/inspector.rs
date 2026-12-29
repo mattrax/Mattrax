@@ -21,7 +21,9 @@ impl State {
             .w_full()
             .h_full()
             .min_h(0.0)
-            .padding(inset)
+            .pl(inset)
+            .pr(inset)
+            .pb(inset)
             .child(s.inspector_card(ctx))
     }
 
