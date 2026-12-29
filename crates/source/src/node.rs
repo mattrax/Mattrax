@@ -5,6 +5,7 @@
 //! merge, resolve tags and report diagnostics without caring about the syntax.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use saphyr::{LoadableYamlNode, MarkedYamlOwned, ScalarOwned, YamlDataOwned};
 use serde_json::Value;
@@ -109,7 +110,7 @@ impl Node {
 
 /// Maps saphyr's character offsets and byte offsets in one source to spans.
 struct SourceMap<'a> {
-    file: &'a Path,
+    file: Arc<Path>,
     source: &'a str,
     /// Byte offset of the start of each line.
     line_starts: Vec<usize>,
@@ -119,7 +120,7 @@ struct SourceMap<'a> {
 }
 
 impl<'a> SourceMap<'a> {
-    fn new(file: &'a Path, source: &'a str) -> Self {
+    fn new(file: &Path, source: &'a str) -> Self {
         let mut line_starts = vec![0];
         for (index, byte) in source.bytes().enumerate() {
             if byte == b'\n' {
@@ -132,7 +133,7 @@ impl<'a> SourceMap<'a> {
             offsets
         });
         Self {
-            file,
+            file: Arc::from(file),
             source,
             line_starts,
             char_offsets,
@@ -164,7 +165,11 @@ impl<'a> SourceMap<'a> {
     fn span(&self, start: usize, end: usize) -> Span {
         let start = self.byte_offset(start);
         let end = self.byte_offset(end).max(start);
-        Span::new(self.file, self.position(start), self.position(end))
+        Span::new(
+            Arc::clone(&self.file),
+            self.position(start),
+            self.position(end),
+        )
     }
 }
 
@@ -183,7 +188,7 @@ impl<'a> ByteSpans<'a> {
 
     pub fn span(&self, start: usize, end: usize) -> Span {
         Span::new(
-            self.map.file,
+            Arc::clone(&self.map.file),
             self.map.position(start),
             self.map.position(end),
         )
@@ -219,7 +224,7 @@ pub fn parse_document(
         diagnostics.push(Diagnostic::new(
             "parse",
             "configuration file is empty",
-            Span::at_file_start(file),
+            Span::at_file_start(Arc::<Path>::from(file)),
         ));
         return None;
     }
