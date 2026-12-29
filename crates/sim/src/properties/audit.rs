@@ -221,7 +221,7 @@ impl World {
                 AuditData::AuthAccessDenied { permission, .. } => permission.as_deref(),
                 _ => None,
             };
-            let refused = match (self.role_of(actor, index), permission) {
+            let refused = match (self.env.role_of(actor, index), permission) {
                 (Some(Role::Administrator), _) if before.contains(&actor) => {
                     Some("an administrator")
                 }

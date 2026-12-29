@@ -709,7 +709,7 @@ impl World {
         headers: Vec<(&'static str, String)>,
         body: Option<Vec<u8>>,
     ) -> Result<Raw, Failure> {
-        let replica = self.replica(replica);
+        let replica = self.env.replica_slot(replica);
         let label = format!("{method} {path} on replica {replica}");
         let mut request: TestRequest<'_> =
             TestRequest::new(&*self.env.replica(replica).router, method, path);
@@ -754,8 +754,8 @@ impl World {
             "GET",
             &url,
             Some(&credential.secret),
-            self.iat(),
-            &self.jti(),
+            self.env.iat(),
+            &self.env.jti(),
         );
         self.apple_send(
             replica,
@@ -993,7 +993,8 @@ impl World {
 
     /// The tenant at `index`, if it exists and is live.
     fn apple_tenant(&self, index: usize) -> Option<usize> {
-        self.tenant(index)
+        self.env
+            .tenant_slot(index)
             .filter(|&tenant| self.env.tenant(tenant).live())
     }
 
@@ -1092,7 +1093,7 @@ impl World {
         if active.extras.apple || active.access.get(&creator) != Some(&Role::Administrator) {
             return Ok(());
         }
-        let Some(credential) = self.first_credential(creator).cloned() else {
+        let Some(credential) = self.env.first_credential(creator).cloned() else {
             return Ok(());
         };
         let id = self.env.tenant(tenant).id.clone();
@@ -1187,7 +1188,7 @@ impl World {
             .apns_key
             .to_pkcs8_pem()
             .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;
-        let id = ApnsId::from_label(&format!("aar_{}", self.jti()));
+        let id = ApnsId::from_label(&format!("aar_{}", self.env.jti()));
         let grant = mttx_testkit::tenant_grant::<mttx_authz::ApnsWrite>(&tenant_id);
         let actor = grant.principal().actor.clone();
         let encrypted_key = self
@@ -1290,7 +1291,7 @@ impl World {
             },
             None => None,
         };
-        let Some(credential) = self.first_credential(actor).cloned() else {
+        let Some(credential) = self.env.first_credential(actor).cloned() else {
             return Ok(());
         };
         let tenant_id = self.env.tenant(tenant).id.clone();
@@ -1747,7 +1748,7 @@ impl World {
             self.env.cover("apple-zombie-check-in");
             return Ok(());
         }
-        if device.expired(self.now_unix()) {
+        if device.expired(self.env.now_unix()) {
             let reply = self
                 .apple_mdm(replica, &device, RESULT_CONTENT_TYPE, idle)
                 .await?;
@@ -1943,10 +1944,10 @@ impl World {
         let Some(device_id) = model.server().map(|server| server.id.clone()) else {
             return Ok(());
         };
-        let Some(credential) = self.first_credential(actor).cloned() else {
+        let Some(credential) = self.env.first_credential(actor).cloned() else {
             return Ok(());
         };
-        let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
+        let allowed = self.env.role_of(actor, tenant) == Some(Role::Administrator);
         let id = self.env.tenant(tenant).id.clone();
         let reply = self
             .call(
@@ -2047,10 +2048,10 @@ impl World {
         ) else {
             return Ok(());
         };
-        let Some(credential) = self.first_credential(actor).cloned() else {
+        let Some(credential) = self.env.first_credential(actor).cloned() else {
             return Ok(());
         };
-        let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
+        let allowed = self.env.role_of(actor, tenant) == Some(Role::Administrator);
         let id = self.env.tenant(tenant).id.clone();
         let path = format!(
             "/api/v1/tenants/{id}/devices/{device_id}/actions/{}",

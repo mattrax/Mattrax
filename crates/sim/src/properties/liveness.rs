@@ -15,7 +15,7 @@ impl World {
     /// list of overdue pushes. No deleted tenant is past its restore window
     /// unpurged.
     pub(crate) async fn converged(&mut self) -> Result<(), Failure> {
-        let now = self.now_unix();
+        let now = self.env.now_unix();
         let at = self.env.clock().now();
         let sweep = mttx_authz::testing::mint::<Sweep, Server, System>(
             System {

@@ -512,7 +512,7 @@ fn refusal_label(grants: &[CiGrant], token: &CiToken) -> &'static str {
 impl World {
     /// Signs a token as its issuer would, then breaks it as the token asks.
     fn mint(&self, token: &CiToken) -> String {
-        let now = self.now_unix();
+        let now = self.env.now_unix();
         let exp = if token.expired {
             now - 30
         } else {
@@ -580,7 +580,7 @@ impl World {
         token: &str,
         body: Option<Value>,
     ) -> Result<Reply, Failure> {
-        let replica = self.replica(replica);
+        let replica = self.env.replica_slot(replica);
         let label = format!("{method} {path} on replica {replica} (CI bearer)");
         let mut request: TestRequest<'_> =
             TestRequest::new(&*self.env.replica(replica).router, method, path).bearer(token);
@@ -610,7 +610,7 @@ impl World {
             route,
             token,
         } = action;
-        let Some(tenant) = self.tenant(*tenant) else {
+        let Some(tenant) = self.env.tenant_slot(*tenant) else {
             return Ok(());
         };
         let deleted = self.tenant_deleted(tenant).await?;
@@ -722,7 +722,7 @@ impl World {
             }
             self.env.cover("ci-denied");
             if let CiSubject::Person(actor) = token.subject
-                && self.role_of(actor, tenant).is_some()
+                && self.env.role_of(actor, tenant).is_some()
             {
                 self.env.cover("ci-person-subject-refused");
             }

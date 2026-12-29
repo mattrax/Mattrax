@@ -16,7 +16,7 @@ impl World {
     pub(crate) async fn check_gone(&self, replica: usize, tenant: usize) -> Result<(), Failure> {
         let model = &self.env.tenant(tenant);
         for actor in Actor::ALL {
-            let Some(credential) = self.first_credential(actor) else {
+            let Some(credential) = self.env.first_credential(actor) else {
                 continue;
             };
             let reply = self

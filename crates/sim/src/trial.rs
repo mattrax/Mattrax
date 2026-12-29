@@ -59,7 +59,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
             creator: creator(prng, world),
         }
     };
-    if world.credentials(actor).is_empty() && prng.chance(70) {
+    if world.env.credentials(actor).is_empty() && prng.chance(70) {
         return Action::SignIn { actor };
     }
     let module: fn(&mut Prng, &World) -> Option<Action> = match prng.below(100) {
@@ -177,7 +177,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
     }
     match roll {
         0..=7 => {
-            if world.credentials(actor).len() >= 3 {
+            if world.env.credentials(actor).len() >= 3 {
                 Action::Advance { seconds: 60 }
             } else {
                 Action::SignIn { actor }

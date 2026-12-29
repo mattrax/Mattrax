@@ -177,7 +177,7 @@ impl World {
         reply: &Reply,
     ) -> Result<(), Failure> {
         let tenant = request.tenant_index();
-        if self.role_of(request.actor, tenant) != Some(Role::Administrator) {
+        if self.env.role_of(request.actor, tenant) != Some(Role::Administrator) {
             expect_denied(reply, "effective-access")?;
             if self.env.tenant(tenant).deleted_at.is_some() {
                 self.env.cover("delete-deleted-refused");
@@ -187,7 +187,7 @@ impl World {
         expect(reply, "tenant-delete", |status| {
             (200..300).contains(&status)
         })?;
-        self.env.tenant_mut(tenant).deleted_at = Some(self.now_unix());
+        self.env.tenant_mut(tenant).deleted_at = Some(self.env.now_unix());
         self.env.cover("tenant-deleted");
         Ok(())
     }
@@ -208,7 +208,7 @@ impl World {
             self.env.cover("restore-live-refused");
             return Ok(());
         };
-        let age = self.now_unix() - deleted_at;
+        let age = self.env.now_unix() - deleted_at;
         if ok(reply) {
             if age > RESTORE_WINDOW + 1 {
                 return Err(Failure::new(
@@ -323,7 +323,7 @@ impl World {
         kind: DeviceActionKind,
     ) -> Result<(), Failure> {
         let tenant = request.tenant_index();
-        let allowed = self.role_of(request.actor, tenant) == Some(Role::Administrator);
+        let allowed = self.env.role_of(request.actor, tenant) == Some(Role::Administrator);
         let index = self
             .device_index(tenant, device)
             .expect("a queued action names an existing device");
@@ -428,7 +428,7 @@ impl World {
             .position(ActionModel::pending)
             .expect("a cancelled action has a pending action");
         let state = model.actions[position].state;
-        if self.role_of(request.actor, tenant) != Some(Role::Administrator) {
+        if self.env.role_of(request.actor, tenant) != Some(Role::Administrator) {
             expect_denied(reply, "effective-access")?;
             return Ok(());
         }
@@ -607,7 +607,7 @@ impl World {
     }
 
     pub(crate) async fn run_job(&mut self, replica: usize, job: Job) -> Result<(), Failure> {
-        let index = self.replica(replica);
+        let index = self.env.replica_slot(replica);
         let state = Arc::clone(&self.env.replica(index).state);
         let background = self.env.replica(index).authority.background();
         match job {
@@ -632,7 +632,7 @@ impl World {
     /// Marks the tenants a purge removed. A tenant may only go once its restore
     /// window has passed; with `complete`, every such tenant must have gone.
     pub(crate) async fn resync_purged(&mut self, complete: bool) -> Result<(), Failure> {
-        let now = self.now_unix();
+        let now = self.env.now_unix();
         for tenant in 0..self.env.tenant_count() {
             let Some(deleted_at) = self.env.tenant(tenant).deleted_at else {
                 continue;
@@ -678,7 +678,7 @@ impl World {
         if self.config().services == ServicesMode::Off {
             return Ok(());
         }
-        let index = self.replica(replica);
+        let index = self.env.replica_slot(replica);
         let (state, authority) = self.env.state_for(index, services).await?;
         let services = state.services_enabled();
         self.env
@@ -697,7 +697,7 @@ impl World {
         tenant: usize,
         target: CsrfTarget,
     ) -> Result<(), Failure> {
-        let Some(credential) = self.first_credential(actor).cloned() else {
+        let Some(credential) = self.env.first_credential(actor).cloned() else {
             return Ok(());
         };
         let refused = |reply: &Reply, what: &str| {
@@ -715,7 +715,7 @@ impl World {
         };
         match target {
             CsrfTarget::Approve => {
-                let Some(tenant) = self.tenant(tenant) else {
+                let Some(tenant) = self.env.tenant_slot(tenant) else {
                     return Ok(());
                 };
                 let Some(id) = self
@@ -740,7 +740,7 @@ impl World {
                 self.env.cover("csrf-approve-refused");
             }
             CsrfTarget::DeleteTenant => {
-                let Some(tenant) = self.tenant(tenant) else {
+                let Some(tenant) = self.env.tenant_slot(tenant) else {
                     return Ok(());
                 };
                 if self.env.tenant(tenant).purged {
@@ -816,7 +816,7 @@ impl World {
         let theirs = self.sso_start(replica).await?;
         let ours = self.sso_start(replica).await?;
         if theirs.status != 303 || ours.status != 303 {
-            if self.idp_down_for(replica) {
+            if self.env.idp_down_for(replica) {
                 return Ok(());
             }
             return Err(Failure::new(

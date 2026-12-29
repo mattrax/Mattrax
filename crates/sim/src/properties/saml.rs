@@ -48,7 +48,7 @@ impl World {
                             session.actor,
                             session.origin,
                             session.key,
-                            self.now_unix() - session.signed_in_at,
+                            self.env.now_unix() - session.signed_in_at,
                             reply.status,
                             reply.body
                         ),
@@ -96,7 +96,7 @@ impl World {
                     ));
                 }
                 self.env.cover("saml-tenant-list");
-            } else if self.now_unix() - session.signed_in_at > SamlAge::Day.seconds() {
+            } else if self.env.now_unix() - session.signed_in_at > SamlAge::Day.seconds() {
                 ended.push(position);
             }
         }

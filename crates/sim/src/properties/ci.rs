@@ -29,11 +29,11 @@ impl World {
                     .role
                     .permissions()
                     .contains(&Permission::DeploymentsRead)
-                    || self.role_of(actor, tenant) == Some(Role::Administrator)
+                    || self.env.role_of(actor, tenant) == Some(Role::Administrator)
                 {
                     continue;
                 }
-                let Some(credential) = self.first_credential(actor) else {
+                let Some(credential) = self.env.first_credential(actor) else {
                     continue;
                 };
                 let reply = self

@@ -33,7 +33,7 @@ impl World {
                 format!("the server called hosts the world doesn't have: {unknown:?}"),
             ));
         }
-        self.load_refresh_claims().await?;
+        self.env.load_refresh_claims().await?;
         self.check_sessions().await?;
         self.check_ci().await?;
         self.check_saml().await?;

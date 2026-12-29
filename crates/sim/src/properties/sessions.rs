@@ -14,8 +14,8 @@ impl World {
         let mut probes = Vec::new();
         for (actor, sessions) in self.env.sessions() {
             for (position, session) in sessions.iter().enumerate() {
-                if !self.usable(*actor, session.view()) {
-                    probes.push((*actor, position, self.age(session.view())));
+                if !self.env.usable(*actor, session.view()) {
+                    probes.push((*actor, position, self.env.age(session.view())));
                 }
             }
         }
@@ -50,7 +50,7 @@ impl World {
                 }
                 self.env.cover("session-too-old");
                 ending.push((actor, position));
-            } else if self.refreshing(session.view()) {
+            } else if self.env.refreshing(session.view()) {
                 if reply.status != 503 || code != Some("session-refreshing") {
                     return Err(Failure::new(
                         "sessions-follow-idp",
@@ -61,7 +61,7 @@ impl World {
                     ));
                 }
                 self.env.cover("session-refreshing");
-            } else if self.idp_down_for(replica) {
+            } else if self.env.idp_down_for(replica) {
                 if reply.status != 503 || code != Some("idp-unavailable") {
                     return Err(Failure::new(
                         "idp-outage",

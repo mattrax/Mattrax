@@ -38,7 +38,7 @@ impl World {
             }) else {
                 continue;
             };
-            let Some(credential) = self.first_credential(admin) else {
+            let Some(credential) = self.env.first_credential(admin) else {
                 continue;
             };
             let mut listed = BTreeMap::new();
@@ -102,7 +102,7 @@ impl World {
                     }
                     continue;
                 };
-                if device.kind() == DevicePlatform::Apple && device.reachable(self.now_unix()) {
+                if device.kind() == DevicePlatform::Apple && device.reachable(self.env.now_unix()) {
                     self.declarations_agree(replica, device).await?;
                 }
                 let detail = self

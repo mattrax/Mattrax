@@ -13,9 +13,11 @@ use mttx_domain::{Clock, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::Credential;
 
+use crate::base::config::Provider;
 use crate::base::config::WorldConfig;
 use crate::base::failure::Failure;
 use crate::base::people::Actor;
+use crate::base::people::Role;
 use crate::base::seams::Background;
 use crate::cli::Routers;
 use crate::fakes::dns::Dns;
@@ -23,7 +25,11 @@ use crate::faults::{CrashGate, Sched};
 use crate::idp::SimIdp;
 use crate::net::Net;
 use crate::state::tenant::TenantModel;
-use crate::world::{CliModel, Intent, Replica, Session, Shared};
+use crate::world::{
+    CliModel, Intent, MAX_SESSION_AGE, REFRESH_AFTER, Replica, Session, SessionRef, Shared,
+};
+use mttx_api_backend::identity::sessions;
+
 use mttx_api_backend::Authority;
 
 /// The state every domain shares: the replicas, the people's sessions, the
@@ -347,5 +353,129 @@ impl Env {
         check: Option<crate::properties::AllowanceCheck>,
     ) {
         self.allowance_checked = check;
+    }
+}
+
+impl Env {
+    pub(crate) fn now_unix(&self) -> i64 {
+        self.clock().now().to_offset_date_time().unix_timestamp()
+    }
+
+    /// Seconds since the IdP last vouched for this session's claims, which is
+    /// when the server last checked them.
+    pub(crate) fn age(&self, session: SessionRef<'_>) -> i64 {
+        self.now_unix()
+            - self
+                .idp()
+                .confirmed_at(session.refresh)
+                .unwrap_or(i64::MIN / 2)
+    }
+
+    /// Whether the server accepts this session now on every replica: young enough,
+    /// and either fresh or refreshable at an IdP that still knows the user.
+    pub(crate) fn usable(&self, actor: Actor, session: SessionRef<'_>) -> bool {
+        let age = self.age(session);
+        age <= MAX_SESSION_AGE
+            && !self.refreshing(session)
+            && (!self.needs_refresh(session)
+                || (!self.idp_down_anywhere() && self.idp().is_active(actor.email().as_str())))
+    }
+
+    /// Whether `replica` can't reach the people's IdP: it is down, or the people sign
+    /// in through Mattrax SSO and the replica hasn't had its client secret from Cloud
+    /// Services' `hello` since it started.
+    pub(crate) fn idp_down_for(&self, replica: usize) -> bool {
+        self.idp().is_down()
+            || (self.config().provider == Provider::Mattrax
+                && self
+                    .replica(self.replica_slot(replica))
+                    .state
+                    .cloud
+                    .services
+                    .client_secret()
+                    .is_none())
+    }
+
+    /// Whether some replica can't reach the people's IdP.
+    pub(crate) fn idp_down_anywhere(&self) -> bool {
+        (0..self.replica_count()).any(|replica| self.idp_down_for(replica))
+    }
+
+    /// Whether the server will refresh this session's claims on its next
+    /// request: the IdP confirmed them too long ago, or the server never
+    /// stored a confirmation the IdP gave, because the request crashed.
+    pub(crate) fn needs_refresh(&self, session: SessionRef<'_>) -> bool {
+        self.age(session) > REFRESH_AFTER || self.is_due(&sessions::session_key(session.secret))
+    }
+
+    /// Whether another request holds the claim to refresh this session's
+    /// claims, as last read from the depot. While it does and the claims are
+    /// due, the server answers `503 session-refreshing`.
+    pub(crate) fn refreshing(&self, session: SessionRef<'_>) -> bool {
+        self.is_refreshing(&sessions::session_key(session.secret))
+    }
+
+    /// The actor's sessions the server accepts right now.
+    pub(crate) fn credentials(&self, actor: Actor) -> Vec<&Credential> {
+        self.sessions_of(actor)
+            .into_iter()
+            .flatten()
+            .filter(|session| self.usable(actor, session.view()))
+            .map(|session| &session.credential)
+            .collect()
+    }
+
+    pub(crate) fn first_credential(&self, actor: Actor) -> Option<&Credential> {
+        self.credentials(actor).into_iter().next()
+    }
+
+    pub(crate) fn replica_slot(&self, index: usize) -> usize {
+        index % self.replica_count()
+    }
+
+    pub(crate) fn tenant_slot(&self, index: usize) -> Option<usize> {
+        (index < self.tenant_count()).then_some(index)
+    }
+
+    pub(crate) fn role_of(&self, actor: Actor, tenant: usize) -> Option<Role> {
+        if !self.tenant(tenant).live() {
+            return None;
+        }
+        self.tenant(tenant)
+            .active_access()
+            .and_then(|access| access.get(&actor))
+            .copied()
+    }
+
+    /// The tenants that `actor` should see: those whose active configuration names them.
+    pub(crate) fn visible(&self, actor: Actor) -> BTreeSet<TenantId> {
+        self.tenants()
+            .filter(|tenant| tenant.live())
+            .filter(|tenant| {
+                tenant
+                    .active_access()
+                    .is_some_and(|access| access.contains_key(&actor))
+            })
+            .map(|tenant| tenant.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn iat(&self) -> i64 {
+        self.clock().now().to_offset_date_time().unix_timestamp()
+    }
+
+    pub(crate) fn jti(&self) -> String {
+        mttx_domain::new_ulid(&**self.clock(), &**self.entropy()).to_string()
+    }
+
+    /// Reads which sessions' claims the server holds as due for a refresh,
+    /// and which of those another request has claimed to refresh.
+    pub(crate) async fn load_refresh_claims(&mut self) -> Result<(), Failure> {
+        let now = self.clock().now();
+        let stale = sessions::stale(&self.replica(0).state.env(), now)
+            .await
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        self.set_refresh_claims(stale.refreshing, stale.due);
+        Ok(())
     }
 }

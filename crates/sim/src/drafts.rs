@@ -207,7 +207,7 @@ impl World {
 
     /// Whether the server's lifetime for the draft has passed.
     pub(crate) fn draft_expired(&self, draft: &DraftModel) -> bool {
-        self.now_unix() >= draft.created + DRAFT_LIFETIME
+        self.env.now_unix() >= draft.created + DRAFT_LIFETIME
     }
 
     async fn create_draft(
@@ -219,10 +219,10 @@ impl World {
         upload: bool,
         commit: bool,
     ) -> Result<(), Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
+        let Some(tenant) = self.env.tenant_slot(tenant) else {
             return Ok(());
         };
-        let Some(credential) = self.first_credential(actor).cloned() else {
+        let Some(credential) = self.env.first_credential(actor).cloned() else {
             return Ok(());
         };
         let model = self.env.tenant(tenant).clone();
@@ -257,7 +257,7 @@ impl World {
             expect_denied(&created, "effective-access")?;
             return Ok(());
         }
-        if self.role_of(actor, tenant) != Some(Role::Administrator) {
+        if self.env.role_of(actor, tenant) != Some(Role::Administrator) {
             expect_denied(&created, "effective-access")?;
             self.env.cover("denied-write");
             return Ok(());
@@ -265,7 +265,7 @@ impl World {
         expect(&created, "draft-create", |status| status == 201)?;
         let draft = DraftModel {
             id: id_of(&created)?,
-            created: self.now_unix(),
+            created: self.env.now_unix(),
             deployment: DeploymentModel {
                 version: 0,
                 id: None,
@@ -297,13 +297,13 @@ impl World {
         tenant: usize,
         draft: usize,
     ) -> Result<(), Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
+        let Some(tenant) = self.env.tenant_slot(tenant) else {
             return Ok(());
         };
         let Some(model) = self.env.tenant(tenant).drafts.get(draft).cloned() else {
             return Ok(());
         };
-        let Some(credential) = self.first_credential(actor).cloned() else {
+        let Some(credential) = self.env.first_credential(actor).cloned() else {
             return Ok(());
         };
         let tenant_id = self.env.tenant(tenant).id.clone();
@@ -344,13 +344,13 @@ impl World {
         draft: usize,
         purge: usize,
     ) -> Result<(), Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
+        let Some(tenant) = self.env.tenant_slot(tenant) else {
             return Ok(());
         };
         let Some(model) = self.env.tenant(tenant).drafts.get(draft).cloned() else {
             return Ok(());
         };
-        let Some(credential) = self.first_credential(actor).cloned() else {
+        let Some(credential) = self.env.first_credential(actor).cloned() else {
             return Ok(());
         };
         if !self.env.tenant(tenant).live() {
@@ -358,8 +358,12 @@ impl World {
         }
         let tenant_id = self.env.tenant(tenant).id.clone();
         let expired = self.draft_expired(&model);
-        let purge_state = Arc::clone(&self.env.replica(self.replica(purge)).state);
-        let purge_background = self.env.replica(self.replica(purge)).authority.background();
+        let purge_state = Arc::clone(&self.env.replica(self.env.replica_slot(purge)).state);
+        let purge_background = self
+            .env
+            .replica(self.env.replica_slot(purge))
+            .authority
+            .background();
         let results: Vec<Option<Outcome>> = {
             let world: &World = self;
             let commit = Box::pin(async {
@@ -527,7 +531,7 @@ impl World {
                     format!("upload URL {url} isn't on the public host"),
                 )
             })?;
-            let replica = self.replica(replica);
+            let replica = self.env.replica_slot(replica);
             let label = format!("PUT {path} on replica {replica}");
             let request: TestRequest<'_> =
                 TestRequest::new(&*self.env.replica(replica).router, Method::PUT, path)

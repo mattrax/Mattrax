@@ -73,7 +73,7 @@ impl World {
                 ..
             } => {
                 *kind != DeviceActionKind::Unenroll
-                    || self.tenant(*tenant).is_none_or(|tenant| {
+                    || self.env.tenant_slot(*tenant).is_none_or(|tenant| {
                         self.env
                             .tenant(tenant)
                             .device_index(DevicePlatform::Android, *device)
@@ -154,10 +154,10 @@ impl World {
             } => (*actor, *replica, *tenant),
             _ => return Ok(None),
         };
-        let Some(credential) = self.first_credential(actor).cloned() else {
+        let Some(credential) = self.env.first_credential(actor).cloned() else {
             return Ok(None);
         };
-        let replica = self.replica(replica);
+        let replica = self.env.replica_slot(replica);
         let mut prepared = Prepared {
             action: action.clone(),
             replica,
@@ -166,7 +166,7 @@ impl World {
             credential,
             body: None,
             actor,
-            tenant: self.tenant(tenant),
+            tenant: self.env.tenant_slot(tenant),
             intent: None,
         };
         if let Action::CreateTenant { creator, .. } = action {
@@ -183,7 +183,7 @@ impl World {
             });
             return Ok(Some(prepared));
         }
-        let Some(tenant) = self.tenant(tenant) else {
+        let Some(tenant) = self.env.tenant_slot(tenant) else {
             return Ok(None);
         };
         let id = self.env.tenant(tenant).id.clone();

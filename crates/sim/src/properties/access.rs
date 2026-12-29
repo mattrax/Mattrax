@@ -15,7 +15,7 @@ impl World {
     pub(super) async fn check_access(&mut self) -> Result<(), Failure> {
         for replica in 0..self.env.replica_count() {
             for actor in Actor::ALL {
-                let Some(credential) = self.first_credential(actor) else {
+                let Some(credential) = self.env.first_credential(actor) else {
                     continue;
                 };
                 let reply = self
@@ -38,6 +38,7 @@ impl World {
                     .map(str::to_owned)
                     .collect();
                 let expected: BTreeSet<String> = self
+                    .env
                     .visible(actor)
                     .iter()
                     .map(ToString::to_string)
@@ -61,11 +62,11 @@ impl World {
             }
             for replica in 0..self.env.replica_count() {
                 for actor in Actor::ALL {
-                    let is_admin = self.role_of(actor, tenant) == Some(Role::Administrator);
+                    let is_admin = self.env.role_of(actor, tenant) == Some(Role::Administrator);
                     if !is_admin && replica != denied_replica {
                         continue;
                     }
-                    let Some(credential) = self.first_credential(actor) else {
+                    let Some(credential) = self.env.first_credential(actor) else {
                         continue;
                     };
                     let reply = self
@@ -98,7 +99,7 @@ impl World {
                     }
                 }
                 let creator = model.creator;
-                if let Some(credential) = self.first_credential(creator) {
+                if let Some(credential) = self.env.first_credential(creator) {
                     let reply = self
                         .call(
                             replica,
@@ -132,7 +133,7 @@ impl World {
                 tenant
                     .active
                     .and_then(|version| tenant.deployment_id(version)),
-                self.first_credential(tenant.creator),
+                self.env.first_credential(tenant.creator),
                 tenant.active_access(),
             ) else {
                 continue;

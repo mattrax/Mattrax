@@ -260,7 +260,7 @@ impl SimModel {
             if env.now > current {
                 let ahead = (env.now - current).unsigned_abs();
                 tokio::time::advance(ahead).await;
-                world.load_refresh_claims().await?;
+                world.env.load_refresh_claims().await?;
             }
             let value = match tokio::time::timeout(STEP_DEADLINE, f(world)).await {
                 Ok(value) => value?,
@@ -293,7 +293,7 @@ impl World {
         let depot = Arc::clone(&self.env.depot());
         let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
         let tenants = depot.tenant_list(true).await.map_err(fail)?;
-        let now = self.now_unix();
+        let now = self.env.now_unix();
         for row in tenants {
             let id = row.id.clone();
             if self.env.home().map(TenantId::as_str) == Some(id.as_str()) {
@@ -666,7 +666,7 @@ impl SimModel {
                     .restart_replica(destination(&msg).unwrap_or(0))
                     .await?;
                 world.resync().await?;
-                world.load_refresh_claims().await?;
+                world.env.load_refresh_claims().await?;
                 return Ok(true);
             }
             match acted {

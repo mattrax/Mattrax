@@ -117,7 +117,7 @@ pub(crate) fn directed(prng: &mut Prng, world: &World, in_flight: &[Action]) -> 
 fn toward(prng: &mut Prng, world: &World) -> Vec<Action> {
     let replica = prng.below(world.replicas());
     for actor in Actor::ALL {
-        if world.credentials(actor).is_empty() {
+        if world.env.credentials(actor).is_empty() {
             return vec![Action::SignIn { actor }];
         }
     }

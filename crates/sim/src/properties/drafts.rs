@@ -62,7 +62,7 @@ impl World {
             if !model.live() || model.drafts.is_empty() {
                 continue;
             }
-            let Some(credential) = self.first_credential(model.creator).cloned() else {
+            let Some(credential) = self.env.first_credential(model.creator).cloned() else {
                 continue;
             };
             let committed = deployment_ids(&self.env.depot(), &model.id)

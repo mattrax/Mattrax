@@ -193,7 +193,7 @@ impl World {
                 Ok(())
             }
             ServicesAction::Disconnect { replica, block } => {
-                let replica = self.replica(*replica);
+                let replica = self.env.replica_slot(*replica);
                 let mut cloud = self.services.fake.cloud();
                 let dropped = cloud.drop_replica(replica);
                 let blocked = *block && cloud.partition(replica);
@@ -205,7 +205,7 @@ impl World {
                 Ok(())
             }
             ServicesAction::Reconnect { replica } => {
-                let replica = self.replica(*replica);
+                let replica = self.env.replica_slot(*replica);
                 if !self.services.fake.cloud().reconnect(replica) {
                     return Ok(());
                 }
@@ -489,7 +489,7 @@ impl World {
     /// a completed checkout or the portal. Billing needs the server's live
     /// answer that the account holds `billing:manage` on the tenant.
     async fn billing(&mut self, actor: Actor, tenant: usize) -> Result<(), Failure> {
-        let Some(index) = self.tenant(tenant) else {
+        let Some(index) = self.env.tenant_slot(tenant) else {
             return Ok(());
         };
         let Some(key) = self.services.server_key() else {
@@ -623,7 +623,7 @@ impl World {
 
     /// Stripe ends a subscription.
     fn lapse(&mut self, tenant: usize) -> Result<(), Failure> {
-        let Some(index) = self.tenant(tenant) else {
+        let Some(index) = self.env.tenant_slot(tenant) else {
             return Ok(());
         };
         let Some(key) = self.services.server_key() else {
@@ -649,7 +649,7 @@ impl World {
         let Some(key) = self.services.server_key() else {
             return Ok(());
         };
-        let replica = self.replica(replica);
+        let replica = self.env.replica_slot(replica);
         let state = Arc::clone(&self.env.replica(replica).state);
         if !state.cloud.services.status().connected {
             self.env.cover("usage-not-connected");
@@ -711,18 +711,18 @@ impl World {
         replica: usize,
         tenant: usize,
     ) -> Result<(), Failure> {
-        let Some(index) = self.tenant(tenant) else {
+        let Some(index) = self.env.tenant_slot(tenant) else {
             return Ok(());
         };
         if self.env.tenant(index).purged {
             return Ok(());
         }
-        let Some(credential) = self.first_credential(actor).cloned() else {
+        let Some(credential) = self.env.first_credential(actor).cloned() else {
             return Ok(());
         };
-        let replica = self.replica(replica);
+        let replica = self.env.replica_slot(replica);
         let id = self.env.tenant(index).id.clone();
-        let allowed = self.role_of(actor, index) == Some(Role::Administrator);
+        let allowed = self.env.role_of(actor, index) == Some(Role::Administrator);
         let state = Arc::clone(&self.env.replica(replica).state);
         let services_on = state.services_enabled();
         let connected = state.cloud.services.status().connected;
@@ -798,7 +798,7 @@ impl World {
 
     pub(crate) fn services_on(&self, replica: usize) -> bool {
         self.env
-            .replica(self.replica(replica))
+            .replica(self.env.replica_slot(replica))
             .state
             .services_enabled()
     }

@@ -542,7 +542,7 @@ impl World {
         if let Some(cached) = self.saml.remembered_metadata() {
             return Ok(cached);
         }
-        let index = self.replica(replica);
+        let index = self.env.replica_slot(replica);
         let response = TestRequest::new(
             &*self.env.replica(index).router,
             Method::GET,
@@ -570,7 +570,7 @@ impl World {
         relay_state: &str,
         binding: &str,
     ) -> Result<Reply, Failure> {
-        let index = self.replica(replica);
+        let index = self.env.replica_slot(replica);
         let request = TestRequest::new(
             &*self.env.replica(index).router,
             Method::POST,
@@ -621,7 +621,7 @@ impl World {
             .saml
             .idp_for(twist == SamlTwist::ForeignKey)
             .map_err(idp_failure)?;
-        let now = system_time(self.now_unix());
+        let now = system_time(self.env.now_unix());
         let parsed = key
             .idp
             .consume_authn_request(ConsumeAuthnRequest {
@@ -700,7 +700,7 @@ impl World {
         replica: usize,
         twist: SamlTwist,
     ) -> Result<(), Failure> {
-        let Some(tenant) = self.tenant(tenant) else {
+        let Some(tenant) = self.env.tenant_slot(tenant) else {
             return Ok(());
         };
         if twist == SamlTwist::ForeignKey && !self.saml.can_rotate() {
@@ -810,7 +810,7 @@ impl World {
             self.env.cover("saml-replay-refused");
         }
         self.saml.record_accepted(response, relay_state, binding);
-        let signed_in_at = self.now_unix();
+        let signed_in_at = self.env.now_unix();
         self.saml
             .record_session(actor, secret, tenant, signed_in_at, groups);
         Ok(())
@@ -884,7 +884,7 @@ impl World {
         if deleted.get(tenant).copied().unwrap_or(true) || deleted[session.origin] {
             return Expected::NotFound;
         }
-        let age = self.now_unix() - session.signed_in_at;
+        let age = self.env.now_unix() - session.signed_in_at;
         let through = |tenant: usize| {
             active_grant(self.env.tenant_slice(), tenant)
                 .filter(|grant| grant.key == session.key && age <= grant.max_age.seconds())
