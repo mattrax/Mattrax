@@ -32,6 +32,8 @@ mod fail_closed;
 mod secrets;
 mod tenants;
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use mttx_sql::Dialect;
@@ -215,36 +217,45 @@ pub(crate) fn actor_for(email: Email) -> Actor {
 pub async fn run(depot: &Depot) {
     ok(depot.health().await);
 
-    test_tenants(depot).await;
-    test_tenant_list(depot).await;
-    test_tenant_lifecycle(depot).await;
-    test_tenant_audit_events(depot).await;
-    test_deployment_audit_events(depot).await;
-    test_domain_and_file_audit_events(depot).await;
-    test_deployments(depot).await;
-    drafts::test_drafts(depot).await;
-    test_secret_versions_are_never_reused(depot).await;
-    test_secret_detail(depot).await;
-    test_secret_mutations_record_audit_events(depot).await;
-    test_android_policies_and_domains(depot).await;
-    test_management_hosts(depot).await;
-    test_android_device_enrollment(depot).await;
-    test_android_device_audit(depot).await;
-    test_android_cleanup_audit(depot).await;
-    test_android_devices(depot).await;
-    test_device_actions(depot).await;
-    test_device_action_pages(depot).await;
-    test_device_delete(depot).await;
-    test_device_admin_mutations_record_audit_events(depot).await;
-    test_android_pki_state(depot).await;
-    test_android_wake_sequence(depot).await;
-    test_android_deployment_wakes(depot).await;
-    test_apple(depot).await;
-    test_server_key_state(depot).await;
-    test_ephemeral_values(depot).await;
-    audit::run(depot).await;
-    fail_closed::audit_writes_fail_closed(depot).await;
-    concurrency::run(depot).await;
+    boxed(depot, test_tenants).await;
+    boxed(depot, test_tenant_list).await;
+    boxed(depot, test_tenant_lifecycle).await;
+    boxed(depot, test_tenant_audit_events).await;
+    boxed(depot, test_deployment_audit_events).await;
+    boxed(depot, test_domain_and_file_audit_events).await;
+    boxed(depot, test_deployments).await;
+    boxed(depot, drafts::test_drafts).await;
+    boxed(depot, test_secret_versions_are_never_reused).await;
+    boxed(depot, test_secret_detail).await;
+    boxed(depot, test_secret_mutations_record_audit_events).await;
+    boxed(depot, test_android_policies_and_domains).await;
+    boxed(depot, test_management_hosts).await;
+    boxed(depot, test_android_device_enrollment).await;
+    boxed(depot, test_android_device_audit).await;
+    boxed(depot, test_android_cleanup_audit).await;
+    boxed(depot, test_android_devices).await;
+    boxed(depot, test_device_actions).await;
+    boxed(depot, test_device_action_pages).await;
+    boxed(depot, test_device_delete).await;
+    boxed(depot, test_device_admin_mutations_record_audit_events).await;
+    boxed(depot, test_android_pki_state).await;
+    boxed(depot, test_android_wake_sequence).await;
+    boxed(depot, test_android_deployment_wakes).await;
+    boxed(depot, test_apple).await;
+    boxed(depot, test_server_key_state).await;
+    boxed(depot, test_ephemeral_values).await;
+    boxed(depot, audit::run).await;
+    boxed(depot, fail_closed::audit_writes_fail_closed).await;
+    boxed(depot, concurrency::run).await;
+}
+
+/// Builds a step's future on the heap, so each step's state never sits in the caller's stack frame.
+pub(crate) fn boxed<'a, F, Fut>(depot: &'a Depot, step: F) -> Pin<Box<dyn Future<Output = ()> + 'a>>
+where
+    F: FnOnce(&'a Depot) -> Fut,
+    Fut: Future<Output = ()> + 'a,
+{
+    Box::pin(step(depot))
 }
 
 /// Creates a tenant the way the API does: genesis activated.

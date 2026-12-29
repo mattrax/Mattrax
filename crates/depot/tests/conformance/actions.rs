@@ -386,19 +386,35 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         .len(),
         3
     );
+    boxed(depot, |depot| {
+        test_failed_and_unsupported_actions(depot, &tenant, &actor)
+    })
+    .await;
+    boxed(depot, |depot| test_sync_actions(depot, &tenant, &actor)).await;
+    boxed(depot, |depot| {
+        test_user_unenroll_action(depot, &tenant, &actor)
+    })
+    .await;
+    boxed(depot, |depot| {
+        test_unconfirmed_unenroll(depot, &tenant, &actor)
+    })
+    .await;
+    boxed(depot, |depot| test_apple_actions(depot, &tenant, &actor)).await;
+}
 
-    let failed_device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+async fn test_failed_and_unsupported_actions(depot: &Depot, tenant: &TenantId, actor: &Actor) {
+    let failed_device = create_enrolled_device(depot, tenant, ManagementMode::WorkProfile).await;
     let failed_device_id = failed_device.id.clone();
     let failed_now = test_now();
     assert!(matches!(
         ok(request_action(
             depot,
-            &tenant,
+            tenant,
             &failed_device_id,
             "act-fail-1",
             "unenroll",
             failed_now,
-            &actor
+            actor
         )
         .await),
         DeviceActionCreateOutcome::Created(_)
@@ -406,7 +422,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let delivered = some(
         ok(depot
             .device_sync(
-                &protocol_grant(&tenant, &failed_device.id),
+                &protocol_grant(tenant, &failed_device.id),
                 DeviceSyncUpdate {
                     manifest_token: None,
                     status_token: None,
@@ -428,7 +444,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     );
     ok(depot
         .device_sync(
-            &protocol_grant(&tenant, &failed_device.id),
+            &protocol_grant(tenant, &failed_device.id),
             DeviceSyncUpdate {
                 manifest_token: None,
                 status_token: None,
@@ -447,7 +463,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let failed_action = some(
         ok(depot
             .device_action_get(
-                &bound_read(depot, &tenant, &failed_device_id).await,
+                &bound_read(depot, tenant, &failed_device_id).await,
                 &CommandId::from_label("act-fail-1"),
             )
             .await),
@@ -458,19 +474,19 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(matches!(
         ok(request_action(
             depot,
-            &tenant,
+            tenant,
             &failed_device_id,
             "act-fail-2",
             "unenroll",
             failed_now.add_seconds(3),
-            &actor
+            actor
         )
         .await),
         DeviceActionCreateOutcome::Created(_)
     ));
     ok(depot
         .device_sync(
-            &protocol_grant(&tenant, &failed_device.id),
+            &protocol_grant(tenant, &failed_device.id),
             DeviceSyncUpdate {
                 manifest_token: None,
                 status_token: None,
@@ -484,7 +500,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         .await);
     ok(depot
         .device_sync(
-            &protocol_grant(&tenant, &failed_device.id),
+            &protocol_grant(tenant, &failed_device.id),
             DeviceSyncUpdate {
                 manifest_token: None,
                 status_token: None,
@@ -503,7 +519,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let unsupported_action = some(
         ok(depot
             .device_action_get(
-                &bound_read(depot, &tenant, &failed_device_id).await,
+                &bound_read(depot, tenant, &failed_device_id).await,
                 &CommandId::from_label("act-fail-2"),
             )
             .await),
@@ -514,19 +530,21 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         Some(failed_now.add_seconds(5))
     );
     assert_eq!(unsupported_action.error, Some("unsupported".to_owned()));
+}
 
-    let sync_device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+async fn test_sync_actions(depot: &Depot, tenant: &TenantId, actor: &Actor) {
+    let sync_device = create_enrolled_device(depot, tenant, ManagementMode::WorkProfile).await;
     let sync_device_id = sync_device.id.clone();
     let sync_now = test_now();
     assert!(matches!(
         ok(request_action(
             depot,
-            &tenant,
+            tenant,
             &sync_device_id,
             "act-sync-1",
             "sync",
             sync_now,
-            &actor
+            actor
         )
         .await),
         DeviceActionCreateOutcome::Created(_)
@@ -534,7 +552,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let delivered = some(
         ok(depot
             .device_sync(
-                &protocol_grant(&tenant, &sync_device.id),
+                &protocol_grant(tenant, &sync_device.id),
                 DeviceSyncUpdate {
                     manifest_token: None,
                     status_token: None,
@@ -557,7 +575,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let sync_action = some(
         ok(depot
             .device_action_get(
-                &bound_read(depot, &tenant, &sync_device_id).await,
+                &bound_read(depot, tenant, &sync_device_id).await,
                 &CommandId::from_label("act-sync-1"),
             )
             .await),
@@ -567,7 +585,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert_eq!(sync_action.completed_at, None);
     ok(depot
         .device_sync(
-            &protocol_grant(&tenant, &sync_device.id),
+            &protocol_grant(tenant, &sync_device.id),
             DeviceSyncUpdate {
                 manifest_token: None,
                 status_token: None,
@@ -586,7 +604,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let sync_action = some(
         ok(depot
             .device_action_get(
-                &bound_read(depot, &tenant, &sync_device_id).await,
+                &bound_read(depot, tenant, &sync_device_id).await,
                 &CommandId::from_label("act-sync-1"),
             )
             .await),
@@ -598,19 +616,19 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(matches!(
         ok(request_action(
             depot,
-            &tenant,
+            tenant,
             &sync_device_id,
             "act-sync-2",
             "sync",
             sync_now.add_seconds(2),
-            &actor
+            actor
         )
         .await),
         DeviceActionCreateOutcome::Created(_)
     ));
     let completed_pending = ok(depot
         .device_action_complete_pending(
-            &device_grant(&tenant, &sync_device),
+            &device_grant(tenant, &sync_device),
             CommandKind::Action(DeviceActionKind::Sync),
             sync_now.add_seconds(3),
         )
@@ -626,12 +644,12 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         assert!(matches!(
             ok(request_action(
                 depot,
-                &tenant,
+                tenant,
                 &sync_device_id,
                 id,
                 "sync",
                 sync_now.add_seconds(at),
-                &actor
+                actor
             )
             .await),
             DeviceActionCreateOutcome::Created(_)
@@ -640,7 +658,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             let marked = some(
                 ok(depot
                     .device_action_mark_delivered(
-                        &tenant,
+                        tenant,
                         &sync_device_id,
                         &CommandId::from_label(id),
                         sync_now.add_seconds(5),
@@ -652,7 +670,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
             assert_eq!(marked.completed_at, None);
             ok(depot
                 .device_action_complete_pending(
-                    &device_grant(&tenant, &sync_device),
+                    &device_grant(tenant, &sync_device),
                     CommandKind::Action(DeviceActionKind::Sync),
                     sync_now.add_seconds(5),
                 )
@@ -662,7 +680,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let failed = some(
         ok(depot
             .device_action_fail(
-                &tenant,
+                tenant,
                 &sync_device_id,
                 &CommandId::from_label("act-sync-4"),
                 "no push token",
@@ -676,7 +694,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let unchanged = some(
         ok(depot
             .device_action_fail(
-                &tenant,
+                tenant,
                 &sync_device_id,
                 &CommandId::from_label("act-sync-3"),
                 "too late",
@@ -687,19 +705,21 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     );
     assert_eq!(unchanged.failed_at, None);
     assert_eq!(unchanged.completed_at, Some(sync_now.add_seconds(5)));
+}
 
-    let user_device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+async fn test_user_unenroll_action(depot: &Depot, tenant: &TenantId, actor: &Actor) {
+    let user_device = create_enrolled_device(depot, tenant, ManagementMode::WorkProfile).await;
     let user_device_id = user_device.id.clone();
     let user_now = test_now();
     assert!(matches!(
         ok(request_action(
             depot,
-            &tenant,
+            tenant,
             &user_device_id,
             "act-user-1",
             "unenroll",
             user_now,
-            &actor
+            actor
         )
         .await),
         DeviceActionCreateOutcome::Created(_)
@@ -707,7 +727,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let user_updated = some(
         ok(depot
             .device_unenrolled(
-                &protocol_grant(&tenant, &user_device.id),
+                &protocol_grant(tenant, &user_device.id),
                 CheckinMessage::AndroidEvent {
                     event: "unenroll_request".to_owned(),
                 },
@@ -721,34 +741,36 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let user_action = some(
         ok(depot
             .device_action_get(
-                &bound_read(depot, &tenant, &user_device_id).await,
+                &bound_read(depot, tenant, &user_device_id).await,
                 &CommandId::from_label("act-user-1"),
             )
             .await),
         "user action",
     );
     assert_eq!(user_action.completed_at, Some(user_now.add_seconds(1)));
+}
 
+async fn test_unconfirmed_unenroll(depot: &Depot, tenant: &TenantId, actor: &Actor) {
     let unconfirmed_device =
-        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+        create_enrolled_device(depot, tenant, ManagementMode::WorkProfile).await;
     let unconfirmed_device_id = unconfirmed_device.id.clone();
     let base = test_now();
     assert!(matches!(
         ok(request_action(
             depot,
-            &tenant,
+            tenant,
             &unconfirmed_device_id,
             "act-unconfirmed-1",
             "unenroll",
             base,
-            &actor
+            actor
         )
         .await),
         DeviceActionCreateOutcome::Created(_)
     ));
     ok(depot
         .device_sync(
-            &protocol_grant(&tenant, &unconfirmed_device.id),
+            &protocol_grant(tenant, &unconfirmed_device.id),
             DeviceSyncUpdate {
                 manifest_token: None,
                 status_token: None,
@@ -762,7 +784,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         .await);
     ok(depot
         .device_sync(
-            &protocol_grant(&tenant, &unconfirmed_device.id),
+            &protocol_grant(tenant, &unconfirmed_device.id),
             DeviceSyncUpdate {
                 manifest_token: None,
                 status_token: None,
@@ -782,15 +804,17 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
         .android_cleanup(&sweep_grant(), base.add_days(1), base.add_seconds(3))
         .await);
     let unconfirmed = some(
-        ok(depot.device_get(&tenant, &unconfirmed_device.id).await),
+        ok(depot.device_get(tenant, &unconfirmed_device.id).await),
         "unconfirmed device",
     );
     assert_eq!(unconfirmed.state, DeviceState::UnenrollUnconfirmed);
+}
 
+async fn test_apple_actions(depot: &Depot, tenant: &TenantId, actor: &Actor) {
     let apple_now = test_now();
     let apple = apple_authenticated_as(
         depot,
-        &tenant,
+        tenant,
         DeviceId::from_label("apple-action-device"),
         AppleAuthenticateInput {
             udid: "UDID-ACTION".to_owned(),
@@ -810,12 +834,12 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(matches!(
         ok(request_action(
             depot,
-            &tenant,
+            tenant,
             &apple.id,
             "act-apple-wipe",
             "wipe",
             apple_now,
-            &actor
+            actor
         )
         .await),
         DeviceActionCreateOutcome::Created(_)
@@ -823,7 +847,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let next = some(
         ok(depot
             .apple_command_report(
-                &device_grant(&tenant, &apple),
+                &device_grant(tenant, &apple),
                 poll_report(AppleStatus::Idle),
                 apple_now.add_seconds(1),
             )
@@ -834,7 +858,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let delivered_apple_action = some(
         ok(depot
             .device_action_get(
-                &bound_read(depot, &tenant, &apple.id).await,
+                &bound_read(depot, tenant, &apple.id).await,
                 &CommandId::from_label("act-apple-wipe"),
             )
             .await),
@@ -847,7 +871,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(
         answer_apple_command(
             depot,
-            &tenant,
+            tenant,
             &apple,
             &CommandId::from_label("act-apple-wipe"),
             AppleStatus::parse("Acknowledged"),
@@ -860,7 +884,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let apple_action = some(
         ok(depot
             .device_action_get(
-                &bound_read(depot, &tenant, &apple.id).await,
+                &bound_read(depot, tenant, &apple.id).await,
                 &CommandId::from_label("act-apple-wipe"),
             )
             .await),
@@ -872,19 +896,19 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(matches!(
         ok(request_action(
             depot,
-            &tenant,
+            tenant,
             &apple.id,
             "act-apple-error",
             "restart",
             apple_now.add_seconds(3),
-            &actor
+            actor
         )
         .await),
         DeviceActionCreateOutcome::Created(_)
     ));
     ok(depot
         .apple_command_report(
-            &device_grant(&tenant, &apple),
+            &device_grant(tenant, &apple),
             poll_report(AppleStatus::Idle),
             apple_now.add_seconds(4),
         )
@@ -892,7 +916,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(
         answer_apple_command(
             depot,
-            &tenant,
+            tenant,
             &apple,
             &CommandId::from_label("act-apple-error"),
             AppleStatus::parse("Error"),
@@ -905,7 +929,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     let apple_error = some(
         ok(depot
             .device_action_get(
-                &bound_read(depot, &tenant, &apple.id).await,
+                &bound_read(depot, tenant, &apple.id).await,
                 &CommandId::from_label("act-apple-error"),
             )
             .await),
@@ -917,12 +941,12 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(matches!(
         ok(request_action(
             depot,
-            &tenant,
+            tenant,
             &apple.id,
             "act-apple-cancel",
             "lock",
             apple_now.add_seconds(6),
-            &actor
+            actor
         )
         .await),
         DeviceActionCreateOutcome::Created(_)
@@ -930,7 +954,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(matches!(
         ok(depot
             .device_action_cancel(
-                &bound_manage(depot, &tenant, &apple.id).await,
+                &bound_manage(depot, tenant, &apple.id).await,
                 &CommandId::from_label("act-apple-cancel"),
                 apple_now.add_seconds(7),
             )
@@ -940,7 +964,7 @@ pub(crate) async fn test_device_actions(depot: &Depot) {
     assert!(
         ok(depot
             .apple_command_report(
-                &device_grant(&tenant, &apple),
+                &device_grant(tenant, &apple),
                 poll_report(AppleStatus::Idle),
                 apple_now.add_seconds(8)
             )
