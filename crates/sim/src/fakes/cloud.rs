@@ -6,6 +6,11 @@
 //! the tenant's device allowance, and `purged` by cancelling that tenant's subscription. It sends
 //! the server only what landing sends.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "the locks guard plain data and are never held across an await"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
@@ -618,8 +623,8 @@ impl Sink<String> for ToCloud {
 
     fn start_send(self: Pin<&mut Self>, item: String) -> Result<(), Self::Error> {
         let cloud = self.live()?;
-        let sent = lock(&cloud).receive(self.id, &item);
-        sent
+        let mut cloud = lock(&cloud);
+        cloud.receive(self.id, &item)
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
