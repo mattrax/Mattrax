@@ -731,7 +731,7 @@ fn remove_action(k: &Kit, pointer: &str) -> El {
 fn title_text(k: &Kit, label: &str, set: bool) -> El {
     text(label.to_owned())
         .font(k.ty.text_small_medium)
-        .color(if set { k.c.text_base } else { k.c.text_muted })
+        .color(if set { k.c.text_base } else { k.c.text_weak })
         .truncate()
 }
 
@@ -749,7 +749,7 @@ fn label_block(k: &Kit, label: &str, description: Option<&str>, set: bool) -> El
         block = block.child(
             text(line.to_owned())
                 .font(k.ty.text_xsmall)
-                .color(k.c.text_faint)
+                .color(k.c.text_weak)
                 .truncate(),
         );
     }

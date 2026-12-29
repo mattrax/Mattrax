@@ -54,7 +54,7 @@ fn header(s: &State, ctx: &Ctx) -> El {
                 .icon_rotation(if s.problems_open { FRAC_PI_2 } else { 0.0 })
                 .token_motion(k.motion.disclosure),
         )
-        .child(text("Problems").font(k.ty.text_small_medium).color(k.c.text_strong));
+        .child(text("Problems").font(k.ty.text_small_medium).color(k.c.text_muted));
     if errors > 0 {
         bar = bar.child(ui::count(k, errors, Tone::Danger));
     }

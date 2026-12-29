@@ -1,12 +1,12 @@
 //! The window: the split panes and the main panel.
 
 use rune::{Cx, El, TextStyle, Transition, Tx, col, icon, row, text};
-use rune_kit::shell::SplitView;
+use rune_kit::shell::{SidebarToggle, SplitView, toolbar_height};
 use rune_kit::{Keybind, Kit};
 use rune_theme_opencode::icons;
 
 use crate::state::{State, Template, View};
-use crate::{form, inspector, problems, sidebar, source, toolbar, ui};
+use crate::{chrome, form, inspector, menus, problems, sidebar, source, toolbar, ui};
 
 pub struct Ctx<'a> {
     pub k: &'a Kit,
@@ -16,6 +16,8 @@ pub struct Ctx<'a> {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let k = rune_theme_opencode::kit(dark);
+    let chrome = chrome::plan(chrome::platform(), cx.chrome_insets().height > 0.0);
+    chrome::apply(cx, chrome, k);
     let mut layer = Vec::new();
     let body = {
         let mut ctx = Ctx {
@@ -23,32 +25,36 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             layer: &mut layer,
         };
         let sidebar_panel = sidebar::view(s, &mut ctx);
-        let inspector_panel = inspector::view(s, &mut ctx);
         let main_panel = main_panel(s, &mut ctx);
-        SplitView::new(main_panel)
+        let details = inspector::panel(s, &mut ctx, toolbar_height(k));
+        let split = SplitView::new(main_panel)
             .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar_panel)
-            .inspector(
-                &s.inspector,
-                |s: &mut State| &mut s.inspector,
-                inspector_panel,
-            )
+            .sidebar_toggle(SidebarToggle::new().edge(chrome::toggle_edge(chrome)))
             .titlebar_inset(cx.titlebar_inset())
-            .build(k)
+            .toolbar(toolbar::bar(s, &mut ctx))
+            .build(k);
+        let mut root = row()
+            .w_full()
+            .h_full()
+            .fill(k.c.bg_deep)
+            .child(col().grow(1.0).min_w(0.0).h_full().child(split))
+            .child(details);
+        if chrome.app_menu {
+            root = root.child(menus::app_menu(s, &mut ctx));
+        }
+        root
     };
     rune_kit::root(body, layer)
 }
 
 fn main_panel(s: &State, ctx: &mut Ctx) -> El {
-    let mut panel = col().w_full().h_full().min_h(0.0);
+    let panel = col().w_full().h_full().min_h(0.0);
     let body = match s.doc.as_ref().map(|doc| doc.kind) {
         None => keyed("body-empty", empty_state(ctx)),
-        Some(_) => {
-            panel = panel.child(toolbar::header(s, ctx));
-            match s.view {
-                View::Form => keyed("body-form", form::view(s, ctx)),
-                View::Source => keyed("body-source", source::view(s, ctx)),
-            }
-        }
+        Some(_) => match s.view {
+            View::Form => keyed("body-form", form::view(s, ctx)),
+            View::Source => keyed("body-source", source::view(s, ctx)),
+        },
     };
     panel.child(body).child(problems::view(s, ctx))
 }
