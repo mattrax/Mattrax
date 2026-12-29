@@ -602,7 +602,7 @@ impl sim::Model for SimModel {
     fn heal(&mut self, env: &mut Env<'_, Self>) {
         self.step(env, async |world: &mut World| {
             world.env.idp().set_down(false);
-            world.heal_services();
+            world.services.heal_services(&mut world.env);
             world.set_outage(false);
             Ok(())
         });

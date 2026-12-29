@@ -20,7 +20,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
-use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use mttx_domain::{Clock, Entropy, Timestamp};
 use mttx_egress::{ConnectFuture, Egress, Policy, Request, Response, SendFuture, WebSocketRequest};

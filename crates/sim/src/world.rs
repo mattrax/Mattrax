@@ -376,7 +376,7 @@ impl World {
             ci,
             saml,
         };
-        world.settle_connections().await;
+        world.env.settle_connections(&world.services.fake).await;
         if config.provider == Provider::Tenant {
             world.create_home().await?;
         }
@@ -1381,7 +1381,7 @@ impl World {
                 tenant,
                 target,
             } => self.csrf(*actor, *replica, *tenant, *target).await?,
-            Action::Services(action) => self.act_services(action).await?,
+            Action::Services(action) => self.services.act_services(&mut self.env, action).await?,
             Action::Apple(action) => self.act_apple(action).await?,
             Action::Ci(action) => self.act_ci(action).await?,
             Action::Saml(action) => self.act_saml(action).await?,
@@ -1651,16 +1651,21 @@ impl World {
             Creator::WrongSecret => {
                 json!({ "tenant_id": id, "name": TENANT_NAME, "setup_secret": WRONG_SECRET })
             }
-            Creator::Services => match self.services_grant(actor, replica, id.as_str())? {
-                Some((grant, true)) => {
-                    json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant })
+            Creator::Services => {
+                match self
+                    .services
+                    .services_grant(&mut self.env, actor, replica, id.as_str())?
+                {
+                    Some((grant, true)) => {
+                        json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant })
+                    }
+                    Some((grant, false)) => {
+                        let body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
+                        return Ok(Some((body, None)));
+                    }
+                    None => return Ok(None),
                 }
-                Some((grant, false)) => {
-                    let body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
-                    return Ok(Some((body, None)));
-                }
-                None => return Ok(None),
-            },
+            }
         };
         let trusted = self.trusted_creator(actor, replica, creator);
         if creator != Creator::Services || self.config().provider == Provider::Tenant {
@@ -1684,7 +1689,8 @@ impl World {
                 crate::creators::trusts_secret(services).then_some(CreatedBy::Secret)
             }
             Creator::Services => self
-                .services_allows(actor, replica)
+                .services
+                .services_allows(&self.env, actor, replica)
                 .then_some(CreatedBy::Account(actor)),
             Creator::WrongSecret => None,
         }
@@ -1695,9 +1701,11 @@ impl World {
     /// under Mattrax Cloud, `creator-not-allowed` for a services grant its rule
     /// refuses, and `invalid-grant` otherwise.
     pub(crate) fn refusal_of(&self, creator: Creator, replica: usize) -> (u16, &'static str) {
-        if self.config().services == ServicesMode::Cloud && !self.services_on(replica) {
+        if self.config().services == ServicesMode::Cloud
+            && !self.services.services_on(&self.env, replica)
+        {
             (403, "tenant-creation-off")
-        } else if creator == Creator::Services && self.services_on(replica) {
+        } else if creator == Creator::Services && self.services.services_on(&self.env, replica) {
             (403, "creator-not-allowed")
         } else {
             (401, "invalid-grant")
@@ -1753,11 +1761,11 @@ impl World {
         reply: &Reply,
     ) -> Result<(), Failure> {
         if creator == Creator::Services
-            && self.services_on(replica)
+            && self.services.services_on(&self.env, replica)
             && reply.status == 503
             && self.services.fake.unverifiable()
         {
-            if existing.is_none() && self.tenant_exists(id).await? {
+            if existing.is_none() && self.services.tenant_exists(&mut self.env, id).await? {
                 return Err(Failure::new(
                     "tenant-creators",
                     format!("tenant {id} exists though its creation answered 503"),
@@ -1769,7 +1777,7 @@ impl World {
         let Some(created_by) = created_by else {
             let (status, code) = self.refusal_of(creator, replica);
             expect_code(reply, status, code, "tenant-creators")?;
-            if existing.is_none() && self.tenant_exists(id).await? {
+            if existing.is_none() && self.services.tenant_exists(&mut self.env, id).await? {
                 return Err(Failure::new(
                     "tenant-creators",
                     format!("an untrusted grant created tenant {id}"),
@@ -2577,7 +2585,7 @@ impl World {
         let status = state.cloud.services.status();
         let reachable = state.services_enabled() && status.connected;
         let now = self.env.clock().now().unix_timestamp();
-        let counted = self.counted(tenant);
+        let counted = self.services.counted(&mut self.env, tenant);
         let limit = match stored {
             Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) && hosted.admits(counted) => {
                 hosted.allowed_devices

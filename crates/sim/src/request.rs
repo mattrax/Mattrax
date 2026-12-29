@@ -170,4 +170,22 @@ impl Env {
         }
         Ok(reply)
     }
+
+    /// Runs background work and the replicas' connections until neither
+    /// moves: every frame each side sent has been handled.
+    pub(crate) async fn settle_connections(&self, cloud: &ServicesFake) {
+        let mut still = 0;
+        let mut last = None;
+        while still < 4 {
+            self.background().settle().await;
+            tokio::task::yield_now().await;
+            let now = cloud.cloud().settle_mark();
+            if last == Some(now) {
+                still += 1;
+            } else {
+                still = 0;
+                last = Some(now);
+            }
+        }
+    }
 }

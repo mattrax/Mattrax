@@ -66,8 +66,6 @@ pub(crate) struct Env {
     steps: usize,
     /// Whether the step being run injected an outage, so a 503 is expected.
     outage: bool,
-    /// The last check of the Cloud Services allowance.
-    allowance_checked: Option<crate::properties::AllowanceCheck>,
     /// Counts commits and crashes a delivery after its k-th.
     gate: Arc<CrashGate>,
     /// The solo request in flight whose reply the model hasn't read back. A call
@@ -205,7 +203,6 @@ impl Env {
             due: BTreeSet::new(),
             steps: 0,
             outage: false,
-            allowance_checked: None,
             gate,
             sched: Sched::default(),
             observed,
@@ -358,17 +355,6 @@ impl Env {
     ) {
         self.refresh_claims = refreshing;
         self.due = due;
-    }
-
-    pub(crate) fn take_allowance_checked(&mut self) -> Option<crate::properties::AllowanceCheck> {
-        self.allowance_checked.take()
-    }
-
-    pub(crate) fn set_allowance_checked(
-        &mut self,
-        check: Option<crate::properties::AllowanceCheck>,
-    ) {
-        self.allowance_checked = check;
     }
 }
 

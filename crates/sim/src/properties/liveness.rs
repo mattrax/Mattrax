@@ -86,7 +86,7 @@ impl World {
                 ),
             ));
         }
-        self.converged_services().await?;
+        self.services.converged_services(&mut self.env).await?;
         self.converged_audit().await?;
         self.env.cover("healed");
         Ok(())

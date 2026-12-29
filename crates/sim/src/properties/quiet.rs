@@ -10,7 +10,7 @@ use crate::world::World;
 impl World {
     /// Drains background work and checks that nothing else is still running.
     pub(crate) async fn quiet(&self) -> Result<(), Failure> {
-        self.settle_connections().await;
+        self.env.settle_connections(&self.services.fake).await;
         let connections = self
             .env
             .replicas()
@@ -30,24 +30,6 @@ impl World {
                     alive.saturating_sub(connections)
                 ),
             ))
-        }
-    }
-
-    /// Runs background work and the replicas' connections until neither
-    /// moves: every frame each side sent has been handled.
-    pub(crate) async fn settle_connections(&self) {
-        let mut still = 0;
-        let mut last = None;
-        while still < 4 {
-            self.env.background().settle().await;
-            tokio::task::yield_now().await;
-            let now = self.services.fake.cloud().settle_mark();
-            if last == Some(now) {
-                still += 1;
-            } else {
-                still = 0;
-                last = Some(now);
-            }
         }
     }
 }

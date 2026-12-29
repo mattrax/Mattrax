@@ -17,8 +17,6 @@ mod services;
 mod sessions;
 pub(crate) mod stored;
 
-pub(crate) use services::AllowanceCheck;
-
 use crate::base::failure::Failure;
 use crate::world::World;
 
@@ -41,7 +39,7 @@ impl World {
         self.check_committed_objects().await?;
         self.check_drafts().await?;
         self.check_creators().await?;
-        self.check_services().await?;
+        self.services.check_services(&mut self.env).await?;
         self.check_devices(self.env.steps() % self.env.replica_count())
             .await?;
         self.check_audit().await?;
