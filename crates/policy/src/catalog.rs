@@ -1,6 +1,7 @@
 //! Definitions from every source, indexed for lookup.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use mttx_definitions::{Definition, DefinitionKind, Setting, Source};
 
@@ -11,6 +12,7 @@ use mttx_definitions::{Definition, DefinitionKind, Setting, Source};
 pub struct Catalog {
     definitions: Vec<Definition>,
     index: BTreeMap<(DefinitionKind, String), usize>,
+    windows_paths: OnceLock<Vec<String>>,
 }
 
 impl Catalog {
@@ -37,6 +39,22 @@ impl Catalog {
 
     pub fn definitions(&self) -> &[Definition] {
         &self.definitions
+    }
+
+    /// Every Windows CSP setting path, `target/key`, in definition order. Built on first use.
+    pub fn windows_paths(&self) -> &[String] {
+        self.windows_paths.get_or_init(|| {
+            self.definitions
+                .iter()
+                .filter(|definition| definition.kind == DefinitionKind::WindowsCsp)
+                .flat_map(|definition| {
+                    definition
+                        .settings
+                        .iter()
+                        .map(move |setting| format!("{}/{}", definition.target, setting.key))
+                })
+                .collect()
+        })
     }
 
     pub fn definition(&self, kind: DefinitionKind, target: &str) -> Option<&Definition> {

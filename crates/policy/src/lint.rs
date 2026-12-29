@@ -240,17 +240,7 @@ impl Linter<'_> {
         else {
             return;
         };
-        let candidates: Vec<String> = catalog
-            .definitions()
-            .iter()
-            .filter(|definition| definition.kind == DefinitionKind::WindowsCsp)
-            .flat_map(|definition| {
-                definition
-                    .settings
-                    .iter()
-                    .map(move |setting| format!("{}/{}", definition.target, setting.key))
-            })
-            .collect();
+        let candidates = catalog.windows_paths();
         for entry in settings {
             let pointer = child_pointer("/settings", &entry.key);
             match catalog.windows_setting(&entry.key) {
@@ -457,38 +447,67 @@ fn as_seq(node: &Node) -> Option<&[Node]> {
 /// The candidate closest to `name`: a case-insensitive match, otherwise the
 /// smallest edit distance within `max(2, len / 3)`.
 fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let candidates: Vec<&'a str> = candidates.into_iter().collect();
-    if let Some(exact) = candidates
-        .iter()
-        .find(|candidate| candidate.eq_ignore_ascii_case(name))
-    {
-        return Some(*exact);
-    }
     let limit = (name.chars().count() / 3).max(2);
-    candidates
-        .into_iter()
-        .map(|candidate| (levenshtein(name, candidate), candidate))
-        .filter(|(distance, _)| *distance <= limit)
-        .min()
-        .map(|(_, candidate)| candidate)
+    let mut rows = Rows::default();
+    let mut best: Option<(usize, &'a str)> = None;
+    for candidate in candidates {
+        if candidate.eq_ignore_ascii_case(name) {
+            return Some(candidate);
+        }
+        if let Some(distance) = rows.distance_within(name, candidate, limit) {
+            let pair = (distance, candidate);
+            best = Some(best.map_or(pair, |current| current.min(pair)));
+        }
+    }
+    best.map(|(_, candidate)| candidate)
 }
 
-fn levenshtein(left: &str, right: &str) -> usize {
-    let right: Vec<char> = right.chars().collect();
-    let mut previous: Vec<usize> = (0..=right.len()).collect();
-    for (row, left_char) in left.chars().enumerate() {
-        let mut current = vec![row + 1];
-        for (column, right_char) in right.iter().enumerate() {
-            let cost = usize::from(left_char != *right_char);
-            current.push(
-                (previous[column] + cost)
-                    .min(previous[column + 1] + 1)
-                    .min(current[column] + 1),
-            );
+/// Reusable rows for the edit distance, so comparing against many candidates
+/// allocates two rows in total.
+#[derive(Default)]
+struct Rows {
+    previous: Vec<usize>,
+    current: Vec<usize>,
+}
+
+impl Rows {
+    /// The Levenshtein distance between `left` and `right` when it is at most
+    /// `limit`. Stops as soon as every cell of a row exceeds `limit`, since
+    /// no later row can come back under it.
+    fn distance_within(&mut self, left: &str, right: &str, limit: usize) -> Option<usize> {
+        let left_len = left.chars().count();
+        let right_len = right.chars().count();
+        if left_len.abs_diff(right_len) > limit {
+            return None;
         }
-        previous = current;
+        self.previous.clear();
+        self.previous.extend(0..=right_len);
+        for (row, left_char) in left.chars().enumerate() {
+            self.current.clear();
+            self.current.push(row + 1);
+            let mut diagonal = self.previous[0];
+            for (column, right_char) in right.chars().enumerate() {
+                let cost = usize::from(left_char != right_char);
+                let cell = (diagonal + cost)
+                    .min(self.previous[column + 1] + 1)
+                    .min(self.current[column] + 1);
+                diagonal = self.previous[column + 1];
+                self.current.push(cell);
+            }
+            if self
+                .current
+                .iter()
+                .copied()
+                .min()
+                .is_some_and(|least| least > limit)
+            {
+                return None;
+            }
+            std::mem::swap(&mut self.previous, &mut self.current);
+        }
+        let distance = self.previous[right_len];
+        (distance <= limit).then_some(distance)
     }
-    previous[right.len()]
 }
 
 #[cfg(test)]
@@ -502,7 +521,7 @@ mod tests {
     };
     use mttx_source::{Node, parse_document};
 
-    use super::{Edit, Fix, lint};
+    use super::{Edit, Fix, Rows, closest, lint};
     use crate::catalog::Catalog;
     use crate::document::DocumentKind;
     use crate::target::{Platform, Target};
@@ -695,6 +714,78 @@ mod tests {
                 &Target::default()
             )
             .is_empty()
+        );
+    }
+
+    fn letters(text: &str) -> String {
+        const LETTERS: [char; 8] = ['a', 'b', 'c', 'd', 'A', 'B', 'C', 'D'];
+        text.chars()
+            .take(10)
+            .map(|character| LETTERS[u32::from(character) as usize % LETTERS.len()])
+            .collect()
+    }
+
+    fn reference_levenshtein(left: &str, right: &str) -> usize {
+        let right: Vec<char> = right.chars().collect();
+        let mut previous: Vec<usize> = (0..=right.len()).collect();
+        for (row, left_char) in left.chars().enumerate() {
+            let mut current = vec![row + 1];
+            for (column, right_char) in right.iter().enumerate() {
+                let cost = usize::from(left_char != *right_char);
+                current.push(
+                    (previous[column] + cost)
+                        .min(previous[column + 1] + 1)
+                        .min(current[column] + 1),
+                );
+            }
+            previous = current;
+        }
+        previous[right.len()]
+    }
+
+    fn reference_closest<'a>(name: &str, candidates: &[&'a str]) -> Option<&'a str> {
+        if let Some(exact) = candidates
+            .iter()
+            .find(|candidate| candidate.eq_ignore_ascii_case(name))
+        {
+            return Some(*exact);
+        }
+        let limit = (name.chars().count() / 3).max(2);
+        candidates
+            .iter()
+            .map(|candidate| (reference_levenshtein(name, candidate), *candidate))
+            .filter(|(distance, _)| *distance <= limit)
+            .min()
+            .map(|(_, candidate)| candidate)
+    }
+
+    #[tear_pbt::test]
+    fn bounded_distance_is_the_reference_distance_within_the_limit(
+        left: String,
+        right: String,
+        limit: u8,
+    ) {
+        let (left, right) = (letters(&left), letters(&right));
+        let limit = usize::from(limit % 6);
+        let expected =
+            Some(reference_levenshtein(&left, &right)).filter(|distance| *distance <= limit);
+        assert_eq!(
+            Rows::default().distance_within(&left, &right, limit),
+            expected
+        );
+    }
+
+    #[tear_pbt::test]
+    fn closest_is_the_reference_closest(name: String, candidates: Vec<String>) {
+        let name = letters(&name);
+        let candidates: Vec<String> = candidates
+            .iter()
+            .map(|candidate| letters(candidate))
+            .collect();
+        let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        assert_eq!(
+            closest(&name, candidates.iter().copied()),
+            reference_closest(&name, &candidates)
         );
     }
 
