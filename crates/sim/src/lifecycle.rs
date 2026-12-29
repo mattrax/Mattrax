@@ -639,7 +639,7 @@ pub(crate) async fn run_job(
     match job {
         Job::Purge => {
             mttx_api_backend::jobs::purge::run_once(&state, &background).await;
-            audit.purged_at = Some(env.clock().now());
+            audit.mark_purged(env.clock().now());
             env.cover("job-purge");
             resync_purged(env, true).await?;
         }

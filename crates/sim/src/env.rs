@@ -47,11 +47,11 @@ pub(crate) struct Env {
     ended: Vec<(Actor, Credential)>,
     /// Every secret ever issued. No response may contain one.
     secrets: Vec<String>,
-    tenants: Vec<TenantModel>,
+    tenant_models: Vec<TenantModel>,
     /// In worlds whose people sign in through a tenant provider, the tenant
     /// their sessions come from. No action touches it, and no actor has
     /// access to it, as a tenant another team runs on the same server.
-    home: Option<TenantId>,
+    sign_in_tenant: Option<TenantId>,
     /// The replicas' routers, as the CLI's network sees them.
     routers: Arc<Routers>,
     clis: BTreeMap<Actor, CliModel>,
@@ -66,12 +66,12 @@ pub(crate) struct Env {
     /// Steps applied so far. Rotates the replica that answers denied probes.
     steps: usize,
     /// Whether the step being run injected an outage, so a 503 is expected.
-    outage: bool,
+    outage_injected: bool,
     /// Counts commits and crashes a delivery after its k-th.
     gate: Arc<CrashGate>,
     /// The solo request in flight whose reply the model hasn't read back. A call
     /// that times out, or a crash after a commit, leaves it for resync.
-    intent: Option<Intent>,
+    in_flight: Option<Intent>,
     /// Interleaves concurrent steps and records the picks.
     sched: Sched,
     /// Every transition a machine built, and whether its table allows it.
@@ -92,38 +92,38 @@ impl Env {
     }
 
     pub(crate) fn tenant(&self, index: usize) -> &TenantModel {
-        &self.tenants[index]
+        &self.tenant_models[index]
     }
 
     pub(crate) fn tenant_mut(&mut self, index: usize) -> &mut TenantModel {
-        &mut self.tenants[index]
+        &mut self.tenant_models[index]
     }
 
     pub(crate) fn tenant_get(&self, index: usize) -> Option<&TenantModel> {
-        self.tenants.get(index)
+        self.tenant_models.get(index)
     }
 
     pub(crate) fn tenant_slice(&self) -> &[TenantModel] {
-        &self.tenants
+        &self.tenant_models
     }
 
     pub(crate) fn tenant_count(&self) -> usize {
-        self.tenants.len()
+        self.tenant_models.len()
     }
 
     pub(crate) fn tenants_where(
         &self,
         keep: impl Fn(&TenantModel) -> bool,
     ) -> impl Iterator<Item = &TenantModel> {
-        self.tenants.iter().filter(move |tenant| keep(tenant))
+        self.tenant_models.iter().filter(move |tenant| keep(tenant))
     }
 
     pub(crate) fn tenant_index_where(&self, keep: impl Fn(&TenantModel) -> bool) -> Option<usize> {
-        self.tenants.iter().position(keep)
+        self.tenant_models.iter().position(keep)
     }
 
     pub(crate) fn tenant_indices_where(&self, keep: impl Fn(&TenantModel) -> bool) -> Vec<usize> {
-        self.tenants
+        self.tenant_models
             .iter()
             .enumerate()
             .filter(|(_, tenant)| keep(tenant))
@@ -132,7 +132,7 @@ impl Env {
     }
 
     pub(crate) fn push_tenant(&mut self, tenant: TenantModel) {
-        self.tenants.push(tenant);
+        self.tenant_models.push(tenant);
     }
 
     pub(crate) fn replica(&self, index: usize) -> &Replica {
@@ -206,12 +206,12 @@ impl Env {
             shared,
             replicas,
             actors: BTreeMap::new(),
-            intent: None,
+            in_flight: None,
             signed_out: Vec::new(),
             ended: Vec::new(),
             secrets: Vec::new(),
-            tenants: Vec::new(),
-            home: None,
+            tenant_models: Vec::new(),
+            sign_in_tenant: None,
             routers,
             clis: BTreeMap::new(),
             coverage: BTreeSet::new(),
@@ -219,7 +219,7 @@ impl Env {
             refresh_claims: BTreeSet::new(),
             due: BTreeSet::new(),
             steps: 0,
-            outage: false,
+            outage_injected: false,
             gate,
             sched: Sched::default(),
             observed,
@@ -279,25 +279,26 @@ impl Env {
     }
 
     pub(crate) fn inject_outage(&mut self, outage: bool) {
-        self.outage = outage;
+        self.outage_injected = outage;
     }
 
     /// Injects an outage while a call is in flight when `on`, returning what was set before.
     pub(crate) fn raise_outage(&mut self, on: bool) -> bool {
-        let prior = self.outage;
-        self.outage = prior || on;
+        let prior = self.outage_injected;
+        self.outage_injected = prior || on;
         prior
     }
 
     pub(crate) fn restore_outage(&mut self, prior: bool) {
-        self.outage = prior;
+        self.outage_injected = prior;
     }
 
     /// Whether a response with `status` and error `code` is an outage the world injected,
     /// or one the IdP's outage explains.
     pub(crate) fn outage_refusal(&self, status: u16, code: Option<&str>) -> bool {
         (status == 502 || status == 503)
-            && (self.outage || (self.idp_down_anywhere() && code == Some("idp-unavailable")))
+            && (self.outage_injected
+                || (self.idp_down_anywhere() && code == Some("idp-unavailable")))
     }
 
     pub(crate) fn seed(&self) -> u64 {
@@ -336,23 +337,25 @@ impl Env {
     }
 
     pub(crate) fn is_home(&self, id: &str) -> bool {
-        self.home.as_ref().is_some_and(|home| home.as_str() == id)
+        self.sign_in_tenant
+            .as_ref()
+            .is_some_and(|home| home.as_str() == id)
     }
 
     pub(crate) fn home_tenant(&self) -> Option<TenantId> {
-        self.home.clone()
+        self.sign_in_tenant.clone()
     }
 
     pub(crate) fn make_home(&mut self, id: TenantId) {
-        self.home = Some(id);
+        self.sign_in_tenant = Some(id);
     }
 
     pub(crate) fn begin_solo(&mut self, intent: Option<Intent>) {
-        self.intent = intent;
+        self.in_flight = intent;
     }
 
     pub(crate) fn end_solo(&mut self) -> Option<Intent> {
-        self.intent.take()
+        self.in_flight.take()
     }
 
     pub(crate) fn remember_secret(&mut self, secret: String) {
@@ -526,7 +529,7 @@ impl Env {
 
     /// The tenants that `actor` should see: those whose active configuration names them.
     pub(crate) fn visible(&self, actor: Actor) -> BTreeSet<TenantId> {
-        self.tenants
+        self.tenant_models
             .iter()
             .filter(|tenant| tenant.live())
             .filter(|tenant| {

@@ -259,7 +259,7 @@ pub(crate) struct AuditLedger {
     pub(crate) errors: Arc<Mutex<Vec<String>>>,
     poller: Option<JoinHandle<()>>,
     /// Set by a purge in the step being checked: the time it ran.
-    pub(crate) purged_at: Option<Timestamp>,
+    purged_at: Option<Timestamp>,
 }
 
 impl AuditLedger {
@@ -711,6 +711,10 @@ impl AuditLedger {
 
     /// Every committed change the model observes has exactly one event in its tenant's log, with
     /// the same kind, names and actor. An event the model didn't expect is as much a failure.
+    pub(crate) fn mark_purged(&mut self, at: Timestamp) {
+        self.purged_at = Some(at);
+    }
+
     fn check_committed(&self, id: &TenantId, events: &[AuditEvent]) -> Result<(), Failure> {
         let mut actual: Vec<String> = events
             .iter()
