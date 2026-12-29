@@ -2,7 +2,7 @@ import { assert, integer, property, string, stringMatching } from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 import { isServerOrigin, normaliseCode, normaliseOrigin } from "./common";
 
-const host = stringMatching(/^[a-z][a-z0-9-]{0,20}\.[a-z]{2,8}$/);
+const host = stringMatching(/^[a-z][a-z0-9-]{0,20}\.[a-z]{2,8}$/).filter((name) => name.slice(2, 4) !== "--");
 const segment = stringMatching(/^[a-z0-9]{1,12}$/);
 
 describe("isServerOrigin", () => {
@@ -39,6 +39,7 @@ describe("isServerOrigin", () => {
     expect(isServerOrigin("https://user:secret@pki.example.com")).toBe(false);
     expect(isServerOrigin("https://pki.example.com?query=1")).toBe(false);
     expect(isServerOrigin("https://pki.example.com#fragment")).toBe(false);
+    expect(isServerOrigin("https://xn--abc.example.com")).toBe(false);
   });
 });
 
