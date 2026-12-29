@@ -1,7 +1,7 @@
 //! The window: the split panes and the main panel.
 
-use rune::{Cx, El, TextStyle, Transition, Tx, col, icon, row, text};
-use rune_kit::shell::{SidebarToggle, SplitView, toolbar_height};
+use rune::{Cx, El, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune_kit::shell::{SidebarToggle, SplitView, WindowTitlebar};
 use rune_kit::{Keybind, Kit};
 use rune_theme_opencode::icons;
 
@@ -26,21 +26,36 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
         let sidebar_panel = sidebar::view(s, &mut ctx);
         let main_panel = main_panel(s, &mut ctx);
-        let details = inspector::panel(s, &mut ctx, toolbar_height(k));
+        let details = inspector::panel(s, &mut ctx, chrome::FRAME);
         let split = SplitView::new(main_panel)
             .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar_panel)
-            .sidebar_toggle(SidebarToggle::new().edge(chrome::toggle_edge(chrome)))
-            .titlebar_inset(cx.titlebar_inset())
+            .sidebar_toggle(SidebarToggle::new().edge(chrome::toggle_edge(chrome)).in_header())
+            .titlebar_inset(chrome::lights_inset(chrome, cx.titlebar_inset()))
             .toolbar(toolbar::bar(s, &mut ctx))
+            .toolbar_in_panel()
             .build(k);
-        let mut root = row()
+        let panes = row()
             .w_full()
-            .h_full()
-            .fill(k.c.bg_deep)
+            .grow(1.0)
+            .min_h(0.0)
             .child(col().grow(1.0).min_w(0.0).h_full().child(split))
             .child(details);
-        if chrome.app_menu {
-            root = root.child(menus::app_menu(s, &mut ctx));
+        let mut root = col().w_full().h_full().fill(k.c.bg_deep);
+        if chrome::caption_row(chrome) {
+            let menu = menus::app_menu(s, &mut ctx);
+            root = root.child(
+                WindowTitlebar::from_insets(cx.chrome_insets())
+                    .key("titlebar")
+                    .height(chrome::CAPTION_ROW)
+                    .fill(k.c.bg_deep)
+                    .leading(menu)
+                    .build(k),
+            );
+        }
+        root = root.child(panes);
+        if chrome.app_menu && !chrome::caption_row(chrome) {
+            let (x, y) = chrome::menu_origin();
+            root = root.child(el().absolute(x, y).child(menus::app_menu(s, &mut ctx)));
         }
         root
     };
