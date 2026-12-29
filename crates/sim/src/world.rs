@@ -38,8 +38,9 @@ use android_dm_protocol::{
     DeviceDescriptor, EncryptedResponse, EnrollmentCompleteResponse, MDM_PREFIX, SyncRequest,
     envelope,
 };
-use mttx_api_backend::access::Origin;
 use mttx_api_backend::handoffs::HANDOFF_COOKIE;
+use mttx_api_backend::identity;
+use mttx_api_backend::identity::Origin;
 use mttx_api_backend::sso::BINDING_COOKIE;
 use mttx_client::Context;
 use mttx_domain::EntropyRng;
@@ -949,18 +950,18 @@ impl World {
         let claims =
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity =
-            sessions::identity_from_claims(&self.people_identity(), email.as_str(), &claims);
+            identity::identity_from_claims(&self.people_identity(), email.as_str(), &claims);
         let origin = match &self.home {
             Some(home) => Origin::Tenant(home.clone(), idp::PROVIDER_ID.to_owned()),
             None => Origin::Mattrax,
         };
         let sealed = state
             .crypto
-            .encrypt_string(sessions::SECRET_PURPOSE, &refresh)
+            .encrypt_string(identity::SECRET_PURPOSE, &refresh)
             .map_err(|error| Failure::new("sign-in", format!("{error:?}")))?;
         let secret = sessions::create(
             &state,
-            &sessions::SignIn {
+            &identity::SignIn {
                 identity,
                 origin,
                 idp_refresh_token: Some(sealed),

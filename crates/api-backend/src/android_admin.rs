@@ -23,11 +23,12 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_device::ensure_device_information_queued;
-use crate::auth::{TenantLayer, problem};
+use crate::auth::TenantLayer;
 use crate::device_actions::{
     action_parameters, available_actions, capabilities, check_action, pin_purpose, record_to_api,
 };
 use crate::http_util::OrInternal as _;
+use crate::http_util::problem;
 use crate::state::ApiState;
 use mttx_api::Grant;
 use mttx_authz::Granted;

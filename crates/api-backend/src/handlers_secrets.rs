@@ -8,8 +8,9 @@ use mttx_authz::Granted;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{TenantLayer, problem};
+use crate::auth::TenantLayer;
 use crate::http_util::OrInternal as _;
+use crate::http_util::problem;
 use crate::state::ApiState;
 
 const MAX_SECRET_BYTES: usize = 64 * 1024;

@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use http::{Method, StatusCode};
-use mttx_api_backend::access::Origin;
 use mttx_api_backend::crypto::SecretCrypto;
+use mttx_api_backend::identity::Origin;
 use mttx_api_backend::origin::{OriginSettings, parse_location_headers, parse_trusted_proxies};
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::{app_router, install_tls_provider, sessions, validate_app_access};
+use mttx_api_backend::{app_router, identity, install_tls_provider, sessions, validate_app_access};
 use mttx_authz::{
     CallerIdentity, DeploymentsApprove, DeploymentsWrite, Grant, Identity, Requirement,
     TenantsCreate, testing::mint,
@@ -600,7 +600,7 @@ impl TestServer {
     ) -> Credential {
         let key = crate::keys::DpopKey::generate();
         let claims = serde_json::json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
-        let identity = sessions::identity_from_claims(provider, email.as_str(), &claims);
+        let identity = identity::identity_from_claims(provider, email.as_str(), &claims);
         let idp_refresh_token = match (origin, &self.oidc) {
             (Origin::Mattrax, Some(idp)) => {
                 let refresh = format!("refresh-{}", crate::new_ulid());
@@ -616,13 +616,13 @@ impl TestServer {
                 Some(
                     self.state
                         .crypto
-                        .encrypt_string(sessions::SECRET_PURPOSE, &refresh)
+                        .encrypt_string(identity::SECRET_PURPOSE, &refresh)
                         .expect("seal the refresh token"),
                 )
             }
             _ => None,
         };
-        let sign_in = sessions::SignIn {
+        let sign_in = identity::SignIn {
             identity,
             origin: origin.clone(),
             idp_refresh_token,

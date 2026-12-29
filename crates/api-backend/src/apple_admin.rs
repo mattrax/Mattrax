@@ -19,8 +19,9 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_push::{active_record, key_purpose};
-use crate::auth::{TenantLayer, internal, problem};
+use crate::auth::TenantLayer;
 use crate::http_util::OrInternal as _;
+use crate::http_util::{internal, problem};
 use crate::services::{self, CallError};
 use crate::state::ApiState;
 use mttx_api::Grant;

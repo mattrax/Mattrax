@@ -7,17 +7,18 @@
 #![allow(clippy::unwrap_used)]
 
 use http::StatusCode;
-use mttx_api_backend::access::Origin;
+use mttx_api_backend::identity;
+use mttx_api_backend::identity::Origin;
 use mttx_api_backend::sessions;
 use mttx_testkit::{PUBLIC_URL, TestResponseExt, TestServer, unique_email};
 use serde_json::json;
 
 async fn cookie_session(server: &TestServer, email: &str) -> String {
     let claims = json!({ "sub": email, "email": email, "email_verified": true });
-    let identity = sessions::identity_from_claims(&server.mattrax_identity(), email, &claims);
+    let identity = identity::identity_from_claims(&server.mattrax_identity(), email, &claims);
     sessions::create(
         &server.state,
-        &sessions::SignIn {
+        &identity::SignIn {
             identity,
             origin: Origin::Mattrax,
             idp_refresh_token: None,

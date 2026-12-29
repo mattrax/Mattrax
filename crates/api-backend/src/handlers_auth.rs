@@ -19,10 +19,9 @@ use mttx_domain::audit::RequestOrigin;
 use ruse::{Body, Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::access::Origin;
 use crate::auth::{
-    NOT_GRANTED, PublicLayer, SESSION_COOKIE, SessionLayer, bad_request, cookie, forbidden,
-    internal, problem, record_sign_in_refused, record_signed_in, unauthorized_code,
+    NOT_GRANTED, PublicLayer, SESSION_COOKIE, SessionLayer, cookie, record_sign_in_refused,
+    record_signed_in,
 };
 use crate::branding::tenant_branding;
 use crate::dpop;
@@ -30,6 +29,8 @@ use crate::handlers_files;
 use crate::handoff_machine::{CLI_TTL_SECONDS, Decision};
 use crate::handoffs::{self, HANDOFF_COOKIE};
 use crate::http_util::build;
+use crate::http_util::{bad_request, forbidden, internal, problem, unauthorized_code};
+use crate::identity::Origin;
 use crate::origin::client_origin;
 use crate::sessions;
 use crate::sso::{self, BINDING_COOKIE, SignedIn};

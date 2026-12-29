@@ -5,71 +5,36 @@
 use std::collections::BTreeSet;
 
 use mttx_api::Problem;
-use mttx_api::access::{Caller, Identity, SessionKey, SessionRef};
+use mttx_api::access::{Caller, SessionKey, SessionRef};
 use mttx_depot::Expect;
+use mttx_domain::Timestamp;
 use mttx_domain::audit::{
     AuditActor, AuditData, AuditEvent, Credential, Outcome, RequestOrigin, SessionHint,
 };
-use mttx_domain::{Actor, Email, Timestamp};
 use ruse::{Errors, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use mttx_config_schema::MATTRAX_PROVIDER;
 
-use crate::access::{CompiledProvider, Origin};
-use crate::auth::{
-    TenantContext, internal, new_event_id, problem, problem_with, session_expired as expired,
-    unauthorized, unauthorized_code,
-};
+use crate::access::CompiledProvider;
+use crate::access::TenantContext;
+use crate::auth::new_event_id;
 use crate::crypto;
+use crate::http_util::{internal, problem, problem_with, unauthorized, unauthorized_code};
+use crate::identity::Origin;
+use crate::identity::{SECRET_PURPOSE, SignIn, identity_from_claims};
 use crate::oidc::{self, BearerError};
-use crate::sso::{self, ProviderRuntime};
+use crate::providers::ProviderRuntime;
+use crate::sso::{self};
 use crate::state::ApiState;
+use mttx_domain::TenantId;
 
 /// Claims older than this are refreshed with the IdP before a request uses them.
 pub const REFRESH_AFTER_SECONDS: i64 = 300;
 
 /// Sessions are purged this long after their claims were last checked.
 pub const PURGE_AFTER_SECONDS: i64 = 90 * 24 * 3600;
-
-pub const SECRET_PURPOSE: &str = "idp-refresh-token";
-
-/// A finished sign-in, as an handoff or a session records it. `idp_refresh_token`
-/// is sealed under `SECRET_PURPOSE`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignIn {
-    #[serde(flatten)]
-    pub identity: Identity,
-    pub origin: Origin,
-    pub idp_refresh_token: Option<String>,
-}
-
-/// The identity from verified claims. Email counts only when the provider
-/// marks it verified, and the subject is `sub`.
-pub fn identity_from_claims(provider: &str, subject: &str, claims: &Value) -> Identity {
-    let email = (claims.get("email_verified").and_then(Value::as_bool) == Some(true))
-        .then(|| claims.get("email").and_then(Value::as_str))
-        .flatten()
-        .and_then(|email| Email::parse(email).ok());
-    let claims_map = claims
-        .as_object()
-        .map(|object| {
-            object
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    Identity {
-        actor: Actor {
-            provider: provider.to_owned(),
-            subject: subject.to_owned(),
-            email,
-        },
-        claims: claims_map,
-    }
-}
 
 /// The ephemeral kind sessions are stored under, keyed by [`session_key`].
 const SESSION_KIND: &str = "session";
@@ -274,11 +239,11 @@ pub async fn origin_provider(
         Origin::Mattrax => state
             .mattrax
             .clone()
-            .ok_or_else(|| expired("this session's origin is unknown", None, None)),
+            .ok_or_else(|| session_expired("this session's origin is unknown", None, None)),
         Origin::Tenant(tenant, provider_id) => {
             let context = state.tenant_context(tenant, false).await?;
             sso::tenant_provider(&context, provider_id).ok_or_else(|| {
-                expired(
+                session_expired(
                     "this session's provider was removed; sign in again",
                     Some(tenant.clone()),
                     None,
@@ -289,14 +254,14 @@ pub async fn origin_provider(
 }
 
 fn origin_expired(detail: impl Into<String>, origin: &Origin) -> Errors<()> {
-    expired(
+    session_expired(
         detail,
         origin.tenant().cloned(),
         Some(origin.provider_id().to_owned()),
     )
 }
 
-fn session_expired(origin: &Origin) -> Errors<()> {
+fn session_expired_for(origin: &Origin) -> Errors<()> {
     origin_expired("this sign-in has expired; sign in again", origin)
 }
 
@@ -314,7 +279,7 @@ async fn check_origin(state: &ApiState, held: Held) -> Result<StoredSession, Err
     }
     let age = state.now().unix_timestamp() - held.session.claims_checked_at.unix_timestamp();
     if age < 0 || age > i64::try_from(provider.max_session_age).unwrap_or(i64::MAX) {
-        return Err(session_expired(&origin));
+        return Err(session_expired_for(&origin));
     }
     if age > REFRESH_AFTER_SECONDS && provider.protocol.oidc().is_some() {
         return refresh(state, &provider, held, &origin).await;
@@ -347,7 +312,7 @@ async fn refresh(
         .sign_in
         .idp_refresh_token
         .clone()
-        .ok_or_else(|| session_expired(origin))?;
+        .ok_or_else(|| session_expired_for(origin))?;
     let token = state
         .crypto
         .decrypt_string(SECRET_PURPOSE, &sealed)
@@ -366,7 +331,7 @@ async fn refresh(
     .await?
     {
         return match load(state, &held.key).await? {
-            None => Err(session_expired(origin)),
+            None => Err(session_expired_for(origin)),
             Some(stored) if stored.session.claims_checked_at > held.session.claims_checked_at => {
                 Ok(stored.session)
             }
@@ -405,13 +370,13 @@ async fn refresh(
             )
             .await?
             {
-                return Err(session_expired(origin));
+                return Err(session_expired_for(origin));
             }
             Ok(refreshed)
         }
         Err(sso::RefreshError::Refused) => {
             write(state, &held.key, Expect::Unchanged(&claimed_bytes), None).await?;
-            Err(session_expired(origin))
+            Err(session_expired_for(origin))
         }
         Err(sso::RefreshError::Unreachable(message)) => {
             let restored = StoredSession {
@@ -552,7 +517,7 @@ pub async fn bearer(
 /// when it was issued.
 pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<Caller, Errors<()>> {
     let rejected = || {
-        expired(
+        session_expired(
             "this Mattrax sign-in has expired or isn't for this server; sign in again",
             None,
             Some(MATTRAX_PROVIDER.to_owned()),
@@ -614,4 +579,49 @@ fn token_expiry(claims: &Value) -> Option<Timestamp> {
         .get("exp")
         .and_then(Value::as_i64)
         .and_then(|seconds| Timestamp::from_unix_timestamp(seconds).ok())
+}
+
+/// A `401 session-expired` naming the tenant and provider the browser signs
+/// in again through, when one can renew the session.
+pub fn session_expired<L: ruse::ResponseSet>(
+    detail: impl Into<String>,
+    tenant: Option<TenantId>,
+    provider: Option<String>,
+) -> Errors<L> {
+    problem_with(
+        Problem::new(StatusCode::UNAUTHORIZED, "session-expired", detail)
+            .with_sign_in(tenant, provider),
+        &[],
+    )
+}
+
+/// The `401 session-expired` for a caller a tenant's access rules no longer
+/// accept, naming the tenant's provider that matches the session.
+pub(crate) fn tenant_session_expired<L: ruse::ResponseSet>(
+    context: &TenantContext,
+    caller: &Caller,
+) -> Errors<L> {
+    problem_with(tenant_session_expired_problem(context, caller), &[])
+}
+
+pub(crate) fn tenant_session_expired_problem(context: &TenantContext, caller: &Caller) -> Problem {
+    let tenant = &context.tenant.id;
+    let provider = caller.session().and_then(|_| {
+        context
+            .access
+            .providers
+            .iter()
+            .find(|provider| {
+                provider
+                    .sign_in()
+                    .is_some_and(|runtime| runtime.identity == caller.actor().provider)
+            })
+            .map(|provider| provider.id().to_owned())
+    });
+    Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "session-expired",
+        "this sign-in has expired for this tenant; sign in again",
+    )
+    .with_sign_in(Some(tenant.clone()), provider)
 }

@@ -5,8 +5,6 @@
 //! `CompiledAccess::accepts` and `CompiledAccess::permissions`.
 
 use std::collections::BTreeMap;
-use std::fmt;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -18,10 +16,9 @@ use mttx_config_schema::{
 use mttx_domain::{Issue, PermissionSet, Timestamp};
 use mttx_domain::{SecretRef, Tenant, TenantId};
 use mttx_services_sdk::{Account, TenantAccess};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::sso::{self, ProviderRuntime};
+use crate::providers::ProviderRuntime;
 use crate::state::ApiState;
 
 /// How long a session lasts without a fresh check when its provider doesn't set `max_session_age`.
@@ -34,73 +31,6 @@ pub fn max_session_age(provider: &Provider) -> u64 {
         .as_deref()
         .and_then(parse_max_session_age)
         .unwrap_or(DEFAULT_MAX_SESSION_AGE)
-}
-
-/// Where a session's sign-in came from: `mattrax`, or `<tenant>/<provider>`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub enum Origin {
-    Mattrax,
-    Tenant(TenantId, String),
-}
-
-impl Origin {
-    /// The tenant whose provider this is. Mattrax SSO has none.
-    pub fn tenant(&self) -> Option<&TenantId> {
-        match self {
-            Self::Mattrax => None,
-            Self::Tenant(tenant, _) => Some(tenant),
-        }
-    }
-
-    /// The provider's `id`: `mattrax`, or the tenant provider's ID.
-    pub fn provider_id(&self) -> &str {
-        match self {
-            Self::Mattrax => MATTRAX_PROVIDER,
-            Self::Tenant(_, provider) => provider,
-        }
-    }
-}
-
-impl fmt::Display for Origin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mattrax => f.write_str(MATTRAX_PROVIDER),
-            Self::Tenant(tenant, provider) => write!(f, "{tenant}/{provider}"),
-        }
-    }
-}
-
-impl FromStr for Origin {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, String> {
-        if value == MATTRAX_PROVIDER {
-            return Ok(Self::Mattrax);
-        }
-        let (tenant, provider) = value
-            .split_once('/')
-            .ok_or_else(|| format!("'{value}' names no tenant provider"))?;
-        let parsed = TenantId::parse(tenant).map_err(|error| error.to_string())?;
-        if parsed.as_str() != tenant {
-            return Err(format!("'{tenant}' is not a canonical tenant ID"));
-        }
-        Ok(Self::Tenant(parsed, provider.to_owned()))
-    }
-}
-
-impl TryFrom<String> for Origin {
-    type Error = String;
-
-    fn try_from(value: String) -> Result<Self, String> {
-        value.parse()
-    }
-}
-
-impl From<Origin> for String {
-    fn from(origin: Origin) -> Self {
-        origin.to_string()
-    }
 }
 
 /// A provider a tenant accepts, compiled. A token provider accepts bearer
@@ -197,22 +127,24 @@ impl CompiledAccess {
         let mut valid_until: Option<Timestamp> = None;
         for provider in &validated.providers {
             let compiled = match provider {
-                ValidatedProvider::Mattrax(sso) => {
-                    CompiledProvider::SignIn(sso::mattrax_runtime(&sso.services_url, &sso.key_id))
-                }
+                ValidatedProvider::Mattrax(sso) => CompiledProvider::SignIn(
+                    crate::providers::mattrax_runtime(&sso.services_url, &sso.key_id),
+                ),
                 ValidatedProvider::Tenant(provider) => match &provider.oidc {
                     Some(oidc) if oidc.client_id.is_none() => {
                         token_provider(provider, oidc, public_url)
                     }
                     _ => {
-                        let (runtime, until) = sso::tenant_runtime(provider, secrets, now)
-                            .map_err(|message| {
-                                vec![Issue::error(
-                                    "provider-missing-settings",
-                                    format!("/tenant/providers/{}", provider.id),
-                                    message,
-                                )]
-                            })?;
+                        let (runtime, until) = crate::providers::tenant_runtime(
+                            provider, secrets, now,
+                        )
+                        .map_err(|message| {
+                            vec![Issue::error(
+                                "provider-missing-settings",
+                                format!("/tenant/providers/{}", provider.id),
+                                message,
+                            )]
+                        })?;
                         valid_until = until.into_iter().chain(valid_until).min();
                         CompiledProvider::SignIn(runtime)
                     }
@@ -373,7 +305,7 @@ pub fn account_identity(mattrax_identity: &str, account: &Account) -> Identity {
         "email_verified": account.email_verified,
         "name": account.name,
     });
-    crate::sessions::identity_from_claims(mattrax_identity, &account.sub, &claims)
+    crate::identity::identity_from_claims(mattrax_identity, &account.sub, &claims)
 }
 
 /// Every tenant with its compiled access rules. A tenant without an active deployment
@@ -430,6 +362,8 @@ pub fn account_access<'a>(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use crate::identity::Origin;
 
     use std::collections::BTreeSet;
 
@@ -647,4 +581,10 @@ mod tests {
         }
         assert!(answered.next().is_none());
     }
+}
+
+/// A tenant's record and compiled access, for a request.
+pub struct TenantContext {
+    pub tenant: Tenant,
+    pub access: Arc<CompiledAccess>,
 }

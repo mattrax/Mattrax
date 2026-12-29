@@ -7,7 +7,6 @@ use ruse::Errors;
 
 use crate::handlers_files::{download_url, missing_hashes};
 use crate::http_util::OrInternal as _;
-use crate::sso;
 use crate::state::ApiState;
 
 /// The tenant's branding from its active deployment. A piece the deployment
@@ -35,8 +34,8 @@ pub async fn tenant_branding<L: ruse::ResponseSet>(
     };
     let support = settings.support.as_ref().and_then(|support| {
         Some(TenantSupport {
-            name: sso::resolve_text(&support.name, &config.secrets).ok()?,
-            email: sso::resolve_text(&support.email, &config.secrets).ok()?,
+            name: crate::providers::resolve_text(&support.name, &config.secrets).ok()?,
+            email: crate::providers::resolve_text(&support.email, &config.secrets).ok()?,
         })
     });
     Ok(TenantBranding {

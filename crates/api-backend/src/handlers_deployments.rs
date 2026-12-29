@@ -19,7 +19,7 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
-use crate::auth::{TenantLayer, caller_of, internal, problem, tenant_not_found};
+use crate::auth::{TenantLayer, caller_of};
 use crate::deployment_prepare::{
     Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
     store_config,
@@ -29,6 +29,7 @@ use crate::handlers_files::{
     plan_uploads, unique_files, upload_targets,
 };
 use crate::http_util::OrInternal as _;
+use crate::http_util::{internal, problem, tenant_not_found};
 use crate::state::{ApiState, config_key, object_key};
 use mttx_authz::Granted;
 
@@ -713,7 +714,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     "already-active",
                     "this deployment is already the active version",
                 )),
-                DeploymentApprove::Warnings(warnings) => Err(crate::auth::problem_with(
+                DeploymentApprove::Warnings(warnings) => Err(crate::http_util::problem_with(
                     mttx_api::Problem::new(
                         StatusCode::CONFLICT,
                         "unacknowledged-warnings",

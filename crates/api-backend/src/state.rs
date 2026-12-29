@@ -27,8 +27,9 @@ use crate::fetch_cache::FetchCache;
 use crate::hosts::Hosts;
 use crate::management_key::ManagementKey;
 use crate::oidc::Issuers;
+use crate::providers::{ProviderRuntime, mattrax_runtime};
 use crate::settings::Settings;
-use crate::sso::{self, ProviderRuntime};
+use crate::time::system_time;
 
 /// Runs background work that a response started.
 ///
@@ -163,7 +164,7 @@ impl ApiState {
         let mattrax = match &settings.services_url {
             Some(services_url) => {
                 let key = crate::services::load_key(&depot, &crypto, &*seams.entropy).await?;
-                let runtime = sso::mattrax_runtime(services_url, &key.fingerprint());
+                let runtime = mattrax_runtime(services_url, &key.fingerprint());
                 services.set_key(key);
                 Some(runtime)
             }
@@ -277,7 +278,7 @@ impl ApiState {
             &validated,
             self.base_url(),
             secrets,
-            sso::system_time(self.now()),
+            system_time(self.now()),
         )
     }
 

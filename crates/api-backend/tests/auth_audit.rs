@@ -7,7 +7,8 @@
 #![allow(clippy::unwrap_used)]
 
 use http::StatusCode;
-use mttx_api_backend::access::Origin;
+use mttx_api_backend::identity;
+use mttx_api_backend::identity::Origin;
 use mttx_api_backend::sessions;
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::audit::{
@@ -47,10 +48,10 @@ async fn session_through(
 ) -> Credential {
     let key = DpopKey::generate();
     let claims = json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
-    let identity = sessions::identity_from_claims(provider, email.as_str(), &claims);
+    let identity = identity::identity_from_claims(provider, email.as_str(), &claims);
     let secret = sessions::create(
         &server.state,
-        &sessions::SignIn {
+        &identity::SignIn {
             identity,
             origin: origin.clone(),
             idp_refresh_token: None,

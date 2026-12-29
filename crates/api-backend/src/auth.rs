@@ -17,17 +17,19 @@ use mttx_authz::{
 use mttx_domain::audit::{
     AuditActor, AuditData, AuditEvent, Credential, Outcome, RequestOrigin, SessionHint,
 };
-use mttx_domain::{
-    AuditEventId, DeviceId, DevicePlatform, Identifier, PermissionSet, Tenant, TenantId,
-};
+use mttx_domain::{AuditEventId, DeviceId, DevicePlatform, Identifier, PermissionSet, TenantId};
 use ruse::{Body, Errors, LayerRequest, Next, PeerAddr, StatusCode};
-use serde::Serialize;
 
-use crate::access::CompiledAccess;
+use crate::access::TenantContext;
 use crate::crypto;
-use crate::http_util::build;
+use crate::http_util::{
+    bad_request, forbidden, internal, internal_problem, problem_with, tenant_not_found_problem,
+    unauthorized,
+};
+use crate::identity::SignIn;
 use crate::origin::client_origin;
-use crate::sessions::{self, SignIn};
+use crate::sessions::{self};
+use crate::sessions::{tenant_session_expired, tenant_session_expired_problem};
 use crate::state::ApiState;
 
 /// The reason a verified sign-in is refused when the tenant's access rules don't accept it.
@@ -35,121 +37,6 @@ pub const NOT_GRANTED: &str = "this sign-in isn't granted access to this tenant"
 
 /// The browser's session cookie.
 pub const SESSION_COOKIE: &str = "__Host-mattrax_session";
-
-pub fn bad_request<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::BAD_REQUEST, code, detail)
-}
-
-pub fn unauthorized_code<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::UNAUTHORIZED, code, detail)
-}
-
-pub fn forbidden<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::FORBIDDEN, code, detail)
-}
-
-pub fn not_found<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::NOT_FOUND, code, detail)
-}
-
-pub fn conflict<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::CONFLICT, code, detail)
-}
-
-pub fn gone<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::GONE, code, detail)
-}
-
-pub fn problem_with<L: ruse::ResponseSet>(problem: Problem, headers: &[(&str, &str)]) -> Errors<L> {
-    let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let body = serde_json::to_vec(&problem).unwrap_or_else(|_| b"{}".to_vec());
-    let headers = [&[("content-type", "application/problem+json")], headers].concat();
-    Errors::raw(build(status, &headers, body))
-}
-
-pub fn problem<L: ruse::ResponseSet>(
-    status: StatusCode,
-    code: &str,
-    detail: impl Into<String>,
-) -> Errors<L> {
-    problem_with(Problem::new(status, code, detail), &[])
-}
-
-/// A `401 session-expired` naming the tenant and provider the browser signs
-/// in again through, when one can renew the session.
-pub fn session_expired<L: ruse::ResponseSet>(
-    detail: impl Into<String>,
-    tenant: Option<TenantId>,
-    provider: Option<String>,
-) -> Errors<L> {
-    problem_with(
-        Problem::new(StatusCode::UNAUTHORIZED, "session-expired", detail)
-            .with_sign_in(tenant, provider),
-        &[],
-    )
-}
-
-/// The `401 session-expired` for a caller a tenant's access rules no longer
-/// accept, naming the tenant's provider that matches the session.
-fn tenant_session_expired<L: ruse::ResponseSet>(
-    context: &TenantContext,
-    caller: &Caller,
-) -> Errors<L> {
-    problem_with(tenant_session_expired_problem(context, caller), &[])
-}
-
-fn tenant_session_expired_problem(context: &TenantContext, caller: &Caller) -> Problem {
-    let tenant = &context.tenant.id;
-    let provider = caller.session().and_then(|_| {
-        context
-            .access
-            .providers
-            .iter()
-            .find(|provider| {
-                provider
-                    .sign_in()
-                    .is_some_and(|runtime| runtime.identity == caller.actor().provider)
-            })
-            .map(|provider| provider.id().to_owned())
-    });
-    Problem::new(
-        StatusCode::UNAUTHORIZED,
-        "session-expired",
-        "this sign-in has expired for this tenant; sign in again",
-    )
-    .with_sign_in(Some(tenant.clone()), provider)
-}
-
-/// A 401 problem with a Bearer challenge.
-pub fn unauthorized<L: ruse::ResponseSet>(detail: impl Into<String>) -> Errors<L> {
-    problem_with(
-        Problem::new(StatusCode::UNAUTHORIZED, "unauthorized", detail),
-        &[("www-authenticate", "DPoP")],
-    )
-}
-
-/// A 500 problem for an unexpected infrastructure error.
-pub fn internal<L: ruse::ResponseSet>(error: impl std::fmt::Display) -> Errors<L> {
-    problem(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal-error",
-        error.to_string(),
-    )
-}
-
-/// A 404 problem for a missing or inaccessible tenant.
-pub fn tenant_not_found<L: ruse::ResponseSet>() -> Errors<L> {
-    problem(
-        StatusCode::NOT_FOUND,
-        "tenant-not-found",
-        "tenant not found",
-    )
-}
-
-pub fn json_response<T: Serialize>(status: StatusCode, value: &T) -> http::Response<Body> {
-    let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
-    build(status, &[("content-type", "application/json")], body)
-}
 
 /// The value of an `Authorization: Bearer` header.
 pub fn bearer(headers: &http::HeaderMap) -> Option<String> {
@@ -269,12 +156,6 @@ pub fn present(
     Err(unauthorized("sign in to continue"))
 }
 
-/// A tenant's record and compiled access, for a request.
-pub struct TenantContext {
-    pub tenant: Tenant,
-    pub access: Arc<CompiledAccess>,
-}
-
 impl ApiState {
     /// Checks the request's credential. Bearer tokens need the tenant they're
     /// presented to, so `tenant` is `None` only for session routes.
@@ -364,22 +245,6 @@ impl ApiState {
             access,
         })
     }
-}
-
-pub fn internal_problem(error: impl std::fmt::Display) -> Problem {
-    Problem::new(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal-error",
-        error.to_string(),
-    )
-}
-
-fn tenant_not_found_problem() -> Problem {
-    Problem::new(
-        StatusCode::NOT_FOUND,
-        "tenant-not-found",
-        "tenant not found",
-    )
 }
 
 /// The session secret a request presented, which a stream re-checks on each poll. `None` for a
@@ -895,18 +760,6 @@ pub async fn stream_access<R: Requirement>(
             }
         }
     }
-}
-/// Helper to turn a list of config issues into a 422 problem.
-pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<mttx_api::Issue>) -> Errors<L> {
-    problem_with(
-        Problem::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid-config",
-            "the configuration is invalid",
-        )
-        .with_issues(issues),
-        &[],
-    )
 }
 
 #[cfg(test)]

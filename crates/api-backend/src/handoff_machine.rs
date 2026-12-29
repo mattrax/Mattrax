@@ -5,7 +5,7 @@ use mttx_domain::{TenantId, Timestamp};
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 use serde::{Deserialize, Serialize};
 
-use crate::sessions::SignIn;
+use crate::identity::SignIn;
 
 pub const CLI_TTL_SECONDS: i64 = 600;
 pub const ANDROID_TTL_SECONDS: i64 = 900;
@@ -329,7 +329,7 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
-    use crate::access::Origin;
+    use crate::identity::Origin;
 
     fn tenant(value: &str) -> TenantId {
         TenantId::parse(value).expect("a tenant ID")
