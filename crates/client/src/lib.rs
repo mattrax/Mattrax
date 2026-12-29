@@ -7,35 +7,31 @@
 //! interaction stays in the application.
 
 pub mod account;
-pub mod audit;
 pub mod auth;
-pub mod client;
-pub mod context;
-pub mod credentials;
-pub mod definitions;
-pub mod deployment;
-pub mod dpop;
+pub mod config;
 pub mod error;
-pub mod files;
+pub mod host;
 pub mod init;
 pub mod machines;
-pub mod secret;
+pub mod remote;
 pub mod select;
-pub mod services;
 pub mod setup_secret;
 pub mod signin;
-pub mod sse;
 pub mod tenants;
-pub mod transfer;
-mod transport;
 
-pub use audit::AuditStream;
+pub use config::{definitions, deployment, secret};
+pub use host::{context, credentials, dpop, files};
+pub use remote::{audit, client, services, sse, transfer};
+
 pub use auth::{Stored, sign_out, sign_out_account};
-pub use client::{CLOUD_URL, Client};
-pub use context::{Context, GithubOidc};
-pub use credentials::{Credentials, StoredAccount, StoredCredential, StoredKey};
-pub use dpop::{DpopKey, HardwareProtection, KeyProtection, KeyStore, create_key, create_key_with};
 pub use error::{CallError, Error};
-pub use files::{Files, Mode};
+pub use host::context::{Context, GithubOidc};
+pub use host::credentials::{Credentials, StoredAccount, StoredCredential, StoredKey};
+pub use host::dpop::{
+    DpopKey, HardwareProtection, KeyProtection, KeyStore, create_key, create_key_with,
+};
+pub use host::files::{Files, Mode};
 pub use mttx_config_schema::ProviderIdentity;
-pub use transport::normalise_server;
+pub use remote::audit::AuditStream;
+pub use remote::client::{CLOUD_URL, Client};
+pub use remote::transport::normalise_server;

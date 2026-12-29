@@ -12,10 +12,10 @@ use mttx_config::AssetPath;
 use mttx_domain::{MultipartUpload, PartUpload, Sha256, SingleUpload, UploadTarget};
 use mttx_egress::{Policy, Request, Response};
 
-use crate::context::Context;
 use crate::error::Error;
-use crate::files::Mode;
-use crate::transport::{header_value, parse_url};
+use crate::host::context::Context;
+use crate::host::files::Mode;
+use crate::remote::transport::{header_value, parse_url};
 
 /// The local file of every asset, by hash.
 pub fn asset_paths(assets: &[AssetPath]) -> BTreeMap<Sha256, PathBuf> {

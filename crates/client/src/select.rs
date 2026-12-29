@@ -10,13 +10,13 @@ use mttx_api::{SignInProvider, SignInProvidersQuery};
 use mttx_config_schema::{MATTRAX_PROVIDER, ProviderIdentity};
 use mttx_domain::TenantId;
 
-use crate::client::Client;
-use crate::context::Context;
-use crate::credentials::{Credentials, StoredCredential, StoredKey};
-use crate::dpop::DpopKey;
 use crate::error::Error;
-use crate::services::Services;
-use crate::transport::normalise_server;
+use crate::host::context::Context;
+use crate::host::credentials::{Credentials, StoredCredential, StoredKey};
+use crate::host::dpop::DpopKey;
+use crate::remote::client::Client;
+use crate::remote::services::Services;
+use crate::remote::transport::normalise_server;
 
 /// Which credential a tenant command uses.
 #[derive(Clone, Debug, PartialEq, Eq)]

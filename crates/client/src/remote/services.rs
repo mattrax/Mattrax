@@ -9,11 +9,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::context::Context;
-use crate::dpop::DpopKey;
 use crate::error::Error;
+use crate::host::context::Context;
+use crate::host::dpop::DpopKey;
 use crate::machines::{Authorization, Handoff, Poll};
-use crate::transport::{header_value, json_request, normalise_server, parse_url};
+use crate::remote::transport::{header_value, json_request, normalise_server, parse_url};
 
 /// Mattrax Cloud Services. Only debug builds may point elsewhere, with `MATTRAX_SERVICES_URL`.
 pub const DEFAULT_SERVICES_URL: &str = "https://mattrax.app";
@@ -217,7 +217,7 @@ impl Services {
     ) -> Result<String, Error> {
         let url = format!("{}/services/api/id-token", self.url);
         let mut request = json_request(Method::POST, &url)?;
-        let proof = crate::dpop::proof(
+        let proof = crate::host::dpop::proof(
             key,
             self.context.entropy.as_ref(),
             self.context.clock.now().unix_millis(),

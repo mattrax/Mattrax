@@ -12,16 +12,16 @@ use mttx_domain::TenantId;
 use mttx_machine::{Cx, run as run_machine};
 
 use crate::auth::{Stored, store_account, store_sign_in};
-use crate::client::Client;
-use crate::context::Context;
-use crate::credentials::{StoredAccount, StoredCredential};
-use crate::dpop::{DpopKey, KeyStore, create_key};
 use crate::error::{CallError, Error};
+use crate::host::context::Context;
+use crate::host::credentials::{StoredAccount, StoredCredential};
+use crate::host::dpop::{DpopKey, KeyStore, create_key};
 use crate::machines::{
     AccountFlow, AccountSave, Authorization, Flow, GoneReason, Handoff, Poll, ServerFlow,
     ServerGrant, SignIn, SignInEffect, SignInEvent,
 };
-use crate::services::Services;
+use crate::remote::client::Client;
+use crate::remote::services::Services;
 
 /// What a sign-in tells the person running it.
 pub enum Notice<'a> {

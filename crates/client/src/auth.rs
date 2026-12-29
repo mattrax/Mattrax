@@ -3,13 +3,13 @@
 
 use mttx_config_schema::ProviderIdentity;
 
-use crate::client::Client;
-use crate::context::Context;
-pub use crate::credentials::Stored;
-use crate::credentials::{Credentials, StoredAccount, StoredCredential};
 use crate::error::Error;
-use crate::services::Services;
-use crate::transport::normalise_server;
+use crate::host::context::Context;
+pub use crate::host::credentials::Stored;
+use crate::host::credentials::{Credentials, StoredAccount, StoredCredential};
+use crate::remote::client::Client;
+use crate::remote::services::Services;
+use crate::remote::transport::normalise_server;
 
 /// Store a new sign-in on a server. The earlier session on that server through
 /// the same provider is signed out first, and its key is deleted with its

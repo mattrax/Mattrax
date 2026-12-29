@@ -16,10 +16,10 @@ use mttx_domain::{Severity, Sha256};
 use mttx_egress::{Policy, Request};
 use serde::Deserialize;
 
-use crate::context::Context;
 use crate::error::Error;
-use crate::files::Mode;
-use crate::transport::parse_url;
+use crate::host::context::Context;
+use crate::host::files::Mode;
+use crate::remote::transport::parse_url;
 
 /// The release asset, and the file in a checkout, that holds a source's processed bundle.
 const BUNDLE_FILE: &str = "definitions.json";

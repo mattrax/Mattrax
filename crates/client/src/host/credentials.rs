@@ -11,10 +11,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_config_schema::ProviderIdentity;
 use serde::{Deserialize, Serialize};
 
-use crate::context::Context;
-use crate::dpop::{DpopKey, HardwareProtection, KeyProtection};
 use crate::error::Error;
-use crate::files::Mode;
+use crate::host::context::Context;
+use crate::host::dpop::{DpopKey, HardwareProtection, KeyProtection};
+use crate::host::files::Mode;
 
 /// A session `mttx` holds on one server, through one provider. The provider is
 /// the key it is stored under.

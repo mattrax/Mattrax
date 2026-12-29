@@ -24,13 +24,13 @@ use ruse::client::{Args, ClientError};
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use crate::audit::{AuditStream, OpenFuture, Opened, Source};
-use crate::context::{Context, GithubOidc};
-use crate::credentials::StoredCredential;
-use crate::dpop::DpopKey;
 use crate::error::{CallError, Error, typed_failure};
+use crate::host::context::{Context, GithubOidc};
+use crate::host::credentials::StoredCredential;
+use crate::host::dpop::DpopKey;
 use crate::machines::CreationCredential;
-use crate::transport::{
+use crate::remote::audit::{AuditStream, OpenFuture, Opened, Source};
+use crate::remote::transport::{
     Auth, RuseTransport, apply_auth, header_value, json_request, normalise_server,
 };
 

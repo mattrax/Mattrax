@@ -22,7 +22,7 @@ use mttx_domain::audit::AuditEvent;
 use mttx_egress::{BodyStream, StreamingResponse};
 
 use crate::error::{ApiFailure, CallError, Error, typed_failure};
-use crate::sse::{self, Frame, Item, Reader};
+use crate::remote::sse::{self, Frame, Item, Reader};
 
 /// Whether a refused connection is worth trying again: the server or the
 /// network failed, or the server asked for fewer requests.

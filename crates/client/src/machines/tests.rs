@@ -1,5 +1,5 @@
-use crate::credentials::Stored;
-use crate::credentials::{StoredAccount, StoredCredential, StoredKey};
+use crate::host::credentials::Stored;
+use crate::host::credentials::{StoredAccount, StoredCredential, StoredKey};
 use crate::init::{AdministratorBy, GenesisProvider};
 use crate::machines::CreationCredential;
 use crate::machines::{

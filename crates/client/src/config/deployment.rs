@@ -11,10 +11,10 @@ use mttx_config::Diagnostics;
 use mttx_config::{AssetFile, Resolved};
 use mttx_domain::{Deployment, DeploymentId, Sha256, TenantId};
 
-use crate::client::Client;
 use crate::error::{CallError, Error};
-use crate::files::Mode;
-use crate::transfer;
+use crate::host::files::Mode;
+use crate::remote::client::Client;
+use crate::remote::transfer;
 
 /// Check every secret referenced by the configuration against the server.
 pub async fn check_secrets(

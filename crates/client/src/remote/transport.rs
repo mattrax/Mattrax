@@ -11,9 +11,9 @@ use ruse::Body;
 use ruse::client::{Transport, TransportFuture};
 use url::Url;
 
-use crate::context::Context;
-use crate::dpop::{self, DpopKey};
 use crate::error::Error;
+use crate::host::context::Context;
+use crate::host::dpop::{self, DpopKey};
 
 const DPOP: HeaderName = HeaderName::from_static("dpop");
 

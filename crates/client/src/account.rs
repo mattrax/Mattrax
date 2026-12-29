@@ -1,10 +1,10 @@
 //! Signing in to a Mattrax account on Cloud Services with the device flow.
 
-use crate::context::Context;
-use crate::credentials::StoredAccount;
 use crate::error::Error;
+use crate::host::context::Context;
+use crate::host::credentials::StoredAccount;
 use crate::machines::AccountFlow;
-use crate::services::Services;
+use crate::remote::services::Services;
 use crate::signin::{AccountRemote, Notice, sign_in_to};
 
 /// Signs in to the Mattrax account at the context's Cloud Services and stores

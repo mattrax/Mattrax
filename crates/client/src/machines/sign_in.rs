@@ -9,8 +9,8 @@ use mttx_machine::{
 };
 use time::Duration;
 
-use crate::credentials::{Stored, StoredAccount, StoredCredential, StoredKey};
-use crate::dpop::DpopKey;
+use crate::host::credentials::{Stored, StoredAccount, StoredCredential, StoredKey};
+use crate::host::dpop::DpopKey;
 
 const SLOW_DOWN: Duration = Duration::seconds(5);
 

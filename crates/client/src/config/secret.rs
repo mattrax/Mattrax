@@ -3,9 +3,9 @@
 use mttx_api::DeploymentPath;
 use mttx_domain::{DeploymentId, SecretName, TenantId};
 
-use crate::client::Client;
-use crate::deployment;
+use crate::config::deployment;
 use crate::error::Error;
+use crate::remote::client::Client;
 
 /// How the active deployment uses a secret.
 #[derive(Clone, Debug)]
