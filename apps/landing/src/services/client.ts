@@ -1,5 +1,5 @@
 import { LOGIN_PAGE_PATH, MY_TENANTS_PATH } from "./paths";
-import { parseTenantId } from "./tokens";
+import { parseTenantId } from "./tenant-ids";
 
 export class ServicesError extends Error {
   constructor(

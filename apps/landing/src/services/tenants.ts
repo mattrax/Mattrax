@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { isHosted } from "./billing";
+import { isHosted } from "./hosting";
 import { DAY, nowSeconds } from "./common";
 import { Connections } from "./connections";
 import type { AccessAccount } from "./protocol";

@@ -1,7 +1,6 @@
 import { assert, boolean, constantFrom, integer, property, record, string, stringMatching } from "fast-check";
 import { describe, it } from "vite-plus/test";
 import {
-  parseTenantId,
   TENANT_GRANT_TTL_SECONDS,
   TENANT_GRANT_TYP,
   tenantGrantRedirect,
@@ -73,3 +72,4 @@ describe("tenantGrantRedirect", () => {
     );
   });
 });
+import { parseTenantId } from "./tenant-ids";

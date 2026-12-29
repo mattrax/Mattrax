@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import type { ApiError } from "./api";
-import { endTenantBilling, isHosted, tenantUsage } from "./billing";
+import { endTenantBilling, tenantUsage } from "./billing";
+import { isHosted } from "./hosting";
 import { decodeBase64 } from "./common";
 import type { RequestOutcome } from "./connections";
 import { BurstLimit } from "./platform";

@@ -75,7 +75,7 @@ describe("services routes", () => {
     const { auth, db } = build();
     const userId = "usr_ada";
     const token = "session-token";
-    const now = new Date().toISOString();
+    const now = "2026-01-01T00:00:00.000Z";
     db.prepare("INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)").run(
       userId,
       "Ada",
@@ -86,7 +86,7 @@ describe("services routes", () => {
     );
     db.prepare(
       "INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, ipAddress, userAgent, userId) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run("ses_ada", new Date(Date.now() + 86_400_000).toISOString(), token, "2020-01-01T00:00:00.000Z", now, null, "Browser", userId);
+    ).run("ses_ada", "2099-01-01T00:00:00.000Z", token, "2020-01-01T00:00:00.000Z", now, null, "Browser", userId);
     const { authCookies } = await auth.$context;
     const signature = createHmac("sha256", SECRET).update(token).digest("base64");
     const cookie = `${authCookies.sessionToken.name}=${encodeURIComponent(`${token}.${signature}`)}`;

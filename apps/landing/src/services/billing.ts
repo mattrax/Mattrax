@@ -10,7 +10,8 @@ import { isKeyId } from "./signing";
 import { StripeClient, stripePriceIds } from "./stripe";
 import { askAccess } from "./tenants";
 import type { Account } from "./tokens";
-import { parseTenantId } from "./tokens";
+import { isHosted } from "./hosting";
+import { parseTenantId } from "./tenant-ids";
 
 export const METER_EVENT_NAME = "mattrax_cloud_active_devices";
 export const BILLING_PERMISSION = "billing:manage";
@@ -22,8 +23,6 @@ export interface BillingSession {
   readonly kind: "checkout" | "portal";
   readonly url: string;
 }
-
-export const isHosted = (keyId: string) => Effect.map(ServicesConfig, (config) => config.hostedServerKeys.includes(keyId));
 
 const stripeFailed = (error: unknown) =>
   Effect.logWarning("A Stripe call failed", error).pipe(Effect.andThen(Effect.fail(servicesUnavailable("Stripe is having an issue, try again."))));

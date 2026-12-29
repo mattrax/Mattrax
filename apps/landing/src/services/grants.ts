@@ -6,7 +6,8 @@ import { invalidRequest, notFound, nowSeconds, servicesUnavailable, tooManyReque
 import { BurstLimit, ServicesConfig } from "./platform";
 import { isKeyId } from "./signing";
 import { Connections } from "./connections";
-import { dpopThumbprint, ID_TOKEN_TTL_SECONDS, idToken, parseTenantId, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "./tokens";
+import { parseTenantId } from "./tenant-ids";
+import { dpopThumbprint, ID_TOKEN_TTL_SECONDS, idToken, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "./tokens";
 import { ID_TOKEN_PATH } from "./paths";
 import { recordRoute } from "./tenants";
 import type { Account, SignedTokenRequest } from "./tokens";

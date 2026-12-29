@@ -2,7 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { bytesToBase64 } from "./apple";
 import type { ConnectionSocket, Handled, SocketContext, SocketState } from "./connection";
 import { CLOSE_LOST, CLOSE_PROTOCOL_ERROR, ConnectionCore, LOST_AFTER_MS, expiredNonces } from "./connection";
-import type { CloudRequest, JsonObject } from "./protocol";
+import type { CloudRequest } from "./protocol";
+import type { JsonObject } from "./json";
 import { connectMessage, CONNECT_SKEW_SECONDS, KEY_HEADER, keyFingerprint, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER } from "./signing";
 
 const AUDIENCE = "https://mattrax.app";

@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
-import type { CloudRequest, Json } from "./protocol";
+import type { CloudRequest } from "./protocol";
+import type { Json } from "./json";
 import { KEY_HEADER, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, verifyConnect } from "./signing";
 import { accessAccount } from "./tenants";
 import {

@@ -8,7 +8,8 @@ import { session } from "~/services/auth-client";
 import { servicesFetch } from "~/services/client";
 import { TENANT_GRANTS_PATH } from "~/services/paths";
 import { isKeyId } from "~/services/signing";
-import { displayTenantName, parseTenantId, tenantGrantRedirect } from "~/services/tokens";
+import { displayTenantName, parseTenantId } from "~/services/tenant-ids";
+import { tenantGrantRedirect } from "~/services/tokens";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
 

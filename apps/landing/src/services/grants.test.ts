@@ -26,6 +26,8 @@ type JsonObject = { [key: string]: Json };
 
 type Answer = (keyId: string, request: CloudRequest) => RequestOutcome | Promise<RequestOutcome>;
 
+const STARTED_AT_SECONDS = 1_767_225_600;
+
 const build = (options: { readonly grantsPerAccount?: number; readonly answer?: Answer } = {}) => {
   const db = migratedDatabase();
   const used = new Map<string, number>();
@@ -33,7 +35,7 @@ const build = (options: { readonly grantsPerAccount?: number; readonly answer?: 
   const asked: { keyId: string; request: CloudRequest }[] = [];
   const origins = new Map<string, string | null>();
   let offset = 0;
-  const seconds = () => Math.floor(Date.now() / 1000) + offset;
+  const seconds = () => STARTED_AT_SECONDS + offset;
   const clock: Clock.Clock = {
     currentTimeMillisUnsafe: () => seconds() * 1000,
     currentTimeMillis: Effect.sync(() => seconds() * 1000),
