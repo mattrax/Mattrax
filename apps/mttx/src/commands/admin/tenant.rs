@@ -5,7 +5,7 @@ use mttx_api::TenantPath;
 use mttx_client::Client;
 use mttx_domain::TenantId;
 
-use super::{Kind, Node, no_args, print_help, with_tenant};
+use crate::commands::{Kind, Node, no_args, print_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 
@@ -65,7 +65,7 @@ fn show(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error>
         } else {
             println!("Your permissions: {}", view.permissions.join(", "));
         }
-        super::services::print_tenant_services(&view.services);
+        crate::commands::admin::services::print_tenant_services(&view.services);
         let warnings = view
             .warnings
             .iter()

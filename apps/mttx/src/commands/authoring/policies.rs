@@ -12,8 +12,8 @@ use mttx_policy::{
 };
 use mttx_source::{Diagnostic, Diagnostics};
 
-use super::lint::{self, Checked};
-use super::{Kind, Node};
+use crate::commands::authoring::lint::{self, Checked};
+use crate::commands::{Kind, Node};
 use crate::error::{Error, Reported, Usage};
 
 pub const COMMAND: Node = Node {
@@ -43,7 +43,7 @@ fn validate(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Er
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                super::print_help(action);
+                crate::commands::print_help(action);
                 return Ok(());
             }
             Long("kind") => {
@@ -100,7 +100,7 @@ fn validate(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Er
     let sources = match definitions {
         Some(path) => vec![load_definitions(&path)?],
         None if crate::host::config_path()?.is_some() => {
-            super::selected_config_with_definitions(false)?.2
+            crate::commands::selected_config_with_definitions(false)?.2
         }
         None => Vec::new(),
     };

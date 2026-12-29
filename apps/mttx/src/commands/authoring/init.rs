@@ -18,13 +18,13 @@ use mttx_client::{CLOUD_URL, Client, Context, Credentials, normalise_server};
 use mttx_domain::TenantId;
 use mttx_machine::{Cx, run as run_machine};
 
-use super::{Kind, Node, print_help, tenant_client};
+use crate::commands::{Kind, Node, print_help, tenant_client};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use crate::signin;
 
 /// Guidance for coding agents working in a tenant's configuration repository.
-const AGENTS_MD: &str = include_str!("../../templates/AGENTS.md");
+const AGENTS_MD: &str = include_str!("../../../templates/AGENTS.md");
 
 pub const COMMAND: Node = Node {
     name: "init",
@@ -54,7 +54,7 @@ fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> 
     let server = server
         .map(|server| normalise_server(&server))
         .unwrap_or_else(|| CLOUD_URL.to_owned());
-    super::block_on(init(InitContext {
+    crate::commands::block_on(init(InitContext {
         hosted: server == CLOUD_URL,
         server,
         config_path,
@@ -159,7 +159,7 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                     contents,
                 } => {
                     crate::host::write_file(&config_path, contents.as_bytes())?;
-                    if let Err(error) = super::resolve_config(&config_path) {
+                    if let Err(error) = crate::commands::resolve_config(&config_path) {
                         let _ = context.files.remove(&config_path);
                         InitEvent::Written(Err(error.to_string()))
                     } else {

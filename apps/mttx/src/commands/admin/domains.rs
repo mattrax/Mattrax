@@ -9,7 +9,7 @@ use mttx_api::{
 use mttx_config::Resolved;
 use mttx_domain::Domain;
 
-use super::{Kind, Node, print_help, selected_config, with_tenant};
+use crate::commands::{Kind, Node, print_help, selected_config, with_tenant};
 use crate::error::{Error, Reported, Usage};
 use crate::{prompt, signin};
 

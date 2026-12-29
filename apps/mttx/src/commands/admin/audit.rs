@@ -7,7 +7,7 @@ use mttx_client::{AuditStream, CallError};
 use mttx_domain::audit::{AuditActor, AuditEvent, RequestOrigin};
 use mttx_domain::{AuditEventId, Timestamp};
 
-use super::{Kind, Node, parse_u32, print_help, with_tenant};
+use crate::commands::{Kind, Node, parse_u32, print_help, with_tenant};
 use crate::error::{Error, Usage, msg};
 
 const DOCS: &str = "https://mattrax.app/docs/management/audit-log";

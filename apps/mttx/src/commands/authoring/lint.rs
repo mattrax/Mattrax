@@ -171,7 +171,7 @@ mod tests {
         let checked = check(
             DocumentKind::AppleYaml,
             Path::new("restrictions.apple.yaml"),
-            include_bytes!("../../tests/fixtures/policies/restrictions.apple.yaml"),
+            include_bytes!("../../../tests/fixtures/policies/restrictions.apple.yaml"),
             &Target::for_apple(None, Scope::Device),
             &Catalog::new([source]),
             false,

@@ -11,9 +11,8 @@ use mttx_api::{
     ImportAppleApnsRequest, StartAppleApnsRequest, TenantPath,
 };
 use mttx_client::CallError;
-use mttx_config::{PolicyPlatform, ResolvedConfig};
 
-use super::{Kind, Node, no_args, print_help, with_tenant};
+use crate::commands::{Kind, Node, no_args, print_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 
@@ -57,16 +56,6 @@ const STATUS: Node = Node {
     usage: "mttx apple apns status",
     kind: Kind::Leaf(status),
 };
-
-/// Whether the configuration manages Apple devices and so needs an APNs certificate.
-pub fn uses_apple(config: &ResolvedConfig) -> bool {
-    config.has_policies(PolicyPlatform::Apple)
-        || config
-            .tenant
-            .apple
-            .as_ref()
-            .is_some_and(|apple| apple.enrollment.is_some())
-}
 
 fn setup(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
     let mut apple_id_arg = None;

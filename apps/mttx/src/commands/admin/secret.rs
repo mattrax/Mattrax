@@ -5,7 +5,7 @@ use mttx_api::ListState;
 use mttx_api::{CreateSecretVersionRequest, ListSecretsQuery, SecretPath, TenantPath};
 use mttx_domain::SecretName;
 
-use super::{Kind, Node, positionals, print_help, with_tenant};
+use crate::commands::{Kind, Node, positionals, print_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use mttx_client::secret;

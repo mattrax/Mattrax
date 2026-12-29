@@ -9,7 +9,7 @@ use mttx_api::{
 use mttx_client::Client;
 use mttx_domain::{CommandId, DeviceId, TenantId};
 
-use super::{Kind, Node, parse_u32, positionals, print_help, with_tenant};
+use crate::commands::{Kind, Node, parse_u32, positionals, print_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 

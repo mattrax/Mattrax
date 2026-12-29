@@ -11,8 +11,9 @@ use mttx_api::TenantPath;
 use mttx_client::deployment;
 use mttx_config::{Resolved, ResolvedConfig};
 
-use super::{
-    Configured, Kind, Node, block_on, lint, print_config_warnings, selected_config_with_definitions,
+use super::lint;
+use crate::commands::{
+    Configured, Kind, Node, block_on, print_config_warnings, selected_config_with_definitions,
 };
 use crate::error::{Error, Reported, Usage};
 
@@ -28,7 +29,7 @@ fn run(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> 
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                super::print_help(action);
+                crate::commands::print_help(action);
                 return Ok(());
             }
             Long("offline") => offline = true,
@@ -76,7 +77,7 @@ fn check_with_server(path: &Path, resolved: &Resolved) -> Result<(), Error> {
         tenant: tenant_id,
         server,
     } = Configured::new(path, resolved)?;
-    let outcome = block_on(super::signed_in(
+    let outcome = block_on(crate::commands::signed_in(
         &server,
         &tenant_id,
         false,
@@ -84,7 +85,7 @@ fn check_with_server(path: &Path, resolved: &Resolved) -> Result<(), Error> {
             let diagnostics = deployment::check_secrets(client, &tenant_id, resolved)
                 .await
                 .map_err(crate::error::client)?;
-            let warnings = if super::apple::uses_apple(&resolved.config) {
+            let warnings = if crate::commands::uses_apple(&resolved.config) {
                 match client.get_apple_apns(TenantPath { tenant: tenant_id.clone() }).await {
                 Ok(status) if status.certificates.is_empty() => vec![
                     "Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned(),

@@ -13,7 +13,7 @@ use mttx_domain::Severity;
 use mttx_source::Diagnostics;
 use semver::Version;
 
-use super::{Kind, Node, block_on, no_args, positionals, print_help, selected_config};
+use crate::commands::{Kind, Node, block_on, no_args, positionals, print_help, selected_config};
 use crate::error::{Error, Reported, Usage};
 
 pub const COMMAND: Node = Node {

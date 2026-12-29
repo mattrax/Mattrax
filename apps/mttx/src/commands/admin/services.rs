@@ -3,7 +3,7 @@
 
 use mttx_api::{ServicesState, TenantPath, TenantServices};
 
-use super::{Kind, Node, no_args, with_tenant};
+use crate::commands::{Kind, Node, no_args, with_tenant};
 use crate::error::Error;
 
 pub const COMMAND: Node = Node {

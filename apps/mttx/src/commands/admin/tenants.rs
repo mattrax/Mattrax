@@ -4,7 +4,7 @@
 use lexopt::prelude::*;
 use mttx_api::ListState;
 
-use super::{Kind, Node, block_on, print_help, target_server};
+use crate::commands::{Kind, Node, block_on, print_help, target_server};
 use crate::error::{Error, Usage};
 
 pub const COMMAND: Node = Node {

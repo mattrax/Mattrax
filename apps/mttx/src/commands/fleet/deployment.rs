@@ -7,7 +7,7 @@ use std::str::FromStr;
 use lexopt::prelude::*;
 use mttx_domain::{DeploymentDetail, DeploymentId, DeploymentState};
 
-use super::{
+use crate::commands::{
     Configured, Kind, Node, block_on, print_config_warnings, print_help,
     selected_config_with_definitions, with_tenant,
 };
@@ -103,36 +103,41 @@ fn create(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Erro
 
     let (path, resolved, sources) = selected_config_with_definitions(false)?;
     print_config_warnings(&resolved);
-    super::lint::config(&resolved, sources)?.print();
+    crate::commands::authoring::lint::config(&resolved, sources)?.print();
     let Configured { tenant, server } = Configured::new(&path, &resolved)?;
 
-    block_on(super::signed_in(&server, &tenant, true, async |client| {
-        if super::apple::uses_apple(&resolved.config)
-            && let Ok(status) = client
-                .get_apple_apns(TenantPath {
-                    tenant: tenant.clone(),
-                })
+    block_on(crate::commands::signed_in(
+        &server,
+        &tenant,
+        true,
+        async |client| {
+            if crate::commands::uses_apple(&resolved.config)
+                && let Ok(status) = client
+                    .get_apple_apns(TenantPath {
+                        tenant: tenant.clone(),
+                    })
+                    .await
+            {
+                print_warnings(&status.warnings);
+            }
+            let deployment = deployment::create(client, &tenant, &resolved, message.clone(), jobs)
                 .await
-        {
-            print_warnings(&status.warnings);
-        }
-        let deployment = deployment::create(client, &tenant, &resolved, message.clone(), jobs)
-            .await
-            .map_err(crate::error::client)?;
-        println!("Created deployment {} (pending approval)", deployment.id);
-        if !deployment.warnings.is_empty() {
-            print_warnings(&deployment.warnings);
-            println!(
-                "This deployment has warnings. Approve it with `mttx deployment approve {} --force` to acknowledge them.",
-                deployment.id
-            );
-        }
-        Ok::<(), Error>(())
-    }))
+                .map_err(crate::error::client)?;
+            println!("Created deployment {} (pending approval)", deployment.id);
+            if !deployment.warnings.is_empty() {
+                print_warnings(&deployment.warnings);
+                println!(
+                    "This deployment has warnings. Approve it with `mttx deployment approve {} --force` to acknowledge them.",
+                    deployment.id
+                );
+            }
+            Ok::<(), Error>(())
+        },
+    ))
 }
 
 fn list(parser: &mut lexopt::Parser, action: &'static Node) -> Result<(), Error> {
-    if !super::no_args(parser, action)? {
+    if !crate::commands::no_args(parser, action)? {
         return Ok(());
     }
     with_tenant(async |client, tenant| {
