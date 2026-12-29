@@ -13,6 +13,6 @@ mod schema;
 
 pub use check::{Problem, check_definition, check_source};
 pub use json_schema::settings_from_json_schema;
-pub use load::{Loaded, bundle, load, load_bundle, read_dir};
+pub use load::{Loaded, bundle, load, load_bundle, load_dir, read_dir};
 pub use model::*;
 pub use schema::{definition_schema, manifest_schema};

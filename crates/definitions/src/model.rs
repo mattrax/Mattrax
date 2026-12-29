@@ -238,21 +238,21 @@ pub enum WindowsAccess {
 #[serde(deny_unknown_fields)]
 pub struct Availability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ios: Option<AppleSupport>,
+    pub ios: Option<Box<AppleSupport>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ipados: Option<AppleSupport>,
+    pub ipados: Option<Box<AppleSupport>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub macos: Option<AppleSupport>,
+    pub macos: Option<Box<AppleSupport>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tvos: Option<AppleSupport>,
+    pub tvos: Option<Box<AppleSupport>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visionos: Option<AppleSupport>,
+    pub visionos: Option<Box<AppleSupport>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watchos: Option<AppleSupport>,
+    pub watchos: Option<Box<AppleSupport>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub windows: Option<WindowsSupport>,
+    pub windows: Option<Box<WindowsSupport>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub android: Option<AndroidSupport>,
+    pub android: Option<Box<AndroidSupport>>,
 }
 
 impl Availability {

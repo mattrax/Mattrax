@@ -61,7 +61,7 @@ impl Problem {
             error: diagnostic.issue.severity == Severity::Error,
             code: diagnostic.issue.code.to_string(),
             message: diagnostic.issue.message.clone(),
-            file: Some(diagnostic.primary.file.clone()),
+            file: Some(diagnostic.primary.file.to_path_buf()),
             pointer: None,
             line: diagnostic.primary.start.line,
             column: diagnostic.primary.start.column,

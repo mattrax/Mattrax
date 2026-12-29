@@ -74,7 +74,15 @@ jobs:
             web=false
             landing=false
             lint=false
+            mapfile -t editor_crates < <(python3 -I .github/scripts/editor-crates.py)
             while IFS= read -r path; do
+              for crate in "${editor_crates[@]}"; do
+                case "$path" in
+                  "$crate"/*)
+                    editor=true
+                    ;;
+                esac
+              done
               case "$path" in
                 .github/workflows/*|.github/scripts/*)
                   rust=true
@@ -91,10 +99,6 @@ jobs:
                   ;;
                 Cargo.lock)
                   rust=true
-                  ;;
-                crates/android-dm-policy/*|crates/api/*|crates/apple-certs/*|crates/apple-dm-policy/*|crates/client/*|crates/config/*|crates/config-schema/*|crates/definitions/*|crates/domain/*|crates/egress/*|crates/machine/*|crates/machine-derive/*|crates/policy/*|crates/source/*)
-                  rust=true
-                  editor=true
                   ;;
                 crates/*)
                   rust=true
@@ -477,6 +481,10 @@ jobs:
           workspaces: apps/editor
           shared-key: editor
           save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Patches match the root workspace
+        working-directory: .
+        run: python3 -I .github/scripts/editor-patches.py
 
       - name: Clippy
         run: cargo clippy --locked -- -D warnings

@@ -1061,3 +1061,50 @@ async fn an_apple_yaml_profile_is_compiled_and_deployed_as_a_profile() {
         "com.apple.configuration.legacy"
     );
 }
+
+#[tokio::test]
+async fn a_cached_catalogue_serves_only_tenants_that_store_its_bundle() {
+    let server = TestServer::new().await;
+    let owner = server.tenant().await;
+    let mut config = base_config(&owner);
+    with_definitions(&server, &owner, &mut config);
+    config["policies"] = json!([windows_policy(
+        "policies/lock.windows.yaml",
+        KNOWN_SETTING,
+        true
+    )]);
+    server.deploy(&owner, &config).await;
+
+    let other = server.tenant_named("Globex").await;
+    let mut other_config = base_config(&other);
+    with_definitions(&server, &other, &mut other_config);
+    other_config["policies"] = json!([windows_policy(
+        "policies/lock.windows.yaml",
+        KNOWN_SETTING,
+        true
+    )]);
+    let draft = server.create_draft(&other, &other_config).await;
+    assert_eq!(draft.uploads.len(), 1);
+    let problem = server
+        .post_as(
+            deployments_path(&other) + &format!("/{}/commit", draft.id),
+            &other.token,
+        )
+        .send()
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "missing-files")
+        .json_value();
+    assert_eq!(problem["issues"][0]["code"], "missing-file");
+
+    server.upload_targets(&other, &draft.uploads).await;
+    let bundle = definitions_bundle();
+    let sha = mttx_domain::Sha256::from_bytes(&bundle);
+    let stored = mttx_api_backend::state::file_key(&other.id, &sha);
+    server
+        .state
+        .storage
+        .put(&stored, &vec![0; bundle.len()])
+        .await
+        .unwrap();
+    server.commit_deployment(&other, &draft.id).await;
+}

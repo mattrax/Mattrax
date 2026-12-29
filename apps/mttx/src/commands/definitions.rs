@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use lexopt::prelude::*;
 use mttx_config::DefinitionSourceSpec;
 use mttx_definitions::{
-    FORMAT, Loaded, Source, bundle, definition_schema, load, load_bundle, manifest_schema, read_dir,
+    FORMAT, Loaded, Source, bundle, definition_schema, load_bundle, manifest_schema,
 };
 use mttx_domain::Severity;
 use mttx_source::Diagnostics;
@@ -254,12 +254,11 @@ fn replace_spec(text: &str, old: &str, new: &str) -> Option<String> {
 /// Reads and checks a definition directory. Errors fail the command; warnings
 /// are printed to stderr.
 fn load_dir(path: &Path) -> Result<Source, Error> {
-    let files =
-        read_dir(path).map_err(|error| format!("could not read '{}': {error}", path.display()))?;
     let Loaded {
         source,
         diagnostics,
-    } = load(files);
+    } = mttx_definitions::load_dir(path)
+        .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
     let failed = diagnostics
         .iter()
         .any(|diagnostic| diagnostic.issue.severity == Severity::Error);

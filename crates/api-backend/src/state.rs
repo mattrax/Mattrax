@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use crate::access::CompiledAccess;
 use crate::apple_pki::ApplePki;
+use crate::catalog_cache::CatalogCache;
 use crate::config_cache::{CachedConfig, ConfigCache};
 use crate::creation::TenantCreators;
 use crate::crypto::SecretCrypto;
@@ -113,6 +114,7 @@ pub struct ApiState {
     pub management_key: ManagementKey,
     pub apple_pki: ApplePki,
     pub configs: ConfigCache,
+    pub catalogs: CatalogCache,
     pub apns_url: String,
     pub mdm: MdmConfig,
     /// This replica's connection to Mattrax Cloud Services.
@@ -199,6 +201,7 @@ impl ApiState {
             management_key,
             apple_pki,
             configs: ConfigCache::new(),
+            catalogs: CatalogCache::new(),
             apns_url: settings.apns_url.clone(),
             mdm: MdmConfig::default(),
             services,

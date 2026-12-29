@@ -715,7 +715,7 @@ impl State {
             .iter()
             .map(|diagnostic| {
                 let mut problem = Problem::from_diagnostic(diagnostic);
-                if diagnostic.primary.file == workspace.config {
+                if *diagnostic.primary.file == *workspace.config {
                     problem.pointer = doc
                         .node
                         .as_ref()

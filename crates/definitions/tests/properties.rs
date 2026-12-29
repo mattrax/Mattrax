@@ -2,11 +2,14 @@
 
 use mttx_definitions::{
     Allowance, AndroidMode, AndroidSupport, AppleSupport, Availability, Choice, Definition,
-    DefinitionKind, MANIFEST_FILE, Manifest, Scope, Setting, Source, ValueType, WindowsAccess,
-    WindowsEdition, WindowsFormat, WindowsNode, WindowsSupport, bundle, check_definition,
-    check_source, load, load_bundle,
+    DefinitionKind, FORMAT, MANIFEST_FILE, Manifest, Scope, Setting, Source, ValueType,
+    WindowsAccess, WindowsEdition, WindowsFormat, WindowsNode, WindowsSupport, bundle,
+    check_definition, check_source, load, load_bundle, load_dir, read_dir,
 };
-use mttx_source::SourceFile;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use mttx_source::{SourceFile, parse_document};
 use serde_json::json;
 
 const TEXTS: &[&str] = &[
@@ -124,14 +127,14 @@ fn availability(input: &mut Input<'_>, kind: DefinitionKind) -> Availability {
     }
     match kind {
         DefinitionKind::ApplePayload | DefinitionKind::AppleDeclaration => {
-            availability.ios = Some(apple_support(input));
+            availability.ios = Some(Box::new(apple_support(input)));
             if input.flag() {
-                availability.macos = Some(apple_support(input));
+                availability.macos = Some(Box::new(apple_support(input)));
             }
         }
-        DefinitionKind::WindowsCsp => availability.windows = Some(windows_support(input)),
+        DefinitionKind::WindowsCsp => availability.windows = Some(Box::new(windows_support(input))),
         DefinitionKind::AndroidSetting | DefinitionKind::AndroidAppConfig => {
-            availability.android = Some(android_support(input));
+            availability.android = Some(Box::new(android_support(input)));
         }
         DefinitionKind::MattraxConfig => {}
     }
@@ -405,6 +408,62 @@ fn directory_form_round_trips(bytes: Vec<u8>) {
 }
 
 #[tear_pbt::test]
+fn parallel_directory_load_equals_sequential_load(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    let mut files = directory(&source);
+    let bases: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
+    let extra =
+        16usize.saturating_sub(files.len()) + usize::from(bytes.first().copied().unwrap_or(0) % 8);
+    for index in 0..extra {
+        let text = mutated(
+            &bases[index % bases.len()],
+            bytes.get(index..).unwrap_or(&[]),
+        );
+        let path = if index % 3 == 0 {
+            format!("nested/{MANIFEST_FILE}")
+        } else {
+            format!("definitions/extra-{index}.yaml")
+        };
+        files.push(SourceFile::new(path, text));
+    }
+
+    let root = write_directory(&files);
+    let sequential = load(read_dir(&root).expect("scratch directory is readable"));
+    let parallel = load_dir(&root).expect("scratch directory is readable");
+    std::fs::remove_dir_all(&root).expect("scratch directory is removed");
+
+    assert_eq!(parallel.source, sequential.source);
+    assert_eq!(
+        parallel.diagnostics.render(),
+        sequential.diagnostics.render()
+    );
+    assert_eq!(
+        parallel.diagnostics.iter().collect::<Vec<_>>(),
+        sequential.diagnostics.iter().collect::<Vec<_>>()
+    );
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the property loads a definition source from disk, so its files are written to a scratch directory"
+)]
+fn write_directory(files: &[SourceFile]) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "mttx-definitions-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    for file in files {
+        let path = root.join(&file.path);
+        std::fs::create_dir_all(path.parent().expect("files have a parent directory"))
+            .expect("scratch directory is writable");
+        std::fs::write(&path, &file.source).expect("scratch file is writable");
+    }
+    root
+}
+
+#[tear_pbt::test]
 fn bundle_round_trips(bytes: Vec<u8>) {
     let source = source(&mut Input::new(&bytes));
     assert_valid(&source);
@@ -425,7 +484,127 @@ fn load_never_panics_on_arbitrary_text(bytes: Vec<u8>) {
     let _ = load(with_text_definition);
 }
 
+const MUTATIONS: &[char] = &[
+    '0', '7', '-', '.', ':', '"', '\'', '[', ']', '{', '}', '!', '~', '\n', ' ', 'n', 'x', '#',
+    '*', '&',
+];
+
+fn mutated(text: &str, bytes: &[u8]) -> String {
+    let mut characters: Vec<char> = text.chars().collect();
+    for &[first, second] in bytes.as_chunks::<2>().0 {
+        if characters.is_empty() {
+            break;
+        }
+        let position = usize::from(first) % characters.len();
+        characters[position] = MUTATIONS[usize::from(second) % MUTATIONS.len()];
+    }
+    characters.into_iter().collect()
+}
+
+#[tear_pbt::test]
+fn serialised_definitions_decode_without_a_json_tree(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    for definition in &source.definitions {
+        let text = serde_norway::to_string(definition).unwrap();
+        let root = parse_document(Path::new("definition.yaml"), &text, &mut Vec::new()).unwrap();
+        assert_eq!(root.decode::<Definition>().as_ref(), Some(definition));
+    }
+}
+
+#[tear_pbt::test]
+fn direct_decoding_agrees_with_the_json_form_on_mutated_text(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    for definition in &source.definitions {
+        let text = serde_norway::to_string(definition).unwrap();
+        let candidate = mutated(&text, &bytes);
+        let Some(root) = parse_document(Path::new("definition.yaml"), &candidate, &mut Vec::new())
+        else {
+            continue;
+        };
+        if let Some(decoded) = root.decode::<Definition>() {
+            let via_json = root
+                .to_json(&mut Vec::new())
+                .and_then(|value| serde_json::from_value::<Definition>(value).ok());
+            assert_eq!(Some(decoded), via_json, "{candidate}");
+        }
+    }
+}
+
 #[tear_pbt::test]
 fn load_bundle_never_panics_on_arbitrary_bytes(bytes: Vec<u8>) {
     let _ = load_bundle(&bytes);
+}
+
+const BUNDLE_MUTATIONS: &[u8] = b"0123456789-.eE+:,\"{}[]ntf ";
+
+fn mutated_bundle(encoded: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let mut out = encoded.to_vec();
+    for &[first, second] in bytes.as_chunks::<2>().0 {
+        if out.is_empty() {
+            break;
+        }
+        let position = usize::from(first) % out.len();
+        out[position] = BUNDLE_MUTATIONS[usize::from(second) % BUNDLE_MUTATIONS.len()];
+    }
+    out
+}
+
+fn reference_load_bundle(bytes: &[u8]) -> Result<Source, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    if let Some(format) = value
+        .pointer("/manifest/format")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|format| *format > FORMAT)
+    {
+        return Err(format!(
+            "this source uses definition format {format}, but this version of mttx only understands format {FORMAT}; upgrade mttx to use this source"
+        ));
+    }
+    let source: Source =
+        serde_path_to_error::deserialize(value).map_err(|error| error.to_string())?;
+    let mut problems = Vec::new();
+    for (position, definition) in source.definitions.iter().enumerate() {
+        for problem in check_definition(definition) {
+            problems.push(format!(
+                "definitions/{position}{}: {}",
+                problem.pointer, problem.message
+            ));
+        }
+    }
+    for (owner, problem) in check_source(&source.manifest, &source.definitions) {
+        let location = match owner {
+            Some(position) => format!("definitions/{position}"),
+            None => "manifest".to_owned(),
+        };
+        problems.push(format!(
+            "{location}{}: {}",
+            problem.pointer, problem.message
+        ));
+    }
+    if problems.is_empty() {
+        Ok(source)
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+#[tear_pbt::test]
+fn load_bundle_agrees_with_the_value_path_on_arbitrary_bytes(bytes: Vec<u8>) {
+    assert_eq!(load_bundle(&bytes), reference_load_bundle(&bytes));
+}
+
+#[tear_pbt::test]
+fn load_bundle_agrees_with_the_value_path_on_mutated_bundles(bytes: Vec<u8>) {
+    let source = source(&mut Input::new(&bytes));
+    let mutated = mutated_bundle(&bundle(&source), &bytes);
+    assert_eq!(load_bundle(&mutated), reference_load_bundle(&mutated));
+}
+
+#[tear_pbt::test]
+fn load_bundle_agrees_with_the_value_path_on_any_format_number(bytes: Vec<u8>) {
+    let mut source = source(&mut Input::new(&bytes));
+    source.manifest.format = u64::from(bytes.first().copied().unwrap_or(0));
+    let encoded = bundle(&source);
+    assert_eq!(load_bundle(&encoded), reference_load_bundle(&encoded));
 }

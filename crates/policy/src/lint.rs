@@ -7,7 +7,7 @@ use mttx_definitions::{Availability, Definition, DefinitionKind, Setting};
 use mttx_source::{MapEntry, Node, NodeKind};
 use serde_json::Value;
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, Found};
 use crate::document::DocumentKind;
 use crate::target::Target;
 
@@ -118,8 +118,7 @@ impl Linter<'_> {
         let Some(entries) = as_map(root) else {
             return;
         };
-        if let Some(definition) = catalog.definition(DefinitionKind::ApplePayload, "Configuration")
-        {
+        if let Some(definition) = catalog.find(DefinitionKind::ApplePayload, "Configuration") {
             self.apple_payload(definition, "", "", Some(entries), PROFILE_KEYS);
         }
         let Some(payloads) = field(entries, "PayloadContent").and_then(as_seq) else {
@@ -133,7 +132,7 @@ impl Linter<'_> {
             let Some(ty) = field(payload_entries, "PayloadType").and_then(Node::as_string) else {
                 continue;
             };
-            match catalog.definition(DefinitionKind::ApplePayload, ty) {
+            match catalog.find(DefinitionKind::ApplePayload, ty) {
                 Some(definition) => self.apple_payload(
                     definition,
                     &pointer,
@@ -167,7 +166,7 @@ impl Linter<'_> {
             let Some(ty) = field(entries, "type").and_then(Node::as_string) else {
                 continue;
             };
-            match catalog.definition(DefinitionKind::ApplePayload, ty) {
+            match catalog.find(DefinitionKind::ApplePayload, ty) {
                 Some(definition) => {
                     let settings_pointer = child_pointer(&pointer, "settings");
                     let settings = field(entries, "settings").and_then(as_map);
@@ -191,7 +190,7 @@ impl Linter<'_> {
         let Some(ty) = field(entries, "Type").and_then(Node::as_string) else {
             return;
         };
-        match catalog.definition(DefinitionKind::AppleDeclaration, ty) {
+        match catalog.find(DefinitionKind::AppleDeclaration, ty) {
             Some(definition) => self.apple_payload(
                 definition,
                 "",
@@ -210,12 +209,13 @@ impl Linter<'_> {
 
     fn apple_payload(
         &mut self,
-        definition: &Definition,
+        found: Found<'_>,
         pointer: &str,
         entries_pointer: &str,
         entries: Option<&[MapEntry]>,
         ignored: &[&str],
     ) {
+        let definition = found.definition();
         self.check_availability(
             pointer,
             &quoted(&definition.title),
@@ -223,10 +223,10 @@ impl Linter<'_> {
             None,
         );
         self.settings_map(
-            &definition.settings,
+            Settings::Of(found),
             entries,
             entries_pointer,
-            &owner(definition),
+            Owner::Payload(definition),
             ignored,
             &definition.availability,
         );
@@ -240,17 +240,7 @@ impl Linter<'_> {
         else {
             return;
         };
-        let candidates: Vec<String> = catalog
-            .definitions()
-            .iter()
-            .filter(|definition| definition.kind == DefinitionKind::WindowsCsp)
-            .flat_map(|definition| {
-                definition
-                    .settings
-                    .iter()
-                    .map(move |setting| format!("{}/{}", definition.target, setting.key))
-            })
-            .collect();
+        let candidates = catalog.windows_paths();
         for entry in settings {
             let pointer = child_pointer("/settings", &entry.key);
             match catalog.windows_setting(&entry.key) {
@@ -347,17 +337,18 @@ impl Linter<'_> {
 
     fn settings_map(
         &mut self,
-        settings: &[Setting],
+        settings: Settings<'_>,
         entries: Option<&[MapEntry]>,
         pointer: &str,
-        owner: &str,
+        owner: Owner<'_>,
         ignored: &[&str],
         inherited: &Availability,
     ) {
-        if settings.is_empty() {
+        let list = settings.list();
+        if list.is_empty() {
             return;
         }
-        for setting in settings.iter().filter(|setting| setting.required) {
+        for setting in list.iter().filter(|setting| setting.required) {
             if entries.is_some_and(|entries| entries.iter().any(|entry| entry.key == setting.key)) {
                 continue;
             }
@@ -372,7 +363,7 @@ impl Linter<'_> {
             self.push(
                 "lint-required",
                 pointer.to_owned(),
-                format!("`{}` is required in {owner}", setting.key),
+                format!("`{}` is required in {}", setting.key, owner.describe()),
                 fix,
             );
         }
@@ -381,7 +372,7 @@ impl Linter<'_> {
         };
         for entry in entries {
             let child = child_pointer(pointer, &entry.key);
-            match settings.iter().find(|setting| setting.key == entry.key) {
+            match settings.find(&entry.key) {
                 Some(setting) => {
                     if !setting.availability.is_empty() {
                         self.check_availability(
@@ -397,8 +388,7 @@ impl Linter<'_> {
                 None => {
                     let fix = closest(
                         &entry.key,
-                        settings
-                            .iter()
+                        list.iter()
                             .map(|setting| setting.key.as_str())
                             .filter(|key| !key.is_empty()),
                     )
@@ -412,11 +402,51 @@ impl Linter<'_> {
                     self.push(
                         "lint-unknown-key",
                         child,
-                        format!("`{}` isn't a setting of {owner}", entry.key),
+                        format!("`{}` isn't a setting of {}", entry.key, owner.describe()),
                         fix,
                     );
                 }
             }
+        }
+    }
+}
+
+/// Where a setting list belongs: a definition, or the setting that holds a map.
+#[derive(Clone, Copy)]
+enum Owner<'a> {
+    Payload(&'a Definition),
+    Setting(&'a str),
+}
+
+impl Owner<'_> {
+    fn describe(self) -> String {
+        match self {
+            Self::Payload(definition) => owner(definition),
+            Self::Setting(name) => quoted(name),
+        }
+    }
+}
+
+/// The settings a map is checked against: a definition's, found by key, or
+/// the sub-settings of a setting.
+#[derive(Clone, Copy)]
+enum Settings<'a> {
+    Of(Found<'a>),
+    Nested(&'a [Setting]),
+}
+
+impl<'a> Settings<'a> {
+    fn list(self) -> &'a [Setting] {
+        match self {
+            Self::Of(found) => &found.definition().settings,
+            Self::Nested(settings) => settings,
+        }
+    }
+
+    fn find(self, key: &str) -> Option<&'a Setting> {
+        match self {
+            Self::Of(found) => found.setting(key),
+            Self::Nested(settings) => settings.iter().find(|setting| setting.key == key),
         }
     }
 }
@@ -457,38 +487,67 @@ fn as_seq(node: &Node) -> Option<&[Node]> {
 /// The candidate closest to `name`: a case-insensitive match, otherwise the
 /// smallest edit distance within `max(2, len / 3)`.
 fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let candidates: Vec<&'a str> = candidates.into_iter().collect();
-    if let Some(exact) = candidates
-        .iter()
-        .find(|candidate| candidate.eq_ignore_ascii_case(name))
-    {
-        return Some(*exact);
-    }
     let limit = (name.chars().count() / 3).max(2);
-    candidates
-        .into_iter()
-        .map(|candidate| (levenshtein(name, candidate), candidate))
-        .filter(|(distance, _)| *distance <= limit)
-        .min()
-        .map(|(_, candidate)| candidate)
+    let mut rows = Rows::default();
+    let mut best: Option<(usize, &'a str)> = None;
+    for candidate in candidates {
+        if candidate.eq_ignore_ascii_case(name) {
+            return Some(candidate);
+        }
+        if let Some(distance) = rows.distance_within(name, candidate, limit) {
+            let pair = (distance, candidate);
+            best = Some(best.map_or(pair, |current| current.min(pair)));
+        }
+    }
+    best.map(|(_, candidate)| candidate)
 }
 
-fn levenshtein(left: &str, right: &str) -> usize {
-    let right: Vec<char> = right.chars().collect();
-    let mut previous: Vec<usize> = (0..=right.len()).collect();
-    for (row, left_char) in left.chars().enumerate() {
-        let mut current = vec![row + 1];
-        for (column, right_char) in right.iter().enumerate() {
-            let cost = usize::from(left_char != *right_char);
-            current.push(
-                (previous[column] + cost)
-                    .min(previous[column + 1] + 1)
-                    .min(current[column] + 1),
-            );
+/// Reusable rows for the edit distance, so comparing against many candidates
+/// allocates two rows in total.
+#[derive(Default)]
+struct Rows {
+    previous: Vec<usize>,
+    current: Vec<usize>,
+}
+
+impl Rows {
+    /// The Levenshtein distance between `left` and `right` when it is at most
+    /// `limit`. Stops as soon as every cell of a row exceeds `limit`, since
+    /// no later row can come back under it.
+    fn distance_within(&mut self, left: &str, right: &str, limit: usize) -> Option<usize> {
+        let left_len = left.chars().count();
+        let right_len = right.chars().count();
+        if left_len.abs_diff(right_len) > limit {
+            return None;
         }
-        previous = current;
+        self.previous.clear();
+        self.previous.extend(0..=right_len);
+        for (row, left_char) in left.chars().enumerate() {
+            self.current.clear();
+            self.current.push(row + 1);
+            let mut diagonal = self.previous[0];
+            for (column, right_char) in right.chars().enumerate() {
+                let cost = usize::from(left_char != right_char);
+                let cell = (diagonal + cost)
+                    .min(self.previous[column + 1] + 1)
+                    .min(self.current[column] + 1);
+                diagonal = self.previous[column + 1];
+                self.current.push(cell);
+            }
+            if self
+                .current
+                .iter()
+                .copied()
+                .min()
+                .is_some_and(|least| least > limit)
+            {
+                return None;
+            }
+            std::mem::swap(&mut self.previous, &mut self.current);
+        }
+        let distance = self.previous[right_len];
+        (distance <= limit).then_some(distance)
     }
-    previous[right.len()]
 }
 
 #[cfg(test)]
@@ -502,7 +561,7 @@ mod tests {
     };
     use mttx_source::{Node, parse_document};
 
-    use super::{Edit, Fix, lint};
+    use super::{Edit, Fix, Rows, closest, lint};
     use crate::catalog::Catalog;
     use crate::document::DocumentKind;
     use crate::target::{Platform, Target};
@@ -698,6 +757,78 @@ mod tests {
         );
     }
 
+    fn letters(text: &str) -> String {
+        const LETTERS: [char; 8] = ['a', 'b', 'c', 'd', 'A', 'B', 'C', 'D'];
+        text.chars()
+            .take(10)
+            .map(|character| LETTERS[u32::from(character) as usize % LETTERS.len()])
+            .collect()
+    }
+
+    fn reference_levenshtein(left: &str, right: &str) -> usize {
+        let right: Vec<char> = right.chars().collect();
+        let mut previous: Vec<usize> = (0..=right.len()).collect();
+        for (row, left_char) in left.chars().enumerate() {
+            let mut current = vec![row + 1];
+            for (column, right_char) in right.iter().enumerate() {
+                let cost = usize::from(left_char != *right_char);
+                current.push(
+                    (previous[column] + cost)
+                        .min(previous[column + 1] + 1)
+                        .min(current[column] + 1),
+                );
+            }
+            previous = current;
+        }
+        previous[right.len()]
+    }
+
+    fn reference_closest<'a>(name: &str, candidates: &[&'a str]) -> Option<&'a str> {
+        if let Some(exact) = candidates
+            .iter()
+            .find(|candidate| candidate.eq_ignore_ascii_case(name))
+        {
+            return Some(*exact);
+        }
+        let limit = (name.chars().count() / 3).max(2);
+        candidates
+            .iter()
+            .map(|candidate| (reference_levenshtein(name, candidate), *candidate))
+            .filter(|(distance, _)| *distance <= limit)
+            .min()
+            .map(|(_, candidate)| candidate)
+    }
+
+    #[tear_pbt::test]
+    fn bounded_distance_is_the_reference_distance_within_the_limit(
+        left: String,
+        right: String,
+        limit: u8,
+    ) {
+        let (left, right) = (letters(&left), letters(&right));
+        let limit = usize::from(limit % 6);
+        let expected =
+            Some(reference_levenshtein(&left, &right)).filter(|distance| *distance <= limit);
+        assert_eq!(
+            Rows::default().distance_within(&left, &right, limit),
+            expected
+        );
+    }
+
+    #[tear_pbt::test]
+    fn closest_is_the_reference_closest(name: String, candidates: Vec<String>) {
+        let name = letters(&name);
+        let candidates: Vec<String> = candidates
+            .iter()
+            .map(|candidate| letters(candidate))
+            .collect();
+        let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        assert_eq!(
+            closest(&name, candidates.iter().copied()),
+            reference_closest(&name, &candidates)
+        );
+    }
+
     #[test]
     fn compatibility_uses_the_target_os_version() {
         let mut definition = payload(
@@ -705,10 +836,10 @@ mod tests {
             vec![setting("allowCamera", ValueType::Bool)],
         );
         definition.availability = Availability {
-            ios: Some(AppleSupport {
+            ios: Some(Box::new(AppleSupport {
                 introduced: Some("17".to_owned()),
                 ..AppleSupport::default()
-            }),
+            })),
             ..Availability::default()
         };
         let catalog = catalog(vec![definition]);

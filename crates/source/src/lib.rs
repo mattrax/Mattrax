@@ -4,6 +4,7 @@
 //! remembers the file and byte range it came from, so later stages can report
 //! problems at the exact place they were written.
 
+mod decode;
 mod diagnostic;
 mod node;
 

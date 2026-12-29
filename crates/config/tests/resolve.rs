@@ -875,7 +875,7 @@ fn extends_problems_point_at_the_extends_entry() {
     let diagnostics = resolve(&missing, &DiskFiles).expect_err("missing extends");
     assert_eq!(codes(&diagnostics), ["io"]);
     let span = &diagnostics.diagnostics()[0].primary;
-    assert_eq!(span.file, missing);
+    assert_eq!(&*span.file, missing.as_path());
     assert_eq!(span.start.line, 2);
 
     let not_path = dir.write(
@@ -1376,7 +1376,7 @@ fn structurally_invalid_apple_yaml_and_windows_policies_point_at_the_problem() {
             "{}",
             schema.issue.message
         );
-        assert_eq!(schema.primary.file, dir.path(file));
+        assert_eq!(&*schema.primary.file, dir.path(file).as_path());
         assert!(diagnostics.render().contains("error[policy-schema]"));
     }
 }
