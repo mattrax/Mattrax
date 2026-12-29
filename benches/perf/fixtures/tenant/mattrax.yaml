@@ -1,0 +1,43 @@
+tenant:
+  # id: .... # Org ID
+  # server: http://localhost:3000 # Omit if Mattrax Cloud
+  name: Acme School Inc.
+  # Allow's including files, these should end up in storage depot
+  icon: !File ./icon.png # This yaml property will become a reference to an asset on the storage depot. Preferably CAS so hashed by it's content.
+  # domain: acme-inc.mattrax.app
+  support:
+    name: Oscar Beaumont
+    # name: !File ./name.txt # This file will get read inline for `name` as it should just be inline string
+    email: !Secret mttx-support-email@1
+
+  providers:
+    - id: github # Token provider: CI presents GitHub Actions OIDC tokens.
+      oidc:
+        issuer: https://token.actions.githubusercontent.com
+    # - id: entra
+    #   name: Acme (Entra ID)
+    #   saml:
+    #     metadata_url: https://login.microsoftonline.com/<entra-tenant>/federationmetadata/2007-06/federationmetadata.xml?appid=<app>
+
+  roles:
+    ci: ["deployments:write", "secrets:read"]
+
+  access:
+    # Replace with your own subject (see `mttx auth status`). Keep at least one administrator entry on a sign-in provider.
+    - role: administrator
+      provider: mattrax
+      subject: replace-with-your-subject
+    - role: ci
+      provider: github
+      subject: repo:mattrax/codeops:ref:refs/heads/main
+
+policies:
+  - policies/hello_android.yaml
+  - policies/restrictions.apple.yaml
+  - policies/device-lock.windows.yaml
+
+# Allow's composing other yaml configurations, these should be merged with the existing file on a per-key basis. We should fail on overlapping key, for simplicity of understand the configuration.
+# extends:
+#   - ./android.yaml
+definitions:
+  - path: ../definitions

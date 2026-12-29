@@ -1,0 +1,43 @@
+[package]
+name = "mattrax-perf"
+description = "Temporary performance baseline benchmarks"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints.rust]
+unsafe_code = "allow"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "allow"
+expect_used = "allow"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+disallowed_macros = "allow"
+
+[[bench]]
+name = "time"
+harness = false
+
+[dependencies]
+apple-dm-policy = { path = "../../crates/apple-dm-policy" }
+mttx-api-backend = { workspace = true }
+mttx-testkit = { workspace = true }
+mttx-api = { workspace = true }
+base64 = "0.23"
+http = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+mttx-android-policy = { package = "android-dm-policy", path = "../../crates/android-dm-policy", features = ["parse"] }
+mttx-apple-protocol = { package = "apple-dm-protocol", path = "../../crates/apple-dm-protocol" }
+mttx-config = { workspace = true }
+mttx-definitions = { workspace = true }
+mttx-domain = { workspace = true }
+mttx-policy = { workspace = true }
+mttx-source = { path = "../../crates/source" }
+plist = "1"
+serde_json = "1"
+
+[dev-dependencies]
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }

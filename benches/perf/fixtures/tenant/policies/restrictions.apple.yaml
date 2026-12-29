@@ -1,0 +1,14 @@
+name: Restrictions
+description: Device restrictions for the example fleet
+organization: Mattrax
+scope: device
+payloads:
+  - type: com.apple.applicationaccess
+    name: Restrictions
+    settings:
+      allowCamera: false
+      allowAirDrop: true
+      allowAccountModification: false
+      allowBluetoothModification: false
+      allowExplicitContent: false
+      forceAirDropUnmanaged: true
