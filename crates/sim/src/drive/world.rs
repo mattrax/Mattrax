@@ -3,9 +3,6 @@
 //! step. Everything runs on the calling task, so a trial is a pure function of
 //! its seed and its actions.
 
-use crate::base::config::EVIL_ORIGIN;
-use crate::base::seams::Prng;
-use crate::base::tenant::TenantModel;
 use crate::domains::apple::AppleWorld;
 use crate::domains::audit::AuditLedger;
 use crate::domains::ci::CiWorld;
@@ -13,18 +10,21 @@ use crate::domains::lifecycle::{browser_confirm, check_in, enroll_android};
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
 use crate::properties;
+use crate::run::config::EVIL_ORIGIN;
+use crate::seams::source::Prng;
 use crate::state::env::Env;
 use crate::state::env::{
     CliModel, CliSession, MAX_SESSION_AGE, Replica, Session, SessionRef, Shared,
 };
+use crate::tenant::model::TenantModel;
 
-use crate::base::config::{
+use crate::infra::fake_services::ServicesFake;
+use crate::run::config::{
     PUBLIC_HOST, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode, WorldConfig,
     config_json, sso_provider,
 };
-use crate::base::failure::{Auth, Failure, Reply, confirmed, expect, expect_code, refreshing};
-use crate::base::trace::{Job, crashable, destination};
-use crate::infra::fake_services::ServicesFake;
+use crate::run::failure::{Auth, Failure, Reply, confirmed, expect, expect_code, refreshing};
+use crate::run::trace::{Job, crashable, destination};
 use mttx_domain::DevicePlatform;
 use serde::{Deserialize, Serialize};
 
@@ -42,18 +42,18 @@ use mttx_machine::sim::{CallFate, Delivery};
 use mttx_testkit::{Credential, DpopKey};
 use serde_json::{Value, json};
 
-use crate::base::creators::{Creator, OPERATOR_SECRET};
-use crate::base::faults::CrashGate;
-use crate::base::judge::genesis_of;
-use crate::base::people::{Actor, Role};
-use crate::base::seams::{Background, SimEntropy, VirtualClock};
-use crate::base::tenant::CreatedBy;
-use crate::base::trace::{Action, Intent};
+use crate::access::creators::{Creator, OPERATOR_SECRET};
+use crate::access::people::{Actor, Role};
 use crate::infra::cli::{MemFiles, ReplicaEgress, Routers};
 use crate::infra::ctx::Ctx;
 use crate::infra::idp;
 use crate::infra::idp::SimIdp;
 use crate::infra::net::Net;
+use crate::run::trace::{Action, Intent};
+use crate::seams::faults::CrashGate;
+use crate::seams::source::{Background, SimEntropy, VirtualClock};
+use crate::tenant::judge::genesis_of;
+use crate::tenant::model::CreatedBy;
 use mttx_api_backend::identity::sign_in;
 use mttx_api_backend::identity::sign_in::Origin;
 use mttx_client::Context;
@@ -250,7 +250,7 @@ impl World {
         self.env.arm_crash(after);
     }
 
-    pub(crate) fn disarm_crash(&self) -> crate::base::faults::GateReport {
+    pub(crate) fn disarm_crash(&self) -> crate::seams::faults::GateReport {
         self.env.disarm_crash()
     }
 
@@ -302,7 +302,7 @@ impl Env {
         let mut config = json!({ "tenant": {
         "id": id,
         "name": "Home",
-        "access": [{ "provider": crate::base::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
+        "access": [{ "provider": crate::run::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
     } });
         config["tenant"]["providers"] = json!([sso_provider()]);
         let reply = self.browser(fake,
@@ -334,7 +334,7 @@ pub(crate) async fn sign_in(env: &mut Env, actor: Actor) -> Result<(), Failure> 
     let claims = json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
     let identity = sign_in::identity_from_claims(&env.people_identity(), email.as_str(), &claims);
     let origin = match env.home_tenant() {
-        Some(home) => Origin::Tenant(home, crate::base::config::PROVIDER_ID.to_owned()),
+        Some(home) => Origin::Tenant(home, crate::run::config::PROVIDER_ID.to_owned()),
         None => Origin::Mattrax,
     };
     let sealed = state
@@ -1116,7 +1116,7 @@ pub(crate) async fn act_step(
         } => {
             if *wait > 0 {
                 tokio::time::advance(Duration::from_secs(
-                    (*wait).min(crate::base::config::MAX_ADVANCE),
+                    (*wait).min(crate::run::config::MAX_ADVANCE),
                 ))
                 .await;
                 env.load_refresh_claims().await?;
@@ -1143,7 +1143,7 @@ pub(crate) async fn act_step(
         }
         Action::Advance { seconds } => {
             tokio::time::advance(Duration::from_secs(
-                (*seconds).clamp(1, crate::base::config::MAX_ADVANCE),
+                (*seconds).clamp(1, crate::run::config::MAX_ADVANCE),
             ))
             .await;
             env.load_refresh_claims().await?;
@@ -1220,7 +1220,7 @@ pub(crate) async fn refresh_race(
                     "/api/v1/tenants",
                     Auth::Bearer(&session.credential),
                     None,
-                )) as crate::base::faults::Task<'_, Result<Reply, Failure>>,
+                )) as crate::seams::faults::Task<'_, Result<Reply, Failure>>,
             ),
             (
                 format!("list tenants on replica-{b}"),
@@ -1507,7 +1507,7 @@ pub(crate) async fn concurrent_approve(
             (
                 format!("approve v{first} on replica {a}"),
                 Box::pin(env.send(&services.fake_handle(), &first_request))
-                    as crate::base::faults::Task<'_, _>,
+                    as crate::seams::faults::Task<'_, _>,
             ),
             (
                 format!("approve v{second} on replica {b}"),

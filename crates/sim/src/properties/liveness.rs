@@ -8,8 +8,8 @@ use crate::state::env::Env;
 use mttx_authz::{Server, Sweep, System};
 use mttx_domain::audit::SystemTask;
 
-use crate::base::failure::Failure;
 use crate::domains::apple::REPUSH_SECONDS;
+use crate::run::failure::Failure;
 
 /// Liveness after healing: every action on a device the server can still
 /// reach finished. Every Apple device with a due command was pushed within
@@ -82,7 +82,7 @@ pub(crate) async fn converged(
             !tenant.purged
                 && tenant
                     .deleted_at
-                    .is_some_and(|at| now - at > crate::base::config::RESTORE_WINDOW + 3600)
+                    .is_some_and(|at| now - at > crate::run::config::RESTORE_WINDOW + 3600)
         })
         .next()
     {

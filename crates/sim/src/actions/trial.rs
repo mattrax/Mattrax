@@ -9,10 +9,10 @@ use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
 use crate::state::env::Env;
 
-use crate::base::creators::Creator;
-use crate::base::people::{Actor, Grant, Role};
-use crate::base::seams::Prng;
-use crate::base::trace::{Action, EnrollTwist};
+use crate::access::creators::Creator;
+use crate::access::people::{Actor, Grant, Role};
+use crate::run::trace::{Action, EnrollTwist};
+use crate::seams::source::Prng;
 use mttx_domain::DevicePlatform;
 
 /// What a generated creation carries: mostly a creator the world's server
@@ -22,8 +22,8 @@ pub(crate) fn creator(prng: &mut Prng, env: &Env) -> Creator {
     match prng.below(100) {
         0..=13 => Creator::WrongSecret,
         14..=19 => Creator::Services,
-        _ if crate::base::creators::trusts_secret(services)
-            && crate::base::creators::trusts_services(services) =>
+        _ if crate::access::creators::trusts_secret(services)
+            && crate::access::creators::trusts_services(services) =>
         {
             if prng.chance(50) {
                 Creator::Secret
@@ -31,7 +31,7 @@ pub(crate) fn creator(prng: &mut Prng, env: &Env) -> Creator {
                 Creator::Services
             }
         }
-        _ if crate::base::creators::trusts_secret(services) => Creator::Secret,
+        _ if crate::access::creators::trusts_secret(services) => Creator::Secret,
         _ => Creator::Services,
     }
 }
@@ -81,7 +81,7 @@ pub(crate) fn generate(
         return create(prng);
     }
     if prng.chance(14) {
-        let services = env.config().services != crate::base::config::ServicesMode::Off;
+        let services = env.config().services != crate::run::config::ServicesMode::Off;
         let account = services && prng.chance(40);
         return if (account && !env.cli_account(actor))
             || (!account && !env.cli_session_usable(actor) && prng.chance(70))
@@ -296,7 +296,7 @@ pub(crate) fn generate(
             seconds: match prng.below(10) {
                 0..=5 => 1 + prng.next_u64() % 240,
                 6..=8 => 240 + prng.next_u64() % 3600,
-                _ => 3600 + prng.next_u64() % crate::base::config::MAX_ADVANCE,
+                _ => 3600 + prng.next_u64() % crate::run::config::MAX_ADVANCE,
             },
         },
     }
@@ -310,10 +310,10 @@ fn generate_extras(
     saml: &SamlWorld,
     apple: &AppleWorld,
     tenant: usize,
-) -> crate::base::grants::Extras {
-    let mut extras = crate::base::grants::Extras {
+) -> crate::access::grants::Extras {
+    let mut extras = crate::access::grants::Extras {
         domain: prng.chance(20),
-        ..crate::base::grants::Extras::default()
+        ..crate::access::grants::Extras::default()
     };
     crate::domains::apple::generate_extras(prng, env, apple, tenant, &mut extras);
     crate::domains::ci::generate_extras(prng, tenant, &mut extras);

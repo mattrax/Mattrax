@@ -4,9 +4,9 @@
 //! connections, such as a stream or timer nobody cancelled, fails the step as
 //! `no-quiet`.
 
-use crate::base::failure::Failure;
 use crate::domains::audit::AuditLedger;
 use crate::domains::services::ServicesWorld;
+use crate::run::failure::Failure;
 use crate::state::env::Env;
 
 /// Drains background work and checks that nothing else is still running.

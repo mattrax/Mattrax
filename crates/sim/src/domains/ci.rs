@@ -10,12 +10,12 @@
 //! never matches a sign-in provider's entries, and a session never matches a
 //! token provider's.
 
-use crate::base::grants::{
+use crate::access::grants::{
     AWS_ACCOUNT, CiAudience, CiGrant, CiIssuer, CiRole, CiSubject, Permission,
 };
-use crate::base::grants::{AWS_NAMESPACE, CI_GROUP, REPOSITORY_ID};
-use crate::base::trace::CiAction;
-use crate::base::trace::{CiRoute, CiToken};
+use crate::access::grants::{AWS_NAMESPACE, CI_GROUP, REPOSITORY_ID};
+use crate::run::trace::CiAction;
+use crate::run::trace::{CiRoute, CiToken};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -32,15 +32,15 @@ use p256::ecdsa::signature::Signer as _;
 use p256::elliptic_curve::Generate as _;
 use serde_json::{Value, json};
 
-use crate::base::failure::{Failure, Reply};
-use crate::base::grants::Extras;
-use crate::base::seams::Prng;
-use crate::base::tenant::{DeploymentModel, TenantModel};
-use crate::base::trace::Action;
+use crate::access::grants::Extras;
 use crate::domains::saml::SamlWorld;
 use crate::infra::ctx::Ctx;
 use crate::infra::fake_services::ServicesFake;
+use crate::run::failure::{Failure, Reply};
+use crate::run::trace::Action;
+use crate::seams::source::Prng;
 use crate::state::env::Env;
+use crate::tenant::model::{DeploymentModel, TenantModel};
 
 /// How long a minted token lives.
 const TOKEN_LIFETIME: i64 = 300;

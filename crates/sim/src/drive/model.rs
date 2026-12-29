@@ -22,12 +22,12 @@ use mttx_machine::sim::{
 use serde::Deserialize;
 use time::{Duration, OffsetDateTime};
 
-use crate::base::config::REPLICAS;
-use crate::base::failure::Failure;
-use crate::base::seams::Prng;
-use crate::base::trace::{Action, crashable, destination};
 use crate::drive::world::Tick;
 use crate::drive::world::World;
+use crate::run::config::REPLICAS;
+use crate::run::failure::Failure;
+use crate::run::trace::{Action, crashable, destination};
+use crate::seams::source::Prng;
 
 /// How long healing runs.
 pub const HEAL_HORIZON_HOURS: i64 = 97;
@@ -897,7 +897,7 @@ pub fn shrink(seed: u64, actions: &[Action], property: &str) -> Vec<Action> {
 #[serde(untagged)]
 pub enum Recorded {
     Choices(ChoiceTrace),
-    Actions(crate::base::trace::Trace),
+    Actions(crate::run::trace::Trace),
 }
 
 /// What replaying a recorded trace did.

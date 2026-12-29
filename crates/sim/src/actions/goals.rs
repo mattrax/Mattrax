@@ -6,17 +6,17 @@
 //! the state the world is in. The plain `act` choice still runs alongside,
 //! so the goal's chain is interleaved with everything else.
 
-use crate::base::creators::Creator;
-use crate::base::grants::Extras;
-use crate::base::people::{Actor, Grant, Role};
-use crate::base::seams::Prng;
-use crate::base::tenant::DeploymentModel;
-use crate::base::trace::DraftAction;
-use crate::base::trace::{Action, EnrollTwist, Job};
+use crate::access::creators::Creator;
+use crate::access::grants::Extras;
+use crate::access::people::{Actor, Grant, Role};
 use crate::domains::apple::AppleWorld;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
+use crate::run::trace::DraftAction;
+use crate::run::trace::{Action, EnrollTwist, Job};
+use crate::seams::source::Prng;
 use crate::state::env::Env;
+use crate::tenant::model::DeploymentModel;
 
 /// What a trial steers toward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +48,7 @@ const GOALS: [(Goal, u64); 6] = [
 
 fn goal(env: &Env) -> Goal {
     let total: u64 = GOALS.iter().map(|(_, weight)| weight).sum();
-    let mut draw = crate::base::seams::splitmix(env.seed() ^ 0x6041_0000) % total;
+    let mut draw = crate::seams::source::splitmix(env.seed() ^ 0x6041_0000) % total;
     for (goal, weight) in GOALS {
         if draw < weight {
             return goal;
@@ -89,7 +89,7 @@ fn draft_expiry(env: &Env, replica: usize) -> Vec<Action> {
     };
     if !crate::domains::drafts::draft_expired(env, draft) {
         return vec![Action::Advance {
-            seconds: crate::base::config::MAX_ADVANCE,
+            seconds: crate::run::config::MAX_ADVANCE,
         }];
     }
     vec![
@@ -199,7 +199,7 @@ pub(crate) fn create(env: &Env, actor: Actor, replica: usize) -> Action {
         actor,
         replica,
         tenant: env.tenant_count(),
-        creator: if crate::base::creators::trusts_secret(env.config().services) {
+        creator: if crate::access::creators::trusts_secret(env.config().services) {
             Creator::Secret
         } else {
             Creator::Services

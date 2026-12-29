@@ -6,22 +6,22 @@
 //! is read back from the depot, which holds whatever order won, and each reply
 //! is judged against the access it could have had in any order.
 
-use crate::base::trace::Prepared;
 use crate::domains::audit::AuditLedger;
+use crate::run::trace::Prepared;
 use std::collections::BTreeMap;
 
-use crate::base::failure::{Auth, Failure, Reply};
-use crate::base::faults::Task;
-use crate::base::judge::{genesis_of, id_of};
-use crate::base::people::{Actor, Role};
-use crate::base::tenant::TenantModel;
-use crate::base::tenant::{ActionModel, CreatedBy};
-use crate::base::trace::Action;
-use crate::base::trace::Intent;
+use crate::access::people::{Actor, Role};
 use crate::domains::dispatch::request_for;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
+use crate::run::failure::{Auth, Failure, Reply};
+use crate::run::trace::Action;
+use crate::run::trace::Intent;
+use crate::seams::faults::Task;
 use crate::state::env::Env;
+use crate::tenant::judge::{genesis_of, id_of};
+use crate::tenant::model::TenantModel;
+use crate::tenant::model::{ActionModel, CreatedBy};
 use android_dm_protocol::DeviceId;
 use mttx_domain::{CommandKind, TenantId};
 use mttx_domain::{DeviceActionKind, DevicePlatform};
@@ -374,7 +374,7 @@ pub(crate) fn judge_raced(
     reply: &Reply,
     before: Option<bool>,
 ) -> Result<(), Failure> {
-    if crate::base::failure::refreshing(reply) {
+    if crate::run::failure::refreshing(reply) {
         env.cover("session-refreshing");
         return Ok(());
     }

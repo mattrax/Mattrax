@@ -1,11 +1,11 @@
 //! SAML sign-in (02): single-use assertions and session lifetime.
 
-use crate::base::config::SESSION_COOKIE;
-use crate::base::failure::Failure;
-use crate::base::grants::SamlAge;
+use crate::access::grants::SamlAge;
 use crate::domains::saml::Expected;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
+use crate::run::config::SESSION_COOKIE;
+use crate::run::failure::Failure;
 use crate::state::env::Env;
 use http::Method;
 use serde_json::Value;

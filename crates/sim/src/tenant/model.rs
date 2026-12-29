@@ -9,8 +9,8 @@ use mttx_depot::CommandState;
 use mttx_domain::{DeploymentId, DeviceActionKind, DevicePlatform, DeviceState, TenantId};
 use mttx_testkit::DeviceKey;
 
-use crate::base::grants::Extras;
-use crate::base::people::{Actor, Role};
+use crate::access::grants::Extras;
+use crate::access::people::{Actor, Role};
 
 /// The world's own record of what each tenant should look like.
 #[derive(Clone, Debug)]

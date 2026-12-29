@@ -31,10 +31,10 @@ use tokio::sync::oneshot;
 
 use mttx_domain::Clock;
 
-use crate::base::config::SERVICES_URL;
-use crate::base::util::lock;
 use crate::infra::idp::SimIdp;
 use crate::infra::net::REPLICA_HEADER;
+use crate::run::config::SERVICES_URL;
+use crate::seams::util::lock;
 
 /// The devices a hosted tenant without a live subscription may have, Cloud Services'
 /// `FREE_DEVICES`. Landing defaults to 5; the simulation allows 1 so a short trial

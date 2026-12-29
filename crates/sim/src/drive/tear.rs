@@ -20,9 +20,9 @@ use tear_host::{
     World, g,
 };
 
-use crate::base::seams::Prng;
-use crate::base::trace::Action;
 use crate::drive::model::{Input, Node, SimModel};
+use crate::run::trace::Action;
+use crate::seams::source::Prng;
 
 /// The test's id.
 pub const TEST_ID: &str = "mattrax";

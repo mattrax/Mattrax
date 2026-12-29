@@ -2,8 +2,8 @@ use apple_certs::Certificate;
 use bytes::Bytes;
 use serde_json::Value;
 
-use crate::base::config::PUBLIC_URL;
-use crate::base::failure::Failure;
+use crate::run::config::PUBLIC_URL;
+use crate::run::failure::Failure;
 
 /// A raw response from a device-facing route.
 pub(crate) struct Raw {

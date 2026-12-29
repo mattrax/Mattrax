@@ -1,14 +1,14 @@
-use crate::base::trace::AppleAction;
-use crate::base::trace::{Answer, ScepTwist, Stage};
+use crate::run::trace::AppleAction;
+use crate::run::trace::{Answer, ScepTwist, Stage};
 
 use mttx_depot::DevicePlatform;
 
 use super::device::*;
 use super::*;
-use crate::base::grants::Extras;
-use crate::base::people::Actor;
-use crate::base::seams::Prng;
-use crate::base::trace::Action;
+use crate::access::grants::Extras;
+use crate::access::people::Actor;
+use crate::run::trace::Action;
+use crate::seams::source::Prng;
 use crate::state::env::Env;
 
 /// Turns Apple enrollment on in some generated configurations, and keeps it on

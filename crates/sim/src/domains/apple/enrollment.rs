@@ -1,5 +1,5 @@
-use crate::base::tenant::AppleDevice;
-use crate::base::trace::{Answer, ScepTwist, Stage};
+use crate::run::trace::{Answer, ScepTwist, Stage};
+use crate::tenant::model::AppleDevice;
 use std::collections::BTreeMap;
 
 use apple_certs::{Certificate, PrivateKey};
@@ -10,14 +10,14 @@ use serde_json::json;
 
 use super::*;
 use super::{device::*, profiles::*};
-use crate::base::failure::{Auth, Failure, expect, expect_code};
-use crate::base::judge::id_of;
-use crate::base::people::{Actor, Role};
-use crate::base::tenant::{DeploymentModel, DeviceModel, Platform, ServerDevice};
-use crate::base::trace::Action;
+use crate::access::people::{Actor, Role};
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
+use crate::run::failure::{Auth, Failure, expect, expect_code};
+use crate::run::trace::Action;
 use crate::state::env::Env;
+use crate::tenant::judge::id_of;
+use crate::tenant::model::{DeploymentModel, DeviceModel, Platform, ServerDevice};
 
 impl AppleWorld {
     /// The tenant at `index`, if it exists and is live.

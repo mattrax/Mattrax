@@ -8,10 +8,10 @@ use serde_json::Value;
 
 use super::profiles::*;
 use super::*;
-use crate::base::config::PUBLIC_URL;
-use crate::base::failure::Failure;
-use crate::base::tenant::DeviceModel;
+use crate::run::config::PUBLIC_URL;
+use crate::run::failure::Failure;
 use crate::state::env::Env;
+use crate::tenant::model::DeviceModel;
 
 impl AppleWorld {
     pub(super) fn apple_rng<'a>(&self, env: &'a Env) -> EntropyRng<'a> {

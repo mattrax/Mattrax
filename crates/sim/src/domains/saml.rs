@@ -14,12 +14,12 @@
     reason = "the key cache lock guards plain data and is never held across an await"
 )]
 
-use crate::base::config::Provider;
-use crate::base::trace::SamlAction;
-use crate::base::trace::SamlTwist;
+use crate::run::config::Provider;
+use crate::run::trace::SamlAction;
+use crate::run::trace::SamlTwist;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::base::grants::{SamlAge, SamlEntry, SamlGrant, SamlGroup, SamlMatch};
+use crate::access::grants::{SamlAge, SamlEntry, SamlGrant, SamlGroup, SamlMatch};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -36,20 +36,20 @@ use saml::{
 };
 use serde_json::{Value, json};
 
-use crate::base::config::PUBLIC_URL;
-use crate::base::config::SESSION_COOKIE;
-use crate::base::config::config_json;
-use crate::base::failure::{Failure, Reply};
-use crate::base::grants::Extras;
-use crate::base::people::{Actor, Role};
-use crate::base::seams::Prng;
-use crate::base::seams::{SimEntropy, splitmix};
-use crate::base::tenant::TenantModel;
-use crate::base::trace::Action;
-use crate::base::util::lock;
+use crate::access::grants::Extras;
+use crate::access::people::{Actor, Role};
 use crate::infra::ctx::Ctx;
 use crate::infra::fake_services::ServicesFake;
+use crate::run::config::PUBLIC_URL;
+use crate::run::config::SESSION_COOKIE;
+use crate::run::config::config_json;
+use crate::run::failure::{Failure, Reply};
+use crate::run::trace::Action;
+use crate::seams::source::Prng;
+use crate::seams::source::{SimEntropy, splitmix};
+use crate::seams::util::lock;
 use crate::state::env::Env;
+use crate::tenant::model::TenantModel;
 use mttx_domain::TenantId;
 
 /// The IdP's entity ID, which every assertion's `Issuer` names.
@@ -450,8 +450,8 @@ impl SamlWorld {
         if extras.domain {
             config["tenant"]["domain"] = json!("example.test");
         }
-        crate::base::grants::extend_apple(extras.apple, &mut config);
-        crate::base::grants::extend_ci(&extras.ci, &mut config);
+        crate::access::grants::extend_apple(extras.apple, &mut config);
+        crate::access::grants::extend_ci(&extras.ci, &mut config);
         extend_config(self, extras.saml.as_ref(), &mut config);
         config
     }
@@ -936,7 +936,7 @@ pub(crate) fn sso_start_body(env: &Env, tenant: Option<&str>, handoff: Option<&s
         tenant.or(home.as_ref().map(TenantId::as_str)),
     ) {
         (Provider::Tenant, Some(tenant)) => json!({
-            "provider": crate::base::config::PROVIDER_ID,
+            "provider": crate::run::config::PROVIDER_ID,
             "tenant": tenant,
             "return_to": "/",
         }),

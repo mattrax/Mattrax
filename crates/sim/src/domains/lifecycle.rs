@@ -1,12 +1,12 @@
 //! Tenant lifecycle, device actions, enrollment by domain, periodic jobs,
 //! replica restarts with new environment and cross-site attacks.
 
-use crate::base::failure::confirmed;
-use crate::base::tenant::{AndroidDevice, DeviceModel, Platform, ServerDevice};
 use crate::domains::audit::AuditLedger;
 use crate::domains::saml::sso_start_body;
 use crate::domains::services::ServicesWorld;
+use crate::run::failure::confirmed;
 use crate::state::env::Env;
+use crate::tenant::model::{AndroidDevice, DeviceModel, Platform, ServerDevice};
 use android_dm_protocol::{DeviceDescriptor, EncryptedResponse, EnrollmentCompleteResponse};
 use mttx_api_backend::http::sign_in::handoffs::HANDOFF_COOKIE;
 use mttx_domain::TenantId;
@@ -25,20 +25,20 @@ use mttx_depot::CommandState;
 use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, EntropyRng};
 use serde_json::{Value, json};
 
-use crate::base::config::{EVIL_ORIGIN, SESSION_COOKIE};
-use crate::base::config::{PUBLIC_URL, ServicesMode};
-use crate::base::failure::{Auth, Failure, Reply, expect, expect_code, expect_denied};
-use crate::base::people::{Actor, Role};
-use crate::base::seams::Prng;
-use crate::base::tenant::ActionModel;
-use crate::base::trace::Prepared;
-use crate::base::trace::{Action, CsrfTarget, EnrollTwist, Job};
+use crate::access::people::{Actor, Role};
+use crate::run::config::{EVIL_ORIGIN, SESSION_COOKIE};
+use crate::run::config::{PUBLIC_URL, ServicesMode};
+use crate::run::failure::{Auth, Failure, Reply, expect, expect_code, expect_denied};
+use crate::run::trace::Prepared;
+use crate::run::trace::{Action, CsrfTarget, EnrollTwist, Job};
+use crate::seams::source::Prng;
 use crate::state::env::Replica;
+use crate::tenant::model::ActionModel;
 
 /// The resolver's host.
 pub(crate) const DNS_HOST: &str = "dns.test";
 /// The domain tenants claim.
-use crate::base::config::DOMAIN;
+use crate::run::config::DOMAIN;
 /// How long a deleted tenant can be restored, in seconds.
 /// Labels a bounded run must reach.
 pub(crate) const REQUIRED: &[&str] = &[
@@ -217,7 +217,7 @@ pub(crate) fn judge_restore(
     };
     let age = env.now_unix() - deleted_at;
     if ok(reply) {
-        if age > crate::base::config::RESTORE_WINDOW + 1 {
+        if age > crate::run::config::RESTORE_WINDOW + 1 {
             return Err(Failure::new(
                 "restore-window",
                 format!("a tenant deleted {age}s ago was restored"),
@@ -226,7 +226,7 @@ pub(crate) fn judge_restore(
         env.tenant_mut(tenant).deleted_at = None;
         env.cover("tenant-restored");
     } else if reply.status == 410 && reply.code() == Some("tenant-expired") {
-        if age < crate::base::config::RESTORE_WINDOW - 1 {
+        if age < crate::run::config::RESTORE_WINDOW - 1 {
             return Err(Failure::new(
                 "restore-window",
                 format!(
@@ -1112,7 +1112,7 @@ pub(crate) async fn enroll_android(
                     (
                         format!("complete on replica {replica}"),
                         Box::pin(complete(env, services, replica, &id, &session, &start.key))
-                            as crate::base::faults::Task<'_, _>,
+                            as crate::seams::faults::Task<'_, _>,
                     ),
                     (
                         format!("complete on replica {other}"),

@@ -5,11 +5,11 @@
 //! world checks that no committed deployment loses a file and that no draft is
 //! visible through the API (`properties/drafts.rs`).
 
-use crate::base::trace::DraftAction;
-use crate::base::trace::Intent;
-use crate::base::trace::Prepared;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
+use crate::run::trace::DraftAction;
+use crate::run::trace::Intent;
+use crate::run::trace::Prepared;
 use crate::state::env::Env;
 use std::sync::Arc;
 
@@ -18,16 +18,16 @@ use mttx_domain::{DeploymentId, Sha256, TenantId};
 use mttx_testkit::{Credential, TestRequest};
 use serde_json::{Value, json};
 
-use crate::base::config::PUBLIC_URL;
-use crate::base::failure::{Auth, Failure, Reply, expect, expect_denied};
-use crate::base::faults::Task;
-use crate::base::grants::Extras;
-use crate::base::judge::id_of;
-use crate::base::people::{Actor, Role};
-use crate::base::seams::Prng;
-use crate::base::tenant::DeploymentModel;
-use crate::base::tenant::DraftModel;
-use crate::base::trace::Action;
+use crate::access::grants::Extras;
+use crate::access::people::{Actor, Role};
+use crate::run::config::PUBLIC_URL;
+use crate::run::failure::{Auth, Failure, Reply, expect, expect_denied};
+use crate::run::trace::Action;
+use crate::seams::faults::Task;
+use crate::seams::source::Prng;
+use crate::tenant::judge::id_of;
+use crate::tenant::model::DeploymentModel;
+use crate::tenant::model::DraftModel;
 
 /// The files a configuration can reference, each small enough to upload whole.
 pub(crate) const FILES: [&[u8]; 3] = [b"sim icon one", b"sim icon two", b"sim icon three"];

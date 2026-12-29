@@ -25,12 +25,12 @@ use mttx_domain::audit::{
 };
 use mttx_domain::{AuditEventId, DeviceState, TenantId, Timestamp};
 
-use crate::base::failure::Failure;
-use crate::base::people::Actor;
-use crate::base::people::Role;
-use crate::base::tenant::TenantModel;
-use crate::base::trace::CiAction;
+use crate::access::people::Actor;
+use crate::access::people::Role;
+use crate::run::failure::Failure;
+use crate::run::trace::CiAction;
 use crate::state::env::Env;
+use crate::tenant::model::TenantModel;
 use mttx_config_schema::DEFAULT_AUDIT_RETENTION_DAYS;
 use mttx_depot::ObjectKind;
 use mttx_domain::audit::query;
@@ -379,9 +379,9 @@ impl AuditLedger {
     }
 
     /// Who an action's committed changes are made by.
-    pub(crate) fn doer_of(&self, env: &Env, action: &crate::base::trace::Action) -> Doer {
-        use crate::base::trace::AppleAction;
-        use crate::base::trace::{Action, Job};
+    pub(crate) fn doer_of(&self, env: &Env, action: &crate::run::trace::Action) -> Doer {
+        use crate::run::trace::AppleAction;
+        use crate::run::trace::{Action, Job};
         match action {
             Action::Approve { actor, .. }
             | Action::DeleteTenant { actor, .. }
@@ -522,18 +522,18 @@ impl AuditLedger {
         &mut self,
         env: &mut Env,
         tenant: &TenantId,
-        created_by: crate::base::tenant::CreatedBy,
+        created_by: crate::tenant::model::CreatedBy,
     ) {
         let now = env.clock().now();
         let acting = match created_by {
-            crate::base::tenant::CreatedBy::Secret => person_key(
+            crate::tenant::model::CreatedBy::Secret => person_key(
                 mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER,
                 &mttx_api_backend::identity::creation::SecretHash::of(
-                    crate::base::creators::OPERATOR_SECRET,
+                    crate::access::creators::OPERATOR_SECRET,
                 )
                 .to_hex(),
             ),
-            crate::base::tenant::CreatedBy::Account(actor) => {
+            crate::tenant::model::CreatedBy::Account(actor) => {
                 person_key(&self.server_mattrax_identity(env), actor.email().as_str())
             }
         };
@@ -548,7 +548,7 @@ impl AuditLedger {
     pub(crate) fn expect_resynced(
         &mut self,
         env: &mut Env,
-        created: Vec<(TenantId, crate::base::tenant::CreatedBy)>,
+        created: Vec<(TenantId, crate::tenant::model::CreatedBy)>,
     ) {
         for (tenant, created_by) in created {
             self.expect_created(env, &tenant, created_by);
@@ -1090,7 +1090,7 @@ pub(crate) async fn resync_purged(env: &mut Env, complete: bool) -> Result<(), F
             .is_some();
         let age = now - deleted_at;
         if !present {
-            if age < crate::base::config::RESTORE_WINDOW - 1 {
+            if age < crate::run::config::RESTORE_WINDOW - 1 {
                 return Err(Failure::new(
                     "purge-window",
                     format!("tenant {id} was purged {age}s after it was deleted"),
@@ -1099,7 +1099,7 @@ pub(crate) async fn resync_purged(env: &mut Env, complete: bool) -> Result<(), F
             env.tenant_mut(tenant).purged = true;
             env.tenant_mut(tenant).domain = false;
             env.cover("tenant-purged");
-        } else if complete && age > crate::base::config::RESTORE_WINDOW + 1 {
+        } else if complete && age > crate::run::config::RESTORE_WINDOW + 1 {
             return Err(Failure::new(
                 "purge-window",
                 format!("tenant {id}, deleted {age}s ago, survived a purge"),

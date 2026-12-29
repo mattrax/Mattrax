@@ -1,7 +1,7 @@
 use mttx_depot::CommandState;
 use mttx_domain::{DeviceActionKind, DeviceState};
 
-use crate::base::tenant::{ActionModel, DeviceModel, Platform};
+use crate::tenant::model::{ActionModel, DeviceModel, Platform};
 
 /// The device actions the simulated Apple devices are sent, in the order a
 /// generated action picks them.

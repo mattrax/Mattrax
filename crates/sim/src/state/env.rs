@@ -16,18 +16,18 @@ use mttx_domain::{Clock, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::Credential;
 
-use crate::base::config::Provider;
-use crate::base::config::WorldConfig;
-use crate::base::failure::Failure;
-use crate::base::faults::{CrashGate, GateReport, Sched, Task};
-use crate::base::people::Actor;
-use crate::base::people::Role;
-use crate::base::seams::Background;
-use crate::base::tenant::TenantModel;
+use crate::access::people::Actor;
+use crate::access::people::Role;
 use crate::infra::cli::{MemFiles, Routers};
 use crate::infra::dns::Dns;
 use crate::infra::idp::SimIdp;
 use crate::infra::net::Net;
+use crate::run::config::Provider;
+use crate::run::config::WorldConfig;
+use crate::run::failure::Failure;
+use crate::seams::faults::{CrashGate, GateReport, Sched, Task};
+use crate::seams::source::Background;
+use crate::tenant::model::TenantModel;
 use mttx_api_backend::app_router;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::identity::sessions;
@@ -258,8 +258,8 @@ impl Env {
     pub(crate) fn people_identity(&self) -> String {
         match self.config().provider {
             Provider::Tenant => mttx_config_schema::oidc_identity(
-                crate::base::config::ISSUER,
-                crate::base::config::CLIENT_ID,
+                crate::run::config::ISSUER,
+                crate::run::config::CLIENT_ID,
             ),
             Provider::Mattrax => self
                 .replicas()
@@ -698,7 +698,7 @@ impl Shared {
         if !services {
             settings.services_url = None;
         }
-        settings.tenant_creators = Some(crate::base::creators::creators_setting(
+        settings.tenant_creators = Some(crate::access::creators::creators_setting(
             self.config.services,
             services,
         ));
@@ -719,7 +719,7 @@ impl Shared {
 impl Env {
     pub(crate) fn people_provider(&self) -> &'static str {
         match self.config().provider {
-            Provider::Tenant => crate::base::config::PROVIDER_ID,
+            Provider::Tenant => crate::run::config::PROVIDER_ID,
             Provider::Mattrax => mttx_config_schema::MATTRAX_PROVIDER,
         }
     }

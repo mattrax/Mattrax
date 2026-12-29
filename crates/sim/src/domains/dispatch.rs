@@ -4,13 +4,13 @@ use http::Method;
 use mttx_domain::{DeviceActionKind, DevicePlatform};
 use serde_json::json;
 
-use crate::base::failure::{Failure, Reply};
-use crate::base::grants::deploy_access;
-use crate::base::tenant::DeploymentModel;
-use crate::base::trace::{Action, Intent, Prepared};
+use crate::access::grants::deploy_access;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
+use crate::run::failure::{Failure, Reply};
+use crate::run::trace::{Action, Intent, Prepared};
 use crate::state::env::Env;
+use crate::tenant::model::DeploymentModel;
 
 /// Builds the request an action sends, from the model as it stands: the
 /// replica, the credential, and what the model should record if the server

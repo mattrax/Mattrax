@@ -19,10 +19,10 @@ use mttx_api_backend::state::ApiState;
 use mttx_domain::{Clock, EntropyRng, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 
-use crate::base::failure::Failure;
-use crate::base::seams::SimEntropy;
-use crate::base::util::lock;
 use crate::infra::ctx::Ctx;
+use crate::run::failure::Failure;
+use crate::seams::source::SimEntropy;
+use crate::seams::util::lock;
 
 mod commands;
 mod device;

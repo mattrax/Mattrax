@@ -7,7 +7,7 @@ use http::Method;
 use mttx_domain::DeploymentId;
 use serde_json::{Value, json};
 
-use crate::base::failure::{Auth, Failure, expect};
+use crate::run::failure::{Auth, Failure, expect};
 use crate::state::env::deployment_ids;
 
 /// Every object a committed deployment references is in storage, after every

@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use mttx_domain::{Clock, Entropy};
 
-use crate::base::config::WorldConfig;
 use crate::infra::idp::SimIdp;
 use crate::infra::net::Net;
+use crate::run::config::WorldConfig;
 
 pub(crate) struct Ctx<'a> {
     pub clock: &'a Arc<dyn Clock>,

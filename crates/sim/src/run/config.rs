@@ -6,7 +6,7 @@ use android_dm_policy::ManagementMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::base::people::{Actor, Role};
+use crate::access::people::{Actor, Role};
 
 /// The public URL the replicas answer for. DPoP proofs name it.
 pub const PUBLIC_URL: &str = "http://mattrax.test";
@@ -66,7 +66,7 @@ impl WorldConfig {
     /// Most seeds keep Cloud Services off, which exercises the most flows; the
     /// rest cover a self-hosted server, Mattrax SSO and Mattrax Cloud.
     pub fn from_seed(seed: u64) -> Self {
-        match crate::base::seams::splitmix(seed ^ 0x5EED_C0DE) % 8 {
+        match crate::seams::source::splitmix(seed ^ 0x5EED_C0DE) % 8 {
             0..=3 => Self::default(),
             4 | 5 => Self {
                 services: ServicesMode::SelfHosted,
