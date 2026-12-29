@@ -36,9 +36,7 @@ pub fn groups(s: &State) -> Vec<Group> {
     let query = s.library_query.text.to_lowercase();
     let matching = s
         .catalog
-        .definitions()
-        .iter()
-        .filter(|definition| kinds.contains(&definition.kind))
+        .definitions_of(kinds)
         .filter(|definition| !PSEUDO_TARGETS.contains(&definition.target.as_str()))
         .filter(|definition| {
             query.is_empty()

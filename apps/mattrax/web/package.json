@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vp dev",
-    "build": "vp build",
+    "dev": "pnpm --filter @mattrax/api generate && vp dev",
+    "build": "pnpm --filter @mattrax/api generate && vp build",
     "preview": "vp preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "pnpm --filter @mattrax/api generate && tsc --noEmit"
   },
   "dependencies": {
     "@fontsource-variable/geist": "catalog:",

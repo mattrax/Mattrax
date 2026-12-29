@@ -22,9 +22,9 @@ import AuditQueryBox from "~/components/audit-query-box";
 import DashboardShell from "~/components/dashboard-shell";
 import { Monitor, History } from "~/components/icons";
 import { EmptyState, ErrorText, Page, PageHeader } from "~/components/layout";
-import { firstSearchValue } from "~/lib/auth";
-import { getTenant, isStatus, listAuditEvents } from "~/lib/api";
-import type { AuditActor, AuditEvent, AuditQueryIssue, TenantView } from "~/lib/api";
+import { firstSearchValue } from "~/lib/ui/auth";
+import { getTenant, isStatus, listAuditEvents } from "~/lib/api/api";
+import type { AuditActor, AuditEvent, AuditQueryIssue, TenantView } from "~/lib/api/api";
 import {
   actorView,
   appendTerm,
@@ -37,9 +37,9 @@ import {
   relativeTime,
   absoluteTime,
   failureMessage,
-} from "~/lib/audit";
-import type { ActorView, LiveStatus } from "~/lib/audit";
-import { openAuditStream } from "~/lib/audit-stream";
+} from "~/lib/audit/audit";
+import type { ActorView, LiveStatus } from "~/lib/audit/audit";
+import { openAuditStream } from "~/lib/audit/audit-stream";
 
 type Scope = { tenant: string; q: string };
 

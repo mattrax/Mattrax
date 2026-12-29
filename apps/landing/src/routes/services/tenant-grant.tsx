@@ -4,11 +4,12 @@ import { Show } from "solid-js";
 import { AuthShell, ErrorAlert, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
-import { session } from "~/services/auth-client";
-import { servicesFetch } from "~/services/client";
-import { TENANT_GRANTS_PATH } from "~/services/paths";
-import { isKeyId } from "~/services/signing";
-import { displayTenantName, parseTenantId, tenantGrantRedirect } from "~/services/tokens";
+import { session } from "~/services/auth/auth-client";
+import { servicesFetch } from "~/services/edge/client";
+import { TENANT_GRANTS_PATH } from "~/services/base/paths";
+import { isKeyId } from "~/services/trust/signing";
+import { displayTenantName, parseTenantId } from "~/services/base/tenant-ids";
+import { tenantGrantRedirect } from "~/services/trust/tokens";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
 

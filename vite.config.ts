@@ -58,21 +58,15 @@ export default defineConfig({
       },
       {
         files: [
-          "apps/landing/src/lib/analytics.ts",
+          "apps/landing/src/analytics/analytics.ts",
           "apps/mattrax/web/src/components/app-error-fallback.tsx",
-          "apps/landing/src/services/platform.ts",
+          "apps/landing/src/services/platform/platform.ts",
         ],
         rules: { "no-console": "off" },
       },
       {
         files: ["docs/.config/theme/index.tsx"],
         rules: { "import/export": "off" },
-      },
-      {
-        // The test harness returns parsed JSON bodies and accepts effects with
-        // any remaining service requirements, which tests provide themselves.
-        files: ["apps/landing/src/services/test-support.ts"],
-        rules: { "typescript/no-explicit-any": "off" },
       },
       {
         files: ["apps/landing/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],

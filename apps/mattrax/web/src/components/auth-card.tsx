@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import type { TenantBranding } from "~/lib/api";
+import type { TenantBranding } from "~/lib/api/api";
 import BrandLogo from "./brand-logo";
 
 /**

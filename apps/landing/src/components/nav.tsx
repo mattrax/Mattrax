@@ -1,7 +1,7 @@
 import { createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { BRAND_URL, DOCS_URL, GET_STARTED_URL } from "~/lib/links";
-import { brandAssets, copyImage, downloadBrandAssets } from "~/lib/brand";
+import { BRAND_URL, DOCS_URL, GET_STARTED_URL } from "~/site/links";
+import { brandAssets, copyImage, downloadBrandAssets } from "~/brand/brand";
 import wordmark from "~/assets/mattrax.webp";
 import { PillButton } from "./button";
 import { DownloadIcon, PaletteIcon } from "./icons";

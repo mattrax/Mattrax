@@ -5,39 +5,39 @@ members = [
     "apps/mattrax",
     "apps/mattraxd",
     "apps/mttx",
-    "crates/api",
-    "crates/client",
-    "crates/config",
-    "crates/config-schema",
-    "crates/definitions",
-    "crates/policy",
-    "crates/source",
-    "crates/api-backend",
-    "crates/authz",
-    "crates/depot",
-    "crates/sql",
-    "crates/domain",
-    "crates/egress",
-    "crates/grant",
-    "crates/machine",
-    "crates/machine-derive",
-    "crates/storage",
-    "crates/storage-fs",
-    "crates/storage-s3",
-    "crates/android-dm-policy",
-    "crates/android-dm-declarations",
-    "crates/android-dm-protocol",
-    "crates/android-dm-engine",
-    "crates/android-dm-jni",
-    "crates/apple-certs",
-    "crates/aws",
-    "crates/services-sdk",
-    "crates/apple-dm-policy",
-    "crates/apple-dm-protocol",
-    "crates/scep",
-    "crates/version",
-    "crates/testkit",
-    "crates/sim",
+    "crates/api/api",
+    "crates/api/client",
+    "crates/configuration/config",
+    "crates/configuration/config-schema",
+    "crates/configuration/definitions",
+    "crates/configuration/policy",
+    "crates/configuration/source",
+    "crates/server/api-backend",
+    "crates/core/authz",
+    "crates/server/depot",
+    "crates/ports/sql",
+    "crates/core/domain",
+    "crates/ports/egress",
+    "crates/core/grant",
+    "crates/core/machine",
+    "crates/core/machine-derive",
+    "crates/ports/storage",
+    "crates/ports/storage-fs",
+    "crates/ports/storage-s3",
+    "crates/protocols/android-dm-policy",
+    "crates/protocols/android-dm-declarations",
+    "crates/protocols/android-dm-protocol",
+    "crates/protocols/android-dm-engine",
+    "crates/protocols/android-dm-jni",
+    "crates/protocols/apple-certs",
+    "crates/ports/aws",
+    "crates/server/services-sdk",
+    "crates/protocols/apple-dm-policy",
+    "crates/protocols/apple-dm-protocol",
+    "crates/protocols/scep",
+    "crates/core/version",
+    "crates/testing/testkit",
+    "crates/testing/sim",
 ]
 
 [workspace.package]
@@ -46,28 +46,28 @@ edition = "2024"
 
 [workspace.dependencies]
 async-trait = "0.1"
-grant = { path = "crates/grant" }
+grant = { path = "crates/core/grant" }
 lexopt = "0.3"
-mttx-api = { path = "crates/api" }
-mttx-api-backend = { path = "crates/api-backend" }
-mttx-authz = { path = "crates/authz" }
-mttx-aws = { path = "crates/aws" }
-mttx-client = { path = "crates/client" }
-mttx-config = { path = "crates/config" }
-mttx-config-schema = { path = "crates/config-schema" }
-mttx-definitions = { path = "crates/definitions" }
-mttx-policy = { path = "crates/policy" }
-mttx-depot = { path = "crates/depot" }
-mttx-domain = { path = "crates/domain" }
-mttx-egress = { path = "crates/egress" }
-mttx-machine = { path = "crates/machine" }
-mttx-sql = { path = "crates/sql" }
-mttx-source = { path = "crates/source" }
-mttx-storage = { path = "crates/storage" }
-mttx-storage-fs = { path = "crates/storage-fs" }
-mttx-storage-s3 = { path = "crates/storage-s3" }
-mttx-testkit = { path = "crates/testkit" }
-mttx-version = { path = "crates/version" }
+mttx-api = { path = "crates/api/api" }
+mttx-api-backend = { path = "crates/server/api-backend" }
+mttx-authz = { path = "crates/core/authz" }
+mttx-aws = { path = "crates/ports/aws" }
+mttx-client = { path = "crates/api/client" }
+mttx-config = { path = "crates/configuration/config" }
+mttx-config-schema = { path = "crates/configuration/config-schema" }
+mttx-definitions = { path = "crates/configuration/definitions" }
+mttx-policy = { path = "crates/configuration/policy" }
+mttx-depot = { path = "crates/server/depot" }
+mttx-domain = { path = "crates/core/domain" }
+mttx-egress = { path = "crates/ports/egress" }
+mttx-machine = { path = "crates/core/machine" }
+mttx-sql = { path = "crates/ports/sql" }
+mttx-source = { path = "crates/configuration/source" }
+mttx-storage = { path = "crates/ports/storage" }
+mttx-storage-fs = { path = "crates/ports/storage-fs" }
+mttx-storage-s3 = { path = "crates/ports/storage-s3" }
+mttx-testkit = { path = "crates/testing/testkit" }
+mttx-version = { path = "crates/core/version" }
 
 ruse = { version = "0.2.16", default-features = false, features = ["yaml"] }
 ruse-hyper = { version = "0.2.16", default-features = false }
@@ -148,7 +148,7 @@ debug = 0
 [profile.dev.build-override]
 debug = 0
 
-# The simulation (crates/sim) signs with ML-DSA and RSA on every Cloud Services
+# The simulation (crates/testing/sim) signs with ML-DSA and RSA on every Cloud Services
 # call and Apple enrollment. Unoptimized, those dominate a bounded run, so the
 # crypto crates and tear's host protocol build optimized in dev.
 [profile.dev.package.ml-dsa]

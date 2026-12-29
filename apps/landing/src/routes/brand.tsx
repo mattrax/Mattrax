@@ -4,8 +4,8 @@ import wordmark from "~/assets/mattrax.webp";
 import wordmarkWhite from "~/assets/mattrax-white.webp";
 import { CheckIcon, CopyIcon, DownloadIcon } from "~/components/icons";
 import Seo from "~/components/seo";
-import { brandAssets, downloadBrandAssets } from "~/lib/brand";
-import { BRAND_URL } from "~/lib/links";
+import { brandAssets, downloadBrandAssets } from "~/brand/brand";
+import { BRAND_URL } from "~/site/links";
 
 const DESCRIPTION =
   "Download the Mattrax wordmark and app icon, and find the colours and typefaces we use, for writing about or linking to Mattrax.";

@@ -1,5 +1,6 @@
 //! mattrax serve: run the HTTP server against a storage backend.
 
+use mttx_api_backend::Authority;
 use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::sync::Arc;
@@ -7,11 +8,14 @@ use std::time::Duration;
 
 use lexopt::prelude::*;
 use mttx_api_backend::crypto::SecretCrypto;
-use mttx_api_backend::hosts::{Hosts, allows_path};
+use mttx_api_backend::net::hosts::{Hosts, allows_path};
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::Seams;
 use mttx_api_backend::{
-    ApiState, app_router, management, purge, sweep, validate_app_access, worker,
+    ApiState, app_router,
+    http::management,
+    jobs::{purge, sweep, worker},
+    validate_app_access,
 };
 use mttx_depot::Depot;
 use mttx_egress::ReqwestEgress;
@@ -372,12 +376,19 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             );
             let crypto = SecretCrypto::from_settings(&settings, Arc::clone(&seams.entropy))
                 .map_err(|error| format!("server configuration error: {error}"))?;
-            let state = ApiState::new(&settings, storage, depot, crypto, seams).await?;
-            tokio::spawn(purge::run(Arc::clone(&state)));
-            tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
-            tokio::spawn(worker::run(Arc::clone(&state)));
-            tokio::spawn(sweep::run(Arc::clone(&state)));
-            serve(state, &settings.listen_addr, &settings.restart_state_dir).await
+            let (state, authority) =
+                ApiState::compose(&settings, storage, depot, crypto, seams).await?;
+            tokio::spawn(purge::run(Arc::clone(&state), authority.background()));
+            tokio::spawn(mttx_api_backend::jobs::services::run(Arc::clone(&state)));
+            tokio::spawn(worker::run(Arc::clone(&state), authority.background()));
+            tokio::spawn(sweep::run(Arc::clone(&state), authority.background()));
+            serve(
+                state,
+                authority,
+                &settings.listen_addr,
+                &settings.restart_state_dir,
+            )
+            .await
         })?;
 
     // Flush any queued spans before the process exits.
@@ -403,22 +414,29 @@ fn storage_backend(url: &str) -> Result<StorageBackend, Error> {
     }
 }
 
-async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> Result<(), Error> {
+async fn serve(
+    state: Arc<ApiState>,
+    authority: Authority,
+    listen: &str,
+    restart_state_dir: &Path,
+) -> Result<(), Error> {
     // Fail before opening a socket if either backend is unreachable.
     state
+        .store
         .storage
         .health()
         .await
         .map_err(|error| format!("storage health check failed: {error}"))?;
     state
+        .store
         .depot
         .health()
         .await
         .map_err(|error| format!("depot health check failed: {error}"))?;
 
-    validate_app_access(Arc::clone(&state))
+    validate_app_access(Arc::clone(&state), authority.clone())
         .map_err(|error| format!("invalid API access declarations: {error}"))?;
-    let router = app_router(Arc::clone(&state))
+    let router = app_router(Arc::clone(&state), authority.clone())
         // One span per request, with OpenTelemetry's HTTP attributes.
         .layer(ruse_tracing::Tracing::new())
         .layer(SecurityHeaders)
@@ -431,7 +449,7 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     )
     .map_err(|error| format!("could not generate the OpenAPI document: {error}"))?;
     let public_spec = ruse_openapi::generate(
-        &app_router(Arc::clone(&state))
+        &app_router(Arc::clone(&state), authority.clone())
             .annotate(OpenAPI::Transform(mttx_api::openapi::hide_internal)),
         ruse_openapi::Info::new("Mattrax", mttx_version::version!()),
     )
@@ -462,8 +480,10 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
                 .router(),
         );
     let android_state = Arc::clone(&state);
+    let android_authority = authority.clone();
     let android = Router::new().fallback(move |req: http::Request<Body>| {
         let state = Arc::clone(&android_state);
+        let authority = android_authority.clone();
         async move {
             let (parts, body) = req.into_parts();
             let relative = parts
@@ -483,19 +503,27 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
                 .get::<ruse::PeerAddr>()
                 .map(|ruse::PeerAddr(addr)| addr.ip());
             let bytes = body.collect().await.unwrap_or_default();
-            management::handle_request(&state, &parts.method, &uri, &parts.headers, peer, bytes)
-                .await
+            management::handle_request(
+                &state,
+                &parts.method,
+                &uri,
+                &parts.headers,
+                peer,
+                bytes,
+                authority,
+            )
+            .await
         }
     });
     router = router.nest("/mdm/v1", android);
-    if state.settings.analytics {
+    if state.server.settings.analytics {
         router = router.nest(
-            mttx_api_backend::analytics::PROXY_PREFIX,
-            mttx_api_backend::analytics::proxy(Arc::clone(&state)),
+            mttx_api_backend::http::analytics::PROXY_PREFIX,
+            mttx_api_backend::http::analytics::proxy(Arc::clone(&state)),
         );
     }
     let assets = static_assets();
-    let document = ui_document(&assets, state.settings.analytics).await?;
+    let document = ui_document(&assets, state.server.settings.analytics).await?;
     let router = router.fallback(move |request| {
         let mut response = assets.serve(&request);
         if is_ui_document(&response) {
@@ -523,8 +551,8 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     println!(
         "Started Mattrax({}) using {} {}, listening on {address}",
         mttx_version::version!(),
-        state.storage.kind(),
-        state.depot.kind(),
+        state.store.storage.kind(),
+        state.store.depot.kind(),
     );
     println!("listening on http://{listen}");
     println!("docs: http://{listen}/api/docs");

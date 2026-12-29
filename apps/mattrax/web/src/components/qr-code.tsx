@@ -1,6 +1,6 @@
 import { createMemo, Show } from "solid-js";
 import { cn } from "@mattrax/ui";
-import { qrPath } from "~/lib/qr";
+import { qrPath } from "~/lib/ui/qr";
 
 /** An inline SVG so it prints and screenshots correctly and inherits the card's sizing. */
 export default function QrCode(props: {

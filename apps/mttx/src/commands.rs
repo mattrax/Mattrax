@@ -15,30 +15,15 @@ use std::path::Path;
 
 use lexopt::prelude::*;
 use mttx_client::{CLOUD_URL, Client, normalise_server, select};
-use mttx_config::Resolved;
+use mttx_config::{PolicyPlatform, Resolved, ResolvedConfig};
 use mttx_domain::TenantId;
 
 use crate::error::{Error, Reported, Usage};
 
-mod apple;
-mod audit;
+mod admin;
 mod auth;
-mod definitions;
-mod deployment;
-mod devices;
-mod domains;
-mod init;
-mod lint;
-mod policies;
-mod secret;
-mod services;
-mod setup_secret;
-mod tenant;
-mod tenants;
-mod validate;
-mod version;
-
-pub use version::print_version;
+mod authoring;
+mod fleet;
 
 /// An entry in the command tree: a top-level command, a group of subcommands,
 /// or an action.
@@ -66,22 +51,22 @@ pub type RunFn = fn(&mut lexopt::Parser, &'static Node) -> Result<(), Error>;
 
 /// Every top-level command, in help order.
 const COMMANDS: &[Node] = &[
-    apple::COMMAND,
+    fleet::apple::COMMAND,
     auth::COMMAND,
-    setup_secret::COMMAND,
-    init::COMMAND,
-    validate::COMMAND,
-    deployment::COMMAND,
-    secret::COMMAND,
-    services::COMMAND,
-    tenants::COMMAND,
-    tenant::COMMAND,
-    domains::COMMAND,
-    devices::COMMAND,
-    audit::COMMAND,
-    policies::COMMAND,
-    definitions::COMMAND,
-    version::COMMAND,
+    auth::SETUP_SECRET,
+    authoring::init::COMMAND,
+    authoring::validate::COMMAND,
+    fleet::deployment::COMMAND,
+    admin::secret::COMMAND,
+    admin::services::COMMAND,
+    admin::tenants::COMMAND,
+    admin::tenant::COMMAND,
+    admin::domains::COMMAND,
+    fleet::devices::COMMAND,
+    admin::audit::COMMAND,
+    authoring::policies::COMMAND,
+    authoring::definitions::COMMAND,
+    VERSION,
 ];
 
 /// The root of the tree. Every command line is dispatched through it.
@@ -149,6 +134,16 @@ pub fn block_on<T>(future: impl Future<Output = Result<T, Error>>) -> Result<T, 
         .build()
         .map_err(|error| format!("could not start async runtime: {error}"))?
         .block_on(future)
+}
+
+/// Whether the configuration manages Apple devices and so needs an APNs certificate.
+pub fn uses_apple(config: &ResolvedConfig) -> bool {
+    config.has_policies(PolicyPlatform::Apple)
+        || config
+            .tenant
+            .apple
+            .as_ref()
+            .is_some_and(|apple| apple.enrollment.is_some())
 }
 
 /// The configuration file the command acts on and its resolved contents.
@@ -405,6 +400,31 @@ fn print_rows<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) {
     for (name, about) in rows {
         println!("  {name:width$}  {about}");
     }
+}
+
+const VERSION: Node = Node {
+    name: "version",
+    about: "Print the CLI version",
+    usage: "mttx version",
+    kind: Kind::Leaf(version),
+};
+
+fn version(parser: &mut lexopt::Parser, node: &'static Node) -> Result<(), Error> {
+    match parser.next()? {
+        Some(Short('h') | Long("help")) => {
+            print_help(node);
+            Ok(())
+        }
+        Some(arg) => Err(Usage::unexpected(arg).into()),
+        None => {
+            print_version();
+            Ok(())
+        }
+    }
+}
+
+pub fn print_version() {
+    println!("{} {}", env!("CARGO_PKG_NAME"), mttx_version::version!());
 }
 
 #[cfg(test)]

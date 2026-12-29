@@ -1,5 +1,5 @@
 import { Link, Meta, Title } from "@solidjs/meta";
-import { SITE_URL, X_HANDLE } from "~/lib/links";
+import { SITE_URL, X_HANDLE } from "~/site/links";
 
 export interface SeoProps {
   /** The `<title>`, written for search results. */

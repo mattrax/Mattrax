@@ -15,7 +15,7 @@ import { useNavigate, useParams } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { EmptyState, ErrorText, Page, PageHeader, Panel } from "~/components/layout";
 import CopyValue from "~/components/ui/copy-value";
-import { getDomains, getSession, getTenant, isStatus } from "~/lib/api";
+import { getDomains, getSession, getTenant, isStatus } from "~/lib/api/api";
 import type {
   DnsRecordStatus,
   DomainsView,
@@ -24,9 +24,9 @@ import type {
   SessionInfo,
   TenantServices,
   TenantView,
-} from "~/lib/api";
-import { servicesTenantUrl } from "~/lib/creation";
-import { shell } from "~/lib/shell";
+} from "~/lib/api/api";
+import { servicesTenantUrl } from "~/lib/creation/creation";
+import { shell } from "~/lib/ui/shell";
 
 function has(detail: TenantView, permission: string) {
   return detail.permissions.includes(permission);

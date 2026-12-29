@@ -4,10 +4,10 @@ import { useNavigate } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { ErrorText, Page, PageHeader, Panel } from "~/components/layout";
 import ThemeSwitcher from "~/components/theme-switcher";
-import { deleteSession } from "~/lib/api";
-import { setShell, shell } from "~/lib/shell";
-import { dashboardTenants, readLastTenant, rememberTenant } from "~/lib/tenants";
-import { displayName, signInLabel } from "~/lib/identity";
+import { deleteSession } from "~/lib/api/api";
+import { setShell, shell } from "~/lib/ui/shell";
+import { dashboardTenants, readLastTenant, rememberTenant } from "~/lib/session/tenants";
+import { displayName, signInLabel } from "~/lib/session/identity";
 
 export default function AccountPage() {
   const navigate = useNavigate();

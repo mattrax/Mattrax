@@ -8,7 +8,7 @@ use mttx_policy::{
     Catalog, DocumentKind, Fix, Invalid, Lint, SignatureStatus, Target, check_policy,
     compile_apple_yaml, compile_windows, unwrap_signed,
 };
-use mttx_source::{Diagnostic, Node, NodeKind, parse_document, pointer_span};
+use mttx_source::{Diagnostic, Node, NodeKind};
 use serde_json::Value;
 
 use crate::edits;
@@ -104,7 +104,8 @@ impl Problem {
 }
 
 fn located(node: &Node, pointer: &str) -> (usize, usize) {
-    pointer_span(node, pointer).map_or((1, 1), |span| (span.start.line, span.start.column))
+    let span = node.span_at(pointer);
+    (span.start.line, span.start.column)
 }
 
 /// The top-level key that starts on `line` or the last line before it, as a pointer.
@@ -248,7 +249,7 @@ impl Doc {
             .clone()
             .unwrap_or_else(|| PathBuf::from("mattrax.yaml"));
         let mut diagnostics = Vec::new();
-        self.node = parse_document(&path, &self.text, &mut diagnostics);
+        self.node = Node::parse(&path, &self.text, &mut diagnostics);
         self.json = self
             .node
             .as_ref()

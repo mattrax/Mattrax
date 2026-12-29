@@ -1,7 +1,7 @@
 import { createRouter, defineRoutes } from "@solidjs/router";
 import { lazy, onSettled } from "solid-js";
 import SiteLayout from "~/components/site-layout";
-import { initAnalytics } from "~/lib/analytics";
+import { initAnalytics } from "~/analytics/analytics";
 import HomePage from "~/routes/index";
 import BrandPage from "~/routes/brand";
 import NotFoundPage from "~/routes/not-found";

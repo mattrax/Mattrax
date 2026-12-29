@@ -2,8 +2,8 @@ import { Alert, Badge, Button, cn, SheetDescription, SheetHeader, SheetTitle } f
 import { createSignal, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import CopyValue from "~/components/ui/copy-value";
-import type { AuditEvent } from "~/lib/api";
-import type { Field } from "~/lib/audit";
+import type { AuditEvent } from "~/lib/api/api";
+import type { Field } from "~/lib/audit/audit";
 import {
   absoluteTime,
   actorFields,
@@ -12,10 +12,10 @@ import {
   kindFamily,
   originFields,
   outcomeView,
-} from "~/lib/audit";
-import type { DetailBlock } from "~/lib/audit-details";
-import { describeEvent } from "~/lib/audit-details";
-import { copyToClipboard } from "~/lib/clipboard";
+} from "~/lib/audit/audit";
+import type { DetailBlock } from "~/lib/audit/audit-details";
+import { describeEvent } from "~/lib/audit/audit-details";
+import { copyToClipboard } from "~/lib/ui/clipboard";
 
 const OUTCOME_DOT = { success: "success", failure: "destructive", denied: "warning" } as const;
 

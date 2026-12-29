@@ -1,0 +1,20 @@
+[package]
+name = "mttx-config"
+description = "Schema and resolution for the Mattrax deployment config file"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+android-dm-policy = { path = "../../protocols/android-dm-policy", features = ["parse"] }
+apple-dm-policy = { path = "../../protocols/apple-dm-policy" }
+mttx-config-schema.workspace = true
+mttx-domain = { workspace = true }
+mttx-policy = { workspace = true }
+mttx-source = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_path_to_error = "0.1"

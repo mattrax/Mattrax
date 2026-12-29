@@ -1,6 +1,6 @@
 import type { StartMiddleware } from "@solidjs/vite-plugin";
-import { handlePostHog, isPostHogProxyPath } from "~/lib/posthog-proxy";
-import { API_PREFIX, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/paths";
+import { handlePostHog, isPostHogProxyPath } from "~/analytics/posthog-proxy";
+import { API_PREFIX, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/base/paths";
 
 const isServicesApiPath = (pathname: string) =>
   pathname === API_PREFIX ||
@@ -18,7 +18,7 @@ const middleware: StartMiddleware = async (event, next) => {
 
   if (isPostHogProxyPath(pathname)) return await handlePostHog(request);
   if (isServicesApiPath(pathname)) {
-    const { handleServicesApi } = await import("~/services/worker");
+    const { handleServicesApi } = await import("~/services/edge/worker");
     return await handleServicesApi(request);
   }
 

@@ -1,4 +1,4 @@
-import { SELF_HOSTING_URL } from "~/lib/links";
+import { SELF_HOSTING_URL } from "~/site/links";
 import { ArrowRightIcon, DockerIcon } from "../icons";
 import { bodyClass, kickerClass, tileClass, titleClass } from "./tile";
 

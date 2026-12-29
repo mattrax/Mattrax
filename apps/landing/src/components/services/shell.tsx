@@ -15,9 +15,9 @@ import type { JSX } from "@solidjs/web";
 import { useLocation } from "@solidjs/router";
 import { onSettled, Show } from "solid-js";
 import { AuthShellSkeleton, initials, SkipLink, Wordmark } from "~/components/services";
-import { authClient, refreshSession, session } from "~/services/auth-client";
-import { redirectToLogin } from "~/services/client";
-import { ACCOUNT_PAGE_PATH, LOGIN_PAGE_PATH } from "~/services/paths";
+import { authClient, refreshSession, session } from "~/services/auth/auth-client";
+import { redirectToLogin } from "~/services/edge/client";
+import { ACCOUNT_PAGE_PATH, LOGIN_PAGE_PATH } from "~/services/base/paths";
 
 export function signedIn() {
   const state = session();

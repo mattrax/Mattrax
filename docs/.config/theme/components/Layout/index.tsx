@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Layout as DefaultLayout } from "@rspress/core/theme-original";
 import type { LayoutProps } from "@rspress/core/theme-original";
-import { initAnalytics } from "../../../../../apps/landing/src/lib/analytics";
+import { initAnalytics } from "../../../../../apps/landing/src/analytics/analytics";
 import { DocsBreadcrumbJsonLd } from "../DocsBreadcrumbJsonLd";
 
 /**

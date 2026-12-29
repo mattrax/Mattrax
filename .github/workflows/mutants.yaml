@@ -28,7 +28,7 @@ env:
   # Pin the release toolchain so checks match published binaries.
   RUST_TOOLCHAIN: "1.100.1"
   CARGO_MUTANTS_VERSION: "27.1.0"
-  # Same commit as the tear-pbt dependency in crates/machine/Cargo.toml.
+  # Same commit as the tear-pbt dependency in crates/core/machine/Cargo.toml.
   TEAR_REV: 130c9586b2a34d8070b599afb9b180dac6d25307
 
 jobs:

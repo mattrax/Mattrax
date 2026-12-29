@@ -15,7 +15,7 @@ import { createSignal, For, Show } from "solid-js";
 import { ErrorAlert, initials, Section, ServicesHead } from "~/components/services";
 import { ServicesShell, signedIn } from "~/components/services/shell";
 import { createLoader } from "~/lib/loader";
-import { authClient, authError, errorText, refreshSession } from "~/services/auth-client";
+import { authClient, authError, errorText, refreshSession } from "~/services/auth/auth-client";
 
 const THEME_KEY = "mattrax-theme";
 type Theme = "light" | "dark" | "system";

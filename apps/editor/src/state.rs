@@ -176,7 +176,7 @@ impl State {
         match result {
             Ok(sources) => {
                 self.catalog = Catalog::new(sources);
-                self.defs = Defs::Ready(self.catalog.definitions().len());
+                self.defs = Defs::Ready(self.catalog.len());
             }
             Err(error) => {
                 self.catalog = Catalog::default();

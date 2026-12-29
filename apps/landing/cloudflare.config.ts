@@ -52,7 +52,7 @@ export default defineConfig((ctx) => ({
         region: "us-east-1",
       }),
       // Federated credentials only work deployed, so development signs with a
-      // throwaway in-memory key (see src/services/worker.ts).
+      // throwaway in-memory key (see src/services/edge/worker.ts).
       VENDOR_KEY_ARN: bindings.text(
         ctx.mode === "development"
           ? "in-memory"

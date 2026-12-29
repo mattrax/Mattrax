@@ -1,0 +1,7 @@
+error[E0599]: no method named `tenant` found for struct `Background` in the current scope
+  --> tests/ui/background_mints_no_tenant_grant.rs:10:61
+   |
+10 |     let _grant: Grant<SecretsRead> = authority.background().tenant::<SecretsRead>(tenant());
+   |                                      ---------              ^^^^^^ method not found in `Background`
+   |                                      |
+   |                                      method `tenant` is available on `&Authority`

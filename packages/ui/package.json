@@ -6,7 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./filter-values": "./src/filter-values.ts",
+    "./filter-values": "./src/data/filter-values.ts",
     "./solid": "./src/lib/solid.ts",
     "./styles.css": "./src/styles.css",
     "./package.json": "./package.json"
