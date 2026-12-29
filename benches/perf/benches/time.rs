@@ -1,6 +1,9 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use mattrax_perf::scenarios;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn time(c: &mut Criterion) {
     for scenario in scenarios() {
         let id = format!("{}/{}", scenario.area, scenario.name);

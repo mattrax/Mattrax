@@ -4,6 +4,9 @@ use mattrax_perf::fixtures::{definitions_bundle, windows_policy_yaml};
 use mttx_testkit::{TestServer, minimal_config};
 use serde_json::{Value, json};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn file_ref(sha256: &str, size: u64) -> Value {
     json!({ "$file": { "sha256": sha256, "size": size, "name": "definitions.json" } })
 }
