@@ -19,12 +19,12 @@ use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, EntropyRng};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, CsrfTarget, EnrollTwist, Job};
 use crate::base::config::{PUBLIC_URL, ServicesMode};
 use crate::base::failure::{Auth, Failure, Reply, expect, expect_code, expect_denied};
 use crate::base::people::{Actor, Role};
 use crate::base::seams::Prng;
 use crate::race::Prepared;
+use crate::trace::{Action, CsrfTarget, EnrollTwist, Job};
 use crate::world::{ActionModel, EVIL_ORIGIN, Replica, SESSION_COOKIE, World};
 
 /// The resolver's host.

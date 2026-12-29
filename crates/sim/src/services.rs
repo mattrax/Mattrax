@@ -30,7 +30,6 @@ use mttx_services_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::Action;
 use crate::base::config::{PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode};
 use crate::base::failure::Auth;
 use crate::base::failure::Failure;
@@ -38,6 +37,7 @@ use crate::base::people::{Actor, Role};
 use crate::base::seams::Prng;
 use crate::cloud::BILLING_PERMISSION;
 use crate::idp::SimIdp;
+use crate::trace::Action;
 use crate::world::{Ctx, World};
 
 const AUTH_PREFIX: &str = "/services/auth";

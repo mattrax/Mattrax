@@ -2,7 +2,8 @@
 
 use crate::base::failure::{Auth, Failure, expect_denied};
 use crate::base::people::Role;
-use crate::ci::{CiIssuer, CiSubject, Permission, active_grants};
+use crate::ci::active_grants;
+use crate::state::grants::{CiIssuer, CiSubject, Permission};
 use crate::world::World;
 use http::Method;
 

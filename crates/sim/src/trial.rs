@@ -4,25 +4,14 @@
 //! ([`run_actions`](crate::model::run_actions)), so a trace is a seed and its
 //! actions, and it replays exactly.
 
-use serde::{Deserialize, Serialize};
-
-use crate::actions::{Action, EnrollTwist};
 use crate::base::failure::Failure;
 use crate::base::people::{Actor, Grant, Role};
 use crate::base::seams::Prng;
 use crate::creators::Creator;
 use crate::model::{ActionRun, run_actions};
+use crate::trace::{Action, EnrollTwist};
 use crate::world::World;
 use mttx_domain::DevicePlatform;
-
-/// A recorded trial: enough to replay it under `cargo test`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Trace {
-    pub seed: u64,
-    /// The property the trace failed, or `None` for a trace that passes.
-    pub property: Option<String>,
-    pub actions: Vec<Action>,
-}
 
 /// What a generated creation carries: mostly a creator the world's server
 /// trusts, sometimes one it must refuse.
@@ -307,10 +296,10 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
 
 /// Draws the parts of a generated configuration each module owns: the domain
 /// claim, Apple enrollment, token providers and a SAML provider.
-fn generate_extras(prng: &mut Prng, world: &World, tenant: usize) -> crate::actions::Extras {
-    let mut extras = crate::actions::Extras {
+fn generate_extras(prng: &mut Prng, world: &World, tenant: usize) -> crate::state::grants::Extras {
+    let mut extras = crate::state::grants::Extras {
         domain: prng.chance(20),
-        ..crate::actions::Extras::default()
+        ..crate::state::grants::Extras::default()
     };
     crate::apple::generate_extras(prng, world, tenant, &mut extras);
     crate::ci::generate_extras(prng, world, tenant, &mut extras);

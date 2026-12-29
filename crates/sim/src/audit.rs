@@ -337,9 +337,9 @@ impl World {
     }
 
     /// Who an action's committed changes are made by.
-    pub(crate) fn doer_of(&self, action: &crate::actions::Action) -> Doer {
-        use crate::actions::{Action, Job};
+    pub(crate) fn doer_of(&self, action: &crate::trace::Action) -> Doer {
         use crate::apple::AppleAction;
+        use crate::trace::{Action, Job};
         match action {
             Action::Approve { actor, .. }
             | Action::DeleteTenant { actor, .. }

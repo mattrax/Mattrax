@@ -15,6 +15,8 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use crate::state::grants::{SamlAge, SamlEntry, SamlGrant, SamlGroup, SamlMatch};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -32,13 +34,14 @@ use saml::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Extras};
 use crate::base::config::PUBLIC_URL;
 use crate::base::failure::{Failure, Reply};
 use crate::base::people::{Actor, Role};
 use crate::base::seams::Prng;
 use crate::base::seams::{SimEntropy, splitmix};
 use crate::base::util::lock;
+use crate::state::grants::Extras;
+use crate::trace::Action;
 use crate::world::{Ctx, SESSION_COOKIE, World};
 
 /// The IdP's entity ID, which every assertion's `Issuer` names.
@@ -53,101 +56,9 @@ const GROUPS_CLAIM: &str = "http://schemas.microsoft.com/ws/2008/06/identity/cla
 const MAX_GENERATION: u32 = 2;
 /// Sessions the model keeps probing; older ones are forgotten.
 const MAX_SESSIONS: usize = 4;
-/// The server provider's default `max_session_age`.
-const DEFAULT_MAX_AGE: i64 = 12 * 3600;
 
 fn system_time(unix: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(u64::try_from(unix).unwrap_or(0))
-}
-
-/// A group the IdP puts its users in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SamlGroup {
-    Admins,
-    Staff,
-}
-
-impl SamlGroup {
-    const ALL: [SamlGroup; 2] = [SamlGroup::Admins, SamlGroup::Staff];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Admins => "it-admins",
-            Self::Staff => "staff",
-        }
-    }
-}
-
-/// Who an access entry on the SAML provider names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SamlMatch {
-    /// The verified email.
-    Email(Actor),
-    /// The NameID.
-    Subject(Actor),
-    /// A value of the groups claim.
-    Group(SamlGroup),
-    /// Everyone at `example.test`.
-    Domain,
-}
-
-/// One access entry on the SAML provider.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SamlEntry {
-    pub matches: SamlMatch,
-    pub role: Role,
-}
-
-/// The provider's `max_session_age`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SamlAge {
-    /// Unset: the server's default, 12 hours.
-    #[default]
-    Default,
-    HalfHour,
-    Hour,
-    Day,
-}
-
-impl SamlAge {
-    const ALL: [SamlAge; 4] = [
-        SamlAge::Default,
-        SamlAge::HalfHour,
-        SamlAge::Hour,
-        SamlAge::Day,
-    ];
-
-    pub(crate) fn seconds(self) -> i64 {
-        match self {
-            Self::Default => DEFAULT_MAX_AGE,
-            Self::HalfHour => 1800,
-            Self::Hour => 3600,
-            Self::Day => 86_400,
-        }
-    }
-
-    fn config(self) -> Option<&'static str> {
-        match self {
-            Self::Default => None,
-            Self::HalfHour => Some("30m"),
-            Self::Hour => Some("1h"),
-            Self::Day => Some("1d"),
-        }
-    }
-}
-
-/// A tenant SAML provider of a generated configuration: the IdP's inline
-/// metadata for one key generation, and the entries that grant roles through it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SamlGrant {
-    /// The IdP signing key generation whose certificate the metadata carries.
-    pub key: u32,
-    #[serde(default)]
-    pub max_age: SamlAge,
-    pub entries: Vec<SamlEntry>,
 }
 
 /// What else happens around a SAML sign-in.

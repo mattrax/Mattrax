@@ -6,11 +6,12 @@
 //! the state the world is in. The plain `act` choice still runs alongside,
 //! so the goal's chain is interleaved with everything else.
 
-use crate::actions::{Action, EnrollTwist, Extras, Job};
 use crate::base::people::{Actor, Grant, Role};
 use crate::base::seams::Prng;
 use crate::creators::Creator;
 use crate::drafts::DraftAction;
+use crate::state::grants::Extras;
+use crate::trace::{Action, EnrollTwist, Job};
 use crate::world::{DeploymentModel, World};
 
 /// What a trial steers toward.

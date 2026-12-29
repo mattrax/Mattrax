@@ -1,11 +1,10 @@
-//! The people in the world and the actions they take. Actions are the trace
-//! format: a recorded trace is a seed and a list of these, and it replays
-//! exactly under `cargo test`.
-
-use crate::base::people::{Actor, Grant};
+//! The people in the world and the actions they take. Actions are the trace format: a recorded trace is a seed and a list of these, and it replays exactly under `cargo test`.
 
 use mttx_domain::DeviceActionKind;
 use serde::{Deserialize, Serialize};
+
+use crate::base::people::{Actor, Grant};
+use crate::state::grants::Extras;
 
 /// One step of a trial. Tenants are named by their creation order, and a
 /// deployment by its version. An index that names nothing yet makes the step a
@@ -200,29 +199,6 @@ pub enum Action {
     Draft(crate::drafts::DraftAction),
 }
 
-/// Parts of a generated configuration that other modules own and test.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Extras {
-    /// Turn on Apple enrollment.
-    #[serde(default)]
-    pub apple: bool,
-    /// Claim `example.test` as the tenant's domain, for enrollment by email.
-    #[serde(default)]
-    pub domain: bool,
-    /// Token providers and the roles they grant.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ci: Vec<crate::ci::CiGrant>,
-    /// A SAML sign-in provider and the roles it grants.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub saml: Option<crate::saml::SamlGrant>,
-}
-
-impl Extras {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// A periodic job the server runs under a lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,4 +242,13 @@ pub enum EnrollTwist {
     /// crashes before the reply. On restart it abandons the enrollment and
     /// deletes its key, as the engine's agent does.
     AgentCrashAfterPersist,
+}
+
+/// A recorded trial: enough to replay it under `cargo test`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trace {
+    pub seed: u64,
+    /// The property the trace failed, or `None` for a trace that passes.
+    pub property: Option<String>,
+    pub actions: Vec<Action>,
 }

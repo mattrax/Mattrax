@@ -10,6 +10,10 @@
 //! never matches a sign-in provider's entries, and a session never matches a
 //! token provider's.
 
+use crate::state::grants::{
+    AWS_ACCOUNT, CUSTOM_AUDIENCE, CiAudience, CiGrant, CiIssuer, CiRole, CiSubject, Permission,
+};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,232 +30,20 @@ use p256::elliptic_curve::Generate as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Extras};
-use crate::base::config::PUBLIC_URL;
 use crate::base::failure::{Failure, Reply};
-use crate::base::people::{Actor, Role};
 use crate::base::seams::Prng;
+use crate::state::grants::Extras;
+use crate::trace::Action;
 use crate::world::{Ctx, DeploymentModel, World};
 
-/// The audience a token provider names when it isn't the default.
-const CUSTOM_AUDIENCE: &str = "https://ci.mattrax.test";
-/// An audience no provider names.
-const WRONG_AUDIENCE: &str = "https://elsewhere.example";
 /// How long a minted token lives.
 const TOKEN_LIFETIME: i64 = 300;
 /// The GitHub repository ID a narrowing entry pins.
 const REPOSITORY_ID: i64 = 123_456_789;
-/// The AWS account a narrowing entry pins.
-const AWS_ACCOUNT: &str = "123456789012";
 /// The AWS claim namespace.
 const AWS_NAMESPACE: &str = "https://sts.amazonaws.com/";
 /// The group a custom issuer's narrowing entry pins.
 const CI_GROUP: &str = "deployers";
-
-/// Where a CI token comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CiIssuer {
-    /// GitHub Actions, RS256.
-    Github,
-    /// AWS IAM outbound identity federation, ES384, with nested claims.
-    Aws,
-    /// Any other OIDC issuer, ES256.
-    Custom,
-    /// An issuer the network knows and no configuration names.
-    Unknown,
-}
-
-impl CiIssuer {
-    fn host(self) -> &'static str {
-        match self {
-            Self::Github => "token.actions.githubusercontent.com",
-            Self::Aws => "a1b2c3d4-0000-4000-8000-000000000000.tokens.sts.global.api.aws",
-            Self::Custom => "ci.example.test",
-            Self::Unknown => "rogue.example.test",
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Github => "github",
-            Self::Aws => "aws",
-            Self::Custom => "custom",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    pub(crate) fn url(self) -> String {
-        format!("https://{}", self.host())
-    }
-
-    /// The issuers a configuration may name.
-    const CONFIGURABLE: [Self; 3] = [Self::Github, Self::Aws, Self::Custom];
-}
-
-/// The audience of a token, or of a token provider.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CiAudience {
-    /// `MATTRAX_PUBLIC_URL`, a token provider's default.
-    #[default]
-    Default,
-    /// An audience a token provider names explicitly.
-    Custom,
-    /// An audience no provider names.
-    Wrong,
-    /// The tenants' `sso` client ID: an ID token issued for sign-in.
-    SignIn,
-}
-
-impl CiAudience {
-    pub(crate) fn value(self) -> String {
-        match self {
-            Self::Default => PUBLIC_URL.to_owned(),
-            Self::Custom => CUSTOM_AUDIENCE.to_owned(),
-            Self::Wrong => WRONG_AUDIENCE.to_owned(),
-            Self::SignIn => crate::base::config::CLIENT_ID.to_owned(),
-        }
-    }
-}
-
-/// A token's `sub`, from a small pool so entries and tokens overlap often.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CiSubject {
-    /// A workflow on the main branch.
-    Main,
-    /// A workflow on a pull request.
-    Branch,
-    /// The AWS deploy role.
-    Deploy,
-    /// Another AWS role.
-    Other,
-    /// A person's email, as a token's subject.
-    Person(Actor),
-}
-
-impl CiSubject {
-    pub(crate) fn value(self) -> String {
-        match self {
-            Self::Main => "repo:acme/fleet:ref:refs/heads/main".to_owned(),
-            Self::Branch => "repo:acme/fleet:pull_request".to_owned(),
-            Self::Deploy => format!("arn:aws:iam::{AWS_ACCOUNT}:role/deploy"),
-            Self::Other => format!("arn:aws:iam::{AWS_ACCOUNT}:role/other"),
-            Self::Person(actor) => actor.email().to_string(),
-        }
-    }
-
-    fn pool(issuer: CiIssuer) -> Vec<Self> {
-        let people = Actor::ALL.map(Self::Person);
-        match issuer {
-            CiIssuer::Github => vec![Self::Main, Self::Branch],
-            CiIssuer::Aws => vec![Self::Deploy, Self::Other],
-            CiIssuer::Custom => [&[Self::Main][..], &people].concat(),
-            CiIssuer::Unknown => people.to_vec(),
-        }
-    }
-}
-
-/// The permissions the oracle tracks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Permission {
-    DeploymentsRead,
-    DeploymentsWrite,
-    DeploymentsApprove,
-    SelfEnroll,
-    Other,
-}
-
-/// A role a CI entry grants.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CiRole {
-    Administrator,
-    SelfEnrollment,
-    /// `deployments:read`.
-    Reader,
-    /// `mttx deployment create`: read, write and list secrets.
-    Deployer,
-    /// Read and approve.
-    Approver,
-}
-
-impl CiRole {
-    const ALL: [CiRole; 5] = [
-        CiRole::Administrator,
-        CiRole::SelfEnrollment,
-        CiRole::Reader,
-        CiRole::Deployer,
-        CiRole::Approver,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Administrator => Role::Administrator.name(),
-            Self::SelfEnrollment => Role::SelfEnrollment.name(),
-            Self::Reader => "ci-reader",
-            Self::Deployer => "ci-deployer",
-            Self::Approver => "ci-approver",
-        }
-    }
-
-    /// The permissions a custom role lists, or `None` for a built-in role.
-    fn custom(self) -> Option<&'static [&'static str]> {
-        match self {
-            Self::Administrator | Self::SelfEnrollment => None,
-            Self::Reader => Some(&["deployments:read"]),
-            Self::Deployer => Some(&["deployments:read", "deployments:write", "secrets:read"]),
-            Self::Approver => Some(&["deployments:read", "deployments:approve"]),
-        }
-    }
-
-    pub(crate) fn permissions(self) -> BTreeSet<Permission> {
-        use Permission::*;
-        BTreeSet::from_iter(
-            match self {
-                Self::Administrator => &[
-                    DeploymentsRead,
-                    DeploymentsWrite,
-                    DeploymentsApprove,
-                    SelfEnroll,
-                    Other,
-                ][..],
-                Self::SelfEnrollment => &[SelfEnroll][..],
-                Self::Reader => &[DeploymentsRead][..],
-                Self::Deployer => &[DeploymentsRead, DeploymentsWrite, Other][..],
-                Self::Approver => &[DeploymentsRead, DeploymentsApprove][..],
-            }
-            .iter()
-            .copied(),
-        )
-    }
-}
-
-/// One token provider entry of a generated configuration: a token provider
-/// (OIDC without `client_id`) and an access entry on it, pinned to a subject
-/// and optionally narrowed by the issuer's claim.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CiGrant {
-    pub issuer: CiIssuer,
-    /// `Default` or `Custom`.
-    #[serde(default)]
-    pub audience: CiAudience,
-    pub subject: CiSubject,
-    /// Whether the entry also requires the issuer's narrowing claim.
-    #[serde(default)]
-    pub claim: bool,
-    pub role: CiRole,
-}
-
-impl CiGrant {
-    fn provider_id(&self) -> String {
-        match self.audience {
-            CiAudience::Custom => format!("ci-{}-aud", self.issuer.name()),
-            _ => format!("ci-{}", self.issuer.name()),
-        }
-    }
-}
 
 /// A token a CI job presents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

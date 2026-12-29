@@ -23,10 +23,10 @@ use mttx_machine::sim::{
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
-use crate::actions::{Action, Job};
 use crate::base::config::REPLICAS;
 use crate::base::failure::Failure;
 use crate::base::seams::Prng;
+use crate::trace::{Action, Job};
 use crate::world::{ActionModel, TenantModel, World};
 use android_dm_protocol::DeviceId;
 use mttx_domain::{CommandKind, DevicePlatform};
@@ -1075,7 +1075,7 @@ pub fn replay_choices(trace: &Trace) -> ChoiceRun {
 #[serde(untagged)]
 pub enum Recorded {
     Choices(Trace),
-    Actions(crate::trial::Trace),
+    Actions(crate::trace::Trace),
 }
 
 /// What replaying a recorded trace did.

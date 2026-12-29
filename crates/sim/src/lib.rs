@@ -8,7 +8,6 @@
 //!
 //! See `plans/refactor/13-testing.md`.
 
-pub mod actions;
 mod apple;
 mod audit;
 mod base;
@@ -27,11 +26,12 @@ mod properties;
 mod race;
 mod saml;
 mod services;
+mod state;
 pub mod tear;
+pub mod trace;
 pub mod trial;
 pub mod world;
 
-pub use actions::{Action, EnrollTwist};
 pub use base::config::{Provider, REPLICAS, ServicesMode, WorldConfig};
 pub use base::failure::Failure;
 pub use base::people::{Actor, Grant, Role};
@@ -40,7 +40,8 @@ pub use model::{
     ActionRun, ChoiceRun, Recorded, RecordedRun, explore_choices, property_of, replay_choices,
     shrink_choices,
 };
-pub use trial::{Trace, explore, replay, replay_run, shrink};
+pub use trace::{Action, EnrollTwist, Trace};
+pub use trial::{explore, replay, replay_run, shrink};
 pub use world::World;
 
 /// The notable events every bounded run must reach, under tear and under

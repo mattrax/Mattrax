@@ -29,9 +29,6 @@ use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey, TestRequest};
 use serde_json::{Value, json};
 
-use crate::actions::Action;
-use crate::actions::EnrollTwist;
-use crate::actions::Extras;
 use crate::base::people::{Actor, Grant, Role};
 use crate::base::seams::{Background, SimEntropy, VirtualClock};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
@@ -41,6 +38,9 @@ use crate::idp;
 use crate::idp::SimIdp;
 use crate::net::Net;
 use crate::race::{Prepared, genesis_of, id_of};
+use crate::state::grants::Extras;
+use crate::trace::Action;
+use crate::trace::EnrollTwist;
 use android_dm_policy::DeviceFacts;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{

@@ -23,7 +23,6 @@ use mttx_testkit::{Credential, TestRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::{Action, Extras};
 use crate::base::config::PUBLIC_URL;
 use crate::base::failure::{Auth, Failure, expect, expect_code};
 use crate::base::people::{Actor, Role};
@@ -32,6 +31,8 @@ use crate::base::seams::SimEntropy;
 use crate::base::util::lock;
 use crate::properties::judge_unrecorded_checkin;
 use crate::race::id_of;
+use crate::state::grants::Extras;
+use crate::trace::Action;
 use crate::world::{ActionModel, Ctx, DeploymentModel, DeviceModel, Platform, ServerDevice, World};
 
 /// The topic in the APNs certificate every tenant gets.
