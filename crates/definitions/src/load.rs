@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::check::{check_definition, check_source};
-use crate::model::{FORMAT, MANIFEST_FILE, Source};
+use crate::model::{Definition, FORMAT, MANIFEST_FILE, Source};
 
 /// The result of loading a source: the source when it could be built, and
 /// every diagnostic found along the way.
@@ -124,10 +124,7 @@ pub fn load(files: Vec<SourceFile>) -> Loaded {
         let Some(root) = &roots[index] else {
             continue;
         };
-        let Some(value) = root.to_json(&mut diagnostics) else {
-            continue;
-        };
-        if let Some(definition) = deserialize(root, value, &mut diagnostics) {
+        if let Some(definition) = decode_definition(root, &mut diagnostics) {
             definitions.push(definition);
             owners.push(index);
         }
@@ -224,6 +221,14 @@ fn unsupported_format_message(format: u64) -> String {
     format!(
         "this source uses definition format {format}, but this version of mttx only understands format {FORMAT}"
     )
+}
+
+fn decode_definition(root: &Node, diagnostics: &mut Vec<Diagnostic>) -> Option<Definition> {
+    if let Some(definition) = root.decode() {
+        return Some(definition);
+    }
+    let value = root.to_json(diagnostics)?;
+    deserialize(root, value, diagnostics)
 }
 
 fn deserialize<T: DeserializeOwned>(
