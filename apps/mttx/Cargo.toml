@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+mimalloc = { version = "0.1", default-features = false }
 android-dm-policy = { path = "../../crates/android-dm-policy", features = ["parse"] }
 apple-dm-policy = { path = "../../crates/apple-dm-policy" }
 base64 = "0.23"
