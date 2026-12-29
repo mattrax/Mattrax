@@ -19,7 +19,7 @@ use mttx_domain::{AuditEventId, TenantId, Timestamp};
 use ruse::{Event, Group, Handled, Responses, Sse, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::http::auth::{TenantLayer, session_secret, stream_access};
+use crate::http::sign_in::auth::{TenantLayer, session_secret, stream_access};
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal_problem, problem, problem_with};
 use crate::state::ApiState;

@@ -13,9 +13,9 @@ use mttx_domain::{Tenant, TenantId, WINDOWS_DISCOVERY_HOST_PREFIX};
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::http::auth::TenantLayer;
-use crate::http::dns;
-use crate::http::domain_connect;
+use crate::http::domains::dns;
+use crate::http::domains::domain_connect;
+use crate::http::sign_in::auth::TenantLayer;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem_with, tenant_not_found};
 use crate::net::hosts::Hosts;

@@ -7,7 +7,7 @@ use mttx_api::{
 };
 use ruse::{ErasedEndpoint, Errors, Responses};
 
-use crate::http::auth::PublicLayer;
+use crate::http::sign_in::auth::PublicLayer;
 use crate::state::ApiState;
 
 pub fn health(state: Arc<ApiState>) -> ErasedEndpoint {

@@ -18,7 +18,7 @@ use mttx_machine::{Cx, Transition, run};
 use ruse::{Errors, StatusCode};
 
 use crate::crypto::{self, SecretCrypto};
-use crate::http::auth::{NOT_GRANTED, record, record_sign_in_refused, record_signed_in};
+use crate::http::sign_in::auth::{NOT_GRANTED, record, record_sign_in_refused, record_signed_in};
 use crate::http_util::{bad_request, forbidden, internal, problem, unauthorized_code};
 use crate::identity::access::CompiledAccess;
 pub use crate::identity::handoff_machine::AndroidDevice;

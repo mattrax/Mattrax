@@ -22,11 +22,11 @@ use mttx_domain::TenantId;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::http::apple_device::ensure_device_information_queued;
-use crate::http::auth::TenantLayer;
 use crate::http::device_actions::{
     action_parameters, available_actions, capabilities, check_action, pin_purpose, record_to_api,
 };
+use crate::http::platform::apple_device::ensure_device_information_queued;
+use crate::http::sign_in::auth::TenantLayer;
 use crate::http_util::OrInternal as _;
 use crate::http_util::problem;
 use crate::state::ApiState;

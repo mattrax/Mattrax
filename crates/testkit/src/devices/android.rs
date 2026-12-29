@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::server::{TestServer, TestTenant};
 use crate::util::PUBLIC_URL;
-use mttx_api_backend::http::handoffs::HANDOFF_COOKIE;
+use mttx_api_backend::http::sign_in::handoffs::HANDOFF_COOKIE;
 use mttx_api_backend::identity::sso::BINDING_COOKIE;
 use mttx_api_backend::state::ApiState;
 use ruse::test::TestResponse;

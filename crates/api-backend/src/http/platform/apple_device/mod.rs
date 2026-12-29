@@ -34,8 +34,8 @@ use crate::crypto;
 use crate::deploy::apple_deploy::{
     active_manifest_for_device, build_manifest, facts_from_status_items,
 };
-use crate::http::auth::{device_grant, new_event_id};
 use crate::http::origin::client_origin;
+use crate::http::sign_in::auth::{device_grant, new_event_id};
 use crate::http_util::{build, problem_body};
 use crate::jobs::apple_push;
 use crate::state::ApiState;

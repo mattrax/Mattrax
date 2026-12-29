@@ -1,7 +1,11 @@
 //! Implementations of the Mattrax HTTP API.
 use http::{
-    android_admin, apple_admin, handlers_audit, handlers_auth, handlers_deployments,
-    handlers_domains, handlers_secrets, handlers_tenants, system,
+    handlers::{
+        handlers_audit, handlers_auth, handlers_deployments, handlers_domains, handlers_secrets,
+        handlers_tenants,
+    },
+    platform::{android_admin, apple_admin},
+    system,
 };
 use ruse::{Api, Router};
 use std::sync::Arc;

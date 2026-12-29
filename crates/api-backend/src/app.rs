@@ -6,10 +6,10 @@ use std::sync::Arc;
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, PeerAddr, Response, Responses, Router, status};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 
-use crate::http::apple_device;
+use crate::http::domains::tls;
+use crate::http::domains::windows_discovery;
 use crate::http::management;
-use crate::http::tls;
-use crate::http::windows_discovery;
+use crate::http::platform::apple_device;
 use crate::state::ApiState;
 use crate::{internal_router, root_auth_router, router, validate_access_control};
 

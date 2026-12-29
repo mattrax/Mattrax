@@ -8,7 +8,7 @@ use mttx_authz::Granted;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::http::auth::TenantLayer;
+use crate::http::sign_in::auth::TenantLayer;
 use crate::http_util::OrInternal as _;
 use crate::http_util::problem;
 use crate::state::ApiState;

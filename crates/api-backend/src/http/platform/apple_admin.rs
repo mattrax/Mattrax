@@ -19,7 +19,7 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::cloud_link::CallError;
-use crate::http::auth::TenantLayer;
+use crate::http::sign_in::auth::TenantLayer;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem};
 use crate::jobs::apple_push::{active_record, key_purpose};
@@ -328,7 +328,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
             let mut warnings = Vec::new();
             if let Some(active) = certificates.first()
                 && let Some(warning) =
-                    crate::http::warnings::apns_expiry_warning(active.not_after, now)
+                    crate::http::deployments::warnings::apns_expiry_warning(active.not_after, now)
             {
                 warnings.push(Issue {
                     message: format!("{} (Apple ID {})", warning.message, active.apple_id),

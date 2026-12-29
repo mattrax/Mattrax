@@ -8,7 +8,7 @@ use mttx_api::{GET_TENANT_ENROLLMENT, TenantEnrollment, TenantPath, Tenants};
 use mttx_domain::{Tenant, TenantId};
 use ruse::{Errors, Handled, Responses};
 
-use crate::http::auth::TenantLayer;
+use crate::http::sign_in::auth::TenantLayer;
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 

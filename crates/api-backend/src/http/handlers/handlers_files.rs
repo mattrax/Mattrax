@@ -18,7 +18,7 @@ use ruse::{Errors, Handled, Responses, StatusCode};
 
 use crate::deploy::blob_token::{self, Token, UPLOAD_LIFETIME_DAYS};
 use crate::deploy::keys::object_key;
-use crate::http::auth::PublicLayer;
+use crate::http::sign_in::auth::PublicLayer;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem, problem_with, tenant_not_found};
 use crate::state::ApiState;

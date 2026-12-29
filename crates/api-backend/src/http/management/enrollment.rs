@@ -13,8 +13,8 @@ use mttx_domain::audit::RequestOrigin;
 use mttx_domain::{DevicePlatform, Identifier as _, Tenant, TenantId};
 
 use super::*;
-use crate::http::auth::device_grant;
-use crate::http::handoffs::{self, AndroidDevice, GrantError};
+use crate::http::sign_in::auth::device_grant;
+use crate::http::sign_in::handoffs::{self, AndroidDevice, GrantError};
 
 fn conflict(code: &str, detail: impl Into<String>) -> Response<RespBody> {
     problem(StatusCode::CONFLICT, code, detail)

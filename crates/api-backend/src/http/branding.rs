@@ -5,7 +5,7 @@ use mttx_api::{TenantBranding, TenantSupport};
 use mttx_domain::{Sha256, Tenant, TenantId};
 use ruse::Errors;
 
-use crate::http::handlers_files::{download_url, missing_hashes};
+use crate::http::handlers::handlers_files::{download_url, missing_hashes};
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 

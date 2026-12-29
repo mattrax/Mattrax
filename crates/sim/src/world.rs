@@ -38,7 +38,7 @@ use android_dm_protocol::{
     DeviceDescriptor, EncryptedResponse, EnrollmentCompleteResponse, MDM_PREFIX, SyncRequest,
     envelope,
 };
-use mttx_api_backend::http::handoffs::HANDOFF_COOKIE;
+use mttx_api_backend::http::sign_in::handoffs::HANDOFF_COOKIE;
 use mttx_api_backend::identity::sign_in;
 use mttx_api_backend::identity::sign_in::Origin;
 use mttx_api_backend::identity::sso::BINDING_COOKIE;

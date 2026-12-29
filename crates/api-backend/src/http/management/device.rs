@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use super::*;
-use crate::http::auth::{DeviceGrant, device_grant, new_event_id};
+use crate::http::sign_in::auth::{DeviceGrant, device_grant, new_event_id};
 use mttx_authz::{Granted, audit_event};
 use mttx_depot::android::DeviceWake;
 use mttx_domain::audit::{AuditData, CheckinMessage, Outcome, RequestOrigin};

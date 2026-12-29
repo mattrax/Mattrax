@@ -20,15 +20,15 @@ use ruse_openapi::OpenAPI;
 
 use crate::deploy::deployment_lint::{management_host_of, render_yaml};
 use crate::deploy::keys::object_key;
-use crate::http::auth::{TenantLayer, caller_of};
-use crate::http::deployment_prepare::{
+use crate::http::deployments::deployment_prepare::{
     Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
     store_config,
 };
-use crate::http::handlers_files::{
+use crate::http::handlers::handlers_files::{
     download_url, finalize_uploads, missing_files, missing_hashes, missing_in_storage,
     plan_uploads, unique_files, upload_targets,
 };
+use crate::http::sign_in::auth::{TenantLayer, caller_of};
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem, tenant_not_found};
 use crate::state::ApiState;
@@ -561,7 +561,7 @@ async fn verify_domain(
     domain: &str,
 ) -> Result<(), Errors<()>> {
     let name = format!("_mattrax.{domain}");
-    let records = crate::http::dns::records(state, &name, DnsRecordType::Txt)
+    let records = crate::http::domains::dns::records(state, &name, DnsRecordType::Txt)
         .await
         .map_err(|error| {
             problem(
@@ -572,7 +572,7 @@ async fn verify_domain(
         })?;
     if records
         .iter()
-        .any(|record| crate::http::handlers_domains::verification_matches(tenant, record))
+        .any(|record| crate::http::handlers::handlers_domains::verification_matches(tenant, record))
     {
         return Ok(());
     }
@@ -632,7 +632,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     .await
                     .or_internal()?;
                 if enrolled > 0 {
-                    warnings.push(crate::http::warnings::management_host_changed(enrolled));
+                    warnings.push(crate::http::deployments::warnings::management_host_changed(enrolled));
                 }
             }
             let access = state.env()

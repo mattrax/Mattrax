@@ -19,9 +19,9 @@ use ruse::{Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::json;
 
-use crate::http::auth::{DeletedTenantLayer, PublicLayer, SessionLayer, TenantLayer};
-use crate::http::deployment_prepare::{Stage, persist, prepare};
+use crate::http::deployments::deployment_prepare::{Stage, persist, prepare};
 use crate::http::origin::client_origin;
+use crate::http::sign_in::auth::{DeletedTenantLayer, PublicLayer, SessionLayer, TenantLayer};
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, invalid_config, problem, problem_with, tenant_not_found};
 use crate::identity::creation::{self, Creator, GrantError, Screened, VerifiedGrant};
@@ -323,7 +323,7 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
-            let warnings = crate::http::warnings::warnings(&state, tenant)
+            let warnings = crate::http::deployments::warnings::warnings(&state, tenant)
                 .await
                 .or_internal()?;
             let services = mttx_api::TenantServices {
