@@ -310,7 +310,8 @@ impl Mark {
 impl World {
     /// The Mattrax SSO identity of the server, which signs in its Mattrax accounts.
     pub(crate) fn server_mattrax_identity(&self) -> String {
-        self.replicas
+        self.env
+            .replicas
             .iter()
             .find_map(|replica| replica.state.mattrax_identity())
             .unwrap_or_default()
@@ -323,11 +324,11 @@ impl World {
 
     /// Each tenant's model as it is before a step.
     pub(crate) fn audit_marks(&self) -> Vec<Mark> {
-        *self.audit.before_step.borrow_mut() = (0..self.tenants.len())
-            .map(|index| self.tenants[index].administrators())
+        *self.audit.before_step.borrow_mut() = (0..self.env.tenants.len())
+            .map(|index| self.env.tenants[index].administrators())
             .collect();
         self.audit.approvals_recorded.set(false);
-        self.tenants.iter().map(Mark::of).collect()
+        self.env.tenants.iter().map(Mark::of).collect()
     }
 
     /// Records the changes each tenant made since `marks`, all by `doer`.
@@ -356,11 +357,13 @@ impl World {
                 ),
                 &token.subject.value(),
             )),
-            Action::ConcurrentApprove { tenant, .. } => {
-                self.tenants.get(*tenant).map_or(Doer::Unknown, |model| {
+            Action::ConcurrentApprove { tenant, .. } => self
+                .env
+                .tenants
+                .get(*tenant)
+                .map_or(Doer::Unknown, |model| {
                     Doer::Person(self.person(model.creator))
-                })
-            }
+                }),
             Action::RunJob {
                 job: Job::Sweep, ..
             } => Doer::System(SystemTask::Sweep),
@@ -371,11 +374,13 @@ impl World {
             | Action::Apple(AppleAction::CancelAction { actor, .. }) => {
                 Doer::Person(self.person(*actor))
             }
-            Action::Apple(AppleAction::EnableApple { tenant, .. }) => {
-                self.tenants.get(*tenant).map_or(Doer::Unknown, |model| {
+            Action::Apple(AppleAction::EnableApple { tenant, .. }) => self
+                .env
+                .tenants
+                .get(*tenant)
+                .map_or(Doer::Unknown, |model| {
                     Doer::Person(self.person(model.creator))
-                })
-            }
+                }),
             Action::Apple(
                 AppleAction::Enroll { .. }
                 | AppleAction::TokenUpdate { .. }
@@ -394,8 +399,8 @@ impl World {
         doer: &Doer,
         approver: &Doer,
     ) {
-        let now = self.shared.clock.now();
-        let model = &self.tenants[tenant];
+        let now = self.env.shared.clock.now();
+        let model = &self.env.tenants[tenant];
         let mut found: Vec<(AuditKind, Names, String)> = Vec::new();
         if before.active != model.active
             && !self.audit.approvals_recorded.get()
@@ -494,14 +499,14 @@ impl World {
 
     /// Records one `auth.access_denied` event for each refusal noted since the last check.
     pub(crate) fn take_refusals(&mut self) -> BTreeSet<TenantId> {
-        for (path, code) in self.routers.take_refusals() {
+        for (path, code) in self.env.routers.take_refusals() {
             self.note_refusal(&path, 403, code.as_deref());
         }
         let refusals = std::mem::take(&mut *self.audit.refusals.borrow_mut());
         let tenants: BTreeSet<TenantId> =
             refusals.iter().map(|(tenant, _)| tenant.clone()).collect();
         for (tenant, path) in refusals {
-            let now = self.shared.clock.now();
+            let now = self.env.shared.clock.now();
             self.audit.denials.push(Expected {
                 tenant,
                 key: key(AuditKind::AuthAccessDenied, &Names::default(), &path),
@@ -517,7 +522,7 @@ impl World {
         tenant: &TenantId,
         created_by: crate::state::tenant::CreatedBy,
     ) {
-        let now = self.shared.clock.now();
+        let now = self.env.shared.clock.now();
         let acting = match created_by {
             crate::state::tenant::CreatedBy::Secret => person_key(
                 mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER,
@@ -538,12 +543,12 @@ impl World {
     /// Records the approval a racing request committed, by the tenant's creator, which is who the
     /// race sends.
     pub(crate) fn expect_approval(&mut self, tenant: usize, version: u32) {
-        let model = &self.tenants[tenant];
+        let model = &self.env.tenants[tenant];
         let Some(deployment) = model.deployment_id(version) else {
             return;
         };
         let acting = self.person(model.creator);
-        let now = self.shared.clock.now();
+        let now = self.env.shared.clock.now();
         self.audit.committed.push(Expected {
             tenant: model.id.clone(),
             key: key(
@@ -577,9 +582,9 @@ impl World {
         if !self.audit.polling() {
             return Ok(());
         }
-        let now = self.shared.clock.now();
+        let now = self.env.shared.clock.now();
         let mut tails = locked(&self.audit.tails);
-        for model in self.tenants.iter().filter(|model| !model.purged) {
+        for model in self.env.tenants.iter().filter(|model| !model.purged) {
             tails.entry(model.id.clone()).or_insert_with(|| Tail {
                 connected_at: now,
                 follow: Follow::start(now, Start::Now),
@@ -603,7 +608,7 @@ impl World {
         reason = "the tailing client runs for as long as it is attached, as a replica's connection does; close_tails aborts it"
     )]
     fn start_poller(&mut self) {
-        let depot = Arc::clone(&self.shared.depot);
+        let depot = Arc::clone(&self.env.shared.depot);
         let tails = Arc::clone(&self.audit.tails);
         let errors = Arc::clone(&self.audit.errors);
         self.audit.poller = Some(tokio::spawn(async move {

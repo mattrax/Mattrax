@@ -13,7 +13,7 @@ impl World {
     /// replica: the tenants listed, access to each tenant, its active
     /// version, its deployments and its stored configuration.
     pub(super) async fn check_access(&mut self) -> Result<(), Failure> {
-        for replica in 0..self.replicas.len() {
+        for replica in 0..self.env.replicas.len() {
             for actor in Actor::ALL {
                 let Some(credential) = self.first_credential(actor) else {
                     continue;
@@ -52,14 +52,14 @@ impl World {
                 }
             }
         }
-        let denied_replica = self.steps % self.replicas.len();
-        for tenant in 0..self.tenants.len() {
-            let model = &self.tenants[tenant];
+        let denied_replica = self.env.steps % self.env.replicas.len();
+        for tenant in 0..self.env.tenants.len() {
+            let model = &self.env.tenants[tenant];
             if !model.live() {
                 self.check_gone(denied_replica, tenant).await?;
                 continue;
             }
-            for replica in 0..self.replicas.len() {
+            for replica in 0..self.env.replicas.len() {
                 for actor in Actor::ALL {
                     let is_admin = self.role_of(actor, tenant) == Some(Role::Administrator);
                     if !is_admin && replica != denied_replica {
@@ -127,7 +127,7 @@ impl World {
                 }
             }
         }
-        for tenant in self.tenants.iter().filter(|tenant| tenant.live()) {
+        for tenant in self.env.tenants.iter().filter(|tenant| tenant.live()) {
             let (Some(id), Some(credential), Some(access)) = (
                 tenant
                     .active

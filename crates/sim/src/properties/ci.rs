@@ -19,9 +19,9 @@ impl World {
                 format!("the server fetched an issuer no tenant names {fetched} times"),
             ));
         }
-        let replica = self.steps % self.replicas.len();
-        for tenant in 0..self.tenants.len() {
-            for grant in active_grants(&self.tenants, tenant) {
+        let replica = self.env.steps % self.env.replicas.len();
+        for tenant in 0..self.env.tenants.len() {
+            for grant in active_grants(&self.env.tenants, tenant) {
                 let CiSubject::Person(actor) = grant.subject else {
                     continue;
                 };
@@ -40,7 +40,10 @@ impl World {
                     .call(
                         replica,
                         Method::GET,
-                        &format!("/api/v1/tenants/{}/deployments", self.tenants[tenant].id),
+                        &format!(
+                            "/api/v1/tenants/{}/deployments",
+                            self.env.tenants[tenant].id
+                        ),
                         Auth::Bearer(credential),
                         None,
                     )
@@ -49,7 +52,7 @@ impl World {
                     continue;
                 }
                 expect_denied(&reply, "no-cross-kind-identity")?;
-                self.coverage.insert("ci-session-not-token");
+                self.env.coverage.insert("ci-session-not-token");
             }
         }
         Ok(())

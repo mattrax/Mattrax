@@ -17,9 +17,9 @@ impl World {
         if !self.saml.has_sessions() {
             return Ok(());
         }
-        let replica = self.steps % self.replicas.len();
+        let replica = self.env.steps % self.env.replicas.len();
         let mut deleted = Vec::new();
-        for tenant in 0..self.tenants.len() {
+        for tenant in 0..self.env.tenants.len() {
             deleted.push(self.tenant_deleted(tenant).await?);
         }
         let sessions = self.saml.sessions();
@@ -28,9 +28,9 @@ impl World {
             let cookie = [("cookie", format!("{SESSION_COOKIE}={}", session.secret))];
             let mut listed_expected = BTreeSet::new();
             let mut alive = false;
-            for tenant in 0..self.tenants.len() {
+            for tenant in 0..self.env.tenants.len() {
                 let expected = self.saml_expected(session, tenant, &deleted);
-                let id = self.tenants[tenant].id.clone();
+                let id = self.env.tenants[tenant].id.clone();
                 let reply = self
                     .browser(
                         replica,
@@ -61,14 +61,14 @@ impl World {
                             listed_expected.insert(id.to_string());
                         }
                         if expected == Expected::Allowed {
-                            self.coverage.insert("saml-session-allowed");
+                            self.env.coverage.insert("saml-session-allowed");
                         }
                         if tenant != session.origin {
-                            self.coverage.insert("saml-session-other-tenant");
+                            self.env.coverage.insert("saml-session-other-tenant");
                         }
                     }
                     Expected::Expired => {
-                        self.coverage.insert("saml-session-expired");
+                        self.env.coverage.insert("saml-session-expired");
                     }
                     Expected::NotFound => {}
                 }
@@ -95,7 +95,7 @@ impl World {
                         ),
                     ));
                 }
-                self.coverage.insert("saml-tenant-list");
+                self.env.coverage.insert("saml-tenant-list");
             } else if self.now_unix() - session.signed_in_at > SamlAge::Day.seconds() {
                 ended.push(position);
             }

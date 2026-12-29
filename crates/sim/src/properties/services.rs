@@ -38,13 +38,13 @@ impl World {
         self.check_allowance().await?;
         self.check_purge_ends_billing()?;
         let connected = self.services.fake.cloud().connected_replicas();
-        let replicas: BTreeSet<usize> = (0..self.replicas.len())
-            .filter(|replica| self.replicas[*replica].state.services_enabled())
+        let replicas: BTreeSet<usize> = (0..self.env.replicas.len())
+            .filter(|replica| self.env.replicas[*replica].state.services_enabled())
             .collect();
         if !replicas.is_empty() && connected.is_superset(&replicas) {
-            self.coverage.insert("services-connected");
+            self.env.coverage.insert("services-connected");
         } else if !connected.is_empty() {
-            self.coverage.insert("services-partly-connected");
+            self.env.coverage.insert("services-partly-connected");
         }
         Ok(())
     }
@@ -85,12 +85,13 @@ impl World {
             return Ok(());
         };
         let fail = |error: String| Failure::new("setup", error);
-        let now = self.shared.clock.now().unix_timestamp();
-        let previous = self.allowance_checked.take();
+        let now = self.env.shared.clock.now().unix_timestamp();
+        let previous = self.env.allowance_checked.take();
         let mut checked = BTreeMap::new();
-        for model in self.tenants.iter().filter(|tenant| tenant.live()) {
+        for model in self.env.tenants.iter().filter(|tenant| tenant.live()) {
             let id = model.id.clone();
             let counted = self
+                .env
                 .shared
                 .depot
                 .tenant_enrolled_device_count(&id)
@@ -106,7 +107,7 @@ impl World {
             drop(cloud);
             checked.insert(model.id.to_string(), (counted, answered));
             if answered && !subscribed && counted >= FREE_DEVICES {
-                self.coverage.insert("free-devices-used");
+                self.env.coverage.insert("free-devices-used");
             }
             let Some((since, before)) = previous
                 .as_ref()
@@ -130,7 +131,7 @@ impl World {
                 ));
             }
         }
-        self.allowance_checked = Some(AllowanceCheck {
+        self.env.allowance_checked = Some(AllowanceCheck {
             at: now,
             tenants: checked,
         });
@@ -163,7 +164,7 @@ impl World {
             ));
         }
         let connected = self.services.fake.cloud().connected_replicas();
-        for (index, replica) in self.replicas.iter().enumerate() {
+        for (index, replica) in self.env.replicas.iter().enumerate() {
             if !replica.state.services_enabled() {
                 continue;
             }
@@ -174,6 +175,7 @@ impl World {
             }
         }
         let enabled = self
+            .env
             .replicas
             .iter()
             .any(|replica| replica.state.services_enabled());
@@ -198,7 +200,7 @@ impl World {
         self.usage(0)
             .await
             .map_err(|failure| fail(failure.to_string()))?;
-        self.coverage.insert("services-converged");
+        self.env.coverage.insert("services-converged");
         Ok(())
     }
 }

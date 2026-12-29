@@ -12,6 +12,7 @@ impl World {
     pub(crate) async fn quiet(&self) -> Result<(), Failure> {
         self.settle_connections().await;
         let connections = self
+            .env
             .replicas
             .iter()
             .filter(|replica| !replica.connection.is_finished())
@@ -39,7 +40,7 @@ impl World {
         let mut still = 0;
         let mut last = None;
         while still < 4 {
-            self.shared.background.settle().await;
+            self.env.shared.background.settle().await;
             tokio::task::yield_now().await;
             let now = self.services.fake.cloud().settle_mark();
             if last == Some(now) {

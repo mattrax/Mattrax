@@ -22,11 +22,11 @@ impl World {
     /// under the listed token.
     pub(super) async fn check_devices(&mut self, replica: usize) -> Result<(), Failure> {
         if self.apple.apns.total() > 0 {
-            self.coverage.insert("apple-pushed");
+            self.env.coverage.insert("apple-pushed");
         }
         let mut wake_failed = Vec::new();
-        for tenant in 0..self.tenants.len() {
-            let model = &self.tenants[tenant];
+        for tenant in 0..self.env.tenants.len() {
+            let model = &self.env.tenants[tenant];
             if !model.live() {
                 continue;
             }
@@ -276,14 +276,14 @@ impl World {
             }
         }
         for (tenant, index, action_id) in wake_failed {
-            if let Some(action) = self.tenants[tenant].devices[index]
+            if let Some(action) = self.env.tenants[tenant].devices[index]
                 .actions
                 .iter_mut()
                 .find(|action| action.id == action_id)
             {
                 action.state = CommandState::Failed;
             }
-            self.coverage.insert("apple-sync-wake-failed");
+            self.env.coverage.insert("apple-sync-wake-failed");
         }
         Ok(())
     }

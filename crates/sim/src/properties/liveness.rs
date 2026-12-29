@@ -16,7 +16,7 @@ impl World {
     /// unpurged.
     pub(crate) async fn converged(&mut self) -> Result<(), Failure> {
         let now = self.now_unix();
-        let at = self.shared.clock.now();
+        let at = self.env.shared.clock.now();
         let sweep = mttx_authz::testing::mint::<Sweep, Server, System>(
             System {
                 task: SystemTask::Sweep,
@@ -24,6 +24,7 @@ impl World {
             Server,
         );
         let overdue = self
+            .env
             .shared
             .depot
             .apple_push_due(&sweep, at.add_seconds(-REPUSH_SECONDS), 100)
@@ -39,7 +40,7 @@ impl World {
                 ),
             ));
         }
-        for tenant in self.tenants.iter().filter(|tenant| tenant.live()) {
+        for tenant in self.env.tenants.iter().filter(|tenant| tenant.live()) {
             for device in tenant.devices.iter().filter(|device| device.reachable(now)) {
                 if let Some(action) = device.actions.iter().find(|action| action.pending()) {
                     return Err(Failure::new(
@@ -72,7 +73,7 @@ impl World {
                 }
             }
         }
-        if let Some(tenant) = self.tenants.iter().find(|tenant| {
+        if let Some(tenant) = self.env.tenants.iter().find(|tenant| {
             !tenant.purged
                 && tenant
                     .deleted_at
@@ -88,7 +89,7 @@ impl World {
         }
         self.converged_services().await?;
         self.converged_audit().await?;
-        self.coverage.insert("healed");
+        self.env.coverage.insert("healed");
         Ok(())
     }
 }

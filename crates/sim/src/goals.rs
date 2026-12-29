@@ -45,7 +45,7 @@ const GOALS: [(Goal, u64); 6] = [
 
 fn goal(world: &World) -> Goal {
     let total: u64 = GOALS.iter().map(|(_, weight)| weight).sum();
-    let mut draw = crate::base::seams::splitmix(world.seed ^ 0x6041_0000) % total;
+    let mut draw = crate::base::seams::splitmix(world.env.seed ^ 0x6041_0000) % total;
     for (goal, weight) in GOALS {
         if draw < weight {
             return goal;
@@ -73,7 +73,7 @@ fn draft_expiry(world: &World, replica: usize) -> Vec<Action> {
     let Some(tenant) = owned(world, Actor::Alice) else {
         return vec![create(world, Actor::Alice, replica)];
     };
-    let model = &world.tenants[tenant];
+    let model = &world.env.tenants[tenant];
     let Some(draft) = model.drafts.first() else {
         return vec![Action::Draft(DraftAction::Create {
             actor: Actor::Alice,
@@ -139,7 +139,7 @@ fn toward(prng: &mut Prng, world: &World) -> Vec<Action> {
             let wanted = |deployment: &DeploymentModel| {
                 deployment.android && (!max || deployment.max_devices == Some(1))
             };
-            let model = &world.tenants[tenant];
+            let model = &world.env.tenants[tenant];
             if model.active_deployment().is_some_and(wanted) {
                 return vec![Action::EnrollAndroid {
                     actor: Actor::Alice,
@@ -179,6 +179,7 @@ fn toward(prng: &mut Prng, world: &World) -> Vec<Action> {
 /// A live tenant `creator` made, the newest first.
 fn owned(world: &World, creator: Actor) -> Option<usize> {
     world
+        .env
         .tenants
         .iter()
         .rposition(|tenant| tenant.live() && tenant.creator == creator)
@@ -189,7 +190,7 @@ pub(crate) fn create(world: &World, actor: Actor, replica: usize) -> Action {
     Action::CreateTenant {
         actor,
         replica,
-        tenant: world.tenants.len(),
+        tenant: world.env.tenants.len(),
         creator: if crate::creators::trusts_secret(world.config().services) {
             Creator::Secret
         } else {
@@ -231,7 +232,7 @@ fn lockout(prng: &mut Prng, world: &World, replica: usize) -> Action {
     let Some(tenant) = owned(world, Actor::Alice) else {
         return create(world, Actor::Alice, replica);
     };
-    let model = &world.tenants[tenant];
+    let model = &world.env.tenants[tenant];
     let bob_admin = |deployment: &DeploymentModel| {
         deployment.access.get(&Actor::Bob) == Some(&Role::Administrator)
     };
@@ -275,7 +276,7 @@ fn lockout(prng: &mut Prng, world: &World, replica: usize) -> Action {
 /// two tenants are made and configured side by side.
 fn domain(world: &World, replica: usize) -> Vec<Action> {
     let claimable = |tenant: usize| {
-        let model = &world.tenants[tenant];
+        let model = &world.env.tenants[tenant];
         model
             .deployments
             .iter()

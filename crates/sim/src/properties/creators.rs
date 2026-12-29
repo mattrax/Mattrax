@@ -15,6 +15,7 @@ impl World {
     /// the `mattrax` identity.
     pub(super) async fn check_creators(&self) -> Result<(), Failure> {
         let tenants = self
+            .env
             .shared
             .depot
             .tenant_list(true)
@@ -22,16 +23,18 @@ impl World {
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         let secret = operator_subject();
         let account = self
+            .env
             .replicas
             .iter()
             .find_map(|replica| replica.state.mattrax_identity())
             .unwrap_or_default();
         for stored in tenants {
             let id = stored.id.as_str();
-            let expected = if self.home.as_ref().map(TenantId::as_str) == Some(id) {
+            let expected = if self.env.home.as_ref().map(TenantId::as_str) == Some(id) {
                 CreatedBy::Secret
             } else {
                 match self
+                    .env
                     .tenants
                     .iter()
                     .find(|tenant| tenant.id.as_str() == id && !tenant.purged)
@@ -46,6 +49,7 @@ impl World {
                 }
             };
             let recorded = self
+                .env
                 .shared
                 .depot
                 .tenant_record(&stored.id)

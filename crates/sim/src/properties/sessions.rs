@@ -10,9 +10,9 @@ impl World {
     /// old, or one the IdP refused, has ended for good; one that needs a refresh
     /// while the IdP is down is a `503` and survives the outage.
     pub(super) async fn check_sessions(&mut self) -> Result<(), Failure> {
-        let replica = self.steps % self.replicas.len();
+        let replica = self.env.steps % self.env.replicas.len();
         let mut probes = Vec::new();
-        for (actor, sessions) in &self.actors {
+        for (actor, sessions) in &self.env.actors {
             for (position, session) in sessions.iter().enumerate() {
                 if !self.usable(*actor, session.view()) {
                     probes.push((*actor, position, self.age(session.view())));
@@ -22,6 +22,7 @@ impl World {
         let mut ending = Vec::new();
         for (actor, position, age) in probes {
             let Some(session) = self
+                .env
                 .actors
                 .get(&actor)
                 .and_then(|sessions| sessions.get(position))
@@ -48,7 +49,7 @@ impl World {
                         ),
                     ));
                 }
-                self.coverage.insert("session-too-old");
+                self.env.coverage.insert("session-too-old");
                 ending.push((actor, position));
             } else if self.refreshing(session.view()) {
                 if reply.status != 503 || code != Some("session-refreshing") {
@@ -60,7 +61,7 @@ impl World {
                         ),
                     ));
                 }
-                self.coverage.insert("session-refreshing");
+                self.env.coverage.insert("session-refreshing");
             } else if self.idp_down_for(replica) {
                 if reply.status != 503 || code != Some("idp-unavailable") {
                     return Err(Failure::new(
@@ -71,8 +72,8 @@ impl World {
                         ),
                     ));
                 }
-                self.coverage.insert("idp-unavailable");
-            } else if self.shared.idp.is_active(actor.email().as_str()) {
+                self.env.coverage.insert("idp-unavailable");
+            } else if self.env.shared.idp.is_active(actor.email().as_str()) {
                 if reply.status != 200 {
                     return Err(Failure::new(
                         "sessions-follow-idp",
@@ -92,24 +93,24 @@ impl World {
                         ),
                     ));
                 }
-                self.coverage.insert("idp-refused");
+                self.env.coverage.insert("idp-refused");
                 ending.push((actor, position));
             }
         }
-        let (refreshes, refusals) = self.shared.idp.counts();
+        let (refreshes, refusals) = self.env.shared.idp.counts();
         if refreshes > 0 {
-            self.coverage.insert("session-refreshed");
+            self.env.coverage.insert("session-refreshed");
         }
         if refusals > 0 {
-            self.coverage.insert("refresh-refused");
+            self.env.coverage.insert("refresh-refused");
         }
         for (actor, position) in ending.into_iter().rev() {
-            if let Some(sessions) = self.actors.get_mut(&actor) {
+            if let Some(sessions) = self.env.actors.get_mut(&actor) {
                 let session = sessions.remove(position);
-                self.ended.push((actor, session.credential));
+                self.env.ended.push((actor, session.credential));
             }
         }
-        for (actor, credential) in &self.ended {
+        for (actor, credential) in &self.env.ended {
             let reply = self
                 .call(
                     replica,
@@ -134,8 +135,8 @@ impl World {
 
     /// A signed-out session fails on every replica.
     pub(super) async fn check_signed_out(&self) -> Result<(), Failure> {
-        for (actor, credential) in &self.signed_out {
-            for replica in 0..self.replicas.len() {
+        for (actor, credential) in &self.env.signed_out {
+            for replica in 0..self.env.replicas.len() {
                 let reply = self
                     .call(
                         replica,

@@ -74,9 +74,11 @@ impl World {
             } => {
                 *kind != DeviceActionKind::Unenroll
                     || self.tenant(*tenant).is_none_or(|tenant| {
-                        self.tenants[tenant]
+                        self.env.tenants[tenant]
                             .device_index(DevicePlatform::Android, *device)
-                            .is_none_or(|index| !self.tenants[tenant].devices[index].unenrolled())
+                            .is_none_or(|index| {
+                                !self.env.tenants[tenant].devices[index].unenrolled()
+                            })
                     })
             }
             Action::CreateTenant { .. }
@@ -92,7 +94,7 @@ impl World {
     /// Whether `actor` administers `tenant` now, counting a deleted tenant
     /// for a restore.
     fn administers(&self, action: &Action, actor: Actor, tenant: usize) -> bool {
-        let model = &self.tenants[tenant];
+        let model = &self.env.tenants[tenant];
         if model.purged {
             return false;
         }
@@ -183,7 +185,7 @@ impl World {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(None);
         };
-        let id = self.tenants[tenant].id.clone();
+        let id = self.env.tenants[tenant].id.clone();
         let base = format!("/api/v1/tenants/{id}");
         match action {
             Action::Deploy {
@@ -192,9 +194,9 @@ impl World {
                 extras,
                 ..
             } => {
-                let access = deploy_access(self.tenants[tenant].creator, grants);
+                let access = deploy_access(self.env.tenants[tenant].creator, grants);
                 if extras.domain {
-                    self.dns.publish(id.as_str());
+                    self.env.dns.publish(id.as_str());
                 }
                 prepared.path = format!("{base}/deployments");
                 prepared.body = Some(json!({
@@ -214,7 +216,7 @@ impl World {
                 });
             }
             Action::Approve { version, force, .. } => {
-                let id = self.tenants[tenant].approval_target(*version);
+                let id = self.env.tenants[tenant].approval_target(*version);
                 prepared.path = format!("{base}/deployments/{id}/approve");
                 prepared.body = Some(json!({ "force": force }));
             }
@@ -225,14 +227,14 @@ impl World {
             Action::RestoreTenant { .. } => prepared.path = format!("{base}/restore"),
             Action::QueueDeviceAction { device, kind, .. } => {
                 let Some(index) =
-                    self.tenants[tenant].device_index(DevicePlatform::Android, *device)
+                    self.env.tenants[tenant].device_index(DevicePlatform::Android, *device)
                 else {
                     return Ok(None);
                 };
-                if !self.tenants[tenant].live() {
+                if !self.env.tenants[tenant].live() {
                     return Ok(None);
                 }
-                let model = &self.tenants[tenant].devices[index];
+                let model = &self.env.tenants[tenant].devices[index];
                 let server = model.server().expect("an enrolled device has a server row");
                 let device_path = format!("{base}/devices/{}", server.id);
                 if *kind == DeviceActionKind::Unenroll && model.unenrolled() {
@@ -245,14 +247,14 @@ impl World {
             }
             Action::CancelDeviceAction { device, .. } => {
                 let Some(index) =
-                    self.tenants[tenant].device_index(DevicePlatform::Android, *device)
+                    self.env.tenants[tenant].device_index(DevicePlatform::Android, *device)
                 else {
                     return Ok(None);
                 };
-                if !self.tenants[tenant].live() {
+                if !self.env.tenants[tenant].live() {
                     return Ok(None);
                 }
-                let model = &self.tenants[tenant].devices[index];
+                let model = &self.env.tenants[tenant].devices[index];
                 let Some(pending) = model.actions.iter().find(|action| action.pending()) else {
                     return Ok(None);
                 };
@@ -293,13 +295,13 @@ impl World {
         let Some(request) = self.request_for(action)? else {
             return Ok(());
         };
-        self.intent = request.intent.clone();
+        self.env.intent = request.intent.clone();
         let reply = self.send(&request).await?;
         let reply = match action {
             Action::Deploy { .. } => {
                 let deployments = format!(
                     "/api/v1/tenants/{}/deployments",
-                    self.tenants[request.tenant_index()].id
+                    self.env.tenants[request.tenant_index()].id
                 );
                 self.commit_created(
                     request.replica,
@@ -326,7 +328,7 @@ impl World {
             }
             _ => return Err(Failure::new("setup", "only solo actions are judged alone")),
         }
-        self.intent = None;
+        self.env.intent = None;
         Ok(())
     }
 
@@ -363,7 +365,7 @@ impl World {
                 matches!(request.action, Action::CreateTenant { .. })
                     || !request
                         .tenant
-                        .is_some_and(|tenant| self.tenants[tenant].purged)
+                        .is_some_and(|tenant| self.env.tenants[tenant].purged)
             }));
         }
         let before: Vec<Option<bool>> = prepared
@@ -381,6 +383,7 @@ impl World {
             .filter_map(|(index, part)| part.as_ref().map(|part| (index, part)))
             .collect();
         let replies = self
+            .env
             .sched
             .run(
                 racing
@@ -411,7 +414,7 @@ impl World {
                 None => None,
             });
         }
-        self.coverage.insert("concurrent-round");
+        self.env.coverage.insert("concurrent-round");
         self.reconcile(&prepared, &answered).await?;
         for ((part, reply), before) in prepared.iter().zip(&answered).zip(&before) {
             let (Some(part), Some(reply)) = (part, reply) else {
@@ -429,10 +432,10 @@ impl World {
                 counts
             });
         if approvals.values().any(|count| *count > 1) {
-            self.coverage.insert("concurrent-approve");
+            self.env.coverage.insert("concurrent-approve");
         }
-        self.shared.background.settle().await;
-        self.steps += 1;
+        self.env.shared.background.settle().await;
+        self.env.steps += 1;
         Ok(prepared.iter().map(Option::is_some).collect())
     }
 
@@ -462,18 +465,18 @@ impl World {
                             ),
                         ));
                     };
-                    match self.tenants.iter().position(|tenant| &tenant.id == id) {
-                        Some(index) if self.tenants[index].purged => {
-                            self.tenants[index] = TenantModel::genesis(
+                    match self.env.tenants.iter().position(|tenant| &tenant.id == id) {
+                        Some(index) if self.env.tenants[index].purged => {
+                            self.env.tenants[index] = TenantModel::genesis(
                                 id.clone(),
                                 genesis_of(reply)?,
                                 *actor,
                                 created_by,
                             );
                             self.expect_created(id, created_by);
-                            self.coverage.insert("purged-id-reused");
+                            self.env.coverage.insert("purged-id-reused");
                         }
-                        Some(index) if self.tenants[index].created_by != created_by => {
+                        Some(index) if self.env.tenants[index].created_by != created_by => {
                             return Err(Failure::new(
                                 "tenant-id-taken",
                                 format!(
@@ -483,10 +486,10 @@ impl World {
                             ));
                         }
                         Some(_) => {
-                            self.coverage.insert("tenant-retry");
+                            self.env.coverage.insert("tenant-retry");
                         }
                         None => {
-                            self.tenants.push(TenantModel::genesis(
+                            self.env.tenants.push(TenantModel::genesis(
                                 id.clone(),
                                 genesis_of(reply)?,
                                 *actor,
@@ -497,8 +500,10 @@ impl World {
                     }
                 }
                 Some(Intent::Deployment { tenant, deployment }) if ok(reply) => {
-                    let deployments =
-                        format!("/api/v1/tenants/{}/deployments", self.tenants[*tenant].id);
+                    let deployments = format!(
+                        "/api/v1/tenants/{}/deployments",
+                        self.env.tenants[*tenant].id
+                    );
                     let committed = self
                         .commit_created(
                             part.replica,
@@ -509,17 +514,17 @@ impl World {
                         .await?;
                     if ok(&committed) {
                         let id = id_of(&committed)?;
-                        self.tenants[*tenant].record_deployment(id, deployment);
+                        self.env.tenants[*tenant].record_deployment(id, deployment);
                     }
                 }
                 _ => {
                     if matches!(part.action, Action::CreateTenant { .. }) {
                         match reply.code() {
                             Some("tenant-id-taken") => {
-                                self.coverage.insert("tenant-id-taken");
+                                self.env.coverage.insert("tenant-id-taken");
                             }
                             Some("invalid-grant") => {
-                                self.coverage.insert("grant-refused");
+                                self.env.coverage.insert("grant-refused");
                             }
                             _ => {}
                         }
@@ -540,7 +545,7 @@ impl World {
         before: Option<bool>,
     ) -> Result<(), Failure> {
         if crate::base::failure::refreshing(reply) {
-            self.coverage.insert("session-refreshing");
+            self.env.coverage.insert("session-refreshing");
             return Ok(());
         }
         let Some(tenant) = part.tenant else {
@@ -557,7 +562,7 @@ impl World {
                     "{:?} succeeded for {:?}, who administers {} neither before nor after the race: {}",
                     kind(&part.action),
                     part.actor,
-                    self.tenants[tenant].id,
+                    self.env.tenants[tenant].id,
                     reply.body
                 ),
             ));
@@ -566,7 +571,7 @@ impl World {
             return Ok(());
         };
         let code = reply.code();
-        let keeps = self.tenants[tenant]
+        let keeps = self.env.tenants[tenant]
             .deployment(version)
             .and_then(|deployment| deployment.access.get(&part.actor))
             == Some(&Role::Administrator);
@@ -575,16 +580,16 @@ impl World {
                 "approver-locked-out",
                 format!(
                     "{:?} approved v{version} of {} out of its own access in a race",
-                    part.actor, self.tenants[tenant].id
+                    part.actor, self.env.tenants[tenant].id
                 ),
             ));
         }
         match (reply.status, code) {
             (409, Some("approver-locked-out")) => {
-                self.coverage.insert("lockout-refused");
+                self.env.coverage.insert("lockout-refused");
             }
             (409, Some("domain-taken")) => {
-                self.coverage.insert("domain-taken");
+                self.env.coverage.insert("domain-taken");
             }
             _ => {}
         }
