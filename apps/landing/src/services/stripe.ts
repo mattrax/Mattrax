@@ -29,6 +29,13 @@ export function stripePriceIds(stripe: Stripe): Promise<StripePriceIds> {
   return pending;
 }
 
+export function stripeApiKey(configured: string | undefined, development: boolean): string {
+  const key = configured?.trim();
+  if (key) return key;
+  if (development) return "sk_test_local_placeholder";
+  throw new Error("STRIPE_API_KEY is not set.");
+}
+
 export class StripeClient extends Context.Service<StripeClient, Stripe>()("mattrax/services/StripeClient") {
   static readonly layer = (apiKey: string) =>
     Layer.succeed(StripeClient, new Stripe(apiKey, { httpClient: Stripe.createFetchHttpClient() }));
