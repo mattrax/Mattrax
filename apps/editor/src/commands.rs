@@ -1,16 +1,18 @@
+//! The editor's commands and their shortcuts.
+
 use std::sync::OnceLock;
 
-use rune::{App, El, Keymap, MenuItem, Tx};
-use rune_kit::{Kit, Menu, MenuItem as PopupItem, Placement};
-
-use crate::chrome;
-use crate::state::{Popup, Route, State, Template, View};
-use crate::view::Ctx;
+use rune::Keymap;
 
 pub const MAC: bool = cfg!(target_os = "macos");
 
-const DOCS: &str = "https://mattrax.app/docs";
-const ISSUES: &str = "https://github.com/mattrax/Mattrax/issues";
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Availability {
+    pub document: bool,
+    pub dirty: bool,
+    pub folder: bool,
+    pub files: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
@@ -217,175 +219,6 @@ pub fn sidebar_shortcut() -> &'static str {
     LABEL.get_or_init(|| shortcut_label("mod+b", MAC).leak())
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Availability {
-    pub document: bool,
-    pub dirty: bool,
-    pub folder: bool,
-    pub files: usize,
-}
-
-impl Availability {
-    pub fn of(s: &State) -> Self {
-        let document = s.route == Route::Document && s.doc.is_some();
-        Self {
-            document,
-            dirty: document && s.doc.as_ref().is_some_and(|doc| doc.dirty),
-            folder: s.workspace.is_some(),
-            files: s
-                .workspace
-                .as_ref()
-                .map_or(0, |workspace| 1 + workspace.policies.len()),
-        }
-    }
-}
-
-pub fn enabled(cmd: Cmd, a: Availability) -> bool {
-    match cmd {
-        Cmd::Save => a.document && a.dirty,
-        Cmd::SaveAs
-        | Cmd::Form
-        | Cmd::Source
-        | Cmd::ToggleDetails
-        | Cmd::ToggleProblems
-        | Cmd::Target
-        | Cmd::FilterDefinitions => a.document,
-        Cmd::Close => a.document || a.folder,
-        Cmd::NextFile | Cmd::PreviousFile => a.files > 1,
-        _ => true,
-    }
-}
-
-pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
-    match cmd {
-        Cmd::New => s.toggle_popup(Popup::New),
-        Cmd::NewApple => s.new_document(Template::AppleYaml),
-        Cmd::NewWindows => s.new_document(Template::Windows),
-        Cmd::NewAndroid => s.new_document(Template::Android),
-        Cmd::Open if MAC => s.ask_open_any(tx),
-        Cmd::Open => s.toggle_popup(Popup::Open),
-        Cmd::OpenFolder => s.ask_open_folder(tx),
-        Cmd::OpenDeclaration => s.ask_open(tx, true),
-        Cmd::Close => s.close_document(),
-        Cmd::Save => s.save(tx),
-        Cmd::SaveAs => s.save_as(tx),
-        Cmd::Form => s.view = View::Form,
-        Cmd::Source => s.view = View::Source,
-        Cmd::ToggleSidebar => s.sidebar.toggle(),
-        Cmd::ToggleDetails => s.inspector.toggle(),
-        Cmd::ToggleProblems => s.toggle_problems(),
-        Cmd::Target => s.toggle_popup(Popup::Target),
-        Cmd::FilterDefinitions => s.focus_filter(tx),
-        Cmd::Home => s.show_home(),
-        Cmd::NextFile => s.step_file(true),
-        Cmd::PreviousFile => s.step_file(false),
-        Cmd::Documentation => {
-            let _ = tx.open_url(DOCS);
-        }
-        Cmd::ReportIssue => {
-            let _ = tx.open_url(ISSUES);
-        }
-    }
-}
-
-pub fn actions(root: El) -> El {
-    commands().fold(root, |root, cmd| {
-        root.on_action_id::<State>(cmd.id(), move |s: &mut State, tx: &mut Tx| {
-            let on = enabled(cmd, Availability::of(s));
-            if on {
-                run(s, cmd, tx);
-            }
-            on
-        })
-    })
-}
-
-pub fn install(app: App<State>) -> App<State> {
-    let frame = chrome::plan(chrome::platform(), false);
-    let app = app.titlebar(chrome::titlebar(frame)).keymap(keymap());
-    if !MAC {
-        return app;
-    }
-    native_items(Availability::default())
-        .into_iter()
-        .fold(app.standard_menus(), App::menu_item)
-}
-
-pub fn native_items(a: Availability) -> Vec<MenuItem<State>> {
-    MENUS
-        .iter()
-        .flat_map(|group| {
-            group
-                .rows
-                .iter()
-                .map(move |row| native_item(group.title, *row, a))
-        })
-        .collect()
-}
-
-fn native_item(title: &'static str, row: Row, a: Availability) -> MenuItem<State> {
-    match row {
-        Row::Separator => MenuItem::separator().menu(title),
-        Row::Item(label, cmd, key) => {
-            let item =
-                MenuItem::with_action(label, move |s: &mut State, tx: &mut Tx| run(s, cmd, tx))
-                    .menu(title)
-                    .id(cmd.id())
-                    .enabled(enabled(cmd, a));
-            if key.is_empty() {
-                item
-            } else {
-                item.key_equivalent(key.parse().expect("valid shortcut"))
-            }
-        }
-    }
-}
-
-pub fn app_menu(s: &State, ctx: &mut Ctx) -> El {
-    let k: &Kit = ctx.k;
-    let a = Availability::of(s);
-    let open = s.open_popup == Some(Popup::AppMenu);
-    let button = rune_kit::IconButton::new(&rune_theme_opencode::icons::MENU)
-        .variant(rune_kit::IconButtonVariant::GhostMuted)
-        .label("Menu")
-        .help("Menu")
-        .on_press(|s: &mut State| s.toggle_popup(Popup::AppMenu))
-        .build(k)
-        .expanded(open);
-    let mut menu = Menu::new("app-menu")
-        .trigger(button)
-        .placement(Placement::BottomStart)
-        .min_width(220.0)
-        .open(open)
-        .on_close(|s: &mut State| s.close_popup());
-    for (index, group) in MENUS.iter().enumerate() {
-        if index > 0 {
-            menu = menu.separator();
-        }
-        menu = menu.group_label(group.title);
-        for row in group.rows {
-            menu = match *row {
-                Row::Separator => menu.separator(),
-                Row::Item(label, cmd, key) => {
-                    menu.item(popup_item(label, cmd, key, enabled(cmd, a)))
-                }
-            };
-        }
-    }
-    menu.build(k, &mut *ctx.layer)
-}
-
-fn popup_item(label: &str, cmd: Cmd, key: &str, on: bool) -> PopupItem {
-    let item = PopupItem::new(label)
-        .disabled(!on)
-        .on_select_tx(move |s: &mut State, tx: &mut Tx| run(s, cmd, tx));
-    if key.is_empty() {
-        item
-    } else {
-        item.shortcut(shortcut_label(key, MAC))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,23 +254,5 @@ mod tests {
             1 + usize::from(cmd) + usize::from(alt) + usize::from(shift)
         );
         assert_eq!(other.contains("Ctrl"), cmd);
-    }
-
-    #[tear_pbt::test]
-    fn save_is_only_offered_for_a_dirty_open_document(
-        document: bool,
-        dirty: bool,
-        folder: bool,
-        files: usize,
-    ) {
-        let availability = Availability {
-            document,
-            dirty,
-            folder,
-            files,
-        };
-        if enabled(Cmd::Save, availability) {
-            assert!(document && dirty);
-        }
     }
 }

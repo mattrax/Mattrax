@@ -2,14 +2,8 @@
 
 use mttx_definitions::Scope;
 use mttx_policy::{DocumentKind, Platform, Target};
-use rune::{El, TextEdit, Tx, col, icon, row};
-use rune_kit::{Button, ButtonVariant, Popover, Select, TextInput};
-use rune_theme_opencode::icons;
+use rune::TextEdit;
 use serde_json::Value;
-
-use crate::state::{Popup, State};
-use crate::ui;
-use crate::view::Ctx;
 
 pub struct TargetForm {
     pub platform: String,
@@ -240,79 +234,6 @@ pub fn fields_for(kind: DocumentKind) -> &'static [&'static str] {
         DocumentKind::WindowsPolicy => WINDOWS_FIELDS,
         DocumentKind::AndroidPolicy => ANDROID_FIELDS,
     }
-}
-
-pub fn control(s: &State, ctx: &mut Ctx, kind: DocumentKind) -> El {
-    let k = ctx.k;
-    let chip = Button::new(s.target.summary(kind))
-        .variant(ButtonVariant::Ghost)
-        .leading(icon(&icons::MONITOR, 16.0).color(k.c.icon_muted))
-        .trailing(icon(&icons::OUTLINE_CHEVRON_DOWN, 16.0).color(k.c.icon_muted))
-        .on_press(|s: &mut State| s.toggle_popup(Popup::Target))
-        .build(k);
-    let body = popover_body(s, ctx, fields_for(kind));
-    Popover::new("target")
-        .trigger(chip)
-        .title("Target")
-        .open(s.open_popup == Some(Popup::Target))
-        .on_close(|s: &mut State| s.close_popup())
-        .min_width(346.0)
-        .child(body)
-        .build(k, &mut *ctx.layer)
-}
-
-fn popover_body(s: &State, ctx: &mut Ctx, fields: &[&str]) -> El {
-    let k = ctx.k;
-    let mut body = col().w_full().gap(8.0);
-    for field in fields {
-        let control = if *field == "os_version" {
-            os_version(s, ctx)
-        } else {
-            select(s, ctx, field)
-        };
-        body = body.child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .items_center()
-                .child(ui::label(k, label(field)).w(140.0))
-                .child(control.w(170.0)),
-        );
-    }
-    body
-}
-
-fn os_version(s: &State, ctx: &mut Ctx) -> El {
-    TextInput::new(&s.target.os_version)
-        .placeholder("15.0 or >=14")
-        .on_edit(|s: &mut State| &mut s.target.os_version)
-        .on_change(|s: &mut State, _tx: &mut Tx| s.recheck())
-        .build(ctx.k)
-}
-
-fn select(s: &State, ctx: &mut Ctx, field: &str) -> El {
-    let field = field.to_owned();
-    let open = s.open_select.as_deref() == Some(field.as_str());
-    let toggle = field.clone();
-    let choose = field.clone();
-    let values = options(&field);
-    let labels: Vec<String> = values.iter().map(|value| option_label(value)).collect();
-    let current = option_label(s.target.value(&field));
-    Select::new(field.clone(), labels.as_slice())
-        .label(label(&field))
-        .current(Some(current.as_str()))
-        .open(open)
-        .on_toggle(move |s: &mut State| s.toggle_select(&toggle))
-        .on_close(|s: &mut State| s.open_select = None)
-        .on_choose(move |s: &mut State, picked: &str, _tx: &mut Tx| {
-            if let Some(value) = options(&choose)
-                .iter()
-                .find(|value| option_label(value) == picked)
-            {
-                s.set_target(&choose, value);
-            }
-        })
-        .build(ctx.k, &mut *ctx.layer)
 }
 
 impl TargetForm {

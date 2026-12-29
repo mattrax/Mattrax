@@ -18,9 +18,6 @@ use mttx_config::{
 use mttx_definitions::Source;
 use mttx_domain::{SystemClock, SystemEntropy};
 use mttx_egress::{Egress, Error as EgressError, Policy, Request, ReqwestEgress, SendFuture};
-use rune::{AppHandle, Tx};
-
-use crate::state::State;
 
 pub enum Origin {
     Standalone,
@@ -119,7 +116,7 @@ fn load(mut resolved: Resolved) -> Result<Vec<Source>, String> {
 }
 
 /// The definitions of `origin`, loaded on the calling thread.
-fn run(origin: Origin) -> Result<Vec<Source>, String> {
+pub fn run(origin: Origin) -> Result<Vec<Source>, String> {
     match origin {
         Origin::Standalone => standalone_resolved().and_then(load),
         Origin::Folder(resolved) => load(*resolved),
@@ -161,25 +158,6 @@ pub fn preload(initial: Option<&Path>) -> Option<Preload> {
         standalone,
         receiver,
     })
-}
-
-/// Loads `origin`'s definitions on a background thread and hands the result to `finish_definitions`.
-/// A `preloaded` load is awaited first; if it failed to report, `origin` is loaded instead.
-pub fn spawn(
-    handle: AppHandle<State>,
-    generation: u64,
-    origin: Origin,
-    preloaded: Option<Receiver<Result<Vec<Source>, String>>>,
-) {
-    thread::spawn(move || {
-        let result = match preloaded.map(|receiver| receiver.recv()) {
-            Some(Ok(result)) => result,
-            Some(Err(_)) | None => run(origin),
-        };
-        handle.update(move |state: &mut State, _tx: &mut Tx| {
-            state.finish_definitions(generation, result);
-        });
-    });
 }
 
 /// The network seam, built on first use: a cached definition source never sends a request, so the

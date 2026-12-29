@@ -6,22 +6,25 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mttx_config::{DiskFiles, PolicyEntry, Resolved, discover, resolve};
 use mttx_definitions::{Scope, Setting, Source};
 use mttx_policy::{Catalog, DocumentKind, Edit, Target};
-use mttx_source::Diagnostic;
-use rune::{AppHandle, FileDialogOptions, FileDialogResult, Image, ImageCache, TextEdit, Tx};
+use mttx_source::{Diagnostic, Node, NodeKind, Span};
+use rune::{
+    AppHandle, FileDialogOptions, FileDialogResult, Image, ImageCache, MenuItem, TextEdit, Tx,
+};
 use rune_kit::shell::PaneState;
 use serde_json::{Map, Value};
 
+use crate::commands::{self, Availability, Cmd, MAC};
 use crate::definitions::{self, Origin, Overlay, Preload};
 use crate::document::{self, Doc, Kind, Problem};
 use crate::edits;
-use crate::form::{self, Section};
-use crate::menus::{self, Availability, Cmd, MAC};
+use crate::forms::{self, Section};
 use crate::recents::{self, RecentKind, Recents};
 use crate::target::TargetForm;
 
@@ -119,12 +122,14 @@ fn entry_target(entry: &PolicyEntry) -> Target {
     }
 }
 
+pub const INSPECTOR_SECTION: &str = "inspector:section";
+
 const WORDMARK: &[u8] = include_bytes!("../assets/mattrax-wordmark.png");
 
 /// How long the window waits, when it opens, for definitions preloaded from the command line.
 const PRELOAD_WAIT: Duration = Duration::from_millis(250);
 
-struct PendingDefinitions {
+pub(crate) struct PendingDefinitions {
     generation: u64,
     origin: Origin,
     receiver: Receiver<Result<Vec<Source>, String>>,
@@ -144,42 +149,45 @@ pub struct Status {
 }
 
 pub struct State {
-    pub handle: Option<AppHandle<State>>,
-    pub preload: Option<Preload>,
-    pending: Option<PendingDefinitions>,
-    pub sidebar: PaneState,
-    pub inspector: PaneState,
-    pub view: View,
-    pub workspace: Option<Workspace>,
-    pub doc: Option<Doc>,
-    pub target: TargetForm,
-    pub catalog: Catalog,
-    pub defs: Defs,
-    pub generation: u64,
-    pub definitions_root: Option<PathBuf>,
-    pub library_query: TextEdit,
-    pub buffers: BTreeMap<String, TextEdit>,
-    pub editing: Option<String>,
-    pub source: TextEdit,
-    pub focus: Option<String>,
-    pub open_select: Option<String>,
-    pub extra: Vec<String>,
-    pub open_popup: Option<Popup>,
-    pub collapsed: BTreeSet<String>,
-    pub show_all: BTreeSet<String>,
-    pub problems_open: bool,
-    pub problems_height: f32,
-    pub line: Option<usize>,
-    pub status: Status,
-    pub form: Vec<Section>,
-    pub problems: Vec<Problem>,
-    pub images: Option<ImageCache>,
-    pub wordmark: Option<Image>,
-    pub route: Route,
-    pub recents: Recents,
-    recents_file: Option<PathBuf>,
-    menu: Cell<Option<Availability>>,
-    counter: u64,
+    pub(crate) handle: Option<AppHandle<State>>,
+    pub(crate) preload: Option<Preload>,
+    pub(crate) pending: Option<PendingDefinitions>,
+    pub(crate) sidebar: PaneState,
+    pub(crate) inspector: PaneState,
+    pub(crate) view: View,
+    pub(crate) workspace: Option<Workspace>,
+    pub(crate) doc: Option<Doc>,
+    pub(crate) target: TargetForm,
+    pub(crate) catalog: Catalog,
+    pub(crate) defs: Defs,
+    pub(crate) generation: u64,
+    pub(crate) definitions_root: Option<PathBuf>,
+    pub(crate) library_query: TextEdit,
+    pub(crate) buffers: BTreeMap<String, TextEdit>,
+    pub(crate) editing: Option<String>,
+    pub(crate) source: TextEdit,
+    pub(crate) focus: Option<String>,
+    pub(crate) open_select: Option<String>,
+    pub(crate) extra: Vec<String>,
+    pub(crate) open_popup: Option<Popup>,
+    pub(crate) collapsed: BTreeSet<String>,
+    pub(crate) show_all: BTreeSet<String>,
+    pub(crate) problems_open: bool,
+    pub(crate) problems_height: f32,
+    pub(crate) line: Option<usize>,
+    pub(crate) status: Status,
+    pub(crate) form: Vec<Section>,
+    pub(crate) problems: Vec<Problem>,
+    pub(crate) images: Option<ImageCache>,
+    pub(crate) wordmark: Option<Image>,
+    pub(crate) route: Route,
+    pub(crate) recents: Recents,
+    pub(crate) recents_file: Option<PathBuf>,
+    pub(crate) menu: Cell<Option<Availability>>,
+    pub(crate) counter: u64,
+    pub(crate) outdated: bool,
+    pub(crate) watch_token: u64,
+    pub(crate) watch: Arc<AtomicU64>,
 }
 
 impl State {
@@ -190,7 +198,7 @@ impl State {
             preload: None,
             pending: None,
             sidebar: PaneState::new(248.0).range(200.0, 380.0),
-            inspector: PaneState::new(320.0).range(260.0, 520.0).collapsed(),
+            inspector: PaneState::new(336.0).range(276.0, 536.0).collapsed(),
             view: View::Form,
             workspace: None,
             doc: None,
@@ -207,7 +215,7 @@ impl State {
             open_select: None,
             extra: Vec::new(),
             open_popup: None,
-            collapsed: BTreeSet::from([crate::inspector::SECTION_KEY.to_owned()]),
+            collapsed: BTreeSet::from([INSPECTOR_SECTION.to_owned()]),
             show_all: BTreeSet::new(),
             problems_open: false,
             problems_height: 200.0,
@@ -222,6 +230,9 @@ impl State {
             recents_file: None,
             menu: Cell::new(None),
             counter: 0,
+            outdated: false,
+            watch_token: 0,
+            watch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -270,14 +281,14 @@ impl State {
         };
         match pending.receiver.recv_timeout(PRELOAD_WAIT) {
             Ok(result) => self.finish_definitions(pending.generation, result),
-            Err(RecvTimeoutError::Timeout) => definitions::spawn(
+            Err(RecvTimeoutError::Timeout) => Self::spawn_definitions(
                 handle,
                 pending.generation,
                 pending.origin,
                 Some(pending.receiver),
             ),
             Err(RecvTimeoutError::Disconnected) => {
-                definitions::spawn(handle, pending.generation, pending.origin, None);
+                Self::spawn_definitions(handle, pending.generation, pending.origin, None);
             }
         }
     }
@@ -349,7 +360,7 @@ impl State {
             }
             None => {
                 if let Some(handle) = self.handle.clone() {
-                    definitions::spawn(handle, self.generation, origin, None);
+                    Self::spawn_definitions(handle, self.generation, origin, None);
                 }
             }
         }
@@ -360,23 +371,81 @@ impl State {
         self.close_popup();
     }
 
-    /// Brings the macOS menu bar's enabled items up to date with the window. Called each
-    /// frame, and retried until the event loop accepts the menu.
-    pub fn sync_menu(&self) {
-        if !MAC {
-            return;
+    pub fn availability(&self) -> Availability {
+        let document = self.route == Route::Document && self.doc.is_some();
+        Availability {
+            document,
+            dirty: document && self.doc.as_ref().is_some_and(|doc| doc.dirty),
+            folder: self.workspace.is_some(),
+            files: self
+                .workspace
+                .as_ref()
+                .map_or(0, |workspace| 1 + workspace.policies.len()),
         }
-        let availability = Availability::of(self);
+    }
+
+    pub fn sync_menus(
+        &self,
+        availability: Availability,
+        items: impl FnOnce() -> Vec<MenuItem<State>>,
+    ) {
         if self.menu.get() == Some(availability) {
             return;
         }
         let synced = self
             .handle
             .as_ref()
-            .is_some_and(|handle| handle.set_menu(menus::native_items(availability)).is_ok());
+            .is_some_and(|handle| handle.set_menu(items()).is_ok());
         if synced {
             self.menu.set(Some(availability));
         }
+    }
+
+    pub fn set_view(&mut self, view: View) {
+        self.view = view;
+    }
+
+    pub fn toggle_sidebar(&mut self) {
+        self.sidebar.toggle();
+    }
+
+    pub fn toggle_inspector(&mut self) {
+        self.inspector.toggle();
+    }
+
+    pub fn sidebar_mut(&mut self) -> &mut PaneState {
+        &mut self.sidebar
+    }
+
+    pub fn inspector_mut(&mut self) -> &mut PaneState {
+        &mut self.inspector
+    }
+
+    pub fn target_os_version(&mut self) -> &mut TextEdit {
+        &mut self.target.os_version
+    }
+
+    pub fn source_edit(&mut self) -> &mut TextEdit {
+        &mut self.source
+    }
+
+    pub fn library_filter_mut(&mut self) -> &mut TextEdit {
+        &mut self.library_query
+    }
+
+    pub fn clear_library_filter(&mut self) {
+        self.library_query = TextEdit::new("");
+    }
+
+    pub fn editing_buffer(&mut self, pointer: &str) -> &mut TextEdit {
+        self.editing = Some(pointer.to_owned());
+        self.buffers
+            .entry(pointer.to_owned())
+            .or_insert_with(|| TextEdit::new(""))
+    }
+
+    pub fn close_select(&mut self) {
+        self.open_select = None;
     }
 
     pub fn focus_filter(&mut self, tx: &mut Tx) {
@@ -582,10 +651,18 @@ impl State {
                 self.source = TextEdit::new(doc.text.clone());
                 self.inform(format!("Opened {}", self.opened_label(&path)));
                 self.target = self.entry_target_form(&path);
+                let saved_bytes = doc.pristine.clone();
                 self.doc = Some(doc);
                 self.reset_document();
                 self.route = Route::Document;
+                self.outdated = false;
                 self.recheck();
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.capture_baseline_json();
+                }
+                if let Some(bytes) = saved_bytes {
+                    self.watch_document(path.clone(), &bytes);
+                }
                 true
             }
             Err(error) => {
@@ -605,7 +682,17 @@ impl State {
     }
 
     pub fn new_document(&mut self, template: Template) {
+        let editing_config = self.workspace.as_ref().is_some_and(|workspace| {
+            self.doc.as_ref().and_then(|doc| doc.path.as_deref())
+                == Some(workspace.config.as_path())
+        });
+        if editing_config && self.workspace.is_some() && self.new_folder_policy(template) {
+            return;
+        }
         if !self.may_replace() {
+            return;
+        }
+        if self.workspace.is_some() && self.new_folder_policy(template) {
             return;
         }
         let (kind, text) = match template {
@@ -613,6 +700,8 @@ impl State {
             Template::Windows => (DocumentKind::WindowsPolicy, "scope: device\nsettings: {}\n"),
             Template::Android => (DocumentKind::AndroidPolicy, "{}\n"),
         };
+        self.stop_watching();
+        self.outdated = false;
         self.source = TextEdit::new(text);
         self.doc = Some(Doc::unsaved(Kind::Policy(kind), text.to_owned()));
         self.reset_document();
@@ -622,6 +711,129 @@ impl State {
             self.load_definitions(self.definitions_root.clone());
         }
         self.recheck();
+    }
+
+    fn new_folder_policy(&mut self, template: Template) -> bool {
+        let Some(config) = self
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.config.clone())
+        else {
+            return false;
+        };
+        let Some(root) = config.parent().map(Path::to_path_buf) else {
+            return false;
+        };
+        let (kind, base_name, text) = match template {
+            Template::AppleYaml => (
+                DocumentKind::AppleYaml,
+                "new-apple-policy.yaml",
+                "name: New profile\npayloads: []\n",
+            ),
+            Template::Windows => (
+                DocumentKind::WindowsPolicy,
+                "new-windows-policy.yaml",
+                "scope: device\nsettings: {}\n",
+            ),
+            Template::Android => (
+                DocumentKind::AndroidPolicy,
+                "new-android-policy.yaml",
+                "{}
+",
+            ),
+        };
+        let dir = root.join("policies");
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.fail(format!("Could not create policies folder: {error}"));
+            return false;
+        }
+        let mut path = dir.join(base_name);
+        let stem = Path::new(base_name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("policy");
+        let extension = Path::new(base_name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("yaml");
+        let mut suffix = 2;
+        while path.exists() {
+            path = dir.join(format!("{stem}-{suffix}.{extension}"));
+            suffix += 1;
+        }
+        if let Err(error) = std::fs::write(&path, text) {
+            self.fail(format!("Could not create {}: {error}", self.shown(&path)));
+            return false;
+        }
+        let relative = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        let entry = serde_json::json!({ "path": relative });
+        let config_open =
+            self.doc.as_ref().and_then(|doc| doc.path.as_deref()) == Some(config.as_path());
+        let updated = if config_open {
+            let Some(doc) = self.doc.as_ref() else {
+                return false;
+            };
+            let edit = match doc.json.pointer("/policies") {
+                Some(Value::Array(_)) => edits::push(&doc.json, "/policies", entry),
+                Some(_) => {
+                    self.fail("`policies` in mattrax.yaml is not a list".to_owned());
+                    return false;
+                }
+                None => edits::insert_path(&doc.json, "/policies", Value::Array(vec![entry])),
+            };
+            self.apply(edit);
+            self.write(config.clone());
+            true
+        } else {
+            let Ok(old) = std::fs::read_to_string(&config) else {
+                self.fail(format!("Could not read {}", self.shown(&config)));
+                return false;
+            };
+            let pushed = mttx_policy::apply_edit(
+                DocumentKind::AndroidPolicy,
+                &old,
+                &Edit::Push {
+                    pointer: "/policies".to_owned(),
+                    value: entry.clone(),
+                },
+            );
+            let edited = pushed.or_else(|_| {
+                mttx_policy::apply_edit(
+                    DocumentKind::AndroidPolicy,
+                    &old,
+                    &Edit::Insert {
+                        pointer: String::new(),
+                        key: "policies".to_owned(),
+                        value: Value::Array(vec![entry]),
+                    },
+                )
+            });
+            match edited {
+                Ok(text) => match std::fs::write(&config, text) {
+                    Ok(()) => {
+                        self.workspace = Some(Workspace::load(config.clone(), None));
+                        true
+                    }
+                    Err(error) => {
+                        self.fail(format!("Could not update {}: {error}", self.shown(&config)));
+                        false
+                    }
+                },
+                Err(error) => {
+                    self.fail(format!("Could not update {}: {error}", self.shown(&config)));
+                    false
+                }
+            }
+        };
+        if !updated {
+            return true;
+        }
+        self.load_file(path, Kind::Policy(kind));
+        true
     }
 
     fn reset_document(&mut self) {
@@ -640,6 +852,8 @@ impl State {
             self.fail(message);
             return;
         }
+        self.stop_watching();
+        self.outdated = false;
         self.workspace = None;
         self.doc = None;
         self.route = Route::Home;
@@ -651,6 +865,13 @@ impl State {
     }
 
     pub fn save(&mut self, tx: &mut Tx) {
+        if self.outdated {
+            self.fail(
+                "The file changed on disk since it was opened. Reload it before saving to avoid overwriting changes."
+                    .to_owned(),
+            );
+            return;
+        }
         match self.doc.as_ref().map(|doc| doc.path.clone()) {
             Some(Some(path)) => self.write(path),
             Some(None) => self.save_as(tx),
@@ -680,10 +901,9 @@ impl State {
         let bytes = doc.text.clone().into_bytes();
         match std::fs::write(&path, &bytes) {
             Ok(()) => {
-                doc.path = Some(path.clone());
-                doc.pristine = Some(bytes);
-                doc.dirty = false;
-                doc.signed = false;
+                doc.mark_saved(path.clone(), bytes.clone());
+                self.outdated = false;
+                self.watch_document(path.clone(), &bytes);
                 self.inform(format!("Saved {}", self.shown(&path)));
                 self.recheck();
             }
@@ -750,6 +970,10 @@ impl State {
 
     pub fn toggle_problems(&mut self) {
         self.problems_open = !self.problems_open;
+    }
+
+    pub fn problems_height(&self) -> f32 {
+        self.problems_height
     }
 
     pub fn resize_problems(&mut self, height: f32) {
@@ -821,9 +1045,171 @@ impl State {
                 }
                 self.source = TextEdit::new(text);
                 self.recheck();
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.sync_dirty_from_json();
+                }
             }
             Err(error) => self.fail(error),
         }
+    }
+
+    fn stop_watching(&mut self) {
+        self.watch_token = self.watch.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    }
+
+    fn watch_document(&mut self, path: PathBuf, bytes: &[u8]) {
+        self.stop_watching();
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        let token = self.watch_token;
+        let watch = self.watch.clone();
+        let mut last = Some(file_hash(bytes));
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(400));
+                if watch.load(Ordering::SeqCst) != token {
+                    break;
+                }
+                let current = std::fs::read(&path).ok();
+                let hash = current.as_deref().map(file_hash);
+                if hash == last {
+                    continue;
+                }
+                last = hash;
+                let changed_path = path.clone();
+                let changed = current;
+                handle.update(move |state: &mut State, _tx: &mut Tx| {
+                    if state.watch_token == token {
+                        state.disk_changed(&changed_path, changed);
+                    }
+                });
+            }
+        });
+    }
+
+    fn disk_changed(&mut self, path: &Path, bytes: Option<Vec<u8>>) {
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        if doc.path.as_deref() != Some(path) {
+            return;
+        }
+        let kind = doc.kind;
+        let dirty = doc.dirty;
+        match bytes {
+            Some(bytes) if !dirty => {
+                let doc = Doc::open(path.to_path_buf(), kind, bytes.clone());
+                self.source = TextEdit::new(doc.text.clone());
+                self.doc = Some(doc);
+                self.outdated = false;
+                self.recheck();
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.capture_baseline_json();
+                }
+                self.watch_document(path.to_path_buf(), &bytes);
+                self.inform(format!("Reloaded {} from disk", self.shown(path)));
+            }
+            Some(_) => {
+                self.outdated = true;
+                self.inform(format!("{} changed on disk", self.shown(path)));
+            }
+            None => {
+                self.outdated = true;
+                self.fail(format!("{} was deleted on disk", self.shown(path)));
+            }
+        }
+    }
+
+    pub fn reload_from_disk(&mut self) {
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        let Some(path) = doc.path.clone() else {
+            return;
+        };
+        let kind = doc.kind;
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let doc = Doc::open(path.clone(), kind, bytes.clone());
+                self.source = TextEdit::new(doc.text.clone());
+                self.doc = Some(doc);
+                self.outdated = false;
+                self.recheck();
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.capture_baseline_json();
+                }
+                self.watch_document(path.clone(), &bytes);
+                self.inform(format!("Reloaded {} from disk", self.shown(&path)));
+            }
+            Err(error) => self.fail(format!("Could not read {}: {error}", self.shown(&path))),
+        }
+    }
+
+    fn document_dir(&self) -> Option<PathBuf> {
+        self.doc
+            .as_ref()?
+            .path
+            .as_ref()?
+            .parent()
+            .map(Path::to_path_buf)
+    }
+
+    pub fn set_file_reference(&mut self, pointer: &str, path: &str) {
+        let path = path.trim();
+        if path.is_empty() {
+            self.set_at(pointer, None);
+        } else {
+            self.set_at(pointer, Some(serde_json::json!({ "$file": path })));
+        }
+    }
+
+    pub fn ask_file_reference(&mut self, pointer: &str, tx: &mut Tx) {
+        let pointer = pointer.to_owned();
+        tx.open_file(
+            FileDialogOptions::new(),
+            move |s: &mut State, result: FileDialogResult, _tx: &mut Tx| match result {
+                Ok(Some(path)) => {
+                    let rel = s.relative_to_document(&path);
+                    s.set_file_reference(&pointer, &rel);
+                }
+                Ok(None) => {}
+                Err(error) => s.fail(format!("Could not choose a file: {error:?}")),
+            },
+        );
+    }
+
+    fn relative_to_document(&self, path: &Path) -> String {
+        let Some(dir) = self.document_dir() else {
+            return path.display().to_string();
+        };
+        let dir = dir.canonicalize().unwrap_or(dir);
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        match path.strip_prefix(&dir) {
+            Ok(relative) => relative.display().to_string(),
+            Err(_) => path.display().to_string(),
+        }
+    }
+
+    pub fn toggle_os_management(&mut self, pointer: &str) {
+        if self.value(pointer).is_some() {
+            self.set_at(pointer, None);
+            return;
+        }
+        let value = match pointer {
+            "/tenant/apple" => serde_json::json!({ "enrollment": {} }),
+            "/tenant/android" => serde_json::json!({ "enrollment": { "mode": "device_owner" } }),
+            _ => serde_json::json!({}),
+        };
+        self.set_at(pointer, Some(value));
+    }
+
+    pub fn open_relative(&mut self, relative: &str) {
+        let Some(dir) = self.document_dir() else {
+            return;
+        };
+        let path = dir.join(relative);
+        self.open_from_sidebar(path);
     }
 
     pub fn set_at(&mut self, pointer: &str, value: Option<Value>) {
@@ -866,7 +1252,7 @@ impl State {
             .get(pointer)
             .map(|edit| edit.text.clone())
             .unwrap_or_default();
-        if let Ok(value) = form::parse_text(setting, &text) {
+        if let Ok(value) = forms::parse_text(setting, &text) {
             self.set_at(pointer, value);
         }
     }
@@ -1011,16 +1397,68 @@ impl State {
                 }
             }
         };
+        if matches!(kind, Some(Kind::Policy(_)))
+            && let Some(doc) = self.doc.as_ref()
+        {
+            problems.extend(self.file_reference_problems(doc));
+        }
         problems.extend(self.folder_problems());
         self.form = match (kind, self.doc.as_ref()) {
             (Some(Kind::Policy(document)), Some(doc)) => {
-                form::build(document, &doc.json, &self.catalog, &self.extra)
+                forms::build(document, &doc.json, &self.catalog, &self.extra)
             }
-            (Some(Kind::Config), Some(doc)) => form::config(&doc.json),
+            (Some(Kind::Config), Some(doc)) => forms::config(&doc.json),
             _ => Vec::new(),
         };
         self.problems = problems;
         self.sync_buffers();
+    }
+
+    fn file_reference_problems(&self, doc: &Doc) -> Vec<Problem> {
+        let Some(node) = doc.node.as_ref() else {
+            return Vec::new();
+        };
+        let Some(dir) = doc
+            .path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(Path::to_path_buf)
+        else {
+            return Vec::new();
+        };
+        let mut refs = Vec::new();
+        collect_file_refs(node, &mut refs);
+        refs.into_iter()
+            .filter_map(|(raw, span)| {
+                let path = if Path::new(&raw).is_absolute() {
+                    PathBuf::from(&raw)
+                } else {
+                    dir.join(&raw)
+                };
+                let (code, message) = match std::fs::metadata(&path) {
+                    Ok(metadata) if metadata.is_file() => return None,
+                    Ok(_) => ("not-a-file", format!("`{raw}` is not a regular file")),
+                    Err(error) => (
+                        "missing-file",
+                        if error.kind() == std::io::ErrorKind::NotFound {
+                            format!("file `{raw}` does not exist")
+                        } else {
+                            format!("could not read `{raw}`: {error}")
+                        },
+                    ),
+                };
+                Some(Problem {
+                    error: true,
+                    code: code.to_owned(),
+                    message,
+                    file: doc.path.clone(),
+                    pointer: None,
+                    line: span.start.line,
+                    column: span.start.column,
+                    fix: None,
+                })
+            })
+            .collect()
     }
 
     fn recheck_config(&mut self) {
@@ -1096,11 +1534,14 @@ impl State {
     /// field being typed in.
     fn sync_buffers(&mut self) {
         let mut scalars = Vec::new();
+        let mut refs = Vec::new();
         if let Some(doc) = self.doc.as_ref() {
             collect_scalars(&doc.json, "", &mut scalars);
+            collect_json_file_refs(&doc.json, "", &mut refs);
         }
-        let present: BTreeSet<String> =
+        let mut present: BTreeSet<String> =
             scalars.iter().map(|(pointer, _)| pointer.clone()).collect();
+        present.extend(refs.iter().map(|(pointer, _)| pointer.clone()));
         let editing = self.editing.clone();
         for (pointer, value) in &scalars {
             if editing.as_deref() == Some(pointer.as_str()) {
@@ -1111,7 +1552,19 @@ impl State {
                 .entry(pointer.clone())
                 .or_insert_with(|| TextEdit::new(""));
             if !same_text(&edit.text, value) {
-                *edit = TextEdit::new(form::display_value(value));
+                *edit = TextEdit::new(forms::display_value(value));
+            }
+        }
+        for (pointer, path) in &refs {
+            if editing.as_deref() == Some(pointer.as_str()) {
+                continue;
+            }
+            let edit = self
+                .buffers
+                .entry(pointer.clone())
+                .or_insert_with(|| TextEdit::new(""));
+            if edit.text != *path {
+                *edit = TextEdit::new(path.clone());
             }
         }
         for (pointer, edit) in self.buffers.iter_mut() {
@@ -1159,7 +1612,7 @@ fn close_refusal(dirty: bool) -> Option<String> {
 }
 
 fn save_key() -> String {
-    menus::shortcut_label(menus::key_of(Cmd::Save), MAC)
+    commands::shortcut_label(commands::key_of(Cmd::Save), MAC)
 }
 
 fn open_options() -> FileDialogOptions {
@@ -1185,6 +1638,60 @@ fn object(entries: Vec<(&str, Value)>) -> Value {
     )
 }
 
+fn collect_json_file_refs(value: &Value, pointer: &str, out: &mut Vec<(String, String)>) {
+    match value {
+        Value::Object(map) => {
+            if map.len() == 1
+                && let Some(path) = map.get("$file").and_then(Value::as_str)
+            {
+                out.push((pointer.to_owned(), path.to_owned()));
+                return;
+            }
+            for (key, child) in map {
+                collect_json_file_refs(child, &edits::child(pointer, key), out);
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                collect_json_file_refs(child, &edits::child(pointer, &index.to_string()), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_file_refs(node: &Node, out: &mut Vec<(String, Span)>) {
+    match &node.kind {
+        NodeKind::Tagged { tag, value } => {
+            if tag == "!File"
+                && let Some(raw) = value.as_string()
+            {
+                out.push((raw.to_owned(), node.span.clone()));
+            } else {
+                collect_file_refs(value, out);
+            }
+        }
+        NodeKind::Map(entries) => {
+            if entries.len() == 1
+                && entries[0].key == "$file"
+                && let Some(raw) = entries[0].value.as_string()
+            {
+                out.push((raw.to_owned(), entries[0].value.span.clone()));
+                return;
+            }
+            for entry in entries {
+                collect_file_refs(&entry.value, out);
+            }
+        }
+        NodeKind::Seq(items) => {
+            for item in items {
+                collect_file_refs(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn collect_scalars(value: &Value, pointer: &str, out: &mut Vec<(String, Value)>) {
     match value {
         Value::Null => {}
@@ -1205,15 +1712,150 @@ fn collect_scalars(value: &Value, pointer: &str, out: &mut Vec<(String, Value)>)
 fn same_text(text: &str, value: &Value) -> bool {
     match value {
         Value::Number(number) => text.trim().parse::<f64>().ok() == number.as_f64(),
-        other => text == form::display_value(other),
+        other => text == forms::display_value(other),
     }
+}
+
+impl State {
+    fn spawn_definitions(
+        handle: AppHandle<State>,
+        generation: u64,
+        origin: Origin,
+        preloaded: Option<Receiver<Result<Vec<Source>, String>>>,
+    ) {
+        std::thread::spawn(move || {
+            let result = match preloaded.map(|receiver| receiver.recv()) {
+                Some(Ok(result)) => result,
+                Some(Err(_)) | None => definitions::run(origin),
+            };
+            handle.update(move |state: &mut State, _tx: &mut Tx| {
+                state.finish_definitions(generation, result);
+            });
+        });
+    }
+}
+
+fn file_hash(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{neighbour, opened_in, shown_in};
+    use serde_json::Value;
+
+    use super::{Kind, State, neighbour, opened_in, shown_in};
+    use mttx_policy::DocumentKind;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("mattrax-editor-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn adding_then_removing_a_form_value_clears_dirty() {
+        let dir = temp_dir("dirty-reset");
+        let path = dir.join("test.apple.yaml");
+        std::fs::write(
+            &path,
+            "name: Test
+payloads:
+  - type: com.apple.applicationaccess
+    settings: {}
+",
+        )
+        .expect("write fixture");
+        let mut state = State::blank();
+        assert!(state.load_file(path.clone(), Kind::Policy(DocumentKind::AppleYaml)));
+        assert!(!state.doc.as_ref().expect("doc").dirty);
+        state.set_at("/payloads/0/settings/allowAirDrop", Some(Value::Bool(true)));
+        assert!(state.doc.as_ref().expect("doc").dirty);
+        state.set_at("/payloads/0/settings/allowAirDrop", None);
+        assert!(!state.doc.as_ref().expect("doc").dirty);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_changes_reload_clean_documents_and_flag_dirty_ones() {
+        let dir = temp_dir("disk-change");
+        let path = dir.join("test.apple.yaml");
+        std::fs::write(
+            &path,
+            "name: First
+payloads: []
+",
+        )
+        .expect("write fixture");
+        let mut state = State::blank();
+        assert!(state.load_file(path.clone(), Kind::Policy(DocumentKind::AppleYaml)));
+        state.disk_changed(
+            &path,
+            Some(
+                b"name: Second
+payloads: []
+"
+                .to_vec(),
+            ),
+        );
+        assert!(!state.outdated);
+        assert!(state.doc.as_ref().expect("doc").text.contains("Second"));
+        state.set_at("/name", Some(Value::from("Edited")));
+        assert!(state.doc.as_ref().expect("doc").dirty);
+        state.disk_changed(
+            &path,
+            Some(
+                b"name: Third
+payloads: []
+"
+                .to_vec(),
+            ),
+        );
+        assert!(state.outdated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_file_references_are_reported_until_the_file_exists() {
+        let dir = temp_dir("file-ref");
+        let config = dir.join("mattrax.yaml");
+        std::fs::write(
+            &config,
+            "tenant:
+  name: Test
+  icon:
+    $file: ./icon.png
+",
+        )
+        .expect("write config");
+        let mut state = State::blank();
+        state.open_folder(dir.clone());
+        assert!(
+            state
+                .problems
+                .iter()
+                .any(|problem| problem.code == "missing-file"),
+        );
+        std::fs::write(
+            dir.join("icon.png"),
+            [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+        )
+        .expect("write icon");
+        state.recheck();
+        assert!(
+            !state
+                .problems
+                .iter()
+                .any(|problem| problem.code == "missing-file")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tear_pbt::test]
     fn a_path_inside_the_folder_is_shown_relative_to_it(segments: Vec<String>) {

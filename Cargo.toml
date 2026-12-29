@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-exclude = ["apps/editor"]
 members = [
+    "apps/editor",
     "apps/mattrax",
     "apps/mattraxd",
     "apps/mttx",
@@ -69,6 +69,10 @@ mttx-storage-s3 = { path = "crates/ports/storage-s3" }
 mttx-testkit = { path = "crates/testing/testkit" }
 mttx-version = { path = "crates/core/version" }
 
+rune = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81", default-features = false }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+
 ruse = { version = "0.2.16", default-features = false, features = ["yaml"] }
 ruse-hyper = { version = "0.2.16", default-features = false }
 ruse-openapi = { version = "0.2.16", features = ["scalar-bundled"] }
@@ -118,6 +122,11 @@ nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term", rev = "1881830
 rustls-platform-verifier = { git = "https://github.com/rustls/rustls-platform-verifier", rev = "3394da20674614b1d4b6f9c872e010d9cb3adb14" }
 # Upstream socket2 v0.6.7 allowing windows-sys 0.101; upstream PR #696 is based on 0.6.5 and #715 uses windows-link 0.2.
 socket2 = { git = "https://github.com/oscartbeaumont/socket2", rev = "3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3" }
+# Rune's patched winit, parley_engine, wgpu-hal and naga.
+winit = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

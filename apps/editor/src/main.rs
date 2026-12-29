@@ -1,24 +1,13 @@
-mod chrome;
+mod commands;
 mod definitions;
 mod document;
 mod edits;
-mod form;
-mod glyphs;
-mod home;
-mod inspector;
+mod forms;
 mod library;
-mod logos;
-mod menus;
-mod problems;
 mod recents;
-mod sidebar;
-mod signature;
-mod source;
 mod state;
 mod target;
-mod toolbar;
 mod ui;
-mod view;
 
 use std::path::PathBuf;
 
@@ -35,11 +24,11 @@ fn main() {
         "Mattrax Policy Editor",
         (1280.0, 820.0),
         State::blank,
-        view::view,
+        ui::view::view,
     );
     spec.fonts = rune_theme_opencode::FONTS;
     spec.families = rune_theme_opencode::FAMILIES;
-    let app = menus::install(App::new(spec));
+    let app = ui::menus::install(App::new(spec));
     let handle = app.handle();
     app.init(move || State::start(handle, initial, preload))
         .run();

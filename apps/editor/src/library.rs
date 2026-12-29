@@ -2,10 +2,9 @@
 //! grouped by the platform they are for.
 
 use mttx_definitions::{Definition, DefinitionKind};
-use mttx_policy::DocumentKind;
+use mttx_policy::{Catalog, DocumentKind};
 
 use crate::document::Kind;
-use crate::state::State;
 
 pub struct Entry {
     pub target: String,
@@ -29,13 +28,12 @@ const PLATFORMS: &[&str] = &[
 /// Apple definitions for the structure of a profile, not payloads that can be added.
 const PSEUDO_TARGETS: &[&str] = &["Configuration", "CommonPayloadKeys", "TopLevel"];
 
-pub fn groups(s: &State) -> Vec<Group> {
-    let Some(kinds) = s.document_kind().and_then(kinds) else {
+pub fn groups(kind: Option<Kind>, query: &str, catalog: &Catalog) -> Vec<Group> {
+    let Some(kinds) = kind.and_then(kinds) else {
         return Vec::new();
     };
-    let query = s.library_query.text.to_lowercase();
-    let matching = s
-        .catalog
+    let query = query.to_lowercase();
+    let matching = catalog
         .definitions_of(kinds)
         .filter(|definition| !PSEUDO_TARGETS.contains(&definition.target.as_str()))
         .filter(|definition| {

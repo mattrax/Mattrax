@@ -2,23 +2,30 @@
 name = "mattrax-editor"
 description = "Native policy editor for Mattrax policies, built on mttx's policy crates"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 publish = false
 
-[workspace]
+# The desktop editor uses the filesystem, wall clock and environment directly.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"
+disallowed_macros = "allow"
+await_holding_lock = "allow"
+await_holding_refcell_ref = "allow"
+await_holding_invalid_type = "allow"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81", default-features = false, features = ["embedded-fonts", "metal-backend", "accessibility", "native-file-dialog", "tooling"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
-mttx-client = { path = "../../crates/api/client" }
-mttx-config = { path = "../../crates/configuration/config" }
-mttx-config-schema = { path = "../../crates/configuration/config-schema", features = ["schema"] }
-mttx-definitions = { path = "../../crates/configuration/definitions" }
-mttx-domain = { path = "../../crates/core/domain" }
-mttx-egress = { path = "../../crates/ports/egress" }
-mttx-policy = { path = "../../crates/configuration/policy" }
-mttx-source = { path = "../../crates/configuration/source" }
+mttx-client.workspace = true
+mttx-config.workspace = true
+mttx-config-schema = { workspace = true, features = ["schema"] }
+mttx-definitions.workspace = true
+mttx-domain.workspace = true
+mttx-egress.workspace = true
+mttx-policy.workspace = true
+mttx-source.workspace = true
+rune = { workspace = true, features = ["embedded-fonts", "metal-backend", "accessibility", "native-file-dialog", "tooling"] }
+rune-kit = { workspace = true, features = ["markdown"] }
+rune-theme-opencode.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 plist = "1.11"
 serde = { version = "1", features = ["derive"] }
@@ -28,38 +35,3 @@ tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
 
 [dev-dependencies]
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
-
-[patch.crates-io]
-# Specta main + syn 3 update for specta-macros.
-specta = { git = "https://github.com/specta-rs/specta", rev = "f47039c3d23083f76d25843cc3237a5af496c2e0" }
-# Upstream PR #3103: upgrade wasm-streams to 0.7 (no source changes vs 0.13.5).
-reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bca285066518c7216e3ffbd3832e9" }
-# Upstream ring main 2fe4f13 (getrandom 0.4) with windows-link 0.101; no upstream PR yet.
-ring = { git = "https://github.com/oscartbeaumont/ring", rev = "231b4c64cb15bf611737bd317d83cf56c1403397" }
-# Upstream jni v0.22.5 using raw-dylib externs instead of windows-link 0.100; no upstream PR yet.
-jni = { git = "https://github.com/oscartbeaumont/jni-rs", rev = "719e4fae758b8befbedce3f0aa409acbe39a8446" }
-# Upstream master 2dc0391: der_derive with syn 3.
-der_derive = { git = "https://github.com/RustCrypto/formats", rev = "2dc0391f6b6bce84b3ff5c44d5460fd3ed14c425" }
-# Upstream PR #56: jni-sys-macros with syn 3.
-jni-sys-macros = { git = "https://github.com/jni-rs/jni-sys", rev = "733f7ab59b8a298e17a40c1ab64d03c4f0fab5fd" }
-# Upstream main: zeroize_derive and curve25519-dalek-derive on syn 3.
-zeroize_derive = { git = "https://github.com/RustCrypto/utils", rev = "5d39a06558fec48de10b0bf5b82bccbd5ef3357f" }
-# Upstream master aa8bd72: plist with quick-xml 0.43.
-plist = { git = "https://github.com/ebarnard/rust-plist", rev = "aa8bd72cfa502516fd3450440925fd0a9df9b904" }
-# Upstream main: errno allows windows-sys 0.101.
-errno = { git = "https://github.com/lambda-fairy/rust-errno", rev = "909aa99f02cf6edf30002563127485c6add7db31" }
-# Upstream mio v1.2.6 allowing windows-sys 0.101; upstream PR #2061 does the same but is based on 1.2.5.
-mio = { git = "https://github.com/oscartbeaumont/mio", rev = "8180512d17cb25645be4d304bc7ab01d8cdc7ece" }
-# Upstream main: rustls-platform-verifier on windows-link 0.101.
-rustls-platform-verifier = { git = "https://github.com/rustls/rustls-platform-verifier", rev = "3394da20674614b1d4b6f9c872e010d9cb3adb14" }
-# Upstream socket2 v0.6.7 allowing windows-sys 0.101; upstream PR #696 is based on 0.6.5 and #715 uses windows-link 0.2.
-socket2 = { git = "https://github.com/oscartbeaumont/socket2", rev = "3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "cfb58d28f7ac4e3633835bc3104ff0ae0c290b81" }
-
-[profile.dev.package."*"]
-debug = false
-opt-level = 2

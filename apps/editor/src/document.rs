@@ -187,6 +187,8 @@ pub struct Doc {
     pub kind: Kind,
     pub text: String,
     pub pristine: Option<Vec<u8>>,
+    pub baseline_text: Option<String>,
+    pub baseline_json: Option<Value>,
     pub dirty: bool,
     /// The file was signed when it was opened; saving removes the signature.
     pub signed: bool,
@@ -206,8 +208,10 @@ impl Doc {
         Self {
             path: Some(path),
             kind,
-            text,
+            text: text.clone(),
             pristine: Some(bytes),
+            baseline_text: Some(text),
+            baseline_json: None,
             dirty: false,
             signed,
             signature: None,
@@ -222,6 +226,8 @@ impl Doc {
             kind,
             text,
             pristine: None,
+            baseline_text: None,
+            baseline_json: None,
             dirty: true,
             signed: false,
             signature: None,
@@ -231,12 +237,36 @@ impl Doc {
     }
 
     pub fn edit(&mut self, text: String) {
+        self.dirty = self.baseline_text.as_deref() != Some(text.as_str());
         self.text = text;
-        self.pristine = None;
-        self.dirty = true;
+    }
+
+    /// Marks clean when a form edit returns the document to its original state.
+    pub fn sync_dirty_from_json(&mut self) {
+        if let Some(baseline) = &self.baseline_json {
+            self.dirty = baseline != &self.json;
+        }
+    }
+
+    pub fn capture_baseline_json(&mut self) {
+        if self.baseline_text.is_some() && self.baseline_json.is_none() {
+            self.baseline_json = Some(self.json.clone());
+        }
+    }
+
+    pub fn mark_saved(&mut self, path: PathBuf, bytes: Vec<u8>) {
+        self.path = Some(path);
+        self.pristine = Some(bytes);
+        self.baseline_text = Some(self.text.clone());
+        self.baseline_json = Some(self.json.clone());
+        self.dirty = false;
+        self.signed = false;
     }
 
     fn bytes(&self) -> Vec<u8> {
+        if self.dirty {
+            return self.text.clone().into_bytes();
+        }
         self.pristine
             .clone()
             .unwrap_or_else(|| self.text.clone().into_bytes())

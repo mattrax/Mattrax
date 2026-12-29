@@ -4,14 +4,15 @@ A native desktop editor for Mattrax policies, built on the same policy, definiti
 
 ## Run
 
+From the repository root:
+
 ```sh
-cd apps/editor
-cargo run                                   # empty editor; File menu opens or creates policies
-cargo run -- fixtures/restrictions.apple.yaml
-cargo run -- fixtures/folder                # a folder with mattrax.yaml
+cargo run -p mattrax-editor                                   # empty editor; File menu opens or creates policies
+cargo run -p mattrax-editor -- apps/editor/fixtures/restrictions.apple.yaml
+cargo run -p mattrax-editor -- apps/editor/fixtures/folder    # a folder with mattrax.yaml
 ```
 
-Checks: `cargo build` and `cargo clippy -- -D warnings` from this directory. The editor is its own Cargo workspace, so it is excluded from the root workspace.
+Checks: `cargo clippy -p mattrax-editor --all-targets -- -D warnings` from the repository root.
 
 ## What it does
 
@@ -28,8 +29,8 @@ Checks: `cargo build` and `cargo clippy -- -D warnings` from this directory. The
 The app supports Rune's agent tooling in debug builds:
 
 ```sh
-./target/debug/mattrax-editor fixtures/restrictions.apple.yaml --snap out.png --size 1280x820 --settle
-./target/debug/mattrax-editor fixtures/restrictions.apple.yaml --tree tree.json --settle
+./target/debug/mattrax-editor apps/editor/fixtures/restrictions.apple.yaml --snap out.png --size 1280x820 --settle
+./target/debug/mattrax-editor apps/editor/fixtures/restrictions.apple.yaml --tree tree.json --settle
 ```
 
 ## Fixtures

@@ -4,14 +4,30 @@ import tomllib
 
 
 def local_crate_dirs(root):
-    lock = tomllib.loads((root / "apps/editor/Cargo.lock").read_text())
-    used = {package["name"] for package in lock["package"] if "source" not in package}
-    dirs = []
-    for manifest in sorted(root.glob("crates/*/*/Cargo.toml")):
+    lock = tomllib.loads((root / "Cargo.lock").read_text())
+    packages = {}
+    for package in lock["package"]:
+        packages.setdefault(package["name"], []).append(package)
+
+    local = {}
+    manifests = sorted(root.glob("crates/*/*/Cargo.toml"))
+    for manifest in manifests:
         name = tomllib.loads(manifest.read_text()).get("package", {}).get("name")
-        if name in used:
-            dirs.append(manifest.parent.relative_to(root).as_posix())
-    return dirs
+        if name:
+            local[name] = manifest.parent.relative_to(root).as_posix()
+
+    seen = {"mattrax-editor"}
+    queue = ["mattrax-editor"]
+    while queue:
+        name = queue.pop()
+        for package in packages.get(name, []):
+            for dependency in package.get("dependencies", []):
+                dependency = dependency.split()[0]
+                if dependency not in seen:
+                    seen.add(dependency)
+                    queue.append(dependency)
+
+    return [path for name, path in sorted(local.items()) if name in seen]
 
 
 if __name__ == "__main__":

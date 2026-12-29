@@ -100,6 +100,7 @@ jobs:
                   ;;
                 Cargo.lock)
                   rust=true
+                  editor=true
                   ;;
                 crates/*/*)
                   rust=true
@@ -437,7 +438,7 @@ jobs:
         # The workspace lint table already sets `all = warn`; promoting every
         # clippy warning with -D would fail on unrelated existing code whenever
         # a new compiler adds lints.
-        run: cargo clippy --workspace --all-targets --locked
+        run: cargo clippy --workspace --all-targets --locked --exclude mattrax-editor
 
       - name: Check release server features
         # The release server must not enable mttx-authz's testing feature, which mints grants without a check.
@@ -473,10 +474,10 @@ jobs:
           # without unshare().
           TEAR_NO_NAMESPACES: "1"
         run: |
-          cargo nextest run --workspace --locked
-          cargo test --workspace --locked --doc
+          cargo nextest run --workspace --locked -E 'not package(mattrax-editor)'
+          cargo test --workspace --locked --doc --exclude mattrax-editor
 
-  # The editor is its own Cargo workspace (apps/editor), so the root checks don't cover it.
+  # The editor is a workspace member, but its desktop UI builds on macOS.
   editor:
     name: Editor
     needs: changes
@@ -485,28 +486,22 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: apps/editor
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # rust-toolchain.toml pins the channel; `rustup show` installs it with clippy.
       - name: Install Rust
-        run: rustup show
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          rustup default "$RUST_TOOLCHAIN"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: apps/editor
           shared-key: editor
           save-if: ${{ github.event_name != 'pull_request' }}
 
-      - name: Patches match the root workspace
-        working-directory: .
-        run: python3 -I .github/scripts/editor-patches.py
-
       - name: Clippy
-        run: cargo clippy --locked -- -D warnings
+        run: cargo clippy --locked -p mattrax-editor --all-targets -- -D warnings
