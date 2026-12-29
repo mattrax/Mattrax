@@ -3,10 +3,14 @@ mod definitions;
 mod document;
 mod edits;
 mod form;
+mod glyphs;
+mod home;
 mod inspector;
 mod library;
+mod logos;
 mod menus;
 mod problems;
+mod recents;
 mod sidebar;
 mod signature;
 mod source;
@@ -39,4 +43,3 @@ fn main() {
     let handle = app.handle();
     app.init(move || State::start(handle, initial, preload)).run();
 }
-

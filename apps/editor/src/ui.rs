@@ -1,7 +1,10 @@
-use rune::{Color, El, Spring, TextStyle, col, el, row, text};
-use rune_kit::Kit;
+use rune::{Color, El, Icon, Spring, TextStyle, col, el, icon, row, text};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_theme_opencode::icons;
 
 use crate::document::Kind;
+use crate::logos;
+use crate::state::State;
 use mttx_policy::DocumentKind;
 
 pub const BAR_H: f32 = 48.0;
@@ -75,21 +78,38 @@ impl Tone {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Mark {
+    Logo(&'static Icon),
+    Tile(&'static str),
+}
+
 pub struct Platform {
-    pub letter: &'static str,
+    pub mark: Mark,
     pub name: &'static str,
 }
 
 pub fn platform(kind: Kind) -> Platform {
-    let (letter, name) = match kind {
-        Kind::Config => ("M", "Mattrax configuration"),
-        Kind::Policy(DocumentKind::AppleYaml) => ("A", "Apple profile"),
-        Kind::Policy(DocumentKind::AppleProfile) => ("A", "Apple configuration profile"),
-        Kind::Policy(DocumentKind::AppleDeclaration) => ("A", "Apple declaration"),
-        Kind::Policy(DocumentKind::WindowsPolicy) => ("W", "Windows policy"),
-        Kind::Policy(DocumentKind::AndroidPolicy) => ("D", "Android policy"),
+    let (mark, name) = match kind {
+        Kind::Config => (Mark::Tile("M"), "Mattrax configuration"),
+        Kind::Policy(DocumentKind::AppleYaml) => (Mark::Logo(&logos::APPLE), "Apple profile"),
+        Kind::Policy(DocumentKind::AppleProfile) => {
+            (Mark::Logo(&logos::APPLE), "Apple configuration profile")
+        }
+        Kind::Policy(DocumentKind::AppleDeclaration) => {
+            (Mark::Logo(&logos::APPLE), "Apple declaration")
+        }
+        Kind::Policy(DocumentKind::WindowsPolicy) => (Mark::Logo(&logos::WINDOWS), "Windows policy"),
+        Kind::Policy(DocumentKind::AndroidPolicy) => (Mark::Logo(&logos::ANDROID), "Android policy"),
     };
-    Platform { letter, name }
+    Platform { mark, name }
+}
+
+pub fn mark(k: &Kit, mark: Mark, selected: bool) -> El {
+    match mark {
+        Mark::Logo(glyph) => icon(glyph, 16.0).color(if selected { k.c.icon_base } else { k.c.icon_muted }),
+        Mark::Tile(letter) => badge(k, letter, selected),
+    }
 }
 
 pub fn badge(k: &Kit, letter: &str, selected: bool) -> El {
@@ -102,6 +122,18 @@ pub fn badge(k: &Kit, letter: &str, selected: bool) -> El {
                 .font(TextStyle::new(10.0, 650.0).lh(12.0))
                 .color(k.c.bg_base),
         )
+}
+
+pub fn close_button(k: &Kit, label: &'static str, key: &'static str) -> El {
+    IconButton::new(&icons::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label(label)
+        .help(label)
+        .shortcut(crate::menus::shortcut_label(crate::menus::key_of(crate::menus::Cmd::Close), crate::menus::MAC))
+        .on_press(|s: &mut State| s.close_document())
+        .build(k)
+        .key(key)
 }
 
 pub fn panel_header(k: &Kit, key: &str, leading: El, trailing: El) -> El {

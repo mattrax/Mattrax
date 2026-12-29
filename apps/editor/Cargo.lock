@@ -2119,6 +2119,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "tear-pbt",
  "tokio",
 ]
 
@@ -4764,6 +4765,35 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
+]
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

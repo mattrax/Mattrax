@@ -5,14 +5,17 @@ use std::path::Path;
 use rune::{Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, Placement, Popover, TextInput};
 use rune_theme_opencode::icons::{
-    FOLDER, MAGNIFYING_GLASS, OPEN_FILE, OUTLINE_CHEVRON_DOWN, OUTLINE_CHEVRON_RIGHT, PLUS,
+    MAGNIFYING_GLASS, OPEN_FILE, OUTLINE_CHEVRON_DOWN, OUTLINE_CHEVRON_RIGHT, PLUS,
     PLUS_SMALL, XMARK_SMALL,
 };
 
 use crate::document::Kind;
+use crate::glyphs;
 use crate::library;
-use crate::state::{Defs, Popup, State, Template, Workspace};
-use crate::ui::{self, ROW_H, Tone};
+use crate::logos;
+use crate::menus::{self, Cmd, MAC};
+use crate::state::{Defs, Popup, Route, State, Workspace};
+use crate::ui::{self, Mark, ROW_H, Tone};
 use crate::view::Ctx;
 
 const ACTION_H: f32 = 28.0;
@@ -25,6 +28,7 @@ pub fn view(s: &State, ctx: &mut Ctx) -> El {
         .h_full()
         .min_h(0.0)
         .padding(8.0)
+        .pr(0.0)
         .gap(8.0)
         .child(actions(k, ctx.layer, s));
     if let Some(workspace) = &s.workspace {
@@ -34,10 +38,11 @@ pub fn view(s: &State, ctx: &mut Ctx) -> El {
 }
 
 fn actions(k: &Kit, layer: &mut Vec<El>, s: &State) -> El {
-    let new_policy = action(k, "sidebar:new-policy", &PLUS, "New policy", "")
-        .on_press(|s: &mut State| s.toggle_popup(Popup::New));
     let new_menu = Popover::new("sidebar:new-menu")
-        .trigger(new_policy)
+        .trigger(
+            action(k, "sidebar:new", &PLUS, "New", "mod+n", false)
+                .on_press(|s: &mut State| s.toggle_popup(Popup::New)),
+        )
         .placement(Placement::Right)
         .padding(4.0)
         .width(220.0)
@@ -47,26 +52,74 @@ fn actions(k: &Kit, layer: &mut Vec<El>, s: &State) -> El {
             col()
                 .w_full()
                 .gap(2.0)
-                .child(new_item(k, "Apple profile", "A", Template::AppleYaml))
-                .child(new_item(k, "Windows policy", "W", Template::Windows))
-                .child(new_item(k, "Android policy", "D", Template::Android)),
+                .child(choice(
+                    k,
+                    "new:apple",
+                    Some(Mark::Logo(&logos::APPLE)),
+                    "Apple profile",
+                    "mod+alt+1",
+                    |s: &mut State, tx: &mut Tx| menus::run(s, Cmd::NewApple, tx),
+                ))
+                .child(choice(
+                    k,
+                    "new:windows",
+                    Some(Mark::Logo(&logos::WINDOWS)),
+                    "Windows policy",
+                    "mod+alt+2",
+                    |s: &mut State, tx: &mut Tx| menus::run(s, Cmd::NewWindows, tx),
+                ))
+                .child(choice(
+                    k,
+                    "new:android",
+                    Some(Mark::Logo(&logos::ANDROID)),
+                    "Android policy",
+                    "mod+alt+3",
+                    |s: &mut State, tx: &mut Tx| menus::run(s, Cmd::NewAndroid, tx),
+                )),
         )
         .build(k, layer);
+    let home = action(k, "sidebar:home", &glyphs::HOME, "Home", "mod+shift+h", s.route == Route::Home)
+        .on_press(|s: &mut State| s.show_home());
+    let open = open_row(k, layer, s);
     col()
+        .key("sidebar:actions")
         .w_full()
         .gap(2.0)
-        .child(
-            action(k, "sidebar:open-policy", &OPEN_FILE, "Open policy…", "⌘O")
-                .on_press(|s: &mut State, tx: &mut Tx| s.ask_open(tx, false)),
-        )
-        .child(
-            action(k, "sidebar:open-folder", &FOLDER, "Open folder…", "⇧⌘O")
-                .on_press(|s: &mut State, tx: &mut Tx| s.ask_open_folder(tx)),
-        )
         .child(new_menu)
+        .child(home)
+        .child(open)
 }
 
-fn action(k: &Kit, key: &str, glyph: &'static Icon, label: &str, shortcut: &str) -> El {
+fn open_row(k: &Kit, layer: &mut Vec<El>, s: &State) -> El {
+    if MAC {
+        return action(k, "sidebar:open", &OPEN_FILE, "Open", "mod+o", false)
+            .on_press(|s: &mut State, tx: &mut Tx| s.ask_open_any(tx));
+    }
+    Popover::new("sidebar:open-menu")
+        .trigger(
+            action(k, "sidebar:open", &OPEN_FILE, "Open", "mod+o", false)
+                .on_press(|s: &mut State| s.toggle_popup(Popup::Open)),
+        )
+        .placement(Placement::Right)
+        .padding(4.0)
+        .width(220.0)
+        .open(s.open_popup == Some(Popup::Open))
+        .on_close(|s: &mut State| s.close_popup())
+        .child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(choice(k, "open:file", None, "File…", "", |s: &mut State, tx: &mut Tx| {
+                    s.ask_open(tx, false)
+                }))
+                .child(choice(k, "open:folder", None, "Folder…", "mod+shift+o", |s: &mut State, tx: &mut Tx| {
+                    s.ask_open_folder(tx)
+                })),
+        )
+        .build(k, layer)
+}
+
+fn action(k: &Kit, key: &str, glyph: &'static Icon, label: &str, spec: &str, selected: bool) -> El {
     let mut item = row()
         .key(key.to_owned())
         .w_full()
@@ -80,23 +133,35 @@ fn action(k: &Kit, key: &str, glyph: &'static Icon, label: &str, shortcut: &str)
         .press(k.c.pressed)
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .child(icon(glyph, 16.0).color(k.c.icon_muted).group_color(k.c.icon_base))
+        .child(
+            icon(glyph, 16.0)
+                .color(if selected { k.c.icon_base } else { k.c.icon_muted })
+                .group_color(k.c.icon_base),
+        )
         .child(
             text(label.to_owned())
                 .font(k.ty.text_small_medium)
-                .color(k.c.text_weak)
+                .color(if selected { k.c.text_strong } else { k.c.text_weak })
                 .group_color(k.c.text_base),
         )
-        .child(ui::spacer());
-    if !shortcut.is_empty() {
-        item = item.child(ui::faint(k, shortcut.to_owned()).group_opacity(0.0, 1.0));
+        .child(ui::spacer())
+        .child(ui::faint(k, menus::shortcut_label(spec, MAC)));
+    if selected {
+        item = item.fill(k.c.layer_02);
     }
     item
 }
 
-fn new_item(k: &Kit, label: &str, letter: &str, template: Template) -> El {
-    row()
-        .key(format!("sidebar:new:{label}"))
+fn choice(
+    k: &Kit,
+    key: &str,
+    mark: Option<Mark>,
+    label: &str,
+    spec: &str,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let mut item = row()
+        .key(format!("sidebar:choice:{key}"))
         .w_full()
         .h(ROW_H)
         .px(6.0)
@@ -107,35 +172,46 @@ fn new_item(k: &Kit, label: &str, letter: &str, template: Template) -> El {
         .press(k.c.pressed)
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut State| {
-            s.new_document(template);
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             s.close_popup();
-        })
-        .child(ui::badge(k, letter, false))
-        .child(ui::label(k, label.to_owned()))
+            press(s, tx);
+        });
+    if let Some(mark) = mark {
+        item = item.child(ui::mark(k, mark, false));
+    }
+    item = item.child(ui::label(k, label.to_owned())).child(ui::spacer());
+    if !spec.is_empty() {
+        item = item.child(ui::faint(k, menus::shortcut_label(spec, MAC)));
+    }
+    item
 }
 
 fn files(s: &State, k: &Kit, workspace: &Workspace) -> El {
     let collapsed = s.collapsed.contains("sidebar:files");
-    let mut section = col().w_full().gap(2.0).child(disclosure(
+    let mut section = col().key("sidebar:files-section").w_full().gap(2.0).child(disclosure(
         k,
         "sidebar:files".to_owned(),
-        ui::heading(k, "Files"),
-        None,
+        files_title(k, workspace),
+        Some(ui::close_button(k, "Close folder", "close-folder")),
         collapsed,
     ));
     if !collapsed {
-        let mut list =
-            col()
-                .w_full()
-                .gap(2.0)
-                .child(file_row(s, k, &workspace.config, Some(Kind::Config)));
+        let mut list = col()
+            .key("sidebar:files-list")
+            .w_full()
+            .gap(2.0)
+            .child(file_row(s, k, &workspace.config, Some(Kind::Config)));
         for (path, _) in &workspace.policies {
             list = list.child(file_row(s, k, path, Kind::from_path(path)));
         }
         section = section.child(list);
     }
     section
+}
+
+fn files_title(k: &Kit, workspace: &Workspace) -> El {
+    let name = workspace.folder_name().unwrap_or_else(|| "Files".to_owned());
+    ui::heading(k, &name)
 }
 
 fn file_row(s: &State, k: &Kit, path: &Path, kind: Option<Kind>) -> El {
@@ -145,7 +221,7 @@ fn file_row(s: &State, k: &Kit, path: &Path, kind: Option<Kind>) -> El {
         .unwrap_or_default();
     let open = s.doc.as_ref().and_then(|doc| doc.path.as_deref()) == Some(path);
     let dirty = open && s.doc.as_ref().is_some_and(|doc| doc.dirty);
-    let letter = kind.map_or("?", |kind| ui::platform(kind).letter);
+    let glyph = kind.map_or(Mark::Tile("?"), |kind| ui::platform(kind).mark);
     let path_buf = path.to_path_buf();
     let mut item = row()
         .key(format!("sidebar:file:{}", path.display()))
@@ -172,7 +248,7 @@ fn file_row(s: &State, k: &Kit, path: &Path, kind: Option<Kind>) -> El {
                 .matched_in_place(),
         );
     }
-    item = item.child(ui::badge(k, letter, open).key("badge")).child(
+    item = item.child(ui::mark(k, glyph, open).key("badge")).child(
         text(name)
             .key("name")
             .font(k.ty.text_small)
@@ -204,7 +280,7 @@ fn problems(s: &State, path: &Path, open: bool) -> (usize, bool) {
         })
 }
 
-fn disclosure(k: &Kit, key: String, title: El, count: Option<usize>, collapsed: bool) -> El {
+fn disclosure(k: &Kit, key: String, title: El, end: Option<El>, collapsed: bool) -> El {
     let toggle = key.clone();
     let chevron = if collapsed {
         &OUTLINE_CHEVRON_RIGHT
@@ -226,8 +302,8 @@ fn disclosure(k: &Kit, key: String, title: El, count: Option<usize>, collapsed: 
         .child(icon(chevron, 16.0).color(k.c.icon_faint))
         .child(title)
         .child(ui::spacer());
-    if let Some(count) = count {
-        item = item.child(ui::faint(k, count.to_string()));
+    if let Some(end) = end {
+        item = item.child(end);
     }
     item
 }
@@ -237,6 +313,7 @@ fn library_section(s: &State, k: &Kit) -> El {
     let groups = library::groups(s);
     let total: usize = groups.iter().map(|group| group.entries.len()).sum();
     let mut section = col()
+        .key("sidebar:library-section")
         .w_full()
         .min_h(0.0)
         .gap(4.0)
@@ -245,7 +322,7 @@ fn library_section(s: &State, k: &Kit) -> El {
             k,
             "sidebar:library".to_owned(),
             ui::heading(k, "Library"),
-            (total > 0).then_some(total),
+            (total > 0).then(|| ui::faint(k, total.to_string())),
             collapsed,
         ));
     if collapsed {
@@ -266,6 +343,7 @@ fn library_section(s: &State, k: &Kit) -> El {
     };
     section.child(
         col()
+            .key("sidebar:library-body")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -295,7 +373,7 @@ fn filter_field(s: &State, k: &Kit) -> El {
     if !s.library_query.text.is_empty() {
         field = field.trailing(clear_filter(k));
     }
-    field.build(&quiet)
+    field.build(&quiet).key("library-filter")
 }
 
 fn clear_filter(k: &Kit) -> El {
@@ -323,7 +401,7 @@ fn library_groups(s: &State, k: &Kit, groups: Vec<library::Group>, filtering: bo
                 .font(k.ty.text_small_medium)
                 .color(k.c.text_weak)
                 .group_color(k.c.text_base),
-            Some(count),
+            Some(ui::faint(k, count.to_string())),
             collapsed,
         ));
         if collapsed {
