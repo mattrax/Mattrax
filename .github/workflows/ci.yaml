@@ -372,6 +372,8 @@ jobs:
             run: pnpm typecheck
           - name: Build web UI
             run: pnpm build
+          - name: Test web UI
+            run: pnpm --filter @mattrax/web test
 
   check:
     name: Check
