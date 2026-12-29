@@ -97,6 +97,10 @@ impl AppleWorld {
     /// `actor` queues an action for the device. The model decides what the
     /// server must answer: who may, what the device supports in its state, and
     /// whether one of the same kind is pending.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+    )]
     pub(super) async fn apple_queue(
         &mut self,
         env: &mut Env,

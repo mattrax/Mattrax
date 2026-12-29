@@ -30,7 +30,6 @@ use std::sync::Arc;
 /// One action's request, built from the model as it stood before anything was
 /// sent. A solo step and a racing round both send it through `send`, and
 /// the model records what it intended once the server answers.
-
 fn kind(action: &Action) -> &'static str {
     match action {
         Action::CreateTenant { .. } => "create",
@@ -437,7 +436,7 @@ impl Env {
         intent: Option<Intent>,
     ) -> Result<Vec<(TenantId, CreatedBy)>, Failure> {
         let mut created_tenants = Vec::new();
-        let depot = Arc::clone(&self.depot());
+        let depot = Arc::clone(self.depot());
         let fail = |error: mttx_depot::Error| Failure::new("resync", error.to_string());
         let tenants = depot.tenant_list(true).await.map_err(fail)?;
         let now = self.now_unix();

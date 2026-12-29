@@ -197,7 +197,7 @@ impl Env {
         request: &Prepared,
     ) -> Result<Reply, Failure> {
         self.call(
-            &cloud,
+            cloud,
             request.replica,
             request.method.clone(),
             &request.path,

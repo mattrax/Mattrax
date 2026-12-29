@@ -623,7 +623,7 @@ impl AuditLedger {
         reason = "the tailing client runs for as long as it is attached, as a replica's connection does; close_tails aborts it"
     )]
     fn start_poller(&mut self, env: &mut Env) {
-        let depot = Arc::clone(&env.depot());
+        let depot = Arc::clone(env.depot());
         let tails = Arc::clone(&self.tails);
         let errors = Arc::clone(&self.errors);
         self.poller = Some(tokio::spawn(async move {
@@ -684,7 +684,7 @@ impl AuditLedger {
 
     /// The audit log's properties, after every step.
     pub(crate) async fn check_audit(&mut self, env: &mut Env) -> Result<(), Failure> {
-        self.take_refusals(&env);
+        self.take_refusals(env);
         if let Some(purged_at) = self.purged_at {
             self.purged_at = None;
             self.check_retention(env, purged_at).await?;
@@ -803,7 +803,7 @@ impl AuditLedger {
     /// Judges the denials a step's refused requests produced, against the administrators the step
     /// began with: a request that ran before the step's own changes was refused by the old state.
     pub(crate) async fn judge_step(&mut self, env: &mut Env) -> Result<(), Failure> {
-        let refused = self.take_refusals(&env);
+        let refused = self.take_refusals(env);
         let before = self.before_step.borrow().clone();
         for id in refused {
             let Some(index) = env.tenant_index_where(|tenant| tenant.id == id) else {
@@ -988,7 +988,7 @@ impl AuditLedger {
     pub(crate) async fn converged_audit(&mut self, env: &mut Env) -> Result<(), Failure> {
         self.refresh_tails(env)?;
         self.stop_poller();
-        poll_connections(&env.depot(), &self.tails)
+        poll_connections(env.depot(), &self.tails)
             .await
             .map_err(|error| Failure::new("audit-read", error))?;
         let tails: BTreeMap<TenantId, _> = locked(&self.tails).clone().into_iter().collect();

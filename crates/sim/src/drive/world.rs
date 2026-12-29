@@ -242,11 +242,10 @@ impl World {
     }
 
     pub fn config(&self) -> WorldConfig {
-        self.env.config().clone()
+        *self.env.config()
     }
 
     /// The requirements this world has reached so far, such as `cross-site-refused`.
-
     pub(crate) fn arm_crash(&self, after: Option<u32>) {
         self.env.arm_crash(after);
     }
@@ -275,8 +274,8 @@ impl World {
     /// Applies one action, then drains the server's background work. A step
     /// whose names point at nothing does nothing, which keeps shrunk traces valid.
     pub async fn act(&mut self, action: &Action) -> Result<(), Failure> {
-        let doer = self.audit.doer_of(&mut self.env, action);
-        let marks = self.audit.audit_marks(&mut self.env);
+        let doer = self.audit.doer_of(&self.env, action);
+        let marks = self.audit.audit_marks(&self.env);
         act_step(
             &mut self.env,
             &mut self.services,
@@ -370,11 +369,6 @@ pub(crate) async fn sign_in(env: &mut Env, actor: Actor) -> Result<(), Failure> 
 /// sign-in page when given, to decide `handoff`, and confirms it with
 /// `user_code`, after a wrong code first when `wrong_code_first`. Returns
 /// `None` when the IdP refused the sign-in.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate choice of the flow being judged"
-)]
-
 pub(crate) fn cli_context(
     env: &Env,
     services: &ServicesWorld,
@@ -384,11 +378,11 @@ pub(crate) fn cli_context(
     let files = env
         .cli(actor)
         .map(|cli| Arc::clone(&cli.files))
-        .unwrap_or_else(|| Arc::new(MemFiles::new(Arc::clone(&env.clock()))));
+        .unwrap_or_else(|| Arc::new(MemFiles::new(Arc::clone(env.clock()))));
     let services_on = env.config().services != ServicesMode::Off;
     Context {
-        clock: Arc::clone(&env.clock()),
-        entropy: Arc::clone(&env.entropy()),
+        clock: Arc::clone(env.clock()),
+        entropy: Arc::clone(env.entropy()),
         egress: Arc::new(ReplicaEgress {
             routers: env.routers(),
             replica: env.replica_slot(replica),
@@ -410,7 +404,7 @@ pub(crate) fn cli_context(
 
 /// The actor's CLI, made with an empty credentials file if it has none.
 pub(crate) fn cli(env: &mut Env, actor: Actor) -> &mut CliModel {
-    let clock = Arc::clone(&env.clock());
+    let clock = Arc::clone(env.clock());
     env.cli_or_insert(actor, || CliModel {
         files: Arc::new(MemFiles::new(clock)),
         session: None,
@@ -968,6 +962,10 @@ pub(crate) async fn cli_sign_out(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+)]
 pub(crate) async fn act_step(
     env: &mut Env,
     services: &mut ServicesWorld,
@@ -1316,6 +1314,10 @@ pub(crate) async fn sign_out(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+)]
 pub(crate) async fn create_tenant(
     env: &mut Env,
     services: &mut ServicesWorld,
@@ -1359,6 +1361,10 @@ pub(crate) async fn create_tenant(
 /// Judges a creation's reply: a grant the server doesn't trust creates
 /// nothing; a trusted one creates the tenant, returns it again to the
 /// same creator, and refuses another creator the ID.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+)]
 pub(crate) async fn judge_creation(
     env: &mut Env,
     services: &mut ServicesWorld,
@@ -1441,6 +1447,10 @@ pub(crate) async fn judge_creation(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+)]
 pub(crate) async fn concurrent_approve(
     env: &mut Env,
     services: &mut ServicesWorld,
@@ -1679,7 +1689,7 @@ impl World {
         crate::actions::race::can_race(&self.env, msg)
     }
 
-    pub(crate) async fn heal(&mut self) -> Result<(), Failure> {
+    pub(crate) fn heal(&mut self) -> Result<(), Failure> {
         self.env.heal_network();
         self.services.heal_services();
         Ok(())
@@ -1711,7 +1721,7 @@ impl World {
             &mut self.saml,
             &mut self.audit,
             &mut self.in_flight,
-            &actions,
+            actions,
         )
         .await;
         let report = self.disarm_crash();

@@ -308,7 +308,7 @@ impl sim::Model for SimModel {
     }
 
     fn heal(&mut self, env: &mut Env<'_, Self>) {
-        self.step(env, async |world: &mut World| world.heal().await);
+        self.step(env, async |world: &mut World| world.heal());
     }
 
     fn check(&self, _now: OffsetDateTime) -> Result<(), String> {

@@ -47,7 +47,6 @@ const TOKEN_LIFETIME: i64 = 300;
 /// The GitHub repository ID a narrowing entry pins.
 /// The AWS claim namespace.
 /// The group a custom issuer's narrowing entry pins.
-
 /// How an issuer signs.
 enum Signer {
     /// The testkit's RSA key, which the world's own IdP signs with too.
@@ -468,6 +467,10 @@ impl CiWorld {
         parts.join(".")
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+    )]
     async fn bearer_call(
         &self,
         env: &Env,

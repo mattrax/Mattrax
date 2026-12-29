@@ -1,9 +1,5 @@
 //! Tenant lifecycle, device actions, enrollment by domain, periodic jobs,
 //! replica restarts with new environment and cross-site attacks.
-#![expect(
-    clippy::disallowed_types,
-    reason = "the resolver's lock guards plain data and is never held across an await"
-)]
 
 use crate::base::failure::confirmed;
 use crate::base::tenant::{AndroidDevice, DeviceModel, Platform, ServerDevice};
@@ -44,7 +40,6 @@ pub(crate) const DNS_HOST: &str = "dns.test";
 /// The domain tenants claim.
 use crate::base::config::DOMAIN;
 /// How long a deleted tenant can be restored, in seconds.
-
 /// Labels a bounded run must reach.
 pub(crate) const REQUIRED: &[&str] = &[
     "tenant-deleted",
@@ -922,6 +917,10 @@ pub(crate) async fn mdm_send(
 /// confirms in a browser, and it completes. Each answer is judged against
 /// the active configuration: whether enrollment is on, whether the person confirming
 /// may enroll (and enroll shared devices), and `max_devices`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+)]
 pub(crate) async fn enroll_android(
     env: &mut Env,
     services: &mut ServicesWorld,
@@ -1450,6 +1449,10 @@ pub(crate) async fn complete(
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+)]
 pub(crate) async fn browser_confirm(
     env: &Env,
     services: &ServicesWorld,

@@ -1,5 +1,9 @@
 //! Cloud Services in process, as the server reaches it: its Egress, its Mattrax SSO
 //! answers and its device sign-in rows.
+#![expect(
+    clippy::disallowed_types,
+    reason = "the locks guard plain data and are never held across an await"
+)]
 
 pub(crate) const AUTH_PREFIX: &str = "/services/auth";
 /// Where `mttx` asks for an ID token for a server.

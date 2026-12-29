@@ -248,7 +248,6 @@ impl AppleWorld {
         clippy::too_many_arguments,
         reason = "mirrors the fields of the action"
     )]
-
     pub(super) async fn apple_enroll(
         &mut self,
         env: &mut Env,
@@ -506,6 +505,10 @@ impl AppleWorld {
 
     /// The device authenticates with its newest certificate. Returns whether
     /// the server took it; refusing is right only when the tenant is full.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+    )]
     pub(super) async fn apple_authenticate(
         &mut self,
         env: &mut Env,

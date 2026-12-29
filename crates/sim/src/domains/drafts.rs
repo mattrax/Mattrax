@@ -182,6 +182,10 @@ pub(crate) fn draft_expired(env: &Env, draft: &DraftModel) -> bool {
     env.now_unix() >= draft.created + DRAFT_LIFETIME
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each collaborator is passed explicitly, so the step names what it reads and writes"
+)]
 pub(crate) async fn create_draft(
     env: &mut Env,
     services: &mut ServicesWorld,

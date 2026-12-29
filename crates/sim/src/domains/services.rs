@@ -5,10 +5,6 @@
 //! device sign-in, opening the dashboard and a tenant's billing. Cloud Services
 //! holds no access: every answer about an account comes from the server, asked
 //! live over its connection.
-#![expect(
-    clippy::disallowed_types,
-    reason = "the lock guards plain data and is never held across an await"
-)]
 
 use crate::base::config::TENANT_NAME;
 use crate::base::creators::{Creator, OPERATOR_SECRET, WRONG_SECRET};

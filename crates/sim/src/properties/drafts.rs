@@ -67,7 +67,7 @@ pub(crate) async fn check_drafts(
         let Some(credential) = env.first_credential(model.creator).cloned() else {
             continue;
         };
-        let committed = deployment_ids(&env.depot(), &model.id)
+        let committed = deployment_ids(env.depot(), &model.id)
             .await
             .map_err(|error| Failure::new("draft-hidden", error.to_string()))?;
         let listed = env
