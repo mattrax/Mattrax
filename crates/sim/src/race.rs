@@ -344,8 +344,10 @@ impl World {
     /// Runs `actions` as one concurrent step. Returns, for each, whether it
     /// applied, so a lost response can be retried by its sender.
     pub(crate) async fn race(&mut self, actions: &[Action]) -> Result<Vec<bool>, Failure> {
-        let doers: Vec<crate::audit::Doer> =
-            actions.iter().map(|action| self.doer_of(action)).collect();
+        let doers: Vec<crate::audit::Doer> = actions
+            .iter()
+            .map(|action| self.audit.doer_of(&mut self.env, action))
+            .collect();
         let doer = match doers.first() {
             Some(first) if doers.iter().all(|other| other == first) => first.clone(),
             _ => crate::audit::Doer::Unknown,
@@ -353,16 +355,17 @@ impl World {
         let approvers: Vec<crate::audit::Doer> = actions
             .iter()
             .filter(|action| matches!(action, Action::Approve { .. }))
-            .map(|action| self.doer_of(action))
+            .map(|action| self.audit.doer_of(&mut self.env, action))
             .collect();
         let approver = match approvers.first() {
             None => doer.clone(),
             Some(first) if approvers.iter().all(|other| other == first) => first.clone(),
             Some(_) => crate::audit::Doer::Unknown,
         };
-        let marks = self.audit_marks();
+        let marks = self.audit.audit_marks(&mut self.env);
         let applied = self.race_step(actions).await?;
-        self.expect_marked(&marks, &doer, &approver);
+        self.audit
+            .expect_marked(&mut self.env, &marks, &doer, &approver);
         self.judge_step().await?;
         Ok(applied)
     }
@@ -482,7 +485,7 @@ impl World {
                                 *actor,
                                 created_by,
                             );
-                            self.expect_created(id, created_by);
+                            self.audit.expect_created(&mut self.env, id, created_by);
                             self.env.cover("purged-id-reused");
                         }
                         Some(index) if self.env.tenant(index).created_by != created_by => {
@@ -504,7 +507,7 @@ impl World {
                                 *actor,
                                 created_by,
                             ));
-                            self.expect_created(id, created_by);
+                            self.audit.expect_created(&mut self.env, id, created_by);
                         }
                     }
                 }

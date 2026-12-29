@@ -30,7 +30,6 @@ use crate::base::people::Actor;
 use crate::ci::CiAction;
 use crate::env::Env;
 use crate::state::tenant::TenantModel;
-use crate::world::World;
 
 /// The kinds of change the model observes: the ones property 1 checks for exactly one event.
 pub(crate) const OBSERVED: &[AuditKind] = &[
@@ -338,38 +337,43 @@ impl Mark {
     }
 }
 
-impl World {
+impl AuditLedger {
     /// The Mattrax SSO identity of the server, which signs in its Mattrax accounts.
-    pub(crate) fn server_mattrax_identity(&self) -> String {
-        self.env
-            .replicas()
+    pub(crate) fn server_mattrax_identity(&self, env: &Env) -> String {
+        env.replicas()
             .find_map(|replica| replica.state.mattrax_identity())
             .unwrap_or_default()
     }
 
     /// The key of a person who signed in through the people's provider.
-    pub(crate) fn person(&self, actor: Actor) -> String {
-        person_key(&self.people_identity(), actor.email().as_str())
+    pub(crate) fn person(&self, env: &Env, actor: Actor) -> String {
+        person_key(&env.people_identity(), actor.email().as_str())
     }
 
     /// Each tenant's model as it is before a step.
-    pub(crate) fn audit_marks(&self) -> Vec<Mark> {
-        *self.audit.before_step.borrow_mut() = (0..self.env.tenant_count())
-            .map(|index| self.env.tenant(index).administrators())
+    pub(crate) fn audit_marks(&self, env: &Env) -> Vec<Mark> {
+        *self.before_step.borrow_mut() = (0..env.tenant_count())
+            .map(|index| env.tenant(index).administrators())
             .collect();
-        self.audit.approvals_recorded.set(false);
-        self.env.tenants().map(Mark::of).collect()
+        self.approvals_recorded.set(false);
+        env.tenants().map(Mark::of).collect()
     }
 
     /// Records the changes each tenant made since `marks`, all by `doer`.
-    pub(crate) fn expect_marked(&mut self, marks: &[Mark], doer: &Doer, approver: &Doer) {
+    pub(crate) fn expect_marked(
+        &mut self,
+        env: &mut Env,
+        marks: &[Mark],
+        doer: &Doer,
+        approver: &Doer,
+    ) {
         for (index, mark) in marks.iter().enumerate() {
-            self.expect_changes(index, mark, doer, approver);
+            self.expect_changes(env, index, mark, doer, approver);
         }
     }
 
     /// Who an action's committed changes are made by.
-    pub(crate) fn doer_of(&self, action: &crate::trace::Action) -> Doer {
+    pub(crate) fn doer_of(&self, env: &Env, action: &crate::trace::Action) -> Doer {
         use crate::apple::AppleAction;
         use crate::trace::{Action, Job};
         match action {
@@ -377,7 +381,7 @@ impl World {
             | Action::DeleteTenant { actor, .. }
             | Action::RestoreTenant { actor, .. }
             | Action::QueueDeviceAction { actor, .. }
-            | Action::CancelDeviceAction { actor, .. } => Doer::Person(self.person(*actor)),
+            | Action::CancelDeviceAction { actor, .. } => Doer::Person(self.person(env, *actor)),
             Action::EnrollAndroid { .. } | Action::CheckIn { .. } => Doer::Device,
             Action::Ci(CiAction::Call { token, .. }) => Doer::Person(person_key(
                 &format!(
@@ -388,8 +392,8 @@ impl World {
                 &token.subject.value(),
             )),
             Action::ConcurrentApprove { tenant, .. } => {
-                self.env.tenant_get(*tenant).map_or(Doer::Unknown, |model| {
-                    Doer::Person(self.person(model.creator))
+                env.tenant_get(*tenant).map_or(Doer::Unknown, |model| {
+                    Doer::Person(self.person(env, model.creator))
                 })
             }
             Action::RunJob {
@@ -400,11 +404,11 @@ impl World {
             } => Doer::System(SystemTask::Approval),
             Action::Apple(AppleAction::QueueAction { actor, .. })
             | Action::Apple(AppleAction::CancelAction { actor, .. }) => {
-                Doer::Person(self.person(*actor))
+                Doer::Person(self.person(env, *actor))
             }
             Action::Apple(AppleAction::EnableApple { tenant, .. }) => {
-                self.env.tenant_get(*tenant).map_or(Doer::Unknown, |model| {
-                    Doer::Person(self.person(model.creator))
+                env.tenant_get(*tenant).map_or(Doer::Unknown, |model| {
+                    Doer::Person(self.person(env, model.creator))
                 })
             }
             Action::Apple(
@@ -420,16 +424,17 @@ impl World {
     /// Records what changed in `tenant` since `before` as expected events, each made by `doer`.
     pub(crate) fn expect_changes(
         &mut self,
+        env: &mut Env,
         tenant: usize,
         before: &Mark,
         doer: &Doer,
         approver: &Doer,
     ) {
-        let now = self.env.clock().now();
-        let model = &self.env.tenant(tenant);
+        let now = env.clock().now();
+        let model = &env.tenant(tenant);
         let mut found: Vec<(AuditKind, Names, String)> = Vec::new();
         if before.active != model.active
-            && !self.audit.approvals_recorded.get()
+            && !self.approvals_recorded.get()
             && let Some(version) = model.active
             && let Some(deployment) = model.deployment_id(version)
         {
@@ -498,7 +503,7 @@ impl World {
         }
         let id = model.id.clone();
         for (kind, names, acting) in found {
-            self.audit.committed.push(Expected {
+            self.committed.push(Expected {
                 tenant: id.clone(),
                 key: key(kind, &names, &acting),
                 at: now,
@@ -509,10 +514,11 @@ impl World {
     /// Records a tenant's creation by `created_by`.
     pub(crate) fn expect_created(
         &mut self,
+        env: &mut Env,
         tenant: &TenantId,
         created_by: crate::state::tenant::CreatedBy,
     ) {
-        let now = self.env.clock().now();
+        let now = env.clock().now();
         let acting = match created_by {
             crate::state::tenant::CreatedBy::Secret => person_key(
                 mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER,
@@ -522,10 +528,10 @@ impl World {
                 .to_hex(),
             ),
             crate::state::tenant::CreatedBy::Account(actor) => {
-                person_key(&self.server_mattrax_identity(), actor.email().as_str())
+                person_key(&self.server_mattrax_identity(env), actor.email().as_str())
             }
         };
-        self.audit.committed.push(Expected {
+        self.committed.push(Expected {
             tenant: tenant.clone(),
             key: key(AuditKind::TenantCreated, &Names::default(), &acting),
             at: now,
@@ -534,14 +540,14 @@ impl World {
 
     /// Records the approval a racing request committed, by the tenant's creator, which is who the
     /// race sends.
-    pub(crate) fn expect_approval(&mut self, tenant: usize, version: u32) {
-        let model = &self.env.tenant(tenant);
+    pub(crate) fn expect_approval(&mut self, env: &mut Env, tenant: usize, version: u32) {
+        let model = &env.tenant(tenant);
         let Some(deployment) = model.deployment_id(version) else {
             return;
         };
-        let acting = self.person(model.creator);
-        let now = self.env.clock().now();
-        self.audit.committed.push(Expected {
+        let acting = self.person(env, model.creator);
+        let now = env.clock().now();
+        self.committed.push(Expected {
             tenant: model.id.clone(),
             key: key(
                 AuditKind::DeploymentApproved,
@@ -550,33 +556,33 @@ impl World {
             ),
             at: now,
         });
-        self.audit.approvals_recorded.set(true);
+        self.approvals_recorded.set(true);
     }
 
     /// Attaches a tailing client: starts the poller, then connects every live tenant. A trial with
     /// no client attached has no poller, so its idle time advances in large steps.
-    pub(crate) fn open_tails(&mut self) -> Result<(), Failure> {
-        if self.audit.poller.is_none() {
-            self.start_poller();
+    pub(crate) fn open_tails(&mut self, env: &mut Env) -> Result<(), Failure> {
+        if self.poller.is_none() {
+            self.start_poller(env);
         }
-        self.refresh_tails()
+        self.refresh_tails(env)
     }
 
     /// Detaches the tailing client: stops the poller and forgets its connections.
     pub(crate) fn close_tails(&mut self) {
-        self.audit.stop_poller();
-        locked(&self.audit.tails).clear();
+        self.stop_poller();
+        locked(&self.tails).clear();
     }
 
     /// Connects an attached client to each live tenant that doesn't have a connection yet, and
     /// reports the first poll failure the poller saw. Does nothing with no client attached.
-    pub(crate) fn refresh_tails(&mut self) -> Result<(), Failure> {
-        if !self.audit.polling() {
+    pub(crate) fn refresh_tails(&mut self, env: &mut Env) -> Result<(), Failure> {
+        if !self.polling() {
             return Ok(());
         }
-        let now = self.env.clock().now();
-        let mut tails = locked(&self.audit.tails);
-        for model in self.env.tenants().filter(|model| !model.purged) {
+        let now = env.clock().now();
+        let mut tails = locked(&self.tails);
+        for model in env.tenants().filter(|model| !model.purged) {
             tails.entry(model.id.clone()).or_insert_with(|| Tail {
                 connected_at: now,
                 follow: Follow::start(now, Start::Now),
@@ -584,7 +590,7 @@ impl World {
             });
         }
         drop(tails);
-        match std::mem::take(&mut *locked(&self.audit.errors))
+        match std::mem::take(&mut *locked(&self.errors))
             .into_iter()
             .next()
         {
@@ -599,11 +605,11 @@ impl World {
         clippy::disallowed_methods,
         reason = "the tailing client runs for as long as it is attached, as a replica's connection does; close_tails aborts it"
     )]
-    fn start_poller(&mut self) {
-        let depot = Arc::clone(&self.env.depot());
-        let tails = Arc::clone(&self.audit.tails);
-        let errors = Arc::clone(&self.audit.errors);
-        self.audit.poller = Some(tokio::spawn(async move {
+    fn start_poller(&mut self, env: &mut Env) {
+        let depot = Arc::clone(&env.depot());
+        let tails = Arc::clone(&self.tails);
+        let errors = Arc::clone(&self.errors);
+        self.poller = Some(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(TAIL_INTERVAL).await;
                 if let Err(error) = poll_connections(&depot, &tails).await {

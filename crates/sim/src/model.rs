@@ -338,7 +338,7 @@ impl World {
                         Some(index) => *self.env.tenant_mut(index) = model,
                         None => self.env.push_tenant(model),
                     }
-                    self.expect_created(&id, created_by);
+                    self.audit.expect_created(&mut self.env, &id, created_by);
                     self.env.cover("crash-created-tenant");
                     self.env.tenant_count() - 1
                 }

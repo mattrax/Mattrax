@@ -99,7 +99,7 @@ impl World {
             vec![pairs[self.env.steps() % pairs.len()].clone()]
         };
         self.check_isolation(&logs, &one).await?;
-        self.refresh_tails()
+        self.audit.refresh_tails(&mut self.env)
     }
 
     /// Every committed change the model observes has exactly one event in its tenant's log, with
@@ -213,7 +213,7 @@ impl World {
         for event in &fresh {
             let Some(actor) = Actor::ALL
                 .into_iter()
-                .find(|actor| self.person(*actor) == actor_key(&event.actor))
+                .find(|actor| self.audit.person(&mut self.env, *actor) == actor_key(&event.actor))
             else {
                 continue;
             };
@@ -363,7 +363,7 @@ impl World {
     /// Once the faults stop, every tailing client has delivered exactly the events committed
     /// while it was connected.
     pub(crate) async fn converged_audit(&mut self) -> Result<(), Failure> {
-        self.refresh_tails()?;
+        self.audit.refresh_tails(&mut self.env)?;
         self.audit.stop_poller();
         poll_connections(&self.env.depot(), &self.audit.tails)
             .await

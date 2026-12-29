@@ -240,6 +240,19 @@ impl Env {
             .is_none_or(|record| record.deleted_at.is_some()))
     }
 
+    pub(crate) fn people_identity(&self) -> String {
+        match self.config().provider {
+            Provider::Tenant => mttx_config_schema::oidc_identity(
+                crate::base::config::ISSUER,
+                crate::base::config::CLIENT_ID,
+            ),
+            Provider::Mattrax => self
+                .replicas()
+                .find_map(|replica| replica.state.mattrax_identity())
+                .unwrap_or_default(),
+        }
+    }
+
     pub(crate) fn steps(&self) -> usize {
         self.steps
     }

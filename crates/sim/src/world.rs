@@ -412,20 +412,6 @@ impl World {
     }
 
     /// The identity key of the people's provider, as sessions record it.
-    pub(crate) fn people_identity(&self) -> String {
-        match self.config().provider {
-            Provider::Tenant => mttx_config_schema::oidc_identity(
-                crate::base::config::ISSUER,
-                crate::base::config::CLIENT_ID,
-            ),
-            Provider::Mattrax => self
-                .env
-                .replicas()
-                .find_map(|replica| replica.state.mattrax_identity())
-                .unwrap_or_default(),
-        }
-    }
-
     /// The provider ID access entries for the people name.
     pub(crate) fn people_provider(&self) -> &'static str {
         match self.config().provider {
@@ -507,7 +493,7 @@ impl World {
         let claims =
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
         let identity =
-            sign_in::identity_from_claims(&self.people_identity(), email.as_str(), &claims);
+            sign_in::identity_from_claims(&self.env.people_identity(), email.as_str(), &claims);
         let origin = match self.env.home() {
             Some(home) => Origin::Tenant(home.clone(), crate::base::config::PROVIDER_ID.to_owned()),
             None => Origin::Mattrax,
@@ -923,7 +909,7 @@ impl World {
             .map(|(identity, _)| identity.clone())
             .unwrap_or_default();
         if credential.email.as_deref() != Some(actor.email().as_str())
-            || identity != self.people_identity()
+            || identity != self.env.people_identity()
         {
             return Err(Failure::new(
                 "cli-identity",
@@ -1184,7 +1170,7 @@ impl World {
             }
             self.env.cover("cli-account-renewed");
         }
-        let people = identity == self.people_identity();
+        let people = identity == self.env.people_identity();
         let reliable = through_account || (people && (session_ok || (mattrax && account)));
         let readable = self.env.visible(actor).contains(&id)
             && self.env.role_of(actor, tenant) == Some(Role::Administrator);
@@ -1255,7 +1241,7 @@ impl World {
             .await
             .map_err(|error| Failure::new("cli", error.to_string()))?;
         self.cli_errors()?;
-        let people = self.people_identity();
+        let people = self.env.people_identity();
         if let Some(error) = signed_out
             .sessions
             .into_iter()
@@ -1305,10 +1291,11 @@ impl World {
     /// Applies one action, then drains the server's background work. A step
     /// whose names point at nothing does nothing, which keeps shrunk traces valid.
     pub async fn act(&mut self, action: &Action) -> Result<(), Failure> {
-        let doer = self.doer_of(action);
-        let marks = self.audit_marks();
+        let doer = self.audit.doer_of(&mut self.env, action);
+        let marks = self.audit.audit_marks(&mut self.env);
         self.act_step(action).await?;
-        self.expect_marked(&marks, &doer, &doer);
+        self.audit
+            .expect_marked(&mut self.env, &marks, &doer, &doer);
         self.judge_step().await?;
         Ok(())
     }
@@ -1446,11 +1433,11 @@ impl World {
                 self.env.cover("restart");
             }
             Action::OpenTail => {
-                self.open_tails()?;
+                self.audit.open_tails(&mut self.env)?;
                 self.env.cover("tail-open");
             }
             Action::CloseTail => {
-                self.close_tails();
+                self.audit.close_tails();
                 self.env.cover("tail-closed");
             }
             Action::AgeDays { days } => {
@@ -1812,7 +1799,7 @@ impl World {
                     CreatedBy::Secret => "created-with-secret",
                     CreatedBy::Account(_) => "created-with-services",
                 });
-                self.expect_created(id, created_by);
+                self.audit.expect_created(&mut self.env, id, created_by);
             }
             Some(index) if self.env.tenant(index).purged => {
                 expect(reply, "tenant-create", |status| status == 201)?;
@@ -1822,7 +1809,7 @@ impl World {
                 *self.env.tenant_mut(index) =
                     TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);
                 self.audit.forget(id);
-                self.expect_created(id, created_by);
+                self.audit.expect_created(&mut self.env, id, created_by);
                 self.env.cover("purged-id-reused");
             }
             Some(index) if self.env.tenant(index).created_by == created_by => {
@@ -2019,7 +2006,7 @@ impl World {
         let (one, two) = (one?, two?);
         for (version, reply) in [(first, &one), (second, &two)] {
             if (200..300).contains(&reply.status) {
-                self.expect_approval(tenant, version);
+                self.audit.expect_approval(&mut self.env, tenant, version);
             }
         }
         let active_before = self.env.tenant(tenant).active;
