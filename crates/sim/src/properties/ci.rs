@@ -1,12 +1,12 @@
 //! No cross-kind identity (03): token providers and CI callers.
 
-use crate::base::failure::{Auth, Failure, expect_denied};
-use crate::base::people::Role;
 use crate::ci::CiWorld;
 use crate::ci::active_grants;
 use crate::env::Env;
+use crate::failure::{Auth, Failure, expect_denied};
+use crate::grants::{CiIssuer, CiSubject, Permission};
+use crate::people::Role;
 use crate::services::ServicesWorld;
-use crate::state::grants::{CiIssuer, CiSubject, Permission};
 use http::Method;
 
 /// Properties after every step: the unknown issuer is never fetched, and a

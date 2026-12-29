@@ -9,15 +9,15 @@ use crate::ci::CiWorld;
 use crate::env::Env;
 use crate::saml::SamlWorld;
 use crate::services::ServicesWorld;
-use crate::state::tenant::{
+use crate::tenant::{
     AndroidDevice, DeploymentModel, DeviceModel, Platform, ServerDevice, TenantModel,
 };
 
-use crate::base::config::{
+use crate::config::{
     PUBLIC_HOST, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode, WorldConfig,
     config_json, sso_provider,
 };
-use crate::base::failure::{
+use crate::failure::{
     Auth, Failure, Reply, confirmed, expect, expect_code, expect_denied, refreshing,
 };
 
@@ -37,18 +37,18 @@ use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey};
 use serde_json::{Value, json};
 
-use crate::base::people::{Actor, Grant, Role};
-use crate::base::seams::{Background, SimEntropy, VirtualClock};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
 use crate::creators::{Creator, OPERATOR_SECRET};
 use crate::ctx::Ctx;
 use crate::faults::CrashGate;
 use crate::idp;
 use crate::idp::SimIdp;
+use crate::judge::{genesis_of, id_of};
 use crate::net::Net;
+use crate::people::{Actor, Grant, Role};
 use crate::race::Prepared;
-use crate::state::judge::{genesis_of, id_of};
-use crate::state::tenant::CreatedBy;
+use crate::seams::{Background, SimEntropy, VirtualClock};
+use crate::tenant::CreatedBy;
 use crate::trace::Action;
 use crate::trace::EnrollTwist;
 use android_dm_policy::DeviceFacts;
@@ -318,7 +318,7 @@ impl World {
         });
         let mut settings = Settings::for_tests(PUBLIC_URL);
         let net = Arc::new(Net::default());
-        let dns = Arc::new(crate::fakes::dns::Dns::default());
+        let dns = Arc::new(crate::dns::Dns::default());
         net.register(
             crate::lifecycle::DNS_HOST,
             Arc::clone(&dns) as Arc<dyn mttx_egress::Egress>,
@@ -472,7 +472,7 @@ pub(crate) async fn create_home(
     let mut config = json!({ "tenant": {
         "id": id,
         "name": "Home",
-        "access": [{ "provider": crate::base::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
+        "access": [{ "provider": crate::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
     } });
     config["tenant"]["providers"] = json!([sso_provider()]);
     let reply = env.browser(&services.fake,
@@ -494,7 +494,7 @@ pub(crate) async fn create_home(
 /// The provider ID access entries for the people name.
 pub(crate) fn people_provider(env: &Env) -> &'static str {
     match env.config().provider {
-        Provider::Tenant => crate::base::config::PROVIDER_ID,
+        Provider::Tenant => crate::config::PROVIDER_ID,
         Provider::Mattrax => mttx_config_schema::MATTRAX_PROVIDER,
     }
 }
@@ -509,7 +509,7 @@ pub(crate) fn sso_start_body(env: &Env, tenant: Option<&str>, handoff: Option<&s
         tenant.or(home.as_ref().map(TenantId::as_str)),
     ) {
         (Provider::Tenant, Some(tenant)) => json!({
-            "provider": crate::base::config::PROVIDER_ID,
+            "provider": crate::config::PROVIDER_ID,
             "tenant": tenant,
             "return_to": "/",
         }),
@@ -534,7 +534,7 @@ pub(crate) async fn sign_in(env: &mut Env, actor: Actor) -> Result<(), Failure> 
     let claims = json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
     let identity = sign_in::identity_from_claims(&env.people_identity(), email.as_str(), &claims);
     let origin = match env.home_tenant() {
-        Some(home) => Origin::Tenant(home, crate::base::config::PROVIDER_ID.to_owned()),
+        Some(home) => Origin::Tenant(home, crate::config::PROVIDER_ID.to_owned()),
         None => Origin::Mattrax,
     };
     let sealed = state

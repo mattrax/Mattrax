@@ -13,18 +13,18 @@ use mttx_domain::{Clock, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::Credential;
 
-use crate::base::config::Provider;
-use crate::base::config::WorldConfig;
-use crate::base::failure::Failure;
-use crate::base::people::Actor;
-use crate::base::people::Role;
-use crate::base::seams::Background;
 use crate::cli::Routers;
-use crate::fakes::dns::Dns;
+use crate::config::Provider;
+use crate::config::WorldConfig;
+use crate::dns::Dns;
+use crate::failure::Failure;
 use crate::faults::{CrashGate, GateReport, Sched, Task};
 use crate::idp::SimIdp;
 use crate::net::Net;
-use crate::state::tenant::TenantModel;
+use crate::people::Actor;
+use crate::people::Role;
+use crate::seams::Background;
+use crate::tenant::TenantModel;
 use crate::world::{
     CliModel, Intent, MAX_SESSION_AGE, REFRESH_AFTER, Replica, Session, SessionRef, Shared,
 };
@@ -259,10 +259,9 @@ impl Env {
 
     pub(crate) fn people_identity(&self) -> String {
         match self.config().provider {
-            Provider::Tenant => mttx_config_schema::oidc_identity(
-                crate::base::config::ISSUER,
-                crate::base::config::CLIENT_ID,
-            ),
+            Provider::Tenant => {
+                mttx_config_schema::oidc_identity(crate::config::ISSUER, crate::config::CLIENT_ID)
+            }
             Provider::Mattrax => self
                 .replicas()
                 .find_map(|replica| replica.state.mattrax_identity())

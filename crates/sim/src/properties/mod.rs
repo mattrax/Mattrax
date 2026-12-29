@@ -16,7 +16,7 @@ pub(crate) mod services;
 pub(crate) mod sessions;
 pub(crate) mod stored;
 
-use crate::base::failure::Failure;
+use crate::failure::Failure;
 use crate::world::World;
 
 impl World {

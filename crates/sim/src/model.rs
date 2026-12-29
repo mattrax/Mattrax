@@ -24,10 +24,10 @@ use mttx_machine::sim::{
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
-use crate::base::config::REPLICAS;
-use crate::base::failure::Failure;
-use crate::base::seams::Prng;
-use crate::state::tenant::{ActionModel, TenantModel};
+use crate::config::REPLICAS;
+use crate::failure::Failure;
+use crate::seams::Prng;
+use crate::tenant::{ActionModel, TenantModel};
 use crate::trace::{Action, Job};
 use crate::world::World;
 use android_dm_protocol::DeviceId;

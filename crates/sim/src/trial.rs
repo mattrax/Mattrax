@@ -8,11 +8,11 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
-use crate::base::failure::Failure;
-use crate::base::people::{Actor, Grant, Role};
-use crate::base::seams::Prng;
 use crate::creators::Creator;
+use crate::failure::Failure;
 use crate::model::{ActionRun, ChoiceRun, replay_choices, run_actions};
+use crate::people::{Actor, Grant, Role};
+use crate::seams::Prng;
 use crate::trace::{Action, EnrollTwist};
 use crate::world::World;
 use mttx_domain::DevicePlatform;
@@ -79,7 +79,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
         return create(prng);
     }
     if prng.chance(14) {
-        let services = world.config().services != crate::base::config::ServicesMode::Off;
+        let services = world.config().services != crate::config::ServicesMode::Off;
         let account = services && prng.chance(40);
         return if (account && !crate::world::cli_account(&world.env, actor))
             || (!account && !crate::world::cli_session_usable(&world.env, actor) && prng.chance(70))
@@ -309,10 +309,10 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
 
 /// Draws the parts of a generated configuration each module owns: the domain
 /// claim, Apple enrollment, token providers and a SAML provider.
-fn generate_extras(prng: &mut Prng, world: &World, tenant: usize) -> crate::state::grants::Extras {
-    let mut extras = crate::state::grants::Extras {
+fn generate_extras(prng: &mut Prng, world: &World, tenant: usize) -> crate::grants::Extras {
+    let mut extras = crate::grants::Extras {
         domain: prng.chance(20),
-        ..crate::state::grants::Extras::default()
+        ..crate::grants::Extras::default()
     };
     crate::apple::generate_extras(prng, &world.env, &world.apple, tenant, &mut extras);
     crate::ci::generate_extras(prng, world, tenant, &mut extras);

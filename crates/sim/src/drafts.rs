@@ -16,15 +16,15 @@ use mttx_testkit::{Credential, TestRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::base::config::PUBLIC_URL;
-use crate::base::failure::{Auth, Failure, Reply, expect, expect_denied};
-use crate::base::people::{Actor, Role};
-use crate::base::seams::Prng;
+use crate::config::PUBLIC_URL;
+use crate::failure::{Auth, Failure, Reply, expect, expect_denied};
 use crate::faults::Task;
-use crate::state::grants::Extras;
-use crate::state::judge::id_of;
-use crate::state::tenant::DeploymentModel;
-use crate::state::tenant::DraftModel;
+use crate::grants::Extras;
+use crate::judge::id_of;
+use crate::people::{Actor, Role};
+use crate::seams::Prng;
+use crate::tenant::DeploymentModel;
+use crate::tenant::DraftModel;
 use crate::trace::Action;
 use crate::world::World;
 

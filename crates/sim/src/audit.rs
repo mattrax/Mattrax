@@ -25,12 +25,12 @@ use mttx_domain::audit::{
 };
 use mttx_domain::{AuditEventId, DeviceState, TenantId, Timestamp};
 
-use crate::base::failure::Failure;
-use crate::base::people::Actor;
-use crate::base::people::Role;
 use crate::ci::CiAction;
 use crate::env::Env;
-use crate::state::tenant::TenantModel;
+use crate::failure::Failure;
+use crate::people::Actor;
+use crate::people::Role;
+use crate::tenant::TenantModel;
 use mttx_config_schema::DEFAULT_AUDIT_RETENTION_DAYS;
 use mttx_depot::ObjectKind;
 use mttx_domain::audit::query;
@@ -522,18 +522,18 @@ impl AuditLedger {
         &mut self,
         env: &mut Env,
         tenant: &TenantId,
-        created_by: crate::state::tenant::CreatedBy,
+        created_by: crate::tenant::CreatedBy,
     ) {
         let now = env.clock().now();
         let acting = match created_by {
-            crate::state::tenant::CreatedBy::Secret => person_key(
+            crate::tenant::CreatedBy::Secret => person_key(
                 mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER,
                 &mttx_api_backend::identity::creation::SecretHash::of(
                     crate::creators::OPERATOR_SECRET,
                 )
                 .to_hex(),
             ),
-            crate::state::tenant::CreatedBy::Account(actor) => {
+            crate::tenant::CreatedBy::Account(actor) => {
                 person_key(&self.server_mattrax_identity(env), actor.email().as_str())
             }
         };

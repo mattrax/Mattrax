@@ -4,9 +4,9 @@
 use crate::env::Env;
 use mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER;
 
-use crate::base::failure::Failure;
 use crate::creators::operator_subject;
-use crate::state::tenant::CreatedBy;
+use crate::failure::Failure;
+use crate::tenant::CreatedBy;
 
 /// Every tenant the depot holds, deleted or not, was created with a credential
 /// the world's server trusts, and is recorded as created by its creator: the operator's setup secret by its hash, or a Mattrax account through

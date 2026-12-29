@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use crate::base::util::lock;
+use crate::util::lock;
 use mttx_egress::{ConnectFuture, Egress, Policy, Request, SendFuture, WebSocketRequest};
 use mttx_machine::sim::CallFate;
 

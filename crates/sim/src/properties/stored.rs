@@ -1,9 +1,9 @@
 //! Stored state is a machine state, and transitions are legal (14); deleted
 //! tenants are gone.
 
-use crate::base::failure::{Auth, Failure};
-use crate::base::people::Actor;
 use crate::env::Env;
+use crate::failure::{Auth, Failure};
+use crate::people::Actor;
 use crate::services::ServicesWorld;
 use http::Method;
 use mttx_config_schema::{PolicyPlatform, ResolvedConfig};

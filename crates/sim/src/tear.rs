@@ -20,8 +20,8 @@ use tear_host::{
     World, g,
 };
 
-use crate::base::seams::Prng;
 use crate::model::{Input, Node, SimModel};
+use crate::seams::Prng;
 use crate::trace::Action;
 
 /// The test's id.

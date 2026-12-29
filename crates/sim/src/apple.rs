@@ -8,7 +8,7 @@
     reason = "the APNs fake's lock guards plain data and is never held across an await"
 )]
 
-use crate::state::tenant::AppleDevice;
+use crate::tenant::AppleDevice;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -24,20 +24,20 @@ use mttx_testkit::{Credential, TestRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::base::config::PUBLIC_URL;
-use crate::base::failure::{Auth, Failure, expect, expect_code};
-use crate::base::people::{Actor, Role};
-use crate::base::seams::Prng;
-use crate::base::seams::SimEntropy;
-use crate::base::util::lock;
+use crate::config::PUBLIC_URL;
 use crate::ctx::Ctx;
 use crate::env::Env;
+use crate::failure::{Auth, Failure, expect, expect_code};
+use crate::grants::Extras;
+use crate::judge::id_of;
+use crate::people::{Actor, Role};
 use crate::saml::SamlWorld;
+use crate::seams::Prng;
+use crate::seams::SimEntropy;
 use crate::services::ServicesWorld;
-use crate::state::grants::Extras;
-use crate::state::judge::id_of;
-use crate::state::tenant::{ActionModel, DeploymentModel, DeviceModel, Platform, ServerDevice};
+use crate::tenant::{ActionModel, DeploymentModel, DeviceModel, Platform, ServerDevice};
 use crate::trace::Action;
+use crate::util::lock;
 
 /// The topic in the APNs certificate every tenant gets.
 const APPLE_TOPIC: &str = "com.apple.mgmt.sim";
@@ -2049,7 +2049,7 @@ impl AppleWorld {
             )
             .await?;
         if !allowed {
-            crate::base::failure::expect_denied(&reply, "effective-access")?;
+            crate::failure::expect_denied(&reply, "effective-access")?;
             return Ok(());
         }
         let code = reply.code();
@@ -2176,7 +2176,7 @@ impl AppleWorld {
             )
             .await?;
         let Some(before) = before else {
-            crate::base::failure::expect_denied(&reply, "effective-access")?;
+            crate::failure::expect_denied(&reply, "effective-access")?;
             return Ok(());
         };
         let finished = ["completed_at", "failed_at", "cancelled_at"]

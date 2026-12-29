@@ -7,8 +7,8 @@ use crate::env::Env;
 use crate::services::ServicesWorld;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::base::failure::{Auth, Failure, expect};
-use crate::base::people::Role;
+use crate::failure::{Auth, Failure, expect};
+use crate::people::Role;
 use http::Method;
 use mttx_depot::CommandState;
 use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, still_managed};

@@ -13,15 +13,15 @@ use http::Method;
 use mttx_testkit::Credential;
 use serde_json::Value;
 
-use crate::base::failure::{Auth, Failure, Reply};
-use crate::base::people::{Actor, Role};
 use crate::env::Env;
+use crate::failure::{Auth, Failure, Reply};
 use crate::faults::Task;
+use crate::judge::{genesis_of, id_of};
+use crate::people::{Actor, Role};
 use crate::saml::SamlWorld;
 use crate::services::ServicesWorld;
-use crate::state::judge::{genesis_of, id_of};
-use crate::state::tenant::DeploymentModel;
-use crate::state::tenant::TenantModel;
+use crate::tenant::DeploymentModel;
+use crate::tenant::TenantModel;
 use crate::trace::Action;
 use crate::world::Intent;
 use crate::world::deploy_access;
@@ -569,7 +569,7 @@ pub(crate) fn judge_raced(
     reply: &Reply,
     before: Option<bool>,
 ) -> Result<(), Failure> {
-    if crate::base::failure::refreshing(reply) {
+    if crate::failure::refreshing(reply) {
         env.cover("session-refreshing");
         return Ok(());
     }

@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::state::grants::{SamlAge, SamlEntry, SamlGrant, SamlGroup, SamlMatch};
+use crate::grants::{SamlAge, SamlEntry, SamlGrant, SamlGroup, SamlMatch};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -34,19 +34,19 @@ use saml::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::base::config::PUBLIC_URL;
-use crate::base::config::config_json;
-use crate::base::failure::{Failure, Reply};
-use crate::base::people::{Actor, Role};
-use crate::base::seams::Prng;
-use crate::base::seams::{SimEntropy, splitmix};
-use crate::base::util::lock;
+use crate::config::PUBLIC_URL;
+use crate::config::config_json;
 use crate::ctx::Ctx;
 use crate::env::Env;
-use crate::fakes::services::ServicesFake;
-use crate::state::grants::Extras;
-use crate::state::tenant::TenantModel;
+use crate::failure::{Failure, Reply};
+use crate::fake_services::ServicesFake;
+use crate::grants::Extras;
+use crate::people::{Actor, Role};
+use crate::seams::Prng;
+use crate::seams::{SimEntropy, splitmix};
+use crate::tenant::TenantModel;
 use crate::trace::Action;
+use crate::util::lock;
 use crate::world::{SESSION_COOKIE, World};
 use mttx_domain::TenantId;
 

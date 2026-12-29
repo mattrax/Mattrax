@@ -5,8 +5,8 @@
 //! `no-quiet`.
 
 use crate::audit::AuditLedger;
-use crate::base::failure::Failure;
 use crate::env::Env;
+use crate::failure::Failure;
 use crate::services::ServicesWorld;
 
 /// Drains background work and checks that nothing else is still running.

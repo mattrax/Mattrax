@@ -25,7 +25,7 @@ use mttx_domain::{Clock, Entropy, Timestamp};
 use mttx_egress::{ConnectFuture, Egress, Policy, Request, Response, SendFuture, WebSocketRequest};
 use serde_json::{Value, json};
 
-use crate::base::config::{Provider, SERVICES_URL, ServicesMode};
+use crate::config::{Provider, SERVICES_URL, ServicesMode};
 use crate::idp::SimIdp;
 
 /// A row of Better Auth's device codes.
@@ -102,7 +102,7 @@ pub(crate) struct ServicesFake {
     mattrax: Arc<SimIdp>,
     state: Mutex<State>,
     /// The server connection's Durable Object and Cloud Services' rows.
-    cloud: Arc<Mutex<crate::fakes::cloud::Cloud>>,
+    cloud: Arc<Mutex<crate::cloud::Cloud>>,
 }
 
 impl ServicesFake {
@@ -115,7 +115,7 @@ impl ServicesFake {
                 Arc::clone(ctx.entropy),
             )),
         };
-        let cloud = crate::fakes::cloud::Cloud::new(
+        let cloud = crate::cloud::Cloud::new(
             Arc::clone(ctx.clock),
             Arc::clone(&mattrax),
             ctx.config.services == ServicesMode::Cloud,
@@ -129,7 +129,7 @@ impl ServicesFake {
         })
     }
 
-    pub(crate) fn cloud(&self) -> MutexGuard<'_, crate::fakes::cloud::Cloud> {
+    pub(crate) fn cloud(&self) -> MutexGuard<'_, crate::cloud::Cloud> {
         self.cloud.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -389,7 +389,7 @@ impl ServicesFake {
         self.state().down
     }
 
-    pub(crate) fn cloud_handle(&self) -> Arc<Mutex<crate::fakes::cloud::Cloud>> {
+    pub(crate) fn cloud_handle(&self) -> Arc<Mutex<crate::cloud::Cloud>> {
         Arc::clone(&self.cloud)
     }
 
@@ -412,7 +412,7 @@ impl ServicesFake {
 
 impl Egress for ServicesFake {
     fn connect(&self, _policy: Policy, request: WebSocketRequest) -> ConnectFuture<'_> {
-        crate::fakes::cloud::Cloud::upgrade(&self.cloud, &request)
+        crate::cloud::Cloud::upgrade(&self.cloud, &request)
     }
 
     fn send(&self, _policy: Policy, request: Request) -> SendFuture<'_> {

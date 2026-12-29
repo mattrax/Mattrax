@@ -10,11 +10,11 @@
     reason = "the lock guards plain data and is never held across an await"
 )]
 
-use crate::base::config::TENANT_NAME;
+use crate::config::TENANT_NAME;
 use crate::creators::{Creator, OPERATOR_SECRET, WRONG_SECRET};
+use crate::grants::Extras;
 use crate::saml::SamlWorld;
-use crate::state::grants::Extras;
-use crate::state::tenant::CreatedBy;
+use crate::tenant::CreatedBy;
 use mttx_services_sdk::Allowance;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -31,16 +31,16 @@ use mttx_services_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::base::config::{PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode};
-use crate::base::failure::Auth;
-use crate::base::failure::Failure;
-use crate::base::people::{Actor, Role};
-use crate::base::seams::Prng;
+use crate::cloud::BILLING_PERMISSION;
+use crate::cloud::FREE_DEVICES;
+use crate::config::{PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode};
 use crate::ctx::Ctx;
 use crate::env::Env;
-use crate::fakes::cloud::BILLING_PERMISSION;
-use crate::fakes::cloud::FREE_DEVICES;
-use crate::fakes::services::{GrantRefused, ServicesFake, TENANTS_WRITE, account};
+use crate::failure::Auth;
+use crate::failure::Failure;
+use crate::fake_services::{GrantRefused, ServicesFake, TENANTS_WRITE, account};
+use crate::people::{Actor, Role};
+use crate::seams::Prng;
 use crate::trace::Action;
 use crate::world::World;
 
@@ -248,8 +248,7 @@ impl ServicesWorld {
             return Ok(None);
         };
         env.settle_connections(&self.fake).await;
-        let outcome = match tokio::time::timeout(crate::fakes::cloud::REQUEST_TIMEOUT, answer).await
-        {
+        let outcome = match tokio::time::timeout(crate::cloud::REQUEST_TIMEOUT, answer).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(_)) => CloudOutcome::error("disconnected", "the socket closed"),
             Err(_) => {
@@ -607,7 +606,7 @@ impl ServicesWorld {
             );
         }
         let cloud = self.fake.cloud_handle();
-        let mut socket = crate::fakes::cloud::Cloud::upgrade(&cloud, &request)
+        let mut socket = crate::cloud::Cloud::upgrade(&cloud, &request)
             .await
             .map_err(|error| Failure::new("squat", error.to_string()))?;
         let hello = ServerRequest::Hello(Hello {
@@ -754,7 +753,7 @@ impl ServicesWorld {
             }
         };
         if !allowed {
-            crate::base::failure::expect_denied(&reply, "effective-access")?;
+            crate::failure::expect_denied(&reply, "effective-access")?;
             env.cover("denied-write");
         } else if !services_on {
             refused("services-signing-unavailable")?;
@@ -765,7 +764,7 @@ impl ServicesWorld {
             refused("services-unavailable")?;
             env.cover("apns-rate-limited");
         } else {
-            crate::base::failure::expect(&reply, "apns-signing", |status| {
+            crate::failure::expect(&reply, "apns-signing", |status| {
                 (200..300).contains(&status)
             })?;
             if reply.body.get("plist").and_then(Value::as_str).is_none() {
@@ -904,7 +903,7 @@ impl ServicesWorld {
         let now = env.clock().now().unix_timestamp();
         let previous = self.allowance.take();
         let mut checked = BTreeMap::new();
-        let live: Vec<crate::state::tenant::TenantModel> =
+        let live: Vec<crate::tenant::TenantModel> =
             env.tenants_where(|tenant| tenant.live()).cloned().collect();
         for model in live {
             let id = model.id.clone();

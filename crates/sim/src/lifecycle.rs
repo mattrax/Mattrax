@@ -21,19 +21,19 @@ use mttx_depot::CommandState;
 use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, EntropyRng};
 use serde_json::{Value, json};
 
-use crate::base::config::{PUBLIC_URL, ServicesMode};
-use crate::base::failure::{Auth, Failure, Reply, expect, expect_code, expect_denied};
-use crate::base::people::{Actor, Role};
-use crate::base::seams::Prng;
+use crate::config::{PUBLIC_URL, ServicesMode};
+use crate::failure::{Auth, Failure, Reply, expect, expect_code, expect_denied};
+use crate::people::{Actor, Role};
 use crate::race::Prepared;
-use crate::state::tenant::ActionModel;
+use crate::seams::Prng;
+use crate::tenant::ActionModel;
 use crate::trace::{Action, CsrfTarget, EnrollTwist, Job};
 use crate::world::{EVIL_ORIGIN, Replica, SESSION_COOKIE, World};
 
 /// The resolver's host.
 pub(crate) const DNS_HOST: &str = "dns.test";
 /// The domain tenants claim.
-use crate::base::config::DOMAIN;
+use crate::config::DOMAIN;
 /// How long a deleted tenant can be restored, in seconds.
 pub(crate) const RESTORE_WINDOW: i64 = 30 * 24 * 3600;
 

@@ -7,7 +7,7 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use serde_json::{Value, json};
 
-use crate::base::config::DOMAIN;
+use crate::config::DOMAIN;
 
 /// A DNS-over-HTTPS resolver. Each tenant that claims the domain publishes a
 /// TXT record naming itself at `_mattrax.example.test`.

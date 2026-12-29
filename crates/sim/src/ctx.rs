@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use mttx_domain::{Clock, Entropy};
 
-use crate::base::config::WorldConfig;
+use crate::config::WorldConfig;
 use crate::idp::SimIdp;
 use crate::net::Net;
 

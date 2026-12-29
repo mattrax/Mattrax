@@ -3,8 +3,8 @@
 use mttx_domain::DeviceActionKind;
 use serde::{Deserialize, Serialize};
 
-use crate::base::people::{Actor, Grant};
-use crate::state::grants::Extras;
+use crate::grants::Extras;
+use crate::people::{Actor, Grant};
 
 /// One step of a trial. Tenants are named by their creation order, and a
 /// deployment by its version. An index that names nothing yet makes the step a

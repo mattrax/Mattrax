@@ -10,7 +10,7 @@
 //! never matches a sign-in provider's entries, and a session never matches a
 //! token provider's.
 
-use crate::state::grants::{
+use crate::grants::{
     AWS_ACCOUNT, CUSTOM_AUDIENCE, CiAudience, CiGrant, CiIssuer, CiRole, CiSubject, Permission,
 };
 
@@ -30,14 +30,14 @@ use p256::elliptic_curve::Generate as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::base::failure::{Failure, Reply};
-use crate::base::seams::Prng;
 use crate::ctx::Ctx;
 use crate::env::Env;
-use crate::fakes::services::ServicesFake;
+use crate::failure::{Failure, Reply};
+use crate::fake_services::ServicesFake;
+use crate::grants::Extras;
 use crate::saml::SamlWorld;
-use crate::state::grants::Extras;
-use crate::state::tenant::{DeploymentModel, TenantModel};
+use crate::seams::Prng;
+use crate::tenant::{DeploymentModel, TenantModel};
 use crate::trace::Action;
 use crate::world::World;
 
