@@ -1,6 +1,6 @@
 import { Effect } from "effect";
-import { isHosted } from "../core/hosting";
-import { DAY, nowSeconds } from "../core/common";
+import { isHosted } from "../platform/hosting";
+import { DAY, nowSeconds } from "../platform/common";
 import { Connections } from "./connections";
 import type { AccessAccount } from "./protocol";
 import { TenantStore } from "./tenant-store";

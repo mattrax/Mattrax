@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from "effect";
-import { Database } from "../core/store";
+import { Database } from "../platform/store";
 
 const make = Effect.gen(function* () {
   const db = yield* Database;

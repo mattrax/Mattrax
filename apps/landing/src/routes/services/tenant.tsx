@@ -15,9 +15,9 @@ import {
 import { ServicesShell, signedIn } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
 import { createLoader } from "~/lib/loader";
-import { errorMessage, getTenant, servicesFetch } from "~/services/core/client";
-import { tenantBillingPath } from "~/services/core/paths";
-import type { ConnectedServer, Tenant } from "~/services/core/client";
+import { errorMessage, getTenant, servicesFetch } from "~/services/edge/client";
+import { tenantBillingPath } from "~/services/base/paths";
+import type { ConnectedServer, Tenant } from "~/services/edge/client";
 
 async function openTenantBilling(server: string, tenant: string) {
   const session = await servicesFetch<{ kind: "checkout" | "portal"; url: string }>(tenantBillingPath(server, tenant), { method: "POST" });

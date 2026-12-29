@@ -1,9 +1,9 @@
 /** Daily check of CloudTrail for unexpected use or changes to the vendor key. */
 import { Clock, Effect } from "effect";
-import { AWS_REGION, VENDOR_ROLE_NAME } from "../core/constants";
+import { AWS_REGION, VENDOR_ROLE_NAME } from "../base/constants";
 import { sendWorkerEmail } from "./email";
-import { KeyAudit, ServicesConfig } from "../core/platform";
-import type { KeyAuditEvent } from "../core/platform";
+import { KeyAudit, ServicesConfig } from "../platform/platform";
+import type { KeyAuditEvent } from "../platform/platform";
 
 const DAY = 24 * 60 * 60;
 const CHECK_WINDOW = DAY + 60 * 60;

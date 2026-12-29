@@ -3,7 +3,7 @@ import { passkeyClient } from "@better-auth/passkey/client";
 import { createAuthClient } from "better-auth/client";
 import { deviceAuthorizationClient, emailOTPClient } from "better-auth/client/plugins";
 import { createSignal } from "solid-js";
-import { AUTH_PREFIX } from "../core/paths";
+import { AUTH_PREFIX } from "../base/paths";
 
 export const authClient = createAuthClient({
   baseURL: typeof window === "undefined" ? undefined : window.location.origin,

@@ -1,7 +1,7 @@
 import { Alert, Button, CircleCheck, Field, Input, Label, TriangleAlert } from "@mattrax/ui";
 import { createSignal, onSettled, Show } from "solid-js";
 import { AuthShell, ServicesHead } from "~/components/services";
-import { VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/core/paths";
+import { VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/base/paths";
 
 function toBase64(bytes: Uint8Array): string {
   let binary = "";

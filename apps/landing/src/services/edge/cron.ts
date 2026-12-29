@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { checkVendorKeyActivity } from "../notify/alerts";
-import { nowSeconds } from "../core/common";
-import { VendorStore } from "../core/store";
+import { nowSeconds } from "../platform/common";
+import { VendorStore } from "../platform/store";
 import { TenantStore } from "../tenancy/tenant-store";
 import { ROUTE_MAX_AGE_SECONDS } from "../tenancy/tenants";
 import { renewVendorCertificate } from "../tenancy/vendor";

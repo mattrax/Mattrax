@@ -1,14 +1,14 @@
 import { Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
-import { Forbidden, Unauthorized } from "../core/api";
+import { Forbidden, Unauthorized } from "../base/api";
 import { AuthInstance } from "../auth/auth-instance";
-import { invalidRequest, notFound, nowSeconds, servicesUnavailable, tooManyRequests } from "../core/common";
-import { BurstLimit, ServicesConfig } from "../core/platform";
+import { invalidRequest, notFound, nowSeconds, servicesUnavailable, tooManyRequests } from "../platform/common";
+import { BurstLimit, ServicesConfig } from "../platform/platform";
 import { isKeyId } from "../trust/signing";
 import { Connections } from "../tenancy/connections";
-import { parseTenantId } from "../core/tenant-ids";
+import { parseTenantId } from "../base/tenant-ids";
 import { dpopThumbprint, ID_TOKEN_TTL_SECONDS, idToken, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "../trust/tokens";
-import { ID_TOKEN_PATH } from "../core/paths";
+import { ID_TOKEN_PATH } from "../base/paths";
 import { recordRoute } from "../tenancy/tenants";
 import type { Account, SignedTokenRequest } from "../trust/tokens";
 

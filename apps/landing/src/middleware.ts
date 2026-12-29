@@ -1,6 +1,6 @@
 import type { StartMiddleware } from "@solidjs/vite-plugin";
 import { handlePostHog, isPostHogProxyPath } from "~/analytics/posthog-proxy";
-import { API_PREFIX, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/core/paths";
+import { API_PREFIX, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/base/paths";
 
 const isServicesApiPath = (pathname: string) =>
   pathname === API_PREFIX ||

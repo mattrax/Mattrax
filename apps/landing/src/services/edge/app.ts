@@ -10,12 +10,12 @@ import type { Handled, SocketContext } from "../tenancy/connection";
 import { handleServerRequest } from "../server/server-messages";
 import { serverClientSecret } from "../trust/sso";
 import { TenantStore } from "../tenancy/tenant-store";
-import type { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "../core/platform";
+import type { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "../platform/platform";
 import type { AppServices } from "../tenancy/runtime";
 import { bodyTooLarge, finishApiResponse, ServicesRoutes } from "../server/server";
-import type { StripeClient } from "../core/stripe";
-import { VendorStore } from "../core/store";
-import type { Database } from "../core/store";
+import type { StripeClient } from "../platform/stripe";
+import { VendorStore } from "../platform/store";
+import type { Database } from "../platform/store";
 
 export type Infrastructure = Database | ServicesConfig | Entropy | StripeClient | Mailer | Vendor | KeyAudit | VendorTrust | BurstLimit | Connections;
 

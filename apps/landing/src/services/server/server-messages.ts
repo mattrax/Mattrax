@@ -1,10 +1,10 @@
 import { Effect } from "effect";
-import type { ApiError } from "../core/api";
+import type { ApiError } from "../base/api";
 import { endTenantBilling, tenantUsage } from "../billing/billing";
-import { isHosted } from "../core/hosting";
-import { decodeBase64 } from "../core/common";
+import { isHosted } from "../platform/hosting";
+import { decodeBase64 } from "../platform/common";
 import type { RequestOutcome } from "../tenancy/connections";
-import { BurstLimit } from "../core/platform";
+import { BurstLimit } from "../platform/platform";
 import { allowanceBody, helloReplyBody, parseApnsSign, parseHello, parsePurged, parseUsage } from "../tenancy/protocol";
 import type { AppServices } from "../tenancy/runtime";
 import { signPushCsr } from "../tenancy/vendor";

@@ -1,6 +1,6 @@
-import { normaliseOrigin } from "../core/common";
+import { normaliseOrigin } from "../platform/common";
 import type { JsonObject } from "../trust/json";
-import { displayTenantName, parseTenantId } from "../core/tenant-ids";
+import { displayTenantName, parseTenantId } from "../base/tenant-ids";
 
 export const REQUEST_TIMEOUT_MS = 10_000;
 export const MAX_TENANTS = 1000;

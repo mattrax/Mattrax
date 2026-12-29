@@ -12,9 +12,9 @@ import {
 import { ServicesShell, signedIn } from "~/components/services/shell";
 import { createLoader } from "~/lib/loader";
 import { hostOf, shortKey } from "~/site/server-origin";
-import { errorMessage, listServers } from "~/services/core/client";
-import type { ConnectedServer, Server, Tenant } from "~/services/core/client";
-import { tenantPagePath } from "~/services/core/paths";
+import { errorMessage, listServers } from "~/services/edge/client";
+import type { ConnectedServer, Server, Tenant } from "~/services/edge/client";
+import { tenantPagePath } from "~/services/base/paths";
 
 function TenantRow(props: { server: ConnectedServer; tenant: Tenant }) {
   return (

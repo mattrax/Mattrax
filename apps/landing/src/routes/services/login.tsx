@@ -2,7 +2,7 @@ import { Button, CodeInput, Input } from "@mattrax/ui";
 import { onCleanup, onSettled, Show, createSignal } from "solid-js";
 import { AuthDivider, AuthLabel, AuthShell, ServicesHead } from "~/components/services";
 import { authClient, authError, errorText, refreshSession } from "~/services/auth/auth-client";
-import { AUTH_PREFIX, servicesNextPath } from "~/services/core/paths";
+import { AUTH_PREFIX, servicesNextPath } from "~/services/base/paths";
 
 const CODE_LENGTH = 8;
 const RESEND_COOLDOWN_SECONDS = 30;

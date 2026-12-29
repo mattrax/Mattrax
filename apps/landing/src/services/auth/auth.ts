@@ -14,7 +14,7 @@ import { mattraxServerDiscovery } from "../trust/sso";
 import { recordRoute } from "../tenancy/tenants";
 import { sendSignInCode } from "./identity";
 import type { AppServices } from "../tenancy/runtime";
-import { DEVICE_PAGE_PATH } from "../core/paths";
+import { DEVICE_PAGE_PATH } from "../base/paths";
 import { MTTX_CLIENT_ID } from "../trust/tokens";
 
 const SignedTokenBody = Schema.Struct({

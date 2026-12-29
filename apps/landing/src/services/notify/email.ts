@@ -1,9 +1,9 @@
 import { Effect } from "effect";
-import { MATTRAX_SENDER } from "../core/constants";
+import { MATTRAX_SENDER } from "../base/constants";
 import { renderEmail } from "./email-layout";
 import type { EmailContent } from "./email-layout";
-import { Mailer } from "../core/platform";
-import type { Mail } from "../core/platform";
+import { Mailer } from "../platform/platform";
+import type { Mail } from "../platform/platform";
 
 export const sendWorkerEmail = Effect.fn("email.sendWorkerEmail")(function* (template: string, mail: Mail) {
   const mailer = yield* Mailer;

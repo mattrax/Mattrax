@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { ConnectionCore, expiredNonces } from "../tenancy/connection";
 import type { RequestOutcome } from "../tenancy/connections";
-import { CONNECT_PATH } from "../core/paths";
+import { CONNECT_PATH } from "../base/paths";
 import type { CloudRequest } from "../tenancy/protocol";
 import { REQUEST_TIMEOUT_MS } from "../tenancy/protocol";
 import { apnsQuota, apnsQuotaKey } from "./server-messages";

@@ -3,10 +3,10 @@ import { Layer } from "effect";
 import Stripe from "stripe";
 import { createServicesApp } from "./app";
 import { Connections } from "../tenancy/connections";
-import { APPLE_TEAM_ID, OPERATOR_EMAIL } from "../core/constants";
-import { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "../core/platform";
-import { StripeClient, stripeApiKey } from "../core/stripe";
-import { Database } from "../core/store";
+import { APPLE_TEAM_ID, OPERATOR_EMAIL } from "../base/constants";
+import { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "../platform/platform";
+import { StripeClient, stripeApiKey } from "../platform/stripe";
+import { Database } from "../platform/store";
 
 /** Development has no federated credentials, so it signs with a throwaway key. */
 export const IN_MEMORY_VENDOR_KEY = "in-memory";

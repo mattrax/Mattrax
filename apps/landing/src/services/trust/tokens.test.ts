@@ -5,7 +5,7 @@ import {
   TENANT_GRANT_TYP,
   tenantGrantRedirect,
   tenantGrantToken,
-} from "../trust/tokens";
+} from "./tokens";
 
 const host = stringMatching(/^[a-z][a-z0-9-]{0,20}\.[a-z]{2,8}$/);
 const server = host.map((name) => `https://${name}`);
@@ -72,4 +72,4 @@ describe("tenantGrantRedirect", () => {
     );
   });
 });
-import { parseTenantId } from "./tenant-ids";
+import { parseTenantId } from "../base/tenant-ids";

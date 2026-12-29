@@ -2,7 +2,7 @@
 import { Context, Data, Effect, Layer } from "effect";
 import { appleTrustStore, base64ToBytes, bytesToBase64 } from '../trust/apple';
 import type { TrustStore } from '../trust/apple';
-import { AWS_REGION, MATTRAX_SENDER } from "./constants";
+import { AWS_REGION, MATTRAX_SENDER } from "../base/constants";
 import { sha256HexBytes } from "../trust/signing";
 
 export interface ServicesConfigShape {

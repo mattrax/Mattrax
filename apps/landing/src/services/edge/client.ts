@@ -1,5 +1,5 @@
-import { LOGIN_PAGE_PATH, MY_TENANTS_PATH } from "./paths";
-import { parseTenantId } from "./tenant-ids";
+import { LOGIN_PAGE_PATH, MY_TENANTS_PATH } from "../base/paths";
+import { parseTenantId } from "../base/tenant-ids";
 
 export class ServicesError extends Error {
   constructor(

@@ -1,17 +1,17 @@
 import { Effect } from "effect";
 import type Stripe from "stripe";
-import type { ApiError } from "../core/api";
-import { Forbidden } from "../core/api";
-import { notFound, nowSeconds, servicesUnavailable } from "../core/common";
-import { LIVE_SUBSCRIPTION_STATUSES } from "../core/constants";
-import { ServicesConfig } from "../core/platform";
+import type { ApiError } from "../base/api";
+import { Forbidden } from "../base/api";
+import { notFound, nowSeconds, servicesUnavailable } from "../platform/common";
+import { LIVE_SUBSCRIPTION_STATUSES } from "../base/constants";
+import { ServicesConfig } from "../platform/platform";
 import type { Allowance, Usage } from "../tenancy/protocol";
 import { isKeyId } from "../trust/signing";
-import { StripeClient, stripePriceIds } from "../core/stripe";
+import { StripeClient, stripePriceIds } from "../platform/stripe";
 import { askAccess } from "../tenancy/tenants";
 import type { Account } from "../trust/tokens";
-import { isHosted } from "../core/hosting";
-import { parseTenantId } from "../core/tenant-ids";
+import { isHosted } from "../platform/hosting";
+import { parseTenantId } from "../base/tenant-ids";
 
 export const METER_EVENT_NAME = "mattrax_cloud_active_devices";
 export const BILLING_PERMISSION = "billing:manage";

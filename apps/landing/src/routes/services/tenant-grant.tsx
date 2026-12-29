@@ -5,10 +5,10 @@ import { AuthShell, ErrorAlert, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
 import { session } from "~/services/auth/auth-client";
-import { servicesFetch } from "~/services/core/client";
-import { TENANT_GRANTS_PATH } from "~/services/core/paths";
+import { servicesFetch } from "~/services/edge/client";
+import { TENANT_GRANTS_PATH } from "~/services/base/paths";
 import { isKeyId } from "~/services/trust/signing";
-import { displayTenantName, parseTenantId } from "~/services/core/tenant-ids";
+import { displayTenantName, parseTenantId } from "~/services/base/tenant-ids";
 import { tenantGrantRedirect } from "~/services/trust/tokens";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");

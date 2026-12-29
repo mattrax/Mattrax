@@ -15,7 +15,7 @@ import {
   PayloadTooLarge,
   ServiceUnavailable,
   TooManyRequests,
-} from "../core/api";
+} from "../base/api";
 import {
   appleChain,
   assembleCsr,
@@ -31,11 +31,11 @@ import {
   validateRsaCsr,
   vendorCsrInfo,
 } from "../trust/apple";
-import { VENDOR_PAGE_PATH } from "../core/paths";
+import { VENDOR_PAGE_PATH } from "../base/paths";
 import { sendWorkerEmail } from "../notify/email";
-import { BurstLimit, ServicesConfig, Vendor, VendorTrust } from "../core/platform";
-import { VendorStore } from '../core/store';
-import type { LiveVendorCertificate } from '../core/store';
+import { BurstLimit, ServicesConfig, Vendor, VendorTrust } from "../platform/platform";
+import { VendorStore } from '../platform/store';
+import type { LiveVendorCertificate } from '../platform/store';
 import { parseCertificate } from "../trust/x509";
 
 const DAY = 24 * 60 * 60;

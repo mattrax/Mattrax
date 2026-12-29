@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Effect, Layer } from "effect";
 import Stripe from "stripe";
-import { Entropy, BurstLimit, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "../core/platform";
+import { Entropy, BurstLimit, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "../platform/platform";
 import { Connections } from "../tenancy/connections";
 import { TenantStore } from "../tenancy/tenant-store";
-import { StripeClient } from "../core/stripe";
-import { Database, VendorStore } from "../core/store";
+import { StripeClient } from "../platform/stripe";
+import { Database, VendorStore } from "../platform/store";
 
 /** A migrated in-memory SQLite database with the D1 surface the services use. */
 export function migratedDatabase(): DatabaseSync {

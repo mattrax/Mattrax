@@ -1,9 +1,9 @@
 import { Effect, Layer } from "effect";
 import type { Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { BadRequest, Unauthorized } from "../core/api";
-import type { ApiError } from "../core/api";
-import { errorResponse } from "../core/errors";
+import { BadRequest, Unauthorized } from "../base/api";
+import type { ApiError } from "../base/api";
+import { errorResponse } from "../base/errors";
 import {
   HEALTH_PATH,
   ID_TOKEN_PATH,
@@ -12,10 +12,10 @@ import {
   TENANTS_PATH,
   VENDOR_CERTIFICATE_PATH,
   VENDOR_CSR_PATH,
-} from "../core/paths";
+} from "../base/paths";
 import { myTenants } from "../tenancy/tenants";
 import { pendingCsrPem, uploadVendorCertificate } from "../tenancy/vendor";
-import { ServicesConfig } from "../core/platform";
+import { ServicesConfig } from "../platform/platform";
 import { IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, TenantGrantRequest } from "./grants";
 import { startBilling } from "../billing/billing";
 

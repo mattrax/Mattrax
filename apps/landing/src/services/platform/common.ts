@@ -1,5 +1,5 @@
 import { Clock, Effect } from "effect";
-import { BadRequest, NotFound, ServiceUnavailable, TooManyRequests } from "./api";
+import { BadRequest, NotFound, ServiceUnavailable, TooManyRequests } from "../base/api";
 import { Entropy } from "./platform";
 
 export const MINUTE = 60;
