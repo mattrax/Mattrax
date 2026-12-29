@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { homeTarget } from "~/lib/tenants";
+import { homeTarget } from "~/lib/session/tenants";
 
 const tenant = (id: string, permissions: string[] = ["tenants:write"]) => ({
   id,

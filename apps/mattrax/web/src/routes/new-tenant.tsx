@@ -4,20 +4,20 @@ import { useNavigate, useSearchParams } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { ErrorText, EmptyState, Field, Page, PageHeader, Panel } from "~/components/layout";
 import CopyValue from "~/components/ui/copy-value";
-import { createTenant, deploymentConfigYaml, getTenant, isCode } from "~/lib/api";
-import type { ServicesHealth, SessionInfo, SignInProvider } from "~/lib/api";
-import { firstSearchValue } from "~/lib/auth";
-import { renderGenesisConfig } from "~/lib/genesis";
-import { loadShell, shell } from "~/lib/shell";
+import { createTenant, deploymentConfigYaml, getTenant, isCode } from "~/lib/api/api";
+import type { ServicesHealth, SessionInfo, SignInProvider } from "~/lib/api/api";
+import { firstSearchValue } from "~/lib/ui/auth";
+import { renderGenesisConfig } from "~/lib/genesis/genesis";
+import { loadShell, shell } from "~/lib/ui/shell";
 import {
   accountGenesis,
   canCreateTenants,
   newTenantId,
   readTenantGrant,
   tenantGrantUrl,
-} from "~/lib/creation";
-import type { TenantGrant } from "~/lib/creation";
-import { rememberTenant } from "~/lib/tenants";
+} from "~/lib/creation/creation";
+import type { TenantGrant } from "~/lib/creation/creation";
+import { rememberTenant } from "~/lib/session/tenants";
 
 function GenesisConfig(props: { tenantId: string }) {
   const [yaml, setYaml] = createSignal<string | undefined>(undefined);

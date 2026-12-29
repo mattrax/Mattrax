@@ -1,5 +1,5 @@
 import type { BadgeProps } from "@mattrax/ui";
-import type { AuditActor, AuditEvent, AuditQueryIssue, Outcome, RequestOrigin } from "~/lib/api";
+import type { AuditActor, AuditEvent, AuditQueryIssue, Outcome, RequestOrigin } from "~/lib/api/api";
 
 export type BadgeVariant = NonNullable<BadgeProps["variant"]>;
 

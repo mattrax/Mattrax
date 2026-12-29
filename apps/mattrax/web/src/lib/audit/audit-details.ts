@@ -6,9 +6,9 @@ import type {
   DeviceActionType,
   DeviceError,
   Issue,
-} from "~/lib/api";
-import type { Field } from "~/lib/audit";
-import { assertNever, platformLabel } from "~/lib/audit";
+} from "~/lib/api/api";
+import type { Field } from "~/lib/audit/audit";
+import { assertNever, platformLabel } from "~/lib/audit/audit";
 
 export type ListItem = { primary: string; secondary: string[] };
 

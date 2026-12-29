@@ -3,8 +3,8 @@ import { Button } from "@mattrax/ui";
 import { onSettled, Show } from "solid-js";
 import { EmptyState } from "~/components/layout";
 import DashboardShell from "~/components/dashboard-shell";
-import { homeTarget, readLastTenant } from "~/lib/tenants";
-import { shell } from "~/lib/shell";
+import { homeTarget, readLastTenant } from "~/lib/session/tenants";
+import { shell } from "~/lib/ui/shell";
 
 /** The signed-in root: goes to the last tenant, else the first one, else creation when every account may create, else an empty state. */
 function targetFor() {

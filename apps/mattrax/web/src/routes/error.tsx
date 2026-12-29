@@ -2,7 +2,7 @@ import { useSearchParams } from "@solidjs/router";
 import { Button } from "@mattrax/ui";
 import { onSettled } from "solid-js";
 import ErrorScreen from "~/components/error-screen";
-import { firstSearchValue } from "~/lib/auth";
+import { firstSearchValue } from "~/lib/ui/auth";
 
 const ERRORS = {
   invalid_request: {

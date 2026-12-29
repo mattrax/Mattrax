@@ -24,9 +24,9 @@ import { History, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen } from "~
 import { ErrorText, errorMessage } from "~/components/layout";
 import TenantSwitcher from "~/components/tenant-switcher";
 import UserMenu from "~/components/user-menu";
-import { loadShell, shell as shellState } from "~/lib/shell";
-import { canCreateTenants } from "~/lib/creation";
-import { dashboardTenants } from "~/lib/tenants";
+import { loadShell, shell as shellState } from "~/lib/ui/shell";
+import { canCreateTenants } from "~/lib/creation/creation";
+import { dashboardTenants } from "~/lib/session/tenants";
 
 const SIDEBAR_COLLAPSED_KEY = "mattrax:sidebar-collapsed";
 

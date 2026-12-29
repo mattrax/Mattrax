@@ -1,14 +1,14 @@
 import { createSignal } from "solid-js";
-import { getAuthProviders, getSession, health, isStatus, listTenants } from "~/lib/api";
+import { getAuthProviders, getSession, health, isStatus, listTenants } from "~/lib/api/api";
 import type {
   ServicesHealth,
   SessionInfo,
   SignInProvider,
   TenantCreation,
   TenantEntry,
-} from "~/lib/api";
-import { MATTRAX_PROVIDER, servicesUrl } from "~/lib/creation";
-import { installTheme } from "~/lib/theme";
+} from "~/lib/api/api";
+import { MATTRAX_PROVIDER, servicesUrl } from "~/lib/creation/creation";
+import { installTheme } from "~/lib/ui/theme";
 
 export type Shell = {
   session: SessionInfo;

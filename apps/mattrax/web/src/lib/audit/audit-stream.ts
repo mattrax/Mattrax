@@ -1,5 +1,5 @@
-import type { AuditEvent } from "~/lib/api";
-import { parseStreamEvent } from "~/lib/audit";
+import type { AuditEvent } from "~/lib/api/api";
+import { parseStreamEvent } from "~/lib/audit/audit";
 
 export type StreamHandlers = {
   onOpen: () => void;

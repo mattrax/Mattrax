@@ -12,10 +12,10 @@ import {
   IdentityRow,
 } from "@mattrax/ui";
 import { BookOpen, ChevronsUpDown, LogOut, User } from "~/components/icons";
-import { deleteSession } from "~/lib/api";
-import { displayName, signInLabel } from "~/lib/identity";
-import { setShell } from "~/lib/shell";
-import type { Shell } from "~/lib/shell";
+import { deleteSession } from "~/lib/api/api";
+import { displayName, signInLabel } from "~/lib/session/identity";
+import { setShell } from "~/lib/ui/shell";
+import type { Shell } from "~/lib/ui/shell";
 
 function initials(name: string | undefined | null) {
   if (!name) return "?";

@@ -11,7 +11,7 @@ import {
   string,
 } from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
-import type { AuditEvent } from "~/lib/api";
+import type { AuditEvent } from "~/lib/api/api";
 import {
   actorView,
   appendTerm,
@@ -26,7 +26,7 @@ import {
   outcomeView,
   quoteValue,
   relativeTime,
-} from "~/lib/audit";
+} from "~/lib/audit/audit";
 
 const NOW = 1_800_000_000_000;
 

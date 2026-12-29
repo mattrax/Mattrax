@@ -1,4 +1,4 @@
-import type { TenantEntry } from "~/lib/api";
+import type { TenantEntry } from "~/lib/api/api";
 
 export type TenantSummary = Pick<TenantEntry, "id" | "name" | "permissions">;
 

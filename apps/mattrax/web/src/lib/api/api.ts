@@ -1,6 +1,6 @@
 import { ApiError, client, getHealth } from "@mattrax/api";
 import type { GetDeploymentConfigErrors, Health } from "@mattrax/api";
-import { renewFields } from "~/lib/reauth";
+import { renewFields } from "~/lib/api/reauth";
 
 export * from "@mattrax/api";
 

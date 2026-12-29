@@ -3,8 +3,8 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText, errorMessage } from "~/components/layout";
-import { getAuthProviders, signInForm } from "~/lib/api";
-import type { SignInProvider, TenantBranding } from "~/lib/api";
+import { getAuthProviders, signInForm } from "~/lib/api/api";
+import type { SignInProvider, TenantBranding } from "~/lib/api/api";
 
 export default function TenantLoginPage() {
   const params = useParams<{ tenant: string }>();

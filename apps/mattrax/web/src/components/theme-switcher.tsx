@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import { cn, Input } from "@mattrax/ui";
-import { resolvedTheme, setThemePreference, themePreference, THEME_PREFERENCES } from "~/lib/theme";
-import type { ThemePreference } from "~/lib/theme";
+import { resolvedTheme, setThemePreference, themePreference, THEME_PREFERENCES } from "~/lib/ui/theme";
+import type { ThemePreference } from "~/lib/ui/theme";
 import { Monitor, Moon, Sun } from "~/components/icons";
 
 const LABELS: Record<ThemePreference, string> = {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { AuditEvent } from "~/lib/api";
-import { describeEvent } from "~/lib/audit-details";
+import type { AuditEvent } from "~/lib/api/api";
+import { describeEvent } from "~/lib/audit/audit-details";
 
 const NOW = "2026-12-29T00:00:00.000Z";
 

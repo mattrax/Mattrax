@@ -1,6 +1,6 @@
 import { Button, cn } from "@mattrax/ui";
 import { createSignal, onCleanup, Show } from "solid-js";
-import { copyToClipboard } from "~/lib/clipboard";
+import { copyToClipboard } from "~/lib/ui/clipboard";
 
 /** An inline value that copies itself when clicked, with a short confirmation. */
 export default function CopyValue(props: { value: string; class?: string; label?: string }) {

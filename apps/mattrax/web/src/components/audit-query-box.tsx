@@ -1,7 +1,7 @@
 import { Button, Input } from "@mattrax/ui";
 import { createMemo, createUniqueId, For, Show } from "solid-js";
-import type { AuditQueryIssue } from "~/lib/api";
-import { AUDIT_EXAMPLES, issueParts } from "~/lib/audit";
+import type { AuditQueryIssue } from "~/lib/api/api";
+import { AUDIT_EXAMPLES, issueParts } from "~/lib/audit/audit";
 
 function IssueCaret(props: { query: string; issue: AuditQueryIssue }) {
   const parts = createMemo(() => issueParts(props.query, props.issue));

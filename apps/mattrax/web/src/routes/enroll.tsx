@@ -12,9 +12,9 @@ import {
   getTenantEnrollment,
   isStatus,
   signInForm,
-} from "~/lib/api";
-import type { SessionInfo, SignInProvidersResponse, TenantEnrollment } from "~/lib/api";
-import { firstSearchValue } from "~/lib/auth";
+} from "~/lib/api/api";
+import type { SessionInfo, SignInProvidersResponse, TenantEnrollment } from "~/lib/api/api";
+import { firstSearchValue } from "~/lib/ui/auth";
 
 export default function EnrollPage() {
   const params = useParams<{ tenant: string }>();

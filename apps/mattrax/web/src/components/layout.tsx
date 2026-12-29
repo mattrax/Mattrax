@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { Alert, Card, cn, EmptyState as UIEmptyState } from "@mattrax/ui";
-import { ApiError } from "~/lib/api";
+import { ApiError } from "~/lib/api/api";
 import { CircleAlert } from "~/components/icons";
 
 export function Page(props: { children: JSX.Element; class?: string }) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { readTenantGrant, servicesTenantUrl, servicesUrl, tenantGrantUrl } from "~/lib/creation";
+import { readTenantGrant, servicesTenantUrl, servicesUrl, tenantGrantUrl } from "~/lib/creation/creation";
 
 const mattrax = (identity: string) => ({
   id: "mattrax",

@@ -3,10 +3,10 @@ import { createSignal, onSettled, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText } from "~/components/layout";
-import { deleteSession, getAuthProviders, getSession, signInForm } from "~/lib/api";
-import type { SessionInfo, SignInProvider } from "~/lib/api";
-import { MATTRAX_PROVIDER } from "~/lib/creation";
-import { setShell } from "~/lib/shell";
+import { deleteSession, getAuthProviders, getSession, signInForm } from "~/lib/api/api";
+import type { SessionInfo, SignInProvider } from "~/lib/api/api";
+import { MATTRAX_PROVIDER } from "~/lib/creation/creation";
+import { setShell } from "~/lib/ui/shell";
 
 export default function LoginPage() {
   const navigate = useNavigate();

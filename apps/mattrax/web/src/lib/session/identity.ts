@@ -1,4 +1,4 @@
-import type { Actor, SignInProvider } from "~/lib/api";
+import type { Actor, SignInProvider } from "~/lib/api/api";
 
 export function displayName(actor: Actor): string {
   return actor.email || actor.subject;

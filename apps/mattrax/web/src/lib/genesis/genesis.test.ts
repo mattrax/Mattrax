@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { CLOUD_URL, renderGenesisConfig } from "~/lib/genesis";
+import { CLOUD_URL, renderGenesisConfig } from "~/lib/genesis/genesis";
 
 const ID = "01J00000000000000000000000";
 

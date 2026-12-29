@@ -1,5 +1,5 @@
-import type { SignInProvider, TenantCreation } from "~/lib/api";
-import { newUlid } from "~/lib/ulid";
+import type { SignInProvider, TenantCreation } from "~/lib/api/api";
+import { newUlid } from "~/lib/api/ulid";
 
 export const MATTRAX_PROVIDER = "mattrax";
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { RENEW_COOLDOWN_MS, renewFields } from "~/lib/reauth";
+import { RENEW_COOLDOWN_MS, renewFields } from "~/lib/api/reauth";
 
 const expired = {
   status: 401,

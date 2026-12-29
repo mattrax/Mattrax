@@ -3,8 +3,8 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText, errorMessage } from "~/components/layout";
-import { confirmHandoff, denyHandoff, getHandoff, isCode, signInForm } from "~/lib/api";
-import type { HandoffContext, DeviceOwnership } from "~/lib/api";
+import { confirmHandoff, denyHandoff, getHandoff, isCode, signInForm } from "~/lib/api/api";
+import type { HandoffContext, DeviceOwnership } from "~/lib/api/api";
 
 type Outcome = "confirmed" | "denied" | "wrong-code";
 
