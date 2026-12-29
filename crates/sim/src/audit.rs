@@ -519,8 +519,8 @@ impl World {
         let now = self.shared.clock.now();
         let acting = match created_by {
             crate::creators::CreatedBy::Secret => person_key(
-                mttx_api_backend::cloud::creation::SETUP_SECRET_PROVIDER,
-                &mttx_api_backend::cloud::creation::SecretHash::of(
+                mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER,
+                &mttx_api_backend::identity::creation::SecretHash::of(
                     crate::creators::OPERATOR_SECRET,
                 )
                 .to_hex(),

@@ -7,9 +7,9 @@ use mttx_authz::{Purge, Sweep};
 use mttx_depot::{DraftExpiry, ObjectKind};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 
+use crate::deploy::blob_token::UPLOAD_LIFETIME_DAYS;
 use crate::deploy::keys::object_key;
-use crate::http::handlers_files::UPLOAD_LIFETIME_DAYS;
-use crate::jobs::lease;
+use crate::lease;
 use crate::state::ApiState;
 
 const CLAIM_LIMIT: u32 = 10;
@@ -240,7 +240,7 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
             continue;
         }
         match state.depot.tenant_purge_finish(&purge, now).await {
-            Ok(Ok(None)) => crate::cloud::services::purged(state, &tenant),
+            Ok(Ok(None)) => crate::jobs::services::purged(state, &tenant),
             Ok(Ok(Some(_))) => tracing::error!(%tenant, "purge: the tenant survived finishing"),
             Ok(Err(error)) => {
                 tracing::error!(%tenant, ?error, "purge: machine refused to finish the purge")

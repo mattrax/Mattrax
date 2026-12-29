@@ -982,7 +982,7 @@ impl World {
             return Ok(());
         }
         let rogue = SigningKey::generate(&*self.shared.entropy);
-        let (url, audience) = mttx_api_backend::cloud::services::connect_url(SERVICES_URL)
+        let (url, audience) = mttx_api_backend::jobs::services::connect_url(SERVICES_URL)
             .map_err(|error| Failure::new("setup", error))?;
         let connect = rogue
             .connect(
@@ -1051,7 +1051,7 @@ impl World {
         }
         for tenant in (0..self.tenants.len()).filter(|tenant| self.tenants[*tenant].live()) {
             let id = self.tenants[tenant].id.clone();
-            let reported = mttx_api_backend::cloud::services::report_usage(&state, &id).await;
+            let reported = mttx_api_backend::jobs::services::report_usage(&state, &id).await;
             let counted = self.counted(tenant);
             let now = self.shared.clock.now().unix_timestamp();
             let cloud = self.services.fake.cloud();

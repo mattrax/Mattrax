@@ -395,6 +395,7 @@ impl World {
                         mttx_domain::audit::Credential::Cookie,
                         None,
                         None,
+                        None,
                     ),
                     mttx_authz::Tenant { id: row.id.clone() },
                 );

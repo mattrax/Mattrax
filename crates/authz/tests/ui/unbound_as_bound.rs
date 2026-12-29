@@ -18,7 +18,7 @@ fn main() {
         },
         Credential::Cookie,
         None,
-        None,
+        None, None,
     );
     let permissions: PermissionSet = [Permission::DevicesManage].into_iter().collect();
     let grant = Authority::new()

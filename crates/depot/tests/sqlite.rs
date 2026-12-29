@@ -29,6 +29,7 @@ fn grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R> {
             Credential::Cookie,
             None,
             None,
+            None,
         ),
         AuthzTenant { id: tenant.clone() },
     )

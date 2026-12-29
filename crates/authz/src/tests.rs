@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use grant::{AnyOf, Capability, Minter, Requirement};
+use grant::{AnyOf, Capability, Requirement};
 use mttx_domain::audit::{AuditActor, AuditData, Credential, Outcome, SessionHint, SystemTask};
 use mttx_domain::{
     Actor, AuditEventId, DeviceId, DevicePlatform, Permission, PermissionSet, SecretName, TenantId,
@@ -38,6 +38,7 @@ fn identity() -> Identity {
             claims: BTreeMap::new(),
         },
         Credential::Cookie,
+        None,
         None,
         None,
     )
@@ -98,17 +99,6 @@ fn a_tenant_grant_exists_exactly_when_the_requirement_holds(bits: u16) {
     agrees::<SecretsWrite>(&permissions);
     agrees::<(SecretsRead, DevicesRead)>(&permissions);
     agrees::<AnyOf<(DevicesRead, AuditRead)>>(&permissions);
-}
-
-#[tear_pbt::test]
-fn an_upgrade_exists_exactly_when_the_new_requirement_holds(bits: u16) {
-    let permissions = permissions_from(bits);
-    let base: Grant<DevicesRead> = Minter::new(MattraxAuthority(())).mint(
-        identity().with_permissions(permissions.clone()),
-        Tenant { id: tenant() },
-    );
-    let upgraded = Authority::new().upgrade::<Enroll, _, _>(&base);
-    assert_eq!(upgraded.is_ok(), Enroll::check(&Held(&permissions)).is_ok());
 }
 
 #[test]
@@ -177,6 +167,7 @@ fn an_identity_grant_records_the_hint_of_its_session() {
         },
         Credential::Dpop,
         Some(session),
+        None,
         None,
     );
     let permissions: PermissionSet = [Permission::SecretsRead].into_iter().collect();

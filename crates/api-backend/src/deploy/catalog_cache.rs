@@ -17,7 +17,7 @@ use mttx_storage::Storage;
 use tokio::sync::Mutex;
 
 use crate::deploy::keys::file_key;
-use crate::util::lru::Lru;
+use crate::lru::Lru;
 
 const CAPACITY: usize = 4;
 

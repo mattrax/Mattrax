@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lexopt::prelude::*;
+use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::net::hosts::{Hosts, allows_path};
+use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::Seams;
-use mttx_api_backend::util::crypto::SecretCrypto;
-use mttx_api_backend::util::settings::Settings;
 use mttx_api_backend::{
     ApiState, app_router,
     http::management,
@@ -377,7 +377,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 .map_err(|error| format!("server configuration error: {error}"))?;
             let state = ApiState::new(&settings, storage, depot, crypto, seams).await?;
             tokio::spawn(purge::run(Arc::clone(&state)));
-            tokio::spawn(mttx_api_backend::cloud::services::run(Arc::clone(&state)));
+            tokio::spawn(mttx_api_backend::jobs::services::run(Arc::clone(&state)));
             tokio::spawn(worker::run(Arc::clone(&state)));
             tokio::spawn(sweep::run(Arc::clone(&state)));
             serve(state, &settings.listen_addr, &settings.restart_state_dir).await

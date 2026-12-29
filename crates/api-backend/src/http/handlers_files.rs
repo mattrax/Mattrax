@@ -15,11 +15,11 @@ use mttx_domain::{
 use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
 use ruse::{Errors, Handled, Responses, StatusCode};
 
-use crate::deploy::blob_token::{self, Token};
+use crate::deploy::blob_token::{self, Token, UPLOAD_LIFETIME_DAYS};
 use crate::deploy::keys::file_key;
+use crate::http::auth::PublicLayer;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem, problem_with, tenant_not_found};
-use crate::identity::auth::PublicLayer;
 use crate::state::ApiState;
 
 /// How long a single-request upload URL works.
@@ -28,9 +28,6 @@ const MAX_UPLOAD_URL_TTL: Duration = Duration::from_secs(60 * 60);
 /// How long a download URL works.
 const DOWNLOAD_URL_MINUTES: i64 = 15;
 const DOWNLOAD_URL_TTL: Duration = Duration::from_secs(15 * 60);
-/// How long a multipart upload's part URLs stay valid, and how long an unfinished
-/// upload is kept before the purge discards it.
-pub(crate) const UPLOAD_LIFETIME_DAYS: i64 = 1;
 const S3_MAX_FILE_SIZE: u64 = 5 * 1024 * 1024 * 1024 * 1024; // 5 TiB
 const S3_SINGLE_LIMIT: u64 = 5 * 1024 * 1024 * 1024; // 5 GiB
 const MIN_PART_SIZE: u64 = 5 * 1024 * 1024;

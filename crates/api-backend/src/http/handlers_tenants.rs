@@ -19,14 +19,14 @@ use ruse::{Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::json;
 
-use crate::cloud::creation::{self, Creator, GrantError, Screened, VerifiedGrant};
-use crate::cloud::services;
-use crate::deploy::deployment_prepare::{Stage, persist, prepare};
+use crate::http::auth::{DeletedTenantLayer, PublicLayer, SessionLayer, TenantLayer};
+use crate::http::deployment_prepare::{Stage, persist, prepare};
+use crate::http::origin::client_origin;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, invalid_config, problem, problem_with, tenant_not_found};
-use crate::identity::auth::{DeletedTenantLayer, PublicLayer, SessionLayer, TenantLayer};
+use crate::identity::creation::{self, Creator, GrantError, Screened, VerifiedGrant};
+use crate::jobs::services;
 use crate::state::ApiState;
-use crate::util::origin::client_origin;
 
 pub fn tenants(state: Arc<ApiState>) -> Group<Tenants> {
     Group::<Tenants>::new()
@@ -51,7 +51,7 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
             let list_state = req.query.state.unwrap_or_default();
             let caller: &Caller = req.provided.get();
             let mut items = Vec::new();
-            for (tenant, access) in crate::util::env::tenant_access(&state.env(), true)
+            for (tenant, access) in crate::identity::env::tenant_access(&state.env(), true)
                 .await
                 .or_internal()?
             {
@@ -242,7 +242,14 @@ pub(crate) async fn create_genesis(
     origin: Option<RequestOrigin>,
 ) -> Result<TenantCreated, Errors<()>> {
     let id = grant.tenant();
-    let (checked, compilation) = prepare(&state.deploy(), id, config, Stage::Genesis).await?;
+    let (checked, compilation) = prepare(
+        &state.deploy(),
+        &state.apple_pki,
+        id,
+        config,
+        Stage::Genesis,
+    )
+    .await?;
     state
         .compile_access(&checked.config, &BTreeMap::new())
         .map_err(invalid_config)?;
@@ -316,7 +323,7 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
-            let warnings = crate::cloud::warnings::warnings(&state, tenant)
+            let warnings = crate::http::warnings::warnings(&state, tenant)
                 .await
                 .or_internal()?;
             let services = mttx_api::TenantServices {

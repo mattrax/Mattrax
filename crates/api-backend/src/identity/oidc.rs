@@ -555,12 +555,12 @@ mod tests {
         let upper = typ.as_deref().map(str::to_ascii_uppercase);
         assert_eq!(accepted, matches!(upper.as_deref(), None | Some("JWT")));
         assert!(!typ_accepted(
-            Some(crate::cloud::creation::GRANT_TYPE),
+            Some(crate::identity::creation::GRANT_TYPE),
             None
         ));
         assert!(typ_accepted(
-            Some(crate::cloud::creation::GRANT_TYPE),
-            Some(crate::cloud::creation::GRANT_TYPE)
+            Some(crate::identity::creation::GRANT_TYPE),
+            Some(crate::identity::creation::GRANT_TYPE)
         ));
     }
 }

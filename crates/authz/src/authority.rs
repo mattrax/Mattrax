@@ -18,8 +18,7 @@ use crate::{
 /// The permission set passed to [`tenant`](Self::tenant) and
 /// [`deleted_tenant`](Self::deleted_tenant) must be the one the tenant's access
 /// rules evaluated for this identity in this tenant. The authority checks the set
-/// it is given and stores it in the grant's identity, so [`upgrade`](Self::upgrade)
-/// checks the same set. It does not evaluate access itself.
+/// it is given and stores it in the grant's identity. It does not evaluate access itself.
 pub struct Authority {
     minter: Minter<MattraxAuthority>,
 }
@@ -105,18 +104,6 @@ impl Authority {
     /// The authority as background jobs hold it: it mints only system grants.
     pub fn background(&self) -> Background<'_> {
         Background { authority: self }
-    }
-
-    /// Re-checks an identity grant against `Q`, for a stronger requirement such as
-    /// approving with `force`. It checks the permissions the grant was minted with.
-    pub fn upgrade<Q: Requirement, R, S: Clone>(
-        &self,
-        grant: &Grant<R, S>,
-    ) -> Result<Grant<Q, S>, Denied> {
-        Q::check(&Held(grant.principal().permissions()))?;
-        Ok(self
-            .minter
-            .mint(grant.principal().clone(), grant.scope().clone()))
     }
 }
 

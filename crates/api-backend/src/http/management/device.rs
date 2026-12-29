@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use super::*;
-use crate::identity::auth::{DeviceGrant, device_grant, new_event_id};
+use crate::http::auth::{DeviceGrant, device_grant, new_event_id};
 use mttx_authz::{Granted, audit_event};
 use mttx_depot::android::DeviceWake;
 use mttx_domain::audit::{AuditData, CheckinMessage, Outcome, RequestOrigin};
@@ -200,7 +200,7 @@ pub(super) async fn desired_manifest(
     let Some(deployment) = tenant_record.active_deployment else {
         return Ok(Some(Manifest::new(Vec::new())));
     };
-    let Some(token) = crate::android::android_deploy::deployment_manifest_token(
+    let Some(token) = crate::deploy::android_deploy::deployment_manifest_token(
         &state.deploy(),
         tenant,
         &deployment,

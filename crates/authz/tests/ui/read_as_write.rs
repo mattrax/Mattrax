@@ -16,7 +16,7 @@ fn main() {
         },
         Credential::Cookie,
         None,
-        None,
+        None, None,
     );
     let permissions: PermissionSet = [Permission::SecretsRead].into_iter().collect();
     let read = Authority::new()

@@ -1,7 +1,7 @@
 //! Tenant creation: a tenant exists only if a creator the server trusts
 //! created it, and the server records that creator.
 
-use mttx_api_backend::cloud::creation::SETUP_SECRET_PROVIDER;
+use mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER;
 use mttx_domain::TenantId;
 
 use crate::creators::{CreatedBy, operator_subject};

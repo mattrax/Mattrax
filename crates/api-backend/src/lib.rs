@@ -1,14 +1,25 @@
 //! Implementations of the Mattrax HTTP API.
-
-use std::sync::Arc;
-
-use android::android_admin;
-use apple::apple_admin;
 use http::{
-    handlers_audit, handlers_auth, handlers_deployments, handlers_domains, handlers_secrets,
-    handlers_tenants, system,
+    android_admin, apple_admin, handlers_audit, handlers_auth, handlers_deployments,
+    handlers_domains, handlers_secrets, handlers_tenants, system,
 };
 use ruse::{Api, Router};
+use std::sync::Arc;
+
+pub mod app;
+pub mod cloud_link;
+pub mod crypto;
+pub mod deploy;
+pub mod http;
+mod http_util;
+pub mod identity;
+pub mod jobs;
+pub(crate) mod lease;
+pub(crate) mod lru;
+pub mod net;
+pub mod settings;
+pub mod state;
+pub(crate) mod time;
 
 /// Installs the ring rustls crypto provider for reqwest and SMTP TLS clients.
 #[allow(deprecated)]
@@ -16,23 +27,9 @@ pub fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-pub mod android;
-pub mod app;
-pub mod apple;
-pub mod cloud;
-pub mod deploy;
-pub mod http;
-mod http_util;
-pub mod identity;
-pub mod jobs;
-pub mod net;
-pub mod state;
-pub mod util;
-pub mod windows;
-
 pub use app::{app_router, validate_app_access};
+pub use crypto::SecretCrypto;
 pub use state::ApiState;
-pub use util::crypto::SecretCrypto;
 
 /// The sign-in protocol and OAuth routes at the origin root, where identity
 /// providers, browsers and clients reach them.

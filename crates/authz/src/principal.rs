@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use mttx_domain::audit::{AuditActor, Credential, RequestOrigin, SessionHint, SystemTask};
-use mttx_domain::{Actor, DeviceId, DevicePlatform, Email, PermissionSet, Timestamp};
+use mttx_domain::{Actor, DeviceId, DevicePlatform, PermissionSet, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// Who a provider says the caller is: its actor and the verified claims.
@@ -89,6 +89,7 @@ impl Identity {
         credential: Credential,
         session: Option<SessionRef>,
         origin: Option<RequestOrigin>,
+        expires_at: Option<Timestamp>,
     ) -> Self {
         Self {
             actor: identity.actor,
@@ -97,19 +98,8 @@ impl Identity {
             claims: identity.claims,
             origin,
             permissions: PermissionSet::new(),
-            expires_at: None,
+            expires_at,
         }
-    }
-
-    /// Ends the credential at `expires_at`, when it has one.
-    pub fn with_expiry(mut self, expires_at: Option<Timestamp>) -> Self {
-        self.expires_at = expires_at;
-        self
-    }
-
-    /// When the credential stops being valid, if it expires.
-    pub fn expires_at(&self) -> Option<Timestamp> {
-        self.expires_at
     }
 
     /// Whether the credential has expired by `now`: it stops at its `exp` instant.
@@ -120,16 +110,6 @@ impl Identity {
     /// The identity the provider asserted.
     pub fn actor(&self) -> &Actor {
         &self.actor
-    }
-
-    /// The verified email address, if the provider asserted one.
-    pub fn email(&self) -> Option<&Email> {
-        self.actor.email.as_ref()
-    }
-
-    /// How the caller presented its credential.
-    pub fn credential(&self) -> Credential {
-        self.credential
     }
 
     /// The sign-in the request used. Absent for a Mattrax SSO ID token.
@@ -143,7 +123,7 @@ impl Identity {
     }
 
     /// Where the request came from, when there was a request.
-    pub fn origin(&self) -> Option<&RequestOrigin> {
+    pub(crate) fn origin(&self) -> Option<&RequestOrigin> {
         self.origin.as_ref()
     }
 

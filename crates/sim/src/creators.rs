@@ -3,7 +3,7 @@
 //! it, a wrong secret the server must refuse, or a Cloud Services grant from
 //! the services fake.
 
-use mttx_api_backend::cloud::creation::SecretHash;
+use mttx_api_backend::identity::creation::SecretHash;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::Actor;

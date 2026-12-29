@@ -3,7 +3,7 @@
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::util::crypto::SecretCrypto;
+use crate::crypto::SecretCrypto;
 
 const BLOB_KEY_INFO: &[u8] = b"mattrax blob url v1";
 
@@ -192,3 +192,7 @@ mod tests {
         }
     }
 }
+
+/// How long a multipart upload's part URLs stay valid, and how long an unfinished
+/// upload is kept before the purge discards it.
+pub(crate) const UPLOAD_LIFETIME_DAYS: i64 = 1;

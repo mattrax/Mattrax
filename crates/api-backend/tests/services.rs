@@ -262,7 +262,7 @@ async fn store(server: &TestServer, tenant: &mttx_domain::TenantId, allowance: A
 async fn limit_without_asking(server: &TestServer, tenant: &mttx_domain::TenantId) -> Option<u32> {
     tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        mttx_api_backend::cloud::services::device_limit(&server.state, tenant, Some(9)),
+        mttx_api_backend::jobs::services::device_limit(&server.state, tenant, Some(9)),
     )
     .await
     .expect("the server asked Cloud Services")
@@ -276,7 +276,7 @@ async fn limit_asking(
     outcome: Outcome,
 ) -> Option<u32> {
     let (limit, ()) = tokio::join!(
-        mttx_api_backend::cloud::services::device_limit(&server.state, tenant, Some(9)),
+        mttx_api_backend::jobs::services::device_limit(&server.state, tenant, Some(9)),
         answer_usage(socket, tenant, outcome)
     );
     limit.unwrap()

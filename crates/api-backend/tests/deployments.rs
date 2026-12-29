@@ -12,7 +12,7 @@ use android_dm_policy::ManagementMode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use mttx_api::DeploymentUploads;
-use mttx_api_backend::{apple::apple_deploy, windows::windows_deploy};
+use mttx_api_backend::deploy::{apple_deploy, windows_deploy};
 use mttx_depot::Page;
 use mttx_domain::{Deployment, DeploymentDetail, DeploymentId, DeploymentState, Email};
 use mttx_source::SourceFile;

@@ -47,7 +47,7 @@ pub fn capabilities(device: &Device) -> ActionCapabilities {
 }
 
 pub fn apple_os(apple: &Apple) -> Option<Os> {
-    if let Some(os) = crate::apple::apple_deploy::policy_facts(apple).os_value() {
+    if let Some(os) = crate::deploy::apple_deploy::policy_facts(apple).os_value() {
         return Some(os);
     }
     let name = apple

@@ -17,19 +17,20 @@ use mttx_egress::Egress;
 use mttx_storage::Storage;
 use saml::IdpDescriptor;
 
-use crate::apple::apple_pki::ApplePki;
-use crate::cloud::creation::TenantCreators;
+use crate::crypto::SecretCrypto;
+use crate::crypto::management_key::ManagementKey;
+use crate::deploy::apple_pki::ApplePki;
+use crate::deploy::caps::Deploy;
 use crate::deploy::catalog_cache::CatalogCache;
-use crate::deploy::config_cache::ConfigCache;
 use crate::identity::access::CompiledAccess;
+use crate::identity::config_cache::ConfigCache;
+use crate::identity::creation::TenantCreators;
+use crate::identity::env::Env;
 use crate::identity::oidc::Issuers;
 use crate::identity::providers::{ProviderRuntime, mattrax_runtime};
 use crate::net::fetch_cache::FetchCache;
 use crate::net::hosts::Hosts;
-use crate::util::crypto::SecretCrypto;
-use crate::util::env::{Deploy, Env};
-use crate::util::management_key::ManagementKey;
-use crate::util::settings::Settings;
+use crate::settings::Settings;
 
 /// Runs background work that a response started.
 ///
@@ -119,9 +120,9 @@ pub struct ApiState {
     pub apns_url: String,
     pub mdm: MdmConfig,
     /// This replica's connection to Mattrax Cloud Services.
-    pub services: crate::cloud::cloud_link::Services,
+    pub services: crate::cloud_link::Services,
     /// The peers whose forwarding headers are believed, and the location headers they set.
-    pub origin: crate::util::origin::OriginSettings,
+    pub origin: crate::settings::origin::OriginSettings,
     /// Mints the grants that tenant routes provide. Only the auth module uses it.
     pub(crate) authority: Authority,
 }
@@ -160,11 +161,10 @@ impl ApiState {
             settings.tenant_creators.as_deref(),
             settings.services_url.is_some(),
         )?;
-        let services = crate::cloud::cloud_link::Services::default();
+        let services = crate::cloud_link::Services::default();
         let mattrax = match &settings.services_url {
             Some(services_url) => {
-                let key =
-                    crate::cloud::cloud_link::load_key(&depot, &crypto, &*seams.entropy).await?;
+                let key = crate::cloud_link::load_key(&depot, &crypto, &*seams.entropy).await?;
                 let runtime = mattrax_runtime(services_url, &key.fingerprint());
                 services.set_key(key);
                 Some(runtime)
@@ -251,7 +251,6 @@ impl ApiState {
             clock: &*self.clock,
             entropy: &*self.entropy,
             crypto: &self.crypto,
-            apple_pki: &self.apple_pki,
             catalogs: &self.catalogs,
             hosts: &self.hosts,
             server: self.server_context(),
@@ -259,8 +258,8 @@ impl ApiState {
     }
 
     /// What a creation grant is checked against, for one request.
-    pub fn creation_caps(&self) -> crate::cloud::creation::Caps<'_> {
-        crate::cloud::creation::Caps {
+    pub fn creation_caps(&self) -> crate::identity::creation::Caps<'_> {
+        crate::identity::creation::Caps {
             creators: &self.tenant_creators,
             services_url: self.services_url(),
             services: &self.services,

@@ -8,8 +8,8 @@ use mttx_api::{GET_TENANT_ENROLLMENT, TenantEnrollment, TenantPath, Tenants};
 use mttx_domain::{Tenant, TenantId};
 use ruse::{Errors, Handled, Responses};
 
+use crate::http::auth::TenantLayer;
 use crate::http_util::OrInternal as _;
-use crate::identity::auth::TenantLayer;
 use crate::state::ApiState;
 
 /// The active tenant an enrollment URL names. A value that isn't a tenant ID,

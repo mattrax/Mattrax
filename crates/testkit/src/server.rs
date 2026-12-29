@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use http::{Method, StatusCode};
+use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::identity::sign_in::Origin;
-use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::util::crypto::SecretCrypto;
-use mttx_api_backend::util::origin::{
+use mttx_api_backend::settings::Settings;
+use mttx_api_backend::settings::origin::{
     OriginSettings, parse_location_headers, parse_trusted_proxies,
 };
-use mttx_api_backend::util::settings::Settings;
+use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{
     app_router,
     identity::{self, sessions},
@@ -197,7 +197,7 @@ impl TestServerBuilder {
             settings.services_url = Some(issuer.issuer().to_owned());
         }
         settings.management_url = self.management_url.as_deref().map(|template| {
-            mttx_api_backend::util::settings::parse_management_template(template)
+            mttx_api_backend::settings::parse_management_template(template)
                 .expect("a valid management URL template")
         });
         settings.trusted_domains = self.trusted_domains;
@@ -241,7 +241,7 @@ impl TestServerBuilder {
         .expect("trust the fake Apple device CA");
 
         let connection = self.cloud.is_some().then(|| {
-            Background(tokio::spawn(mttx_api_backend::cloud::services::run(
+            Background(tokio::spawn(mttx_api_backend::jobs::services::run(
                 Arc::clone(&state),
             )))
         });
@@ -560,7 +560,7 @@ impl TestServer {
 
     /// The server key's ID. Panics when Cloud Services is off.
     pub async fn server_key_id(&self) -> String {
-        mttx_api_backend::cloud::services::key_id(&self.state)
+        mttx_api_backend::jobs::services::key_id(&self.state)
             .await
             .expect("read the server key")
             .expect("the server key needs Cloud Services on")
@@ -682,6 +682,7 @@ pub fn tenant_grant<R: Requirement>(tenant: &TenantId) -> Grant<R> {
             claims: BTreeMap::new(),
         },
         mttx_domain::audit::Credential::Cookie,
+        None,
         None,
         None,
     );

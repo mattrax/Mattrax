@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use mttx_authz::Sweep;
 
-use crate::jobs::lease;
+use crate::lease;
 use crate::state::ApiState;
 
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -22,7 +22,7 @@ pub async fn run(state: Arc<ApiState>) {
 
 /// Ensure the management key exists, finish stalled unenrolls and report usage.
 pub async fn run_once(state: &ApiState) {
-    crate::cloud::services::report_all(state).await;
+    crate::jobs::services::report_all(state).await;
     if let Err(error) = state.management_key.info().await {
         tracing::error!(%error, "android management key: could not ensure key");
     }

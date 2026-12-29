@@ -19,18 +19,18 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::deploy::deployment_lint::{management_host_of, render_yaml};
-use crate::deploy::deployment_prepare::{
+use crate::deploy::keys::{config_key, object_key};
+use crate::http::auth::{TenantLayer, caller_of};
+use crate::http::deployment_prepare::{
     Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
     store_config,
 };
-use crate::deploy::keys::{config_key, object_key};
 use crate::http::handlers_files::{
     download_url, finalize_uploads, missing_files, missing_hashes, missing_in_storage,
     plan_uploads, unique_files, upload_targets,
 };
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem, tenant_not_found};
-use crate::identity::auth::{TenantLayer, caller_of};
 use crate::state::ApiState;
 use mttx_authz::Granted;
 
@@ -63,8 +63,14 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let missing = files_to_upload(&state, grant, &files).await?;
             let planned = plan_uploads(&state, &missing)?;
             let compiled = if missing.is_empty() {
-                let compilation =
-                    compile(&state.deploy(), &tenant, &checked, Stage::Existing).await?;
+                let compilation = compile(
+                    &state.deploy(),
+                    &state.apple_pki,
+                    &tenant,
+                    &checked,
+                    Stage::Existing,
+                )
+                .await?;
                 let bundles = persist(&state.deploy(), &tenant, &checked, &compilation).await?;
                 Some(compiled_of(bundles, &compilation))
             } else {
@@ -176,8 +182,14 @@ fn commit_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             if !draft.compiled {
                 let config = stored_config(&state, tenant, &draft.config).await?;
                 let checked = check(&state.deploy(), tenant, config, Stage::Existing)?;
-                let compilation =
-                    compile(&state.deploy(), tenant, &checked, Stage::Existing).await?;
+                let compilation = compile(
+                    &state.deploy(),
+                    &state.apple_pki,
+                    tenant,
+                    &checked,
+                    Stage::Existing,
+                )
+                .await?;
                 let bundles = store_bundles(&state.deploy(), tenant, &compilation).await?;
                 let recorded = state
                     .depot
@@ -549,7 +561,7 @@ async fn verify_domain(
     domain: &str,
 ) -> Result<(), Errors<()>> {
     let name = format!("_mattrax.{domain}");
-    let records = crate::net::dns::records(state, &name, DnsRecordType::Txt)
+    let records = crate::http::dns::records(state, &name, DnsRecordType::Txt)
         .await
         .map_err(|error| {
             problem(
@@ -620,7 +632,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     .await
                     .or_internal()?;
                 if enrolled > 0 {
-                    warnings.push(crate::cloud::warnings::management_host_changed(enrolled));
+                    warnings.push(crate::http::warnings::management_host_changed(enrolled));
                 }
             }
             let access = state.env()
@@ -664,7 +676,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
                     state.spawn(async move {
-                        crate::apple::apple_push::push_all(push_state, push_tenant).await;
+                        crate::jobs::apple_push::push_all(push_state, push_tenant).await;
                     });
                     Ok(Responses::new(deployment))
                 }

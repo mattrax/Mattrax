@@ -5,7 +5,7 @@
 
 use mttx_domain::{Tenant, TenantId};
 
-use crate::util::settings::{Settings, TENANT_PLACEHOLDER};
+use crate::settings::{Settings, TENANT_PLACEHOLDER};
 
 const TENANT_PREFIX: &str = "tnt_";
 const LABEL_LENGTH: usize = 26;
@@ -322,14 +322,12 @@ mod tests {
             "https://{tenant}.example.test/path",
         ] {
             assert!(
-                crate::util::settings::parse_management_template(template).is_err(),
+                crate::settings::parse_management_template(template).is_err(),
                 "{template} was accepted"
             );
         }
         assert_eq!(
-            crate::util::settings::parse_management_template(
-                " HTTPS://{tenant}.Manage.example.test/ "
-            ),
+            crate::settings::parse_management_template(" HTTPS://{tenant}.Manage.example.test/ "),
             Ok("https://{tenant}.manage.example.test".to_owned())
         );
     }

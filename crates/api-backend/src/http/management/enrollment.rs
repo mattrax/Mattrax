@@ -13,8 +13,8 @@ use mttx_domain::audit::RequestOrigin;
 use mttx_domain::{DevicePlatform, Identifier as _, Tenant, TenantId};
 
 use super::*;
-use crate::identity::auth::device_grant;
-use crate::identity::handoffs::{self, AndroidDevice, GrantError};
+use crate::http::auth::device_grant;
+use crate::http::handoffs::{self, AndroidDevice, GrantError};
 
 fn conflict(code: &str, detail: impl Into<String>) -> Response<RespBody> {
     problem(StatusCode::CONFLICT, code, detail)
@@ -311,7 +311,7 @@ pub(super) async fn enroll_complete(
         .await
         .map_err(internal_error)?
         .and_then(|(config, _)| config.config.tenant.max_devices);
-    let max_devices = crate::cloud::services::device_limit(state, &tenant.id, max_devices)
+    let max_devices = crate::jobs::services::device_limit(state, &tenant.id, max_devices)
         .await
         .map_err(internal_error)?;
 
@@ -339,7 +339,7 @@ pub(super) async fn enroll_complete(
         .map_err(internal_error)?;
     match outcome {
         DeviceEnrollOutcome::Enrolled(device) => {
-            crate::cloud::services::enrolled(state, &tenant.id).await;
+            crate::jobs::services::enrolled(state, &tenant.id).await;
             let android = enrolled_android(&device).map_err(internal_error)?;
             Ok(ok(&response(&device, android)))
         }

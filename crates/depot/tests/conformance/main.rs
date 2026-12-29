@@ -150,6 +150,7 @@ fn grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R> {
             Credential::Cookie,
             None,
             None,
+            None,
         ),
         Tenant { id: tenant.clone() },
     )
@@ -167,6 +168,7 @@ fn deleted_grant_as<R: Requirement>(tenant: &TenantId, actor: &Actor) -> Grant<R
                 claims: BTreeMap::new(),
             },
             Credential::Cookie,
+            None,
             None,
             None,
         ),

@@ -1218,7 +1218,7 @@ impl World {
             .state
             .crypto
             .encrypt_bytes(
-                &mttx_api_backend::apple::apple_push::key_purpose(&tenant_id, id.as_str()),
+                &mttx_api_backend::jobs::apple_push::key_purpose(&tenant_id, id.as_str()),
                 key_pem.as_bytes(),
             )
             .map_err(|error| Failure::new("setup", format!("APNs key: {error}")))?;

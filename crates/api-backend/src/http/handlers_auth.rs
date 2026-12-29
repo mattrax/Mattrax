@@ -19,22 +19,22 @@ use mttx_domain::audit::RequestOrigin;
 use ruse::{Body, Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::http::branding::tenant_branding;
-use crate::http::handlers_files;
-use crate::http_util::build;
-use crate::http_util::{bad_request, forbidden, internal, problem, unauthorized_code};
-use crate::identity::auth::{
+use crate::http::auth::{
     NOT_GRANTED, PublicLayer, SESSION_COOKIE, SessionLayer, cookie, record_sign_in_refused,
     record_signed_in,
 };
+use crate::http::branding::tenant_branding;
+use crate::http::handlers_files;
+use crate::http::handoffs::{self, HANDOFF_COOKIE};
+use crate::http::origin::client_origin;
+use crate::http_util::build;
+use crate::http_util::{bad_request, forbidden, internal, problem, unauthorized_code};
 use crate::identity::dpop;
 use crate::identity::handoff_machine::{CLI_TTL_SECONDS, Decision};
-use crate::identity::handoffs::{self, HANDOFF_COOKIE};
 use crate::identity::sessions;
 use crate::identity::sign_in::Origin;
 use crate::identity::sso::{self, BINDING_COOKIE, SignedIn};
 use crate::state::ApiState;
-use crate::util::origin::client_origin;
 use mttx_api::access::Caller;
 
 pub fn sso_protocol(state: Arc<ApiState>) -> Group<Protocol> {

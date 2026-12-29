@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use mttx_authz::Sweep;
 
-use crate::apple::apple_push;
-use crate::jobs::lease;
+use crate::jobs::apple_push;
+use crate::lease;
 use crate::state::ApiState;
 
 const INTERVAL: Duration = Duration::from_secs(60);

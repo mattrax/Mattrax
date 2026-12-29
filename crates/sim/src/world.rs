@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::{Method, StatusCode};
+use mttx_api_backend::crypto::SecretCrypto;
+use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
-use mttx_api_backend::util::crypto::SecretCrypto;
-use mttx_api_backend::util::settings::Settings;
 use mttx_api_backend::{app_router, identity::sessions, install_tls_provider, validate_app_access};
 use mttx_depot::{CommandState, Depot};
 use mttx_domain::{
@@ -38,7 +38,7 @@ use android_dm_protocol::{
     DeviceDescriptor, EncryptedResponse, EnrollmentCompleteResponse, MDM_PREFIX, SyncRequest,
     envelope,
 };
-use mttx_api_backend::identity::handoffs::HANDOFF_COOKIE;
+use mttx_api_backend::http::handoffs::HANDOFF_COOKIE;
 use mttx_api_backend::identity::sign_in;
 use mttx_api_backend::identity::sign_in::Origin;
 use mttx_api_backend::identity::sso::BINDING_COOKIE;
@@ -470,7 +470,7 @@ impl Replica {
             clippy::disallowed_methods,
             reason = "the connection runs for the replica's life on the trial's runtime, as mattrax serve runs it; the world settles it after every step and aborts it with the replica"
         )]
-        let connection = tokio::spawn(mttx_api_backend::cloud::services::run(Arc::clone(&state)));
+        let connection = tokio::spawn(mttx_api_backend::jobs::services::run(Arc::clone(&state)));
         Self {
             state,
             router,
@@ -3248,7 +3248,7 @@ impl World {
         replica: usize,
     ) -> Result<bool, Failure> {
         let id = self.tenants[tenant].id.clone();
-        let stored = mttx_api_backend::cloud::services::allowance(&self.replicas[0].state, &id)
+        let stored = mttx_api_backend::jobs::services::allowance(&self.replicas[0].state, &id)
             .await
             .map_err(|error| Failure::new("setup", error))?;
         let state = &self.replicas[self.replica(replica)].state;

@@ -50,7 +50,7 @@ impl std::fmt::Debug for SetupSecret {
 
 #[cfg(test)]
 mod tests {
-    use mttx_api_backend::cloud::creation::TenantCreators;
+    use mttx_api_backend::identity::creation::TenantCreators;
 
     use super::*;
 

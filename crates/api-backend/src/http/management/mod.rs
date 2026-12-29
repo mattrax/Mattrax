@@ -19,10 +19,10 @@ use mttx_depot::{DeviceState, DeviceSyncUpdate};
 use ruse::Body;
 use serde::Serialize;
 
+use crate::http::origin::client_origin;
 use crate::http_util::json_response;
 use crate::http_util::problem_body;
 use crate::state::ApiState;
-use crate::util::origin::client_origin;
 
 pub type RespBody = Body;
 

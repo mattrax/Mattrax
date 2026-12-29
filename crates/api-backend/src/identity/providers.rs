@@ -15,7 +15,7 @@ use quick_xml::events::Event;
 use saml::IdpDescriptor;
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
-use crate::util::time::timestamp;
+use crate::time::timestamp;
 
 /// How long a session lasts without a fresh check when its provider doesn't set `max_session_age`.
 pub const DEFAULT_MAX_SESSION_AGE: u64 = 12 * 3600;

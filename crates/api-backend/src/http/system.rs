@@ -7,7 +7,7 @@ use mttx_api::{
 };
 use ruse::{ErasedEndpoint, Errors, Responses};
 
-use crate::identity::auth::PublicLayer;
+use crate::http::auth::PublicLayer;
 use crate::state::ApiState;
 
 pub fn health(state: Arc<ApiState>) -> ErasedEndpoint {
@@ -29,7 +29,7 @@ pub fn health(state: Arc<ApiState>) -> ErasedEndpoint {
                     HealthStatus::Unavailable
                 }
             };
-            let key_id = match crate::cloud::services::key_id(&state).await {
+            let key_id = match crate::jobs::services::key_id(&state).await {
                 Ok(key_id) => key_id,
                 Err(error) => {
                     tracing::error!(%error, "health: could not read the server key");
@@ -41,7 +41,7 @@ pub fn health(state: Arc<ApiState>) -> ErasedEndpoint {
                 storage,
                 depot,
                 services: ServicesHealth {
-                    state: crate::cloud::services::api_state(&state),
+                    state: crate::jobs::services::api_state(&state),
                     key_id,
                 },
                 tenant_creation: TenantCreation {

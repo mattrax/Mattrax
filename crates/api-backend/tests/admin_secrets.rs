@@ -97,6 +97,7 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
             Credential::Cookie,
             None,
             None,
+            None,
         ),
         Tenant {
             id: tenant.id.clone(),
