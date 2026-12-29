@@ -7,7 +7,7 @@ use crate::apple::AppleWorld;
 use crate::audit::AuditLedger;
 use crate::ci::CiWorld;
 use crate::env::Env;
-use crate::model::{Tick, crashable, destination, resync, tick};
+use crate::model::{Tick, crashable, destination, tick};
 use crate::saml::SamlWorld;
 use crate::seams::Prng;
 use crate::services::ServicesWorld;
@@ -384,9 +384,12 @@ impl World {
             ci,
             saml,
         };
-        world.env.settle_connections(&world.services.fake).await;
+        world
+            .env
+            .settle_connections(&world.services.fake_handle())
+            .await;
         if config.provider == Provider::Tenant {
-            create_home(&mut world.env, &mut world.services).await?;
+            world.env.create_home(&mut world.services).await?;
         }
         for actor in Actor::ALL {
             sign_in(&mut world.env, actor).await?;
@@ -415,9 +418,6 @@ impl World {
     }
 
     /// The requirements this world has reached so far, such as `cross-site-refused`.
-    pub(crate) fn set_outage(&mut self, outage: bool) {
-        self.env.inject_outage(outage);
-    }
 
     pub(crate) fn arm_crash(&self, after: Option<u32>) {
         self.env.arm_crash(after);
@@ -477,20 +477,21 @@ pub(crate) fn deploy_access(creator: Actor, grants: &[Grant]) -> BTreeMap<Actor,
     access
 }
 
-/// Creates the home tenant with the operator's setup secret: its genesis names the
-/// `sso` provider and makes someone who isn't an actor its administrator.
-pub(crate) async fn create_home(
-    env: &mut Env,
-    services: &mut ServicesWorld,
-) -> Result<(), Failure> {
-    let id = env.replica(0).state.new_id::<TenantId>();
-    let mut config = json!({ "tenant": {
+impl Env {
+    /// Creates the home tenant with the operator's setup secret: its genesis names the
+    /// `sso` provider and makes someone who isn't an actor its administrator.
+    pub(crate) async fn create_home(
+        &mut self,
+        services: &mut ServicesWorld,
+    ) -> Result<(), Failure> {
+        let id = self.replica(0).state.new_id::<TenantId>();
+        let mut config = json!({ "tenant": {
         "id": id,
         "name": "Home",
         "access": [{ "provider": crate::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
     } });
-    config["tenant"]["providers"] = json!([sso_provider()]);
-    let reply = env.browser(&services.fake,
+        config["tenant"]["providers"] = json!([sso_provider()]);
+        let reply = self.browser(&services.fake_handle(),
             0,
             Method::POST,
             "/api/v1/tenants",
@@ -500,9 +501,10 @@ pub(crate) async fn create_home(
             ),
         )
         .await?;
-    expect(&reply, "setup", |status| status == 201)?;
-    env.make_home(id);
-    Ok(())
+        expect(&reply, "setup", |status| status == 201)?;
+        self.sign_in_tenant = Some(id);
+        Ok(())
+    }
 }
 
 /// The identity key of the people's provider, as sessions record it.
@@ -603,7 +605,7 @@ pub(crate) async fn browser_confirm(
     let origin = ("origin", PUBLIC_URL.to_owned());
     let start = env
         .browser(
-            &services.fake,
+            &services.fake_handle(),
             replica,
             Method::POST,
             "/internal/auth/sso/start",
@@ -645,7 +647,7 @@ pub(crate) async fn browser_confirm(
     };
     let callback = env
         .browser(
-            &services.fake,
+            &services.fake_handle(),
             replica,
             Method::GET,
             &format!("/auth/sso/callback?code={code}&state={state}"),
@@ -680,7 +682,7 @@ pub(crate) async fn browser_confirm(
     if wrong_code_first {
         let wrong = env
             .browser(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::POST,
                 &path,
@@ -697,7 +699,7 @@ pub(crate) async fn browser_confirm(
     }
     let decided = env
         .browser(
-            &services.fake,
+            &services.fake_handle(),
             replica,
             Method::POST,
             &path,
@@ -714,7 +716,7 @@ pub(crate) async fn browser_confirm(
     if confirmed(&decided) {
         let again = env
             .browser(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::POST,
                 &path,
@@ -753,7 +755,7 @@ pub(crate) fn cli_context(
             services: services_on.then(|| {
                 (
                     SERVICES_HOST,
-                    Arc::clone(&services.fake) as Arc<dyn mttx_egress::Egress>,
+                    Arc::clone(&services.fake_handle()) as Arc<dyn mttx_egress::Egress>,
                 )
             }),
         }),
@@ -822,7 +824,7 @@ pub(crate) fn cli_disturbed(env: &mut Env, services: &mut ServicesWorld, actor: 
         return true;
     }
     env.idp_down_anywhere()
-        || services.fake.is_down()
+        || services.fake_handle().is_down()
         || !env.idp().is_active(actor.email().as_str())
 }
 
@@ -1001,15 +1003,17 @@ pub(crate) async fn cli_account_sign_in(
 ) -> Result<(), Failure> {
     if env.config().services == ServicesMode::Off
         || cli_account(env, actor)
-        || services.fake.is_down()
-        || !services.fake.account_active(actor.email().as_str())
+        || services.fake_handle().is_down()
+        || !services
+            .fake_handle()
+            .account_active(actor.email().as_str())
     {
         return Ok(());
     }
     cli(env, actor);
     let context = cli_context(env, services, actor, 0);
     let before = stored_sessions(&context)?;
-    let fake = Arc::clone(&services.fake);
+    let fake = Arc::clone(&services.fake_handle());
     let (sender, receiver) = tokio::sync::oneshot::channel::<String>();
     let mut sender = Some(sender);
     let cli = mttx_client::account::sign_in_account(&context, move |user_code, _| {
@@ -1212,7 +1216,7 @@ pub(crate) async fn cli_show_tenant(
     let renewable = mattrax
         && account
         && mattrax_identity == Some(identity.as_str())
-        && !services.fake.is_down();
+        && !services.fake_handle().is_down();
     if answered_expired && renewable && !renewed {
         return Err(Failure::new(
             "cli-renew",
@@ -1261,7 +1265,7 @@ pub(crate) async fn cli_sign_out(
             return Ok(());
         }
         let context = cli_context(env, services, actor, replica);
-        let down = services.fake.is_down();
+        let down = services.fake_handle().is_down();
         let signed_out = mttx_client::sign_out_account(&context)
             .await
             .map_err(|error| Failure::new("cli", error.to_string()))?;
@@ -1275,7 +1279,7 @@ pub(crate) async fn cli_sign_out(
                 .map_err(|error| Failure::new("cli", error))?
                 .account
                 .is_some()
-            || (!down && services.fake.account_user(&token).is_some())
+            || (!down && services.fake_handle().account_user(&token).is_some())
         {
             return Err(Failure::new(
                 "account-sign-out",
@@ -1405,16 +1409,16 @@ pub(crate) async fn act_step(
             )
             .await?
         }
-        Action::Deploy { .. } => crate::race::solo(env, services, saml, action).await?,
-        Action::DeleteTenant { .. } => crate::race::solo(env, services, saml, action).await?,
-        Action::RestoreTenant { .. } => crate::race::solo(env, services, saml, action).await?,
+        Action::Deploy { .. } => env.solo(services, saml, action).await?,
+        Action::DeleteTenant { .. } => env.solo(services, saml, action).await?,
+        Action::RestoreTenant { .. } => env.solo(services, saml, action).await?,
         Action::EnrollByDomain {
             actor,
             replica,
             tenant,
         } => crate::lifecycle::enroll_by_domain(env, services, *actor, *replica, *tenant).await?,
-        Action::QueueDeviceAction { .. } => crate::race::solo(env, services, saml, action).await?,
-        Action::CancelDeviceAction { .. } => crate::race::solo(env, services, saml, action).await?,
+        Action::QueueDeviceAction { .. } => env.solo(services, saml, action).await?,
+        Action::CancelDeviceAction { .. } => env.solo(services, saml, action).await?,
         Action::RunJob { replica, job } => {
             crate::lifecycle::run_job(env, audit, *replica, *job).await?
         }
@@ -1429,8 +1433,11 @@ pub(crate) async fn act_step(
         } => crate::lifecycle::csrf(env, services, *actor, *replica, *tenant, *target).await?,
         Action::Services(action) => services.act_services(env, action).await?,
         Action::Apple(action) => apple.act_apple(env, services, saml, action).await?,
-        Action::Ci(action) => ci.act_ci(env, &services.fake, saml, action).await?,
-        Action::Saml(action) => saml.act_saml(env, &services.fake, action).await?,
+        Action::Ci(action) => {
+            ci.act_ci(env, &services.fake_handle(), saml, action)
+                .await?
+        }
+        Action::Saml(action) => saml.act_saml(env, &services.fake_handle(), action).await?,
         Action::Draft(action) => crate::drafts::act_draft(env, services, saml, action).await?,
         Action::CheckIn {
             replica,
@@ -1450,7 +1457,7 @@ pub(crate) async fn act_step(
             )
             .await?
         }
-        Action::Approve { .. } => crate::race::solo(env, services, saml, action).await?,
+        Action::Approve { .. } => env.solo(services, saml, action).await?,
         Action::ConcurrentApprove {
             tenant,
             first,
@@ -1568,7 +1575,7 @@ pub(crate) async fn refresh_race(
             (
                 format!("list tenants on replica-{a}"),
                 Box::pin(env.call(
-                    &services.fake,
+                    &services.fake_handle(),
                     a,
                     Method::GET,
                     "/api/v1/tenants",
@@ -1579,7 +1586,7 @@ pub(crate) async fn refresh_race(
             (
                 format!("list tenants on replica-{b}"),
                 Box::pin(env.call(
-                    &services.fake,
+                    &services.fake_handle(),
                     b,
                     Method::GET,
                     "/api/v1/tenants",
@@ -1654,7 +1661,7 @@ pub(crate) async fn sign_out(
         .ok_or_else(|| Failure::new("setup", "actor has no sessions"))?;
     let reply = env
         .call(
-            &services.fake,
+            &services.fake_handle(),
             replica,
             Method::DELETE,
             "/api/v1/auth/session",
@@ -1686,7 +1693,7 @@ pub(crate) async fn create_tenant(
     };
     let reply = env
         .browser(
-            &services.fake,
+            &services.fake_handle(),
             replica,
             Method::POST,
             "/api/v1/tenants",
@@ -1724,7 +1731,7 @@ pub(crate) async fn judge_creation(
     if creator == Creator::Services
         && services.services_on(env, replica)
         && reply.status == 503
-        && services.fake.unverifiable()
+        && services.fake_handle().unverifiable()
     {
         if existing.is_none() && services.tenant_exists(env, id).await? {
             return Err(Failure::new(
@@ -1767,8 +1774,11 @@ pub(crate) async fn judge_creation(
         }
         Some(index) if env.tenant(index).purged => {
             expect(reply, "tenant-create", |status| status == 201)?;
-            if let Some(key) = services.fake.server_key() {
-                services.fake.cloud().forget_purge(&key, id.as_str());
+            if let Some(key) = services.fake_handle().server_key() {
+                services
+                    .fake_handle()
+                    .cloud()
+                    .forget_purge(&key, id.as_str());
             }
             *env.tenant_mut(index) =
                 TenantModel::genesis(id.to_owned(), genesis_of(reply)?, actor, created_by);
@@ -1959,11 +1969,12 @@ pub(crate) async fn concurrent_approve(
         .run_tasks(vec![
             (
                 format!("approve v{first} on replica {a}"),
-                Box::pin(env.send(&services.fake, &first_request)) as crate::faults::Task<'_, _>,
+                Box::pin(env.send(&services.fake_handle(), &first_request))
+                    as crate::faults::Task<'_, _>,
             ),
             (
                 format!("approve v{second} on replica {b}"),
-                Box::pin(env.send(&services.fake, &second_request)),
+                Box::pin(env.send(&services.fake_handle(), &second_request)),
             ),
         ])
         .await?;
@@ -2059,7 +2070,7 @@ pub(crate) async fn observed_active(
     let id = &env.tenant(tenant).id;
     let reply = env
         .call(
-            &services.fake,
+            &services.fake_handle(),
             replica,
             Method::GET,
             &format!("/api/v1/tenants/{id}"),
@@ -2093,7 +2104,7 @@ pub(crate) async fn cross_site_write(
     let credential = usable[index % usable.len()].clone();
     let id = env.tenant(tenant).id.clone();
     let access = BTreeMap::from([(env.tenant(tenant).creator, Role::Administrator)]);
-    let reply = env.call(&services.fake,
+    let reply = env.call(&services.fake_handle(),
             replica,
             Method::POST,
             &format!("/api/v1/tenants/{id}/deployments"),
@@ -2192,7 +2203,7 @@ pub(crate) async fn mdm_send(
             .map_err(|error| Failure::new("envelope", format!("{label}: {error:?}")))?;
         text = String::from_utf8_lossy(&opened).into_owned();
     }
-    env.judge(&services.fake, &label, status, headers, &text)
+    env.judge(&services.fake_handle(), &label, status, headers, &text)
 }
 
 pub(crate) async fn complete(
@@ -2742,9 +2753,7 @@ impl World {
     }
 
     pub(crate) async fn heal(&mut self) -> Result<(), Failure> {
-        self.env.idp().set_down(false);
-        self.services.heal_services(&mut self.env);
-        self.set_outage(false);
+        self.env.heal(&mut self.services);
         Ok(())
     }
 
@@ -2806,18 +2815,15 @@ impl World {
             self.env.cover("duplicate-delivery");
         }
         let timeouts = delivery.calls.contains(&CallFate::TimeOut);
-        self.env.net().set_fates(delivery.calls.clone());
-        self.set_outage(timeouts);
+        self.env.begin_delivery(delivery.calls.clone(), timeouts);
         self.arm_crash(delivery.crash_after_commit);
         let acted = self.act(&msg).await;
         let report = self.disarm_crash();
-        self.env.net().set_fates(Vec::new());
-        let timed_out = !self.env.net().take_timed_out().is_empty();
-        self.set_outage(false);
+        let timed_out = self.env.end_delivery();
         if report.crashed {
             self.env.cover("crash-after-commit");
             restart_replica(&mut self.env, destination(&msg).unwrap_or(0)).await?;
-            resync(&mut self.env, &mut self.audit).await?;
+            self.env.resync(&mut self.audit).await?;
             self.env.load_refresh_claims().await?;
             return Ok(true);
         }
@@ -2831,7 +2837,7 @@ impl World {
             Ok(_) => Ok(false),
             Err(_) if timed_out => {
                 self.env.cover("call-timed-out");
-                resync(&mut self.env, &mut self.audit).await?;
+                self.env.resync(&mut self.audit).await?;
                 Ok(true)
             }
             Err(failure) => Err(failure),

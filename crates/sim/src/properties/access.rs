@@ -23,7 +23,7 @@ pub(crate) async fn check_access(
             };
             let reply = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::GET,
                     "/api/v1/tenants",
@@ -71,7 +71,7 @@ pub(crate) async fn check_access(
                 };
                 let reply = env
                     .call(
-                        &services.fake,
+                        &services.fake_handle(),
                         replica,
                         Method::GET,
                         &format!("/api/v1/tenants/{}", model.id),
@@ -103,7 +103,7 @@ pub(crate) async fn check_access(
             if let Some(credential) = env.first_credential(creator) {
                 let reply = env
                     .call(
-                        &services.fake,
+                        &services.fake_handle(),
                         replica,
                         Method::GET,
                         &format!("/api/v1/tenants/{}/deployments", model.id),
@@ -142,7 +142,7 @@ pub(crate) async fn check_access(
         };
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 denied_replica,
                 Method::GET,
                 &format!("/api/v1/tenants/{}/deployments/{id}/config", tenant.id),

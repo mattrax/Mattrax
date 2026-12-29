@@ -378,6 +378,12 @@ fn active_grant(tenants: &[TenantModel], tenant: usize) -> Option<SamlGrant> {
         .and_then(|deployment| deployment.extras.saml.clone())
 }
 
+impl Env {
+    pub(crate) fn saml_grant(&self, tenant: usize) -> Option<SamlGrant> {
+        active_grant(&self.tenant_models, tenant)
+    }
+}
+
 /// Picks one of this module's actions, or `None` when none applies now.
 pub(crate) fn generate(prng: &mut Prng, env: &Env, saml: &SamlWorld) -> Option<Action> {
     let tenants = env.tenant_count();
@@ -385,7 +391,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env, saml: &SamlWorld) -> Option<A
         return None;
     }
     let granted: Vec<usize> = (0..tenants)
-        .filter(|&tenant| active_grant(env.tenant_slice(), tenant).is_some())
+        .filter(|&tenant| env.saml_grant(tenant).is_some())
         .collect();
     let actor = prng.pick(&Actor::ALL);
     let replica = prng.below(env.replica_count());
@@ -746,7 +752,7 @@ impl SamlWorld {
         }
         let id = env.tenant(tenant).id.clone();
         let deleted = env.tenant_deleted(tenant).await?;
-        let grant = active_grant(env.tenant_slice(), tenant);
+        let grant = env.saml_grant(tenant);
         let start = env
             .browser(
                 cloud,
@@ -940,7 +946,7 @@ impl SamlWorld {
         }
         let age = env.now_unix() - session.signed_in_at;
         let through = |tenant: usize| {
-            active_grant(env.tenant_slice(), tenant)
+            env.saml_grant(tenant)
                 .filter(|grant| grant.key == session.key && age <= grant.max_age.seconds())
         };
         if through(session.origin).is_none() {

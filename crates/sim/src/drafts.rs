@@ -254,7 +254,7 @@ pub(crate) async fn create_draft(
     let path = format!("/api/v1/tenants/{}/deployments", model.id);
     let created = env
         .call(
-            &services.fake,
+            &services.fake_handle(),
             replica,
             Method::POST,
             &path,
@@ -322,7 +322,7 @@ pub(crate) async fn resume_draft(
         );
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::POST,
                 &path,
@@ -458,7 +458,7 @@ pub(crate) async fn commit_draft(
     loop {
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::POST,
                 &format!("{base}/commit"),
@@ -476,7 +476,7 @@ pub(crate) async fn commit_draft(
             Some("missing-files") if round < COMMIT_ROUNDS => {
                 let refreshed = env
                     .call(
-                        &services.fake,
+                        &services.fake_handle(),
                         replica,
                         Method::POST,
                         &format!("{base}/uploads"),
@@ -544,7 +544,7 @@ pub(crate) async fn upload_targets(
         let response = request.send().await;
         let text = response.text();
         let reply = env.judge(
-            &services.fake,
+            &services.fake_handle(),
             &label,
             response.status.as_u16(),
             response.headers,

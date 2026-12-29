@@ -51,7 +51,7 @@ pub(crate) async fn check_devices(
         for platform in ["android", "apple"] {
             let reply = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::GET,
                     &format!(
@@ -114,7 +114,7 @@ pub(crate) async fn check_devices(
             }
             let detail = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::GET,
                     &format!("/api/v1/tenants/{}/devices/{}", model.id, server.id),
@@ -156,7 +156,7 @@ pub(crate) async fn check_devices(
             }
             let actions = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::GET,
                     &format!(
@@ -264,7 +264,7 @@ pub(crate) async fn check_devices(
             if removable == Some(false) {
                 let refused = env
                     .call(
-                        &services.fake,
+                        &services.fake_handle(),
                         replica,
                         Method::DELETE,
                         &format!("/api/v1/tenants/{}/devices/{}", model.id, server.id),

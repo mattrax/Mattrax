@@ -89,7 +89,7 @@ pub(crate) async fn check_gone(
         };
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::GET,
                 &format!("/api/v1/tenants/{}", model.id),

@@ -2,6 +2,7 @@
 //! model of tenants and what the trial records. Its fields are private, so the
 //! domains reach them through the operations below.
 
+use mttx_machine::sim::CallFate;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -24,6 +25,7 @@ use crate::net::Net;
 use crate::people::Actor;
 use crate::people::Role;
 use crate::seams::Background;
+use crate::services::ServicesWorld;
 use crate::tenant::TenantModel;
 use crate::world::{
     CliModel, Intent, MAX_SESSION_AGE, REFRESH_AFTER, Replica, Session, SessionRef, Shared,
@@ -47,11 +49,11 @@ pub(crate) struct Env {
     ended: Vec<(Actor, Credential)>,
     /// Every secret ever issued. No response may contain one.
     secrets: Vec<String>,
-    tenant_models: Vec<TenantModel>,
+    pub(crate) tenant_models: Vec<TenantModel>,
     /// In worlds whose people sign in through a tenant provider, the tenant
     /// their sessions come from. No action touches it, and no actor has
     /// access to it, as a tenant another team runs on the same server.
-    sign_in_tenant: Option<TenantId>,
+    pub(crate) sign_in_tenant: Option<TenantId>,
     /// The replicas' routers, as the CLI's network sees them.
     routers: Arc<Routers>,
     clis: BTreeMap<Actor, CliModel>,
@@ -71,7 +73,7 @@ pub(crate) struct Env {
     gate: Arc<CrashGate>,
     /// The solo request in flight whose reply the model hasn't read back. A call
     /// that times out, or a crash after a commit, leaves it for resync.
-    in_flight: Option<Intent>,
+    pub(crate) in_flight: Option<Intent>,
     /// Interleaves concurrent steps and records the picks.
     sched: Sched,
     /// Every transition a machine built, and whether its table allows it.
@@ -101,10 +103,6 @@ impl Env {
 
     pub(crate) fn tenant_get(&self, index: usize) -> Option<&TenantModel> {
         self.tenant_models.get(index)
-    }
-
-    pub(crate) fn tenant_slice(&self) -> &[TenantModel] {
-        &self.tenant_models
     }
 
     pub(crate) fn tenant_count(&self) -> usize {
@@ -277,27 +275,42 @@ impl Env {
         self.steps += 1;
     }
 
-    pub(crate) fn inject_outage(&mut self, outage: bool) {
-        self.outage_injected = outage;
-    }
-
-    /// Injects an outage while a call is in flight when `on`, returning what was set before.
-    pub(crate) fn raise_outage(&mut self, on: bool) -> bool {
-        let prior = self.outage_injected;
-        self.outage_injected = prior || on;
-        prior
-    }
-
-    pub(crate) fn restore_outage(&mut self, prior: bool) {
-        self.outage_injected = prior;
-    }
-
     /// Whether a response with `status` and error `code` is an outage the world injected,
     /// or one the IdP's outage explains.
     pub(crate) fn outage_refusal(&self, status: u16, code: Option<&str>) -> bool {
         (status == 502 || status == 503)
             && (self.outage_injected
                 || (self.idp_down_anywhere() && code == Some("idp-unavailable")))
+    }
+
+    pub(crate) async fn with_outage<T>(
+        &mut self,
+        on: bool,
+        f: impl AsyncFnOnce(&mut Env) -> T,
+    ) -> T {
+        let prior = self.outage_injected;
+        self.outage_injected = prior || on;
+        let value = f(self).await;
+        self.outage_injected = prior;
+        value
+    }
+
+    pub(crate) fn begin_delivery(&mut self, calls: Vec<CallFate>, timeouts: bool) {
+        self.net().set_fates(calls);
+        self.outage_injected = timeouts;
+    }
+
+    pub(crate) fn end_delivery(&mut self) -> bool {
+        self.net().set_fates(Vec::new());
+        let timed_out = !self.net().take_timed_out().is_empty();
+        self.outage_injected = false;
+        timed_out
+    }
+
+    pub(crate) fn heal(&mut self, services: &mut ServicesWorld) {
+        self.idp().set_down(false);
+        services.heal_services(self);
+        self.outage_injected = false;
     }
 
     pub(crate) fn seed(&self) -> u64 {
@@ -343,20 +356,6 @@ impl Env {
 
     pub(crate) fn home_tenant(&self) -> Option<TenantId> {
         self.sign_in_tenant.clone()
-    }
-
-    pub(crate) fn make_home(&mut self, id: TenantId) {
-        self.sign_in_tenant = Some(id);
-    }
-
-    pub(crate) fn begin_solo(&mut self, intent: Option<Intent>) {
-        self.in_flight = intent;
-    }
-
-    pub(crate) fn end_solo(&mut self) -> Option<Intent> {
-        let intent = self.in_flight.clone();
-        self.in_flight = None;
-        intent
     }
 
     pub(crate) fn remember_secret(&mut self, secret: String) {

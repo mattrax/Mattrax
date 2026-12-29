@@ -294,54 +294,59 @@ pub(crate) fn administers(env: &Env, action: &Action, actor: Actor, tenant: usiz
     access.and_then(|access| access.get(&actor)) == Some(&Role::Administrator)
 }
 
-/// Runs one action on its own: its request, then its strict judge. The
-/// intent stays in flight until the judge has read the reply, so a call
-/// that times out or a crash after a commit leaves it for `resync`.
-pub(crate) async fn solo(
-    env: &mut Env,
-    services: &mut ServicesWorld,
-    saml: &mut SamlWorld,
-    action: &Action,
-) -> Result<(), Failure> {
-    let Some(request) = request_for(env, saml, services, action)? else {
-        return Ok(());
-    };
-    env.begin_solo(request.intent.clone());
-    let reply = services.send(env, &request).await?;
-    let reply = match action {
-        Action::Deploy { .. } => {
-            let deployments = format!(
-                "/api/v1/tenants/{}/deployments",
-                env.tenant(request.tenant_index()).id
-            );
-            env.commit_created(
-                &services.fake,
-                request.replica,
-                &deployments,
-                Auth::Bearer(&request.credential),
-                reply,
-            )
-            .await?
+impl Env {
+    /// Runs one action on its own: its request, then its strict judge. The
+    /// intent stays in flight until the judge has read the reply, so a call
+    /// that times out or a crash after a commit leaves it for `resync`.
+    pub(crate) async fn solo(
+        &mut self,
+        services: &mut ServicesWorld,
+        saml: &mut SamlWorld,
+        action: &Action,
+    ) -> Result<(), Failure> {
+        let Some(request) = request_for(self, saml, services, action)? else {
+            return Ok(());
+        };
+        self.in_flight = request.intent.clone();
+        let reply = services.send(self, &request).await?;
+        let reply = match action {
+            Action::Deploy { .. } => {
+                let deployments = format!(
+                    "/api/v1/tenants/{}/deployments",
+                    self.tenant(request.tenant_index()).id
+                );
+                self.commit_created(
+                    &services.fake_handle(),
+                    request.replica,
+                    &deployments,
+                    Auth::Bearer(&request.credential),
+                    reply,
+                )
+                .await?
+            }
+            _ => reply,
+        };
+        match action {
+            Action::Deploy { .. } => crate::world::judge_deploy(self, &request, &reply)?,
+            Action::Approve { version, force, .. } => {
+                crate::world::judge_approve(self, &request, &reply, *version, *force)?
+            }
+            Action::DeleteTenant { .. } => crate::lifecycle::judge_delete(self, &request, &reply)?,
+            Action::RestoreTenant { .. } => {
+                crate::lifecycle::judge_restore(self, &request, &reply)?
+            }
+            Action::QueueDeviceAction { device, kind, .. } => {
+                crate::lifecycle::judge_queue(self, services, &request, &reply, *device, *kind)
+                    .await?
+            }
+            Action::CancelDeviceAction { device, .. } => {
+                crate::lifecycle::judge_cancel(self, &request, &reply, *device)?
+            }
+            _ => return Err(Failure::new("setup", "only solo actions are judged alone")),
         }
-        _ => reply,
-    };
-    match action {
-        Action::Deploy { .. } => crate::world::judge_deploy(env, &request, &reply)?,
-        Action::Approve { version, force, .. } => {
-            crate::world::judge_approve(env, &request, &reply, *version, *force)?
-        }
-        Action::DeleteTenant { .. } => crate::lifecycle::judge_delete(env, &request, &reply)?,
-        Action::RestoreTenant { .. } => crate::lifecycle::judge_restore(env, &request, &reply)?,
-        Action::QueueDeviceAction { device, kind, .. } => {
-            crate::lifecycle::judge_queue(env, services, &request, &reply, *device, *kind).await?
-        }
-        Action::CancelDeviceAction { device, .. } => {
-            crate::lifecycle::judge_cancel(env, &request, &reply, *device)?
-        }
-        _ => return Err(Failure::new("setup", "only solo actions are judged alone")),
+        self.in_flight = None;
+        Ok(())
     }
-    env.end_solo();
-    Ok(())
 }
 
 /// Runs `actions` as one concurrent step. Returns, for each, whether it
@@ -529,7 +534,7 @@ pub(crate) async fn reconcile(
                 let deployments = format!("/api/v1/tenants/{}/deployments", env.tenant(*tenant).id);
                 let committed = env
                     .commit_created(
-                        &services.fake,
+                        &services.fake_handle(),
                         part.replica,
                         &deployments,
                         Auth::Bearer(&part.credential),
@@ -556,7 +561,7 @@ pub(crate) async fn reconcile(
             }
         }
     }
-    crate::model::resync(env, audit).await
+    env.resync(audit).await
 }
 
 /// A raced reply is wrong when no order of the race could have produced

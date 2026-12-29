@@ -33,7 +33,7 @@ pub(crate) async fn check_sessions(
         };
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::GET,
                 "/api/v1/tenants",
@@ -116,7 +116,7 @@ pub(crate) async fn check_sessions(
     for (actor, credential) in env.ended_sessions() {
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::GET,
                 "/api/v1/tenants",
@@ -143,7 +143,7 @@ pub(crate) async fn check_signed_out(env: &Env, services: &ServicesWorld) -> Res
         for replica in 0..env.replica_count() {
             let reply = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::GET,
                     "/api/v1/tenants",

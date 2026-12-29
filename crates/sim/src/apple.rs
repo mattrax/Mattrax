@@ -1146,7 +1146,7 @@ impl AppleWorld {
         );
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/deployments"),
@@ -1156,7 +1156,7 @@ impl AppleWorld {
             .await?;
         let reply = env
             .commit_created(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 &format!("/api/v1/tenants/{id}/deployments"),
                 Auth::Bearer(&credential),
@@ -2040,7 +2040,7 @@ impl AppleWorld {
         let id = env.tenant(tenant).id.clone();
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/devices/{device_id}/actions"),
@@ -2152,7 +2152,7 @@ impl AppleWorld {
         let before = if allowed {
             let read = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::GET,
                     &path,
@@ -2167,7 +2167,7 @@ impl AppleWorld {
         };
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::DELETE,
                 &path,

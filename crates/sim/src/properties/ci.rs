@@ -1,7 +1,6 @@
 //! No cross-kind identity (03): token providers and CI callers.
 
 use crate::ci::CiWorld;
-use crate::ci::active_grants;
 use crate::env::Env;
 use crate::failure::{Auth, Failure, expect_denied};
 use crate::grants::{CiIssuer, CiSubject, Permission};
@@ -26,7 +25,7 @@ pub(crate) async fn check_ci(
     }
     let replica = env.steps() % env.replica_count();
     for tenant in 0..env.tenant_count() {
-        for grant in active_grants(env.tenant_slice(), tenant) {
+        for grant in env.ci_grants(tenant) {
             let CiSubject::Person(actor) = grant.subject else {
                 continue;
             };
@@ -43,7 +42,7 @@ pub(crate) async fn check_ci(
             };
             let reply = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::GET,
                     &format!("/api/v1/tenants/{}/deployments", env.tenant(tenant).id),

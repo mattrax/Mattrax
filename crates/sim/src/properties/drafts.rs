@@ -72,7 +72,7 @@ pub(crate) async fn check_drafts(
             .map_err(|error| Failure::new("draft-hidden", error.to_string()))?;
         let listed = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::GET,
                 &format!("/api/v1/tenants/{}/deployments", model.id),
@@ -132,7 +132,7 @@ pub(crate) async fn check_hidden(
     ] {
         let reply = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 method.clone(),
                 &path,

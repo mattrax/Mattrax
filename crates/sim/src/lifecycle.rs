@@ -414,7 +414,7 @@ pub(crate) async fn judge_queue(
         let device_path = format!("{}/devices/{device_id}", tenant_path(env, tenant));
         let removed = env
             .call(
-                &services.fake,
+                &services.fake_handle(),
                 request.replica,
                 Method::DELETE,
                 &device_path,
@@ -633,9 +633,7 @@ pub(crate) async fn run_job(
     match job {
         Job::Purge => {
             mttx_api_backend::jobs::purge::run_once(&state, &background).await;
-            audit.mark_purged(env.clock().now());
-            env.cover("job-purge");
-            resync_purged(env, true).await?;
+            audit.purge_ran(env).await?;
         }
         Job::Sweep => {
             mttx_api_backend::jobs::sweep::run_once(&state, &background).await;
@@ -746,7 +744,7 @@ pub(crate) async fn csrf(
             };
             let reply = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::POST,
                     &format!("{}/deployments/{id}/approve", tenant_path(env, tenant)),
@@ -766,7 +764,7 @@ pub(crate) async fn csrf(
             }
             let reply = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::DELETE,
                     &tenant_path(env, tenant),
@@ -780,7 +778,7 @@ pub(crate) async fn csrf(
         CsrfTarget::SignOut => {
             let reply = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::DELETE,
                     "/api/v1/auth/session",
@@ -791,7 +789,7 @@ pub(crate) async fn csrf(
             refused(&reply, "sign-out")?;
             let still = env
                 .call(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::GET,
                     "/api/v1/tenants",
@@ -820,7 +818,7 @@ pub(crate) async fn sso_start(
     replica: usize,
 ) -> Result<Reply, Failure> {
     env.browser(
-        &services.fake,
+        &services.fake_handle(),
         replica,
         Method::POST,
         "/internal/auth/sso/start",
@@ -882,7 +880,7 @@ pub(crate) async fn login_csrf(
     };
     let callback = env
         .browser(
-            &services.fake,
+            &services.fake_handle(),
             replica,
             Method::GET,
             &format!("/auth/sso/callback?code={code}&state={state}"),

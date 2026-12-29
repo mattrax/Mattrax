@@ -39,7 +39,7 @@ pub(crate) async fn check_saml(
             let id = env.tenant(tenant).id.clone();
             let reply = env
                 .browser(
-                    &services.fake,
+                    &services.fake_handle(),
                     replica,
                     Method::GET,
                     &format!("/api/v1/tenants/{id}/deployments"),
@@ -82,7 +82,7 @@ pub(crate) async fn check_saml(
         }
         let list = env
             .browser(
-                &services.fake,
+                &services.fake_handle(),
                 replica,
                 Method::GET,
                 "/api/v1/tenants",

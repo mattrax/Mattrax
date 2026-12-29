@@ -712,8 +712,10 @@ impl AuditLedger {
 
     /// Every committed change the model observes has exactly one event in its tenant's log, with
     /// the same kind, names and actor. An event the model didn't expect is as much a failure.
-    pub(crate) fn mark_purged(&mut self, at: Timestamp) {
-        self.purged_at = Some(at);
+    pub(crate) async fn purge_ran(&mut self, env: &mut Env) -> Result<(), Failure> {
+        self.purged_at = Some(env.clock().now());
+        env.cover("job-purge");
+        crate::lifecycle::resync_purged(env, true).await
     }
 
     fn check_committed(&self, id: &TenantId, events: &[AuditEvent]) -> Result<(), Failure> {

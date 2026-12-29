@@ -15,7 +15,7 @@ pub(crate) async fn quiet(
     services: &ServicesWorld,
     audit: &AuditLedger,
 ) -> Result<(), Failure> {
-    env.settle_connections(&services.fake).await;
+    env.settle_connections(&services.fake_handle()).await;
     let connections = env
         .replicas()
         .filter(|replica| !replica.connection.is_finished())

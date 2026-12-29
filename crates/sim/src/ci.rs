@@ -282,13 +282,19 @@ pub(crate) const REQUIRED: &[&str] = &[
 ];
 
 /// The CI grants of a tenant's active configuration.
-pub(crate) fn active_grants(tenants: &[TenantModel], tenant: usize) -> Vec<CiGrant> {
+fn active_grants(tenants: &[TenantModel], tenant: usize) -> Vec<CiGrant> {
     let model = &tenants[tenant];
     model
         .active
         .and_then(|version| model.deployment(version))
         .map(|deployment| deployment.extras.ci.clone())
         .unwrap_or_default()
+}
+
+impl Env {
+    pub(crate) fn ci_grants(&self, tenant: usize) -> Vec<CiGrant> {
+        active_grants(&self.tenant_models, tenant)
+    }
 }
 
 /// Picks one of this module's actions, or `None` when none applies now.
@@ -298,14 +304,14 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
         return None;
     }
     let granted: Vec<usize> = (0..tenants)
-        .filter(|&tenant| !active_grants(env.tenant_slice(), tenant).is_empty())
+        .filter(|&tenant| !env.ci_grants(tenant).is_empty())
         .collect();
     let tenant = if !granted.is_empty() && prng.chance(75) {
         prng.pick(&granted)
     } else {
         prng.below(tenants)
     };
-    let grants = active_grants(env.tenant_slice(), tenant);
+    let grants = env.ci_grants(tenant);
     let issuers = CiIssuer::CONFIGURABLE;
     let mut token = if !grants.is_empty() && prng.chance(75) {
         let grant = &grants[prng.below(grants.len())];

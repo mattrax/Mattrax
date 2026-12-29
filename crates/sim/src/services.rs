@@ -55,6 +55,14 @@ pub(crate) struct ServicesWorld {
 }
 
 impl ServicesWorld {
+    pub(crate) fn fake_handle(&self) -> Arc<ServicesFake> {
+        Arc::clone(&self.fake)
+    }
+
+    pub(crate) fn squatting(&self) -> bool {
+        self.squatter.is_some()
+    }
+
     pub(crate) async fn send(&self, env: &Env, request: &Prepared) -> Result<Reply, Failure> {
         env.send(&self.fake, request).await
     }
@@ -148,7 +156,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env, services: &ServicesWorld) -> 
         58..=63 => ServicesAction::Lapse { tenant },
         64..=70 => ServicesAction::Usage { replica },
         71..=78 => ServicesAction::Squat {
-            on: services.squatter.is_none(),
+            on: !services.squatting(),
         },
         79..=94 => ServicesAction::SignApns {
             actor,
@@ -156,7 +164,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env, services: &ServicesWorld) -> 
             tenant,
         },
         _ => ServicesAction::Rehost {
-            hosted: services.fake.cloud().rehost_target(),
+            hosted: services.fake_handle().cloud().rehost_target(),
         },
     }))
 }
@@ -730,18 +738,19 @@ impl ServicesWorld {
             .fake
             .server_key()
             .map_or(0, |key| self.fake.cloud().apns_left(&key));
-        let prior = env.raise_outage(!services_on || !connected || left == 0);
         let reply = env
-            .call(
-                &self.fake,
-                replica,
-                Method::POST,
-                &format!("/api/v1/tenants/{id}/apple/apns/requests"),
-                Auth::Bearer(&credential),
-                Some(json!({ "apple_id": "it@example.test" })),
-            )
+            .with_outage(!services_on || !connected || left == 0, async |env| {
+                env.call(
+                    &self.fake,
+                    replica,
+                    Method::POST,
+                    &format!("/api/v1/tenants/{id}/apple/apns/requests"),
+                    Auth::Bearer(&credential),
+                    Some(json!({ "apple_id": "it@example.test" })),
+                )
+                .await
+            })
             .await;
-        env.restore_outage(prior);
         let reply = reply?;
         let code = reply.code();
         let refused = |expected: &str| -> Result<(), Failure> {
