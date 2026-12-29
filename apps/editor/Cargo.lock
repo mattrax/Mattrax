@@ -4022,9 +4022,9 @@ dependencies = [
 
 [[package]]
 name = "ruse"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b15257212c6f5c2f48ab20a4ab66f87ecded13a0f51f0fabf56a75dba210f104"
+checksum = "6aa3539ea2b2b3175bd8858c4c41a8f8bc42975dc2ec5774bb22aee489f09738"
 dependencies = [
  "base64",
  "bytes",
@@ -4043,9 +4043,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-openapi"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0946eda48199296fb1f0cdf34766fc751d437f8bb7bbbf72e09aa48f5d2f04fd"
+checksum = "4ce1f328dbdddcf366efa71682317bdc83f04f3b4e88c0e6932153bcacd7c7ac"
 dependencies = [
  "ruse",
  "ruse-static",
@@ -4059,9 +4059,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-static"
-version = "0.2.14"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a694dd6f321c9720dce48dfcbc67504ea334a8a5071a3ba834f39d4531566aca"
+checksum = "2ab9f5d2330535362587ed81fa419af77bfb08f039fd5a097af04a7562ca49d5"
 dependencies = [
  "brotli-decompressor 6.4.2",
  "futures-core",
