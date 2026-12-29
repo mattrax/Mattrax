@@ -208,10 +208,13 @@ impl TestServer {
         .json()
     }
 
-    /// Create and approve a deployment of `config`, making it active.
+    /// Create and approve a deployment of `config`, making it active, and wait for the
+    /// background work its activation started.
     pub async fn deploy(&self, tenant: &TestTenant, config: &Value) -> Deployment {
         let deployment = self.create_deployment(tenant, config).await;
-        self.approve_deployment(tenant, &deployment, false).await
+        let deployment = self.approve_deployment(tenant, &deployment, false).await;
+        self.background.finished().await;
+        deployment
     }
 }
 

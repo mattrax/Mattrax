@@ -34,6 +34,7 @@ mod keys;
 mod polls;
 mod response;
 mod server;
+mod tasks;
 mod util;
 
 pub use admin::{config_json, file_ref, secret_ref};

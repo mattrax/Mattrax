@@ -214,9 +214,11 @@ impl TestServerBuilder {
             inner,
         });
         let (polls, sleeper) = PollGate::new();
+        let (background, spawner) = crate::tasks::counted();
         let seams = Seams {
             clock: Arc::clone(&clock),
             sleeper: Arc::new(sleeper),
+            spawner: Arc::new(spawner),
             ..Seams::production(Arc::clone(&egress))
         };
         let entropy = Arc::clone(&seams.entropy);
@@ -272,6 +274,7 @@ impl TestServerBuilder {
             _connection: connection,
             staged: Mutex::new(BTreeMap::new()),
             polls,
+            background,
         }
     }
 }
@@ -303,6 +306,8 @@ pub struct TestServer {
     pub(crate) staged: Mutex<BTreeMap<(TenantId, mttx_domain::Sha256), Vec<u8>>>,
     /// Releases the polls of the server's audit streams, one at a time.
     pub polls: PollGate,
+    /// The background work the server's requests started.
+    pub background: crate::tasks::Tasks,
 }
 
 struct Listening {
