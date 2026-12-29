@@ -1883,7 +1883,8 @@ impl World {
             self.env.replica_slot(replicas.1),
         );
         let (Some(first_request), Some(second_request)) = (
-            self.env.request_for(
+            crate::race::request_for(
+                &mut self.env,
                 &self.saml,
                 &mut self.services,
                 &Action::Approve {
@@ -1894,7 +1895,8 @@ impl World {
                     force: true,
                 },
             )?,
-            self.env.request_for(
+            crate::race::request_for(
+                &mut self.env,
                 &self.saml,
                 &mut self.services,
                 &Action::Approve {

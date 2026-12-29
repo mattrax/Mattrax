@@ -1186,19 +1186,19 @@ impl AppleWorld {
             .deployment_by_id(&id)
             .map(|deployment| deployment.version)
             .ok_or_else(|| Failure::new("deploy", "the created deployment isn't recorded"))?;
-        let approved = env
-            .send_once(
-                saml,
-                services,
-                &Action::Approve {
-                    actor: creator,
-                    replica,
-                    tenant,
-                    version,
-                    force: true,
-                },
-            )
-            .await?;
+        let approved = crate::race::send_once(
+            env,
+            saml,
+            services,
+            &Action::Approve {
+                actor: creator,
+                replica,
+                tenant,
+                version,
+                force: true,
+            },
+        )
+        .await?;
         expect(&approved, "approve", |status| (200..300).contains(&status))?;
         env.tenant_mut(tenant).active = Some(version);
         env.cover("apple-turned-on");
