@@ -16,15 +16,15 @@ exactly.
 
 | Layer | What it checks | Tool | Runs |
 | --- | --- | --- | --- |
-| Unit and example tests | One function or one scenario, and pinned regressions, including replayed choice traces. | `cargo test` | Every PR |
-| Property tests | A rule over every generated input to one function or type, with no history. | `tear-pbt` (`#[tear_pbt::test]`) under `cargo test`. The landing site uses `fast-check` under `vp test`. | Every PR |
-| System model tests | System rules after every step of generated action sequences across replicas, CLIs, browsers, devices, identity providers and Cloud Services, including concurrent steps, network faults and crashes. | `crates/testing/sim`, served by `tear`. Recorded traces replay under `cargo test` without `tear`. | Every PR (bounded), nightly (deep) |
+| Unit and example tests | One function or one scenario, and pinned regressions, including replayed choice traces. | `cargo nextest run` | Every PR |
+| Property tests | A rule over every generated input to one function or type, with no history. | `tear-pbt` (`#[tear_pbt::test]`) under `cargo nextest run`. The landing site uses `fast-check` under `vp test`. | Every PR |
+| System model tests | System rules after every step of generated action sequences across replicas, CLIs, browsers, devices, identity providers and Cloud Services, including concurrent steps, network faults and crashes. | `crates/testing/sim`, served by `tear`. Recorded traces replay under `cargo nextest run` without `tear`. | Every PR (bounded), nightly (deep) |
 | Journeys | Real-process flows: the `mattrax` binary against Keycloak (OIDC and SAML) and against Mattrax Cloud Services run from the landing dev server, with the web UI and `mttx`, driven by Playwright. They catch wiring, not logic. | `pnpm --filter @mattrax/journeys test` (`tests/journeys`; Keycloak from `tests/journeys/compose.yaml`) | Nightly, and before release |
 | Mutation testing | Whether the suites above notice when logic changes. A surviving mutant is a missing property. | `cargo-mutants` | Nightly |
 
 Each layer has its own job. A rule about one function is a property test beside
 that function. A rule about the whole system over time is a property in
-`crates/testing/sim`. A bug fix leaves behind a regression that `cargo test` runs.
+`crates/testing/sim`. A bug fix leaves behind a regression that `cargo nextest run` runs.
 
 ## Property tests
 
@@ -96,10 +96,10 @@ generates the next action toward it from the current state.
    label. A run that never reaches a required label fails, so the property can't
    pass by never being exercised. The labels every bounded run needs are
    `mttx_sim::REQUIRED`; `tear` requires them of its trials, and
-   `cargo test` of its random trials and recorded traces together. A label
+   `cargo nextest run` of its random trials and recorded traces together. A label
    chance rarely reaches can be steered to with a goal, or pinned by a recorded
    trace.
-5. Run `cargo test`, then the bounded model run:
+5. Run `cargo nextest run`, then the bounded model run:
 
    ```sh
    tear test crates/testing/sim --test mattrax --runs 200
@@ -107,7 +107,7 @@ generates the next action toward it from the current state.
 
    To check a run is deterministic, replay its token with `--twice`, which
    replays it in two separate processes and fails on any difference.
-   `cargo test` also runs the same seed twice in one process.
+   `cargo nextest run` also runs the same seed twice in one process.
 
 ## When a run fails
 
@@ -132,20 +132,20 @@ rather than indices keep a trace valid when the model later offers new choices.
    `crates/testing/sim/regressions/<bug-name>.json`. A `tear` failure prints them after
    `choice trace:`, including the offers of each concurrent step and the
    scheduler's picks.
-2. `cargo test` replays every trace through `machine::sim`, then heals and
+2. `cargo nextest run` replays every trace through `machine::sim`, then heals and
    checks liveness, whether or not the trace recorded the `heal` step. It
    doesn't need `tear`.
 3. If the fix is local to one function, add a short unit test for the shrunk
    case as well.
 
-Property-test failures are kept in `.tear-failures/`, which `cargo test` replays.
+Property-test failures are kept in `.tear-failures/`, which `cargo nextest run` replays.
 The minimal input also becomes a pinned example.
 
 ## State machines
 
 Flows with more than one stored state, or that wait, are sans-IO machines in
 `crates/core/machine`. Each machine's `Event` type is `Arbitrary`, so a property test
-runs arbitrary event sequences through its `step` under `cargo test`. The
+runs arbitrary event sequences through its `step` under `cargo nextest run`. The
 simulator logs every transition the depot applies and checks it against the
 machine's `transitions!` table, so an illegal transition fails the run.
 Each machine also has a bounded exhaustive spec (`mttx_machine::check`) that
@@ -169,16 +169,36 @@ honest:
 
 ## Running the tests
 
+Use `cargo nextest run -p <crate>` and `-E 'test(<name>)'` while iterating;
+`cargo test` runs test binaries one at a time and is much slower. Set
+`MATTRAX_SKIP_WEB_BUILD=1` on Rust test and check commands unless you are
+testing the web UI build, because debug builds of `mattrax` otherwise run
+`pnpm build`.
+
 | Command | When |
 | --- | --- |
-| `cargo nextest run` | Unit, example, property and choice-trace tests. Every PR. |
-| `tear test crates/testing/sim --test mattrax --runs 100`, then its last trial replayed with `--twice` (both from `sim/tests/bounded.rs` when `tear` is on `PATH`; `MTTX_SIM_TEAR_RUNS` deepens it, `MTTX_SIM_HOST` selects an optimised host binary) | Every PR. |
+| `pnpm check` (`pnpm typecheck && pnpm lint && pnpm test`) | Typecheck, lint and JS tests. Every PR. |
+| `pnpm rust:test` (`MATTRAX_SKIP_WEB_BUILD=1 cargo nextest run --workspace --locked`) | Unit, example, property and choice-trace tests. Every PR. |
+| `pnpm rust:doc` | Doc tests; nextest does not run them. Every PR. |
+| `pnpm rust:clippy` and `pnpm rust:fmt` | Workspace clippy and formatting. Every PR. |
+| `cd apps/editor && cargo clippy --locked -- -D warnings` | Editor clippy. Every PR that changes the editor (it is its own Cargo workspace). |
+| `cargo nextest run -p mttx-sim` | Bounded simulator trials and recorded choice traces. Every PR. `MTTX_SIM_HOST=target/release/mattrax-sim` uses a prebuilt host (`cargo build --release -p mttx-sim --bin mattrax-sim`); `MTTX_SIM_SEEDS`, `MTTX_SIM_CHOICE_SEEDS` and `MTTX_SIM_TEAR_RUNS` adjust local trial counts. |
+| `tear test crates/testing/sim --test mattrax --runs 100`, then its last trial replayed with `--twice` (both from `sim/tests/bounded.rs` when `tear` is on `PATH`) | Every PR. |
 | `tear test crates/testing/sim --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3` | Nightly (`.github/workflows/sim.yaml`). |
-| `vp test` (in `apps/landing`) | Every PR. |
+| `pnpm test` (landing, web UI and lint-rule suites) | Every PR. |
 | `cargo mutants` (on the modules listed above) | Nightly. |
 | Journeys (`pnpm --filter @mattrax/journeys test`) | Nightly and before release. |
 
 MySQL isn't run inside the simulator. Its behaviour is covered by the depot
 property tests, which run the same conformance properties against SQLite and
-MySQL. The real Cloud Services Worker is covered by its unit tests and the
+MySQL. They only run when `MATTRAX_TEST_MYSQL_URL` is set, for example:
+
+```sh
+docker run --rm -d --name mattrax-test-mysql -p 3306:3306 \
+  -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=mattrax_test mysql:8
+MATTRAX_TEST_MYSQL_URL=mysql://root:root@127.0.0.1:3306/mattrax_test \
+  cargo nextest run -p mttx-depot -p mttx-sql
+```
+
+The real Cloud Services Worker is covered by its unit tests and the
 journeys.

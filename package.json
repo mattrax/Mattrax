@@ -12,7 +12,13 @@
     "doc:build": "rspress build -c docs/.config/rspress.config.ts",
     "typecheck": "tsc --noEmit -p packages/ui/tsconfig.json && pnpm --filter @mattrax/web typecheck && pnpm --filter @mattrax/landing typecheck",
     "lint": "pnpm --filter @mattrax/api generate && vp lint",
-    "lint:fix": "pnpm --filter @mattrax/api generate && vp lint --fix"
+    "lint:fix": "pnpm --filter @mattrax/api generate && vp lint --fix",
+    "test": "pnpm --filter @mattrax/landing test && pnpm --filter @mattrax/web test && pnpm --filter @mattrax/tools test",
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "rust:fmt": "cargo fmt --all --check",
+    "rust:clippy": "MATTRAX_SKIP_WEB_BUILD=1 cargo clippy --workspace --all-targets --locked",
+    "rust:test": "MATTRAX_SKIP_WEB_BUILD=1 cargo nextest run --workspace --locked",
+    "rust:doc": "MATTRAX_SKIP_WEB_BUILD=1 cargo test --workspace --locked --doc"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "catalog:",
