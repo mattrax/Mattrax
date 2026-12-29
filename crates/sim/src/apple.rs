@@ -2216,8 +2216,8 @@ fn expect_raw(reply: &Raw, property: &'static str) -> Result<(), Failure> {
 }
 
 /// Adds this module's part of a generated configuration.
-pub(crate) fn extend_config(_world: &World, _tenant: &str, extras: &Extras, config: &mut Value) {
-    if extras.apple {
+pub(crate) fn extend_config(enabled: bool, config: &mut Value) {
+    if enabled {
         config["tenant"]["apple"] = json!({ "enrollment": {} });
     }
 }

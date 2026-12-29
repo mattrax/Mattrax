@@ -3366,9 +3366,9 @@ impl World {
         if extras.domain {
             config["tenant"]["domain"] = json!("example.test");
         }
-        crate::apple::extend_config(self, tenant.as_str(), extras, &mut config);
-        crate::ci::extend_config(self, tenant.as_str(), extras, &mut config);
-        crate::saml::extend_config(self, tenant.as_str(), extras, &mut config);
+        crate::apple::extend_config(extras.apple, &mut config);
+        crate::ci::extend_config(&extras.ci, &mut config);
+        crate::saml::extend_config(&self.saml, extras.saml.as_ref(), &mut config);
         config
     }
 }

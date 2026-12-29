@@ -21,7 +21,7 @@ impl World {
         }
         let replica = self.steps % self.replicas.len();
         for tenant in 0..self.tenants.len() {
-            for grant in active_grants(self, tenant) {
+            for grant in active_grants(&self.tenants, tenant) {
                 let CiSubject::Person(actor) = grant.subject else {
                     continue;
                 };

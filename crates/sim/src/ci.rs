@@ -34,7 +34,7 @@ use crate::base::failure::{Failure, Reply};
 use crate::base::seams::Prng;
 use crate::state::grants::Extras;
 use crate::trace::Action;
-use crate::world::{Ctx, DeploymentModel, World};
+use crate::world::{Ctx, DeploymentModel, TenantModel, World};
 
 /// How long a minted token lives.
 const TOKEN_LIFETIME: i64 = 300;
@@ -278,8 +278,8 @@ pub(crate) const REQUIRED: &[&str] = &[
 ];
 
 /// The CI grants of a tenant's active configuration.
-pub(crate) fn active_grants(world: &World, tenant: usize) -> Vec<CiGrant> {
-    let model = &world.tenants[tenant];
+pub(crate) fn active_grants(tenants: &[TenantModel], tenant: usize) -> Vec<CiGrant> {
+    let model = &tenants[tenant];
     model
         .active
         .and_then(|version| model.deployment(version))
@@ -294,14 +294,14 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         return None;
     }
     let granted: Vec<usize> = (0..tenants)
-        .filter(|&tenant| !active_grants(world, tenant).is_empty())
+        .filter(|&tenant| !active_grants(&world.tenants, tenant).is_empty())
         .collect();
     let tenant = if !granted.is_empty() && prng.chance(75) {
         prng.pick(&granted)
     } else {
         prng.below(tenants)
     };
-    let grants = active_grants(world, tenant);
+    let grants = active_grants(&world.tenants, tenant);
     let issuers = CiIssuer::CONFIGURABLE;
     let mut token = if !grants.is_empty() && prng.chance(75) {
         let grant = &grants[prng.below(grants.len())];
@@ -404,8 +404,8 @@ fn entry_claims(issuer: CiIssuer) -> Option<Value> {
 
 /// Adds this module's part of a generated configuration: one token provider
 /// per issuer and audience, the custom roles the entries use, and the entries.
-pub(crate) fn extend_config(_world: &World, _tenant: &str, extras: &Extras, config: &mut Value) {
-    if extras.ci.is_empty() {
+pub(crate) fn extend_config(grants: &[CiGrant], config: &mut Value) {
+    if grants.is_empty() {
         return;
     }
     let tenant = &mut config["tenant"];
@@ -424,7 +424,7 @@ pub(crate) fn extend_config(_world: &World, _tenant: &str, extras: &Extras, conf
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    for grant in &extras.ci {
+    for grant in grants {
         let id = grant.provider_id();
         if !providers
             .iter()

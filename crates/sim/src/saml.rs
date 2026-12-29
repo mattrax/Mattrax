@@ -42,7 +42,7 @@ use crate::base::seams::{SimEntropy, splitmix};
 use crate::base::util::lock;
 use crate::state::grants::Extras;
 use crate::trace::Action;
-use crate::world::{Ctx, SESSION_COOKIE, World};
+use crate::world::{Ctx, SESSION_COOKIE, TenantModel, World};
 
 /// The IdP's entity ID, which every assertion's `Issuer` names.
 pub const IDP_ENTITY_ID: &str = "https://saml.example.test/idp";
@@ -236,8 +236,8 @@ pub(crate) const REQUIRED: &[&str] = &[
 ];
 
 /// The SAML grant of a tenant's active configuration.
-fn active_grant(world: &World, tenant: usize) -> Option<SamlGrant> {
-    let model = &world.tenants[tenant];
+fn active_grant(tenants: &[TenantModel], tenant: usize) -> Option<SamlGrant> {
+    let model = &tenants[tenant];
     model
         .active
         .and_then(|version| model.deployment(version))
@@ -251,7 +251,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         return None;
     }
     let granted: Vec<usize> = (0..tenants)
-        .filter(|&tenant| active_grant(world, tenant).is_some())
+        .filter(|&tenant| active_grant(&world.tenants, tenant).is_some())
         .collect();
     let actor = prng.pick(&Actor::ALL);
     let replica = prng.below(world.replicas());
@@ -328,12 +328,11 @@ pub(crate) fn generate_extras(prng: &mut Prng, world: &World, _tenant: usize, ex
 
 /// Adds this module's part of a generated configuration: the SAML provider
 /// with the IdP's metadata for the grant's key, and its access entries.
-pub(crate) fn extend_config(world: &World, _tenant: &str, extras: &Extras, config: &mut Value) {
-    let Some(grant) = &extras.saml else {
+pub(crate) fn extend_config(saml: &SamlWorld, grant: Option<&SamlGrant>, config: &mut Value) {
+    let Some(grant) = grant else {
         return;
     };
-    let metadata = world
-        .saml
+    let metadata = saml
         .key(grant.key)
         .map(|key| key.metadata.clone())
         .unwrap_or_default();
@@ -584,7 +583,7 @@ impl World {
         }
         let id = self.tenants[tenant].id.clone();
         let deleted = self.tenant_deleted(tenant).await?;
-        let grant = active_grant(self, tenant);
+        let grant = active_grant(&self.tenants, tenant);
         let start = self
             .browser(
                 replica,
@@ -772,7 +771,7 @@ impl World {
         }
         let age = self.now_unix() - session.signed_in_at;
         let through = |tenant: usize| {
-            active_grant(self, tenant)
+            active_grant(&self.tenants, tenant)
                 .filter(|grant| grant.key == session.key && age <= grant.max_age.seconds())
         };
         if through(session.origin).is_none() {
