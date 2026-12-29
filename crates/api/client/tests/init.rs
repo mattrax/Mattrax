@@ -20,7 +20,7 @@ fn the_exported_configuration_gains_the_tenant_id_and_server_after_its_tenant_bl
 
     assert_eq!(
         text,
-        "tenant:\n  id: tnt_01J0000000000000000000000Z\n  server: \"https://mdm.example\"\n  name: Acme\npolicies:\n  - kind: apple\ndefinitions:\n  - github: mattrax/configurations@1.0.0-beta.1\n"
+        "# yaml-language-server: $schema=https://mattrax.app/schema/mattrax.json\ntenant:\n  id: tnt_01J0000000000000000000000Z\n  server: \"https://mdm.example\"\n  name: Acme\npolicies:\n  - kind: apple\ndefinitions:\n  - github: mattrax/configurations@1.0.0-beta.1\n"
     );
 }
 
@@ -28,10 +28,12 @@ fn the_exported_configuration_gains_the_tenant_id_and_server_after_its_tenant_bl
 fn mattrax_cloud_configurations_omit_the_server() {
     let text = init::render_config(EXPORT, &tenant(), None).unwrap();
     assert!(
-        text.starts_with("tenant:\n  id: tnt_01J0000000000000000000000Z\n  name: Acme\n"),
+        text.starts_with(
+            "# yaml-language-server: $schema=https://mattrax.app/schema/mattrax.json\ntenant:\n  id: tnt_01J0000000000000000000000Z\n  name: Acme\n"
+        ),
         "{text}"
     );
-    assert!(!text.contains("server:"));
+    assert!(!text.contains("\n  server:"));
 }
 
 #[test]

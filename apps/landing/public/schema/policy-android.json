@@ -1,0 +1,549 @@
+{
+  "$id": "https://mattrax.app/schema/policy-android.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "An Android policy for Mattrax.",
+  "properties": {
+    "conditions": {
+      "additionalProperties": true,
+      "description": "Which devices this policy applies to. Every condition must match.",
+      "properties": {
+        "capabilities": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "Features the device must have, such as play_services, play_store, strongbox or package_installer."
+        },
+        "management_mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "device_owner",
+                "work_profile"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "enum": [
+                  "device_owner",
+                  "work_profile"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "device_owner, work_profile, or a list of both."
+        },
+        "os_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "The Android version, such as >= 13, < 14, 11-13 or >= 12, < 15."
+        },
+        "sdk_int": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "description": "The Android API level, with the same comparisons."
+        }
+      },
+      "type": "object"
+    },
+    "id": {
+      "description": "A stable identity for this policy when its file is renamed or moved. Defaults to the path relative to mattrax.yaml.",
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "description": "The settings this policy declares. A grouped setting can be nested or written as one dotted key.",
+      "properties": {
+        "allowedApps": {
+          "description": "Allowlisted packages; intersected across policies.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "appRestrictions": {
+          "description": "Managed application configuration keyed by package and key.",
+          "type": "object"
+        },
+        "apps": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "unknownSourcesDisabled": {
+              "description": "Block installing apps from unknown sources.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "apps.unknownSourcesDisabled": {
+          "description": "Block installing apps from unknown sources.",
+          "type": "boolean"
+        },
+        "biometrics": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "disabled": {
+              "description": "Disable biometric authentication.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "biometrics.disabled": {
+          "description": "Disable biometric authentication.",
+          "type": "boolean"
+        },
+        "blockedApps": {
+          "description": "Blocked packages; unioned across policies.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bluetoothDisabled": {
+          "description": "Disable Bluetooth.",
+          "type": "boolean"
+        },
+        "cameraDisabled": {
+          "description": "Disable the device cameras.",
+          "type": "boolean"
+        },
+        "certificates": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "caCertificates": {
+              "description": "Installed CA certificate anchors; unioned across policies.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "certificates.caCertificates": {
+          "description": "Installed CA certificate anchors; unioned across policies.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "connectivity": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "bluetoothDisabled": {
+              "description": "Disable Bluetooth (connectivity area).",
+              "type": "boolean"
+            },
+            "usbFileTransferDisabled": {
+              "description": "Disable USB file transfer (connectivity area).",
+              "type": "boolean"
+            },
+            "wifiDisabled": {
+              "description": "Disable Wi-Fi (connectivity area).",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "connectivity.bluetoothDisabled": {
+          "description": "Disable Bluetooth (connectivity area).",
+          "type": "boolean"
+        },
+        "connectivity.usbFileTransferDisabled": {
+          "description": "Disable USB file transfer (connectivity area).",
+          "type": "boolean"
+        },
+        "connectivity.wifiDisabled": {
+          "description": "Disable Wi-Fi (connectivity area).",
+          "type": "boolean"
+        },
+        "delegatedGrants": {
+          "description": "Delegated DPM (package, scope) grants; unioned across policies.",
+          "type": "array"
+        },
+        "encryptionPolicy": {
+          "description": "Storage encryption requirement.",
+          "enum": [
+            "ENABLED",
+            "REQUIRED"
+          ],
+          "type": "string"
+        },
+        "keyguardDisabledFeatures": {
+          "description": "Keyguard features to disable.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kiosk": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "allowedPackages": {
+              "description": "Kiosk allowlisted packages; intersected across policies.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "lockTask": {
+              "description": "Launch the first kiosk.allowedPackages app in lock task mode.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "kiosk.allowedPackages": {
+          "description": "Kiosk allowlisted packages; intersected across policies.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kiosk.lockTask": {
+          "description": "Launch the first kiosk.allowedPackages app in lock task mode.",
+          "type": "boolean"
+        },
+        "management": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "maximumSyncIntervalMinutes": {
+              "description": "Maximum interval between sync attempts.",
+              "maximum": 10080,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "playIntegrityEnabled": {
+              "description": "Enable Play Integrity checks where Play Services is present.",
+              "type": "boolean"
+            },
+            "requireStrongBox": {
+              "description": "Require StrongBox-backed device keys.",
+              "type": "boolean"
+            },
+            "userUnenrollDisabled": {
+              "description": "Prevent the device user from unenrolling from the Mattrax app; allowed when unset.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "management.maximumSyncIntervalMinutes": {
+          "description": "Maximum interval between sync attempts.",
+          "maximum": 10080,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "management.playIntegrityEnabled": {
+          "description": "Enable Play Integrity checks where Play Services is present.",
+          "type": "boolean"
+        },
+        "management.requireStrongBox": {
+          "description": "Require StrongBox-backed device keys.",
+          "type": "boolean"
+        },
+        "management.userUnenrollDisabled": {
+          "description": "Prevent the device user from unenrolling from the Mattrax app; allowed when unset.",
+          "type": "boolean"
+        },
+        "passwords": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "expirationTimeout": {
+              "description": "Password expiry in seconds; shorter is stricter.",
+              "maximum": 31536000,
+              "minimum": 60,
+              "type": "integer"
+            },
+            "historyLength": {
+              "description": "Number of previous passwords remembered.",
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxFailedAttempts": {
+              "description": "Failed unlock attempts before the device is wiped, or the work profile is removed.",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "minimumLength": {
+              "description": "Minimum password length.",
+              "maximum": 64,
+              "minimum": 4,
+              "type": "integer"
+            },
+            "quality": {
+              "description": "Required password quality.",
+              "enum": [
+                "UNSPECIFIED",
+                "SOMETHING",
+                "NUMERIC",
+                "ALPHABETIC",
+                "ALPHANUMERIC",
+                "COMPLEX"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "passwords.expirationTimeout": {
+          "description": "Password expiry in seconds; shorter is stricter.",
+          "maximum": 31536000,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "passwords.historyLength": {
+          "description": "Number of previous passwords remembered.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passwords.maxFailedAttempts": {
+          "description": "Failed unlock attempts before the device is wiped, or the work profile is removed.",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "passwords.minimumLength": {
+          "description": "Minimum password length.",
+          "maximum": 64,
+          "minimum": 4,
+          "type": "integer"
+        },
+        "passwords.quality": {
+          "description": "Required password quality.",
+          "enum": [
+            "UNSPECIFIED",
+            "SOMETHING",
+            "NUMERIC",
+            "ALPHABETIC",
+            "ALPHANUMERIC",
+            "COMPLEX"
+          ],
+          "type": "string"
+        },
+        "permissions": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "deny": {
+              "description": "Denied permissions keyed by package.permission.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "grant": {
+              "description": "Explicitly granted permissions; intersected across policies.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "permissions.deny": {
+          "description": "Denied permissions keyed by package.permission.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "permissions.grant": {
+          "description": "Explicitly granted permissions; intersected across policies.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "proxy": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "global": {
+              "description": "Global HTTP proxy configuration; one per scope."
+            }
+          },
+          "type": "object"
+        },
+        "proxy.global": {
+          "description": "Global HTTP proxy configuration; one per scope."
+        },
+        "statusBarDisabled": {
+          "description": "Disable the status bar.",
+          "type": "boolean"
+        },
+        "tetheringDisabled": {
+          "description": "Disable tethering and hotspot.",
+          "type": "boolean"
+        },
+        "updates": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "freezePeriods": {
+              "description": "OS update freeze periods; schedules cannot differ."
+            },
+            "installWindow": {
+              "description": "OS update install window; schedules cannot differ."
+            }
+          },
+          "type": "object"
+        },
+        "updates.freezePeriods": {
+          "description": "OS update freeze periods; schedules cannot differ."
+        },
+        "updates.installWindow": {
+          "description": "OS update install window; schedules cannot differ."
+        },
+        "usbFileTransferDisabled": {
+          "description": "Disable USB file transfer.",
+          "type": "boolean"
+        },
+        "vpn": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "alwaysOn": {
+              "description": "Always-on VPN configuration; one per device."
+            }
+          },
+          "type": "object"
+        },
+        "vpn.alwaysOn": {
+          "description": "Always-on VPN configuration; one per device."
+        },
+        "wifi": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "networks": {
+              "description": "Wi-Fi network configurations keyed by SSID and security.",
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "wifi.networks": {
+          "description": "Wi-Fi network configurations keyed by SSID and security.",
+          "type": "array"
+        },
+        "wifiDisabled": {
+          "description": "Disable Wi-Fi.",
+          "type": "boolean"
+        },
+        "workProfile": {
+          "additionalProperties": true,
+          "description": "Settings in this area, written as one object instead of dotted keys.",
+          "properties": {
+            "crossProfileDataSharingDisabled": {
+              "description": "Disable cross-profile data sharing.",
+              "type": "boolean"
+            },
+            "maximumFailedPasswordsForWipe": {
+              "description": "Work profile failed passwords before wipe.",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "passwordExpirationTimeout": {
+              "description": "Work profile password expiry in seconds.",
+              "maximum": 31536000,
+              "minimum": 60,
+              "type": "integer"
+            },
+            "passwordQuality": {
+              "description": "Work profile password quality.",
+              "enum": [
+                "UNSPECIFIED",
+                "SOMETHING",
+                "NUMERIC",
+                "ALPHABETIC",
+                "ALPHANUMERIC",
+                "COMPLEX"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "workProfile.crossProfileDataSharingDisabled": {
+          "description": "Disable cross-profile data sharing.",
+          "type": "boolean"
+        },
+        "workProfile.maximumFailedPasswordsForWipe": {
+          "description": "Work profile failed passwords before wipe.",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "workProfile.passwordExpirationTimeout": {
+          "description": "Work profile password expiry in seconds.",
+          "maximum": 31536000,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "workProfile.passwordQuality": {
+          "description": "Work profile password quality.",
+          "enum": [
+            "UNSPECIFIED",
+            "SOMETHING",
+            "NUMERIC",
+            "ALPHABETIC",
+            "ALPHANUMERIC",
+            "COMPLEX"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "type": {
+      "const": "android",
+      "description": "The management platform this policy targets.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "payload"
+  ],
+  "title": "Android policy",
+  "type": "object"
+}

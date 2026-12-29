@@ -81,6 +81,7 @@ pub async fn tenant_client(
     let offered = Client::new(&server, context.clone())
         .auth_providers(SignInProvidersQuery {
             tenant: Some(tenant.clone()),
+            ..Default::default()
         })
         .await?;
     let credentials = Credentials::load(context).map_err(Error::Credentials)?;

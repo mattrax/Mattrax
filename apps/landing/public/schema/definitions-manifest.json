@@ -1,0 +1,35 @@
+{
+  "$id": "https://mattrax.app/schema/definitions-manifest.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The definitions.yaml manifest at the root of a definition source.",
+  "properties": {
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "format": {
+      "description": "Major version of the definition format the source is written in.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "name": {
+      "description": "Name of the source, such as `mattrax/configurations`.",
+      "type": "string"
+    },
+    "version": {
+      "description": "Semantic version of the source, such as `1.4.2`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "name",
+    "version"
+  ],
+  "title": "Mattrax definitions manifest",
+  "type": "object"
+}

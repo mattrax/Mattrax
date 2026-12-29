@@ -1244,6 +1244,8 @@ public_group!(Auth, "Auth", V1);
 pub struct SignInProvidersQuery {
     /// The tenant whose providers to list. Omit for the providers that sign in without a tenant: `mattrax` when Cloud Services is on.
     pub tenant: Option<TenantId>,
+    /// An email address whose domain selects the tenant when `tenant` is absent. A verified `tenant.domain` match returns that tenant's providers and branding; without one the tenantless providers are returned. Ignored when `tenant` is set.
+    pub email: Option<String>,
 }
 
 /// The protocol a sign-in provider speaks.
@@ -1290,6 +1292,8 @@ pub struct TenantSupport {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SignInProvidersResponse {
     pub providers: Vec<SignInProvider>,
+    /// The tenant whose providers these are. Absent when no tenant was named or matched.
+    pub tenant_id: Option<TenantId>,
     /// The tenant's branding. Absent without a tenant.
     pub tenant: Option<TenantBranding>,
 }
@@ -1447,7 +1451,7 @@ pub const GET_AUTH_PROVIDERS: OkRoute<
 > = described(
     Endpoint::get("getAuthProviders", "/auth/providers"),
     "List sign-in options",
-    "Lists the ways to sign in to a tenant, or without a tenant (`mattrax` when Cloud Services is on). Tenant token providers aren't listed. Each provider carries its identity key.",
+    "Lists the ways to sign in to a tenant, without a tenant (`mattrax` when Cloud Services is on), or for the tenant whose verified `tenant.domain` matches the `email` address's domain. Tenant token providers aren't listed. Each provider carries its identity key.",
     "The sign-in options.",
 );
 

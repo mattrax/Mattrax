@@ -19,6 +19,7 @@ use mttx_domain::audit::RequestOrigin;
 use ruse::{Body, Errors, Group, Handled, PeerAddr, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
+use crate::http::domains::windows_discovery::email_domain;
 use crate::http::handlers::branding::tenant_branding;
 use crate::http::handlers::handlers_files;
 use crate::http::origin::client_origin;
@@ -149,16 +150,31 @@ fn get_providers(state: Arc<ApiState>) -> Handled<Auth> {
         let state = Arc::clone(&state);
         async move {
             let query: SignInProvidersQuery = req.query;
-            let response = match query.tenant {
+            let tenant = match query.tenant {
+                Some(tenant) => Some(tenant),
+                None => match query.email.as_deref().and_then(email_domain) {
+                    Some(domain) => state
+                        .store
+                        .depot
+                        .tenant_find_by_domain(&domain)
+                        .await
+                        .map_err(internal)?
+                        .map(|tenant| tenant.id),
+                    None => None,
+                },
+            };
+            let response = match tenant {
                 Some(tenant) => {
                     let context = state.env().tenant_context(&tenant, false).await?;
                     SignInProvidersResponse {
                         providers: sso::sign_in_providers(&state.env(), Some(&context)),
+                        tenant_id: Some(tenant),
                         tenant: Some(tenant_branding(&state, &context.tenant).await?),
                     }
                 }
                 None => SignInProvidersResponse {
                     providers: sso::sign_in_providers(&state.env(), None),
+                    tenant_id: None,
                     tenant: None,
                 },
             };

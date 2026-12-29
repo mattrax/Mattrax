@@ -1,0 +1,57 @@
+{
+  "$id": "https://mattrax.app/schema/policy-apple.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "An Apple configuration profile written as YAML for Mattrax.",
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "name": {
+      "description": "The profile's display name. Defaults to the file's path.",
+      "type": "string"
+    },
+    "organization": {
+      "type": "string"
+    },
+    "payloads": {
+      "description": "One or more Apple payloads in this profile.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "description": "The settings for this payload, using the keys Apple documents for its type.",
+            "type": "object"
+          },
+          "type": {
+            "description": "The Apple payload type, such as com.apple.applicationaccess.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "scope": {
+      "description": "Whether the profile applies to the device or each user.",
+      "enum": [
+        "device",
+        "user"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "payloads"
+  ],
+  "title": "Apple YAML profile",
+  "type": "object"
+}

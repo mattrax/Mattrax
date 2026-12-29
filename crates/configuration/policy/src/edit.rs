@@ -1,8 +1,8 @@
 //! Applying an [`Edit`] to a policy document.
 //!
-//! YAML is edited in place: only the bytes an edit touches change, so comments
-//! and everything else stay as written. JSON is pretty-printed with two spaces,
-//! and an Apple profile is written as XML without its signature.
+//! YAML and JSON are edited in place: only the bytes an edit touches change,
+//! so comments, layout and everything else stay as written. An Apple profile
+//! is written as XML without its signature.
 
 use std::io::Cursor;
 use std::ops::Range;
@@ -23,20 +23,12 @@ pub fn apply_edit(kind: DocumentKind, text: &str, edit: &Edit) -> Result<String,
         | DocumentKind::AppleDeclaration
         | DocumentKind::WindowsPolicy
         | DocumentKind::AndroidPolicy => {
-            let json = text
-                .trim_start()
-                .starts_with(['{', '['])
-                .then(|| serde_json::from_str::<Value>(text).ok())
-                .flatten();
-            match json {
-                Some(mut value) => {
-                    apply_tree(&mut value, edit)?;
-                    let mut text =
-                        serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?;
-                    text.push('\n');
-                    Ok(text)
-                }
-                None => apply_yaml(text, edit),
+            let json = text.trim_start().starts_with(['{', '['])
+                && serde_json::from_str::<Value>(text).is_ok();
+            if json {
+                apply_json(text, edit)
+            } else {
+                apply_yaml(text, edit)
             }
         }
     }
@@ -107,73 +99,6 @@ fn locate<'a, T: Tree>(root: &'a mut T, segments: &[String]) -> Result<&'a mut T
 
 fn index(segment: &str) -> Option<usize> {
     segment.parse().ok()
-}
-
-impl Tree for Value {
-    fn from_json(value: &Value) -> Result<Self, String> {
-        Ok(value.clone())
-    }
-
-    fn child(&mut self, segment: &str) -> Option<&mut Self> {
-        match self {
-            Value::Object(map) => map.get_mut(segment),
-            Value::Array(items) => items.get_mut(index(segment)?),
-            _ => None,
-        }
-    }
-
-    fn insert_child(&mut self, key: &str, value: Self) -> Result<(), String> {
-        let Value::Object(map) = self else {
-            return Err(format!("can't add `{key}` to a value that isn't a map"));
-        };
-        if map.contains_key(key) {
-            return Err(format!("`{key}` already exists"));
-        }
-        map.insert(key.to_owned(), value);
-        Ok(())
-    }
-
-    fn remove_child(&mut self, segment: &str) -> Result<(), String> {
-        match self {
-            Value::Object(map) => map
-                .remove(segment)
-                .map(drop)
-                .ok_or_else(|| format!("nothing at `{segment}`")),
-            Value::Array(items) => {
-                let index = index(segment).filter(|index| *index < items.len());
-                let index = index.ok_or_else(|| format!("nothing at `{segment}`"))?;
-                items.remove(index);
-                Ok(())
-            }
-            _ => Err(format!("nothing at `{segment}` to remove")),
-        }
-    }
-
-    fn rename_child(&mut self, key: &str, to: &str) -> Result<(), String> {
-        let Value::Object(map) = self else {
-            return Err(format!("`{key}` isn't a map key"));
-        };
-        if !map.contains_key(key) {
-            return Err(format!("nothing at `{key}`"));
-        }
-        if map.contains_key(to) {
-            return Err(format!("`{to}` already exists"));
-        }
-        let entries = std::mem::take(map);
-        *map = entries
-            .into_iter()
-            .map(|(name, value)| (if name == key { to.to_owned() } else { name }, value))
-            .collect();
-        Ok(())
-    }
-
-    fn push_child(&mut self, value: Self) -> Result<(), String> {
-        let Value::Array(items) = self else {
-            return Err("can only add to a list".to_owned());
-        };
-        items.push(value);
-        Ok(())
-    }
 }
 
 impl Tree for plist::Value {
@@ -268,6 +193,246 @@ impl Tree for plist::Value {
         items.push(value);
         Ok(())
     }
+}
+
+fn apply_json(text: &str, edit: &Edit) -> Result<String, String> {
+    let mut diagnostics = Vec::new();
+    let root = Node::parse(Path::new("policy.json"), text, &mut diagnostics)
+        .filter(|_| diagnostics.is_empty())
+        .ok_or_else(|| "the document doesn't parse".to_owned())?;
+    let (range, replacement) = json_edit(text, &root, edit)?;
+    Ok(format!(
+        "{}{replacement}{}",
+        &text[..range.start],
+        &text[range.end..]
+    ))
+}
+
+fn json_edit(text: &str, root: &Node, edit: &Edit) -> Result<(Range<usize>, String), String> {
+    match edit {
+        Edit::Replace { pointer, value } => {
+            let node = find(root, &segments(pointer)?).ok_or_else(|| missing(pointer))?;
+            Ok((node_range(text, node), render_json(value)?))
+        }
+        Edit::RenameKey { pointer, key } => {
+            let (parent, last) = split(pointer)?;
+            let entries = map_entries(find(root, &parent).ok_or_else(|| missing(pointer))?)?;
+            if key != &last && entries.iter().any(|entry| &entry.key == key) {
+                return Err(format!("`{key}` already exists"));
+            }
+            let entry = entries
+                .iter()
+                .find(|entry| entry.key == last)
+                .ok_or_else(|| missing(pointer))?;
+            Ok((span_range(&entry.key_span), render_json_string(key)))
+        }
+        Edit::Insert {
+            pointer,
+            key,
+            value,
+        } => {
+            let node = find(root, &segments(pointer)?).ok_or_else(|| missing(pointer))?;
+            json_insert(text, node, key, value)
+        }
+        Edit::Remove { pointer } => {
+            let (parent, last) = split(pointer)?;
+            let node = find(root, &parent).ok_or_else(|| missing(pointer))?;
+            json_remove(text, node, &last)
+        }
+        Edit::Push { pointer, value } => {
+            let node = find(root, &segments(pointer)?).ok_or_else(|| missing(pointer))?;
+            json_push(text, node, value)
+        }
+    }
+}
+
+fn json_insert(
+    text: &str,
+    node: &Node,
+    key: &str,
+    value: &Value,
+) -> Result<(Range<usize>, String), String> {
+    let NodeKind::Map(entries) = &node.kind else {
+        return Err(format!("can't add `{key}` to a value that isn't a map"));
+    };
+    if entries.iter().any(|entry| entry.key == key) {
+        return Err(format!("`{key}` already exists"));
+    }
+    let rendered = render_json(value)?;
+    let range = node_range(text, node);
+    let Some(last) = entries.last() else {
+        let replacement = if text[range.clone()].contains('\n') {
+            format!("{{\n  {}: {}\n}}", render_json_string(key), rendered)
+        } else {
+            format!(
+                "{{{}{}{}}}",
+                render_json_string(key),
+                json_colon(text, node),
+                rendered
+            )
+        };
+        return Ok((range, replacement));
+    };
+    let (colon, comma) = json_object_style(text, node, entries);
+    let at = node_range(text, &last.value).end;
+    if text[range.clone()].contains('\n') {
+        let indent = line_indent(text, entries[0].key_span.start.offset);
+        Ok((
+            at..at,
+            format!(",\n{indent}{}{colon}{rendered}", render_json_string(key)),
+        ))
+    } else {
+        Ok((
+            at..at,
+            format!("{comma}{}{colon}{rendered}", render_json_string(key)),
+        ))
+    }
+}
+
+fn json_remove(text: &str, node: &Node, last: &str) -> Result<(Range<usize>, String), String> {
+    match &node.kind {
+        NodeKind::Map(entries) => {
+            let index = entries
+                .iter()
+                .position(|entry| entry.key == last)
+                .ok_or_else(|| format!("nothing at `{last}`"))?;
+            if entries.len() == 1 {
+                return Ok((node_range(text, node), "{}".to_owned()));
+            }
+            let ranges: Vec<(usize, usize)> = entries
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.key_span.start.offset,
+                        node_range(text, &entry.value).end,
+                    )
+                })
+                .collect();
+            Ok(remove_span(text, node, &ranges, index, "{}"))
+        }
+        NodeKind::Seq(items) => {
+            let index = last
+                .parse::<usize>()
+                .ok()
+                .filter(|index| *index < items.len())
+                .ok_or_else(|| format!("nothing at `{last}`"))?;
+            if items.len() == 1 {
+                return Ok((node_range(text, node), "[]".to_owned()));
+            }
+            let ranges: Vec<(usize, usize)> = items
+                .iter()
+                .map(|item| {
+                    let range = node_range(text, item);
+                    (range.start, range.end)
+                })
+                .collect();
+            Ok(remove_span(text, node, &ranges, index, "[]"))
+        }
+        _ => Err(format!("nothing at `{last}` to remove")),
+    }
+}
+
+fn remove_span(
+    text: &str,
+    node: &Node,
+    ranges: &[(usize, usize)],
+    index: usize,
+    empty: &str,
+) -> (Range<usize>, String) {
+    if ranges.len() == 1 {
+        return (node_range(text, node), empty.to_owned());
+    }
+    if index + 1 < ranges.len() {
+        (ranges[index].0..ranges[index + 1].0, String::new())
+    } else {
+        (ranges[index - 1].1..ranges[index].1, String::new())
+    }
+}
+
+fn json_push(text: &str, node: &Node, value: &Value) -> Result<(Range<usize>, String), String> {
+    let NodeKind::Seq(items) = &node.kind else {
+        return Err("can only add to a list".to_owned());
+    };
+    let rendered = render_json(value)?;
+    let range = node_range(text, node);
+    let Some(last) = items.last() else {
+        let replacement = if text[range.clone()].contains('\n') {
+            format!("[\n  {rendered}\n]")
+        } else {
+            format!("[{rendered}]")
+        };
+        return Ok((range, replacement));
+    };
+    let at = node_range(text, last).end;
+    if text[range.clone()].contains('\n') {
+        let indent = line_indent(text, items[0].span.start.offset);
+        Ok((at..at, format!(",\n{indent}{rendered}")))
+    } else {
+        let comma = json_comma_style(text, items);
+        Ok((at..at, format!("{comma}{rendered}")))
+    }
+}
+
+/// A map's colon and member separator, as written in the document.
+fn json_object_style(text: &str, node: &Node, entries: &[MapEntry]) -> (&'static str, String) {
+    let colon = json_colon(text, node);
+    let comma = if entries.len() > 1 {
+        json_separator(
+            text,
+            node_range(text, &entries[0].value).end,
+            entries[1].key_span.start.offset,
+        )
+    } else if colon == ": " {
+        ", ".to_owned()
+    } else {
+        ",".to_owned()
+    };
+    (colon, comma)
+}
+
+fn json_colon(text: &str, node: &Node) -> &'static str {
+    let NodeKind::Map(entries) = &node.kind else {
+        return ": ";
+    };
+    let Some(entry) = entries.first() else {
+        return ": ";
+    };
+    let between = &text[entry.key_span.end.offset..entry.value.span.start.offset];
+    if between.starts_with(": ") { ": " } else { ":" }
+}
+
+fn json_comma_style(text: &str, items: &[Node]) -> String {
+    if items.len() < 2 {
+        return ", ".to_owned();
+    }
+    json_separator(
+        text,
+        node_range(text, &items[0]).end,
+        items[1].span.start.offset,
+    )
+}
+
+fn json_separator(text: &str, from: usize, to: usize) -> String {
+    let between = &text[from..to];
+    between.find(',').map_or(", ".to_owned(), |comma| {
+        format!(",{}", &between[comma + 1..])
+    })
+}
+
+fn line_indent(text: &str, offset: usize) -> String {
+    let start = text[..offset].rfind('\n').map_or(0, |index| index + 1);
+    text[start..offset]
+        .chars()
+        .take_while(|character| *character == ' ')
+        .collect()
+}
+
+fn render_json(value: &Value) -> Result<String, String> {
+    serde_json::to_string(value).map_err(|error| error.to_string())
+}
+
+fn render_json_string(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_default()
 }
 
 fn apply_yaml(text: &str, edit: &Edit) -> Result<String, String> {
@@ -835,6 +1000,210 @@ mod tests {
             },
         );
         assert_eq!(result, "# owner\nname: new # trailing\nother: 1\n");
+    }
+
+    fn edit_json(text: &str, edit: &Edit) -> String {
+        apply_edit(DocumentKind::AndroidPolicy, text, edit).expect("the edit applies")
+    }
+
+    fn json_object(entries: &[(String, Value)]) -> String {
+        let lines: Vec<String> = entries
+            .iter()
+            .enumerate()
+            .map(|(position, (key, value))| {
+                let comma = if position + 1 < entries.len() {
+                    ","
+                } else {
+                    ""
+                };
+                format!(
+                    "  {}: {}{comma}\n",
+                    render_json_string(key),
+                    render_json(value).expect("JSON value")
+                )
+            })
+            .collect();
+        format!("{{\n{}}}\n", lines.concat())
+    }
+
+    #[tear_pbt::test]
+    fn json_insert_appends_a_member(bytes: Vec<u8>) {
+        let entries = entries(&bytes);
+        let original = json_object(&entries);
+        let value = scalar(bytes.last().copied().unwrap_or(0));
+        let result = edit_json(
+            &original,
+            &Edit::Insert {
+                pointer: String::new(),
+                key: "added".to_owned(),
+                value: value.clone(),
+            },
+        );
+        let mut expected = entries.clone();
+        expected.push(("added".to_owned(), value.clone()));
+        assert_eq!(result, json_object(&expected));
+        assert_eq!(parse(&result)["added"], value);
+    }
+
+    #[tear_pbt::test]
+    fn json_remove_drops_only_its_member(bytes: Vec<u8>) {
+        let entries = entries(&bytes);
+        let index = index_of(&bytes, &entries);
+        let result = edit_json(
+            &json_object(&entries),
+            &Edit::Remove {
+                pointer: format!("/k{index}"),
+            },
+        );
+        let kept: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| *position != index)
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        if kept.is_empty() {
+            assert_eq!(parse(&result), json!({}));
+        } else {
+            assert_eq!(result, json_object(&kept));
+        }
+    }
+
+    #[tear_pbt::test]
+    fn json_replace_changes_only_its_value(bytes: Vec<u8>) {
+        let entries = entries(&bytes);
+        let index = index_of(&bytes, &entries);
+        let value = scalar(bytes.last().copied().unwrap_or(0).wrapping_add(1));
+        let result = edit_json(
+            &json_object(&entries),
+            &Edit::Replace {
+                pointer: format!("/k{index}"),
+                value: value.clone(),
+            },
+        );
+        let mut expected = entries.clone();
+        expected[index].1 = value.clone();
+        assert_eq!(result, json_object(&expected));
+        assert_eq!(parse(&result)[format!("k{index}").as_str()], value);
+    }
+
+    #[tear_pbt::test]
+    fn json_rename_changes_only_its_key(bytes: Vec<u8>) {
+        let entries = entries(&bytes);
+        let index = index_of(&bytes, &entries);
+        let result = edit_json(
+            &json_object(&entries),
+            &Edit::RenameKey {
+                pointer: format!("/k{index}"),
+                key: "renamed key".to_owned(),
+            },
+        );
+        let mut expected = entries.clone();
+        expected[index].0 = "renamed key".to_owned();
+        assert_eq!(result, json_object(&expected));
+    }
+
+    #[tear_pbt::test]
+    fn json_push_appends_an_item(bytes: Vec<u8>) {
+        let values: Vec<Value> = entries(&bytes)
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect();
+        let lines: Vec<String> = values
+            .iter()
+            .enumerate()
+            .map(|(position, value)| {
+                let comma = if position + 1 < values.len() { "," } else { "" };
+                format!("    {}{comma}\n", render_json(value).expect("JSON value"))
+            })
+            .collect();
+        let original = format!("{{\n  \"items\": [\n{}  ]\n}}\n", lines.concat());
+        let value = scalar(bytes.last().copied().unwrap_or(0));
+        let result = edit_json(
+            &original,
+            &Edit::Push {
+                pointer: "/items".to_owned(),
+                value: value.clone(),
+            },
+        );
+        let mut expected_values = values.clone();
+        expected_values.push(value.clone());
+        let expected_lines: Vec<String> = expected_values
+            .iter()
+            .enumerate()
+            .map(|(position, value)| {
+                let comma = if position + 1 < expected_values.len() {
+                    ","
+                } else {
+                    ""
+                };
+                format!("    {}{comma}\n", render_json(value).expect("JSON value"))
+            })
+            .collect();
+        assert_eq!(
+            result,
+            format!("{{\n  \"items\": [\n{}  ]\n}}\n", expected_lines.concat())
+        );
+        assert_eq!(parse(&result)["items"][values.len()], value);
+    }
+
+    #[test]
+    fn json_edits_leave_other_lines_and_spacing_alone() {
+        let original = "{\n  \"Type\": \"com.apple.configuration.passcode.settings\",\n  \"Payload\": {\n    \"MinimumLength\": 8,\n    \"RequireAlphanumericPasscode\": true\n  }\n}\n";
+        let replaced = edit_json(
+            original,
+            &Edit::Replace {
+                pointer: "/Payload/MinimumLength".to_owned(),
+                value: json!(10),
+            },
+        );
+        assert_eq!(
+            replaced,
+            original.replace("\"MinimumLength\": 8", "\"MinimumLength\": 10")
+        );
+        let inserted = edit_json(
+            original,
+            &Edit::Insert {
+                pointer: "/Payload".to_owned(),
+                key: "AllowSimple".to_owned(),
+                value: json!(false),
+            },
+        );
+        assert_eq!(
+            inserted,
+            original.replace(
+                "\"RequireAlphanumericPasscode\": true\n",
+                "\"RequireAlphanumericPasscode\": true,\n    \"AllowSimple\": false\n"
+            )
+        );
+        let removed = edit_json(
+            original,
+            &Edit::Remove {
+                pointer: "/Payload/MinimumLength".to_owned(),
+            },
+        );
+        assert_eq!(removed, original.replace("    \"MinimumLength\": 8,\n", ""));
+    }
+
+    #[test]
+    fn compact_json_keeps_its_compact_spacing() {
+        let original = "{\"a\":1,\"b\":[1,2]}";
+        let inserted = edit_json(
+            original,
+            &Edit::Insert {
+                pointer: String::new(),
+                key: "c".to_owned(),
+                value: json!(true),
+            },
+        );
+        assert_eq!(inserted, "{\"a\":1,\"b\":[1,2],\"c\":true}");
+        let pushed = edit_json(
+            &inserted,
+            &Edit::Push {
+                pointer: "/b".to_owned(),
+                value: json!(3),
+            },
+        );
+        assert_eq!(pushed, "{\"a\":1,\"b\":[1,2,3],\"c\":true}");
     }
 
     #[test]

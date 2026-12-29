@@ -18,10 +18,30 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use specta::Type;
 
+/// The JSON Schema for `mattrax.yaml` and files it extends.
+pub const MATTRAX_CONFIG_SCHEMA_URL: &str = "https://mattrax.app/schema/mattrax.json";
+/// The JSON Schema for Android policy files.
+pub const ANDROID_POLICY_SCHEMA_URL: &str = "https://mattrax.app/schema/policy-android.json";
+/// The JSON Schema for Apple YAML profile policy files.
+pub const APPLE_POLICY_SCHEMA_URL: &str = "https://mattrax.app/schema/policy-apple.json";
+/// The JSON Schema for Windows policy files.
+pub const WINDOWS_POLICY_SCHEMA_URL: &str = "https://mattrax.app/schema/policy-windows.json";
+/// The JSON Schema for Apple declarations.
+pub const APPLE_DECLARATION_SCHEMA_URL: &str = "https://mattrax.app/schema/apple-declaration.json";
+/// The JSON Schema for one definition file in a definition source.
+pub const DEFINITION_SCHEMA_URL: &str = "https://mattrax.app/schema/definition.json";
+/// The JSON Schema for a definition source's `definitions.yaml` manifest.
+pub const DEFINITION_MANIFEST_SCHEMA_URL: &str =
+    "https://mattrax.app/schema/definitions-manifest.json";
+
 #[cfg(feature = "schema")]
 mod definition;
 #[cfg(feature = "schema")]
+mod schema;
+#[cfg(feature = "schema")]
 pub use definition::config_definition;
+#[cfg(feature = "schema")]
+pub use schema::{published_schemas, source_config_schema};
 
 /// The fields whose value is an `Asset`, as JSON pointer segments. A `$file` at one of
 /// these is a binary asset that must be an image; a `$file` anywhere else must be UTF-8 text.
@@ -36,12 +56,25 @@ pub fn is_image(bytes: &[u8]) -> bool {
         || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
 }
 
+/// Other configuration files whose contents are merged into this one before it is
+/// resolved. A single path or a list of paths.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Extends {
+    Path(String),
+    Paths(Vec<String>),
+}
+
 /// The configuration as written in a source file. Policy entries are file paths that
 /// the resolver loads into `ResolvedConfig`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SourceConfig {
+    /// Other configuration files merged into this one. A key may be defined in only one file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extends: Option<Extends>,
     pub tenant: TenantConfig,
     #[serde(default)]
     pub policies: Vec<PolicySpec>,
@@ -1851,6 +1884,7 @@ mod tests {
             })
             .collect();
         let source = SourceConfig {
+            extends: None,
             tenant,
             policies,
             definitions,

@@ -21,6 +21,7 @@ macro_rules! expect {
 mod actions;
 mod apple;
 mod audit;
+mod collation;
 #[path = "../common/mod.rs"]
 mod common;
 mod concurrency;
@@ -219,6 +220,7 @@ pub(crate) fn actor_for(email: Email) -> Actor {
 pub async fn run(depot: &Depot) {
     ok(depot.health().await);
 
+    boxed(depot, collation::run).await;
     boxed(depot, test_tenants).await;
     boxed(depot, test_tenant_list).await;
     boxed(depot, test_tenant_lifecycle).await;

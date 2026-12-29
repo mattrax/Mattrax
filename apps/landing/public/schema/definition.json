@@ -1,0 +1,566 @@
+{
+  "$defs": {
+    "Allowance": {
+      "enum": [
+        "allowed",
+        "forbidden",
+        "required"
+      ],
+      "type": "string"
+    },
+    "AndroidMode": {
+      "enum": [
+        "work_profile",
+        "device_owner"
+      ],
+      "type": "string"
+    },
+    "AndroidSupport": {
+      "additionalProperties": false,
+      "description": "Support on Android.",
+      "properties": {
+        "deprecated": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "introduced": {
+          "description": "Lowest API level it works on.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "modes": {
+          "description": "Management modes it works in. Empty means unknown.",
+          "items": {
+            "$ref": "#/$defs/AndroidMode"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scopes": {
+          "description": "`device` for the whole device, `user` for the work profile or user.",
+          "items": {
+            "$ref": "#/$defs/Scope"
+          },
+          "type": "array"
+        },
+        "supported": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "AppleSupport": {
+      "additionalProperties": false,
+      "description": "Support on one Apple OS. Versions are dot-separated numbers, such as `17.4`.",
+      "properties": {
+        "automated_enrollment": {
+          "description": "Only applies to devices enrolled through Automated Device Enrollment.",
+          "type": "boolean"
+        },
+        "deprecated": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "introduced": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "removed": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopes": {
+          "description": "Channels it can be sent on. Empty means unknown.",
+          "items": {
+            "$ref": "#/$defs/Scope"
+          },
+          "type": "array"
+        },
+        "shared_ipad": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Allowance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supervised": {
+          "description": "Only applies to supervised devices.",
+          "type": "boolean"
+        },
+        "supported": {
+          "description": "`false` when a setting isn't available on this OS even though its\ndefinition is.",
+          "type": "boolean"
+        },
+        "user_approved": {
+          "description": "Only applies when the user approved MDM enrollment (macOS).",
+          "type": "boolean"
+        },
+        "user_enrollment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Allowance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Availability": {
+      "additionalProperties": false,
+      "description": "Where something applies, per platform. A platform that isn't listed is\nunsupported, unless nothing is listed at all, which means no restriction is\nknown.",
+      "properties": {
+        "android": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AndroidSupport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ios": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppleSupport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ipados": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppleSupport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "macos": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppleSupport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tvos": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppleSupport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visionos": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppleSupport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "watchos": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppleSupport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windows": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WindowsSupport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Choice": {
+      "additionalProperties": false,
+      "description": "One allowed value.",
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": true
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "DefinitionKind": {
+      "oneOf": [
+        {
+          "const": "apple_payload",
+          "description": "A payload inside an Apple configuration profile.",
+          "type": "string"
+        },
+        {
+          "const": "apple_declaration",
+          "description": "An Apple declarative management declaration.",
+          "type": "string"
+        },
+        {
+          "const": "windows_csp",
+          "description": "A Windows configuration service provider node and its children.",
+          "type": "string"
+        },
+        {
+          "const": "android_setting",
+          "description": "Android settings applied by the Mattrax agent.",
+          "type": "string"
+        },
+        {
+          "const": "android_app_config",
+          "description": "An Android app's managed configuration.",
+          "type": "string"
+        },
+        {
+          "const": "mattrax_config",
+          "description": "Part of a Mattrax configuration file.",
+          "type": "string"
+        }
+      ]
+    },
+    "Scope": {
+      "description": "Which management channel a setting is sent on.",
+      "enum": [
+        "device",
+        "user"
+      ],
+      "type": "string"
+    },
+    "Setting": {
+      "additionalProperties": false,
+      "description": "One key and the value it accepts.\n\nConstraints only apply to the types they make sense for; checks report any\nthat don't fit the type.",
+      "properties": {
+        "availability": {
+          "$ref": "#/$defs/Availability",
+          "description": "Narrows where the setting applies, per platform, on top of the\ndefinition's availability."
+        },
+        "default": true,
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "items": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Setting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The type of each element, for `array`."
+        },
+        "key": {
+          "description": "The key as written in the policy. Empty for array items.",
+          "type": "string"
+        },
+        "max": {
+          "description": "Largest allowed number, for `int` and `real`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_length": {
+          "description": "Longest allowed length, for `string`, `data` and `array`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min": {
+          "description": "Smallest allowed number, for `int` and `real`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min_length": {
+          "description": "Shortest allowed length, for `string`, `data` and `array`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pattern": {
+          "description": "Regular expression a `string` must match.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "settings": {
+          "description": "The keys inside, for `dict`.",
+          "items": {
+            "$ref": "#/$defs/Setting"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/ValueType"
+        },
+        "values": {
+          "description": "The only values allowed, for `int`, `real` and `string`.",
+          "items": {
+            "$ref": "#/$defs/Choice"
+          },
+          "type": "array"
+        },
+        "windows": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WindowsNode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Windows node details, for settings of a `windows_csp` definition."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "ValueType": {
+      "oneOf": [
+        {
+          "enum": [
+            "bool",
+            "int",
+            "real",
+            "string",
+            "data",
+            "date",
+            "array",
+            "dict"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "any",
+          "description": "Any value; not checked.",
+          "type": "string"
+        }
+      ]
+    },
+    "WindowsAccess": {
+      "enum": [
+        "add",
+        "get",
+        "replace",
+        "delete",
+        "exec"
+      ],
+      "type": "string"
+    },
+    "WindowsEdition": {
+      "enum": [
+        "home",
+        "pro",
+        "pro_education",
+        "enterprise",
+        "education",
+        "iot_enterprise",
+        "se",
+        "holographic",
+        "team"
+      ],
+      "type": "string"
+    },
+    "WindowsFormat": {
+      "enum": [
+        "int",
+        "chr",
+        "bool",
+        "b64",
+        "xml",
+        "float",
+        "null"
+      ],
+      "type": "string"
+    },
+    "WindowsNode": {
+      "additionalProperties": false,
+      "description": "How a Windows CSP node is written in SyncML.",
+      "properties": {
+        "access": {
+          "items": {
+            "$ref": "#/$defs/WindowsAccess"
+          },
+          "type": "array"
+        },
+        "format": {
+          "$ref": "#/$defs/WindowsFormat"
+        }
+      },
+      "required": [
+        "format"
+      ],
+      "type": "object"
+    },
+    "WindowsSupport": {
+      "additionalProperties": false,
+      "description": "Support on Windows. Versions are build numbers, such as `10.0.22621`.",
+      "properties": {
+        "deprecated": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "editions": {
+          "description": "Editions it works on. Empty means unknown.",
+          "items": {
+            "$ref": "#/$defs/WindowsEdition"
+          },
+          "type": "array"
+        },
+        "introduced": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "removed": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopes": {
+          "description": "Channels it can be sent on. Empty means unknown.",
+          "items": {
+            "$ref": "#/$defs/Scope"
+          },
+          "type": "array"
+        },
+        "supported": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "https://mattrax.app/schema/definition.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One definition in a definition source: an Apple payload or declaration, Windows CSP, Android setting or app configuration, or Mattrax configuration setting.",
+  "properties": {
+    "availability": {
+      "$ref": "#/$defs/Availability",
+      "description": "Where the definition applies. Settings inherit it."
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "documentation": {
+      "description": "Link to upstream documentation.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "Unique within the source, such as `apple/com.apple.applicationaccess`.",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/DefinitionKind"
+    },
+    "settings": {
+      "items": {
+        "$ref": "#/$defs/Setting"
+      },
+      "type": "array"
+    },
+    "target": {
+      "description": "What the definition configures: an Apple payload or declaration type,\na Windows CSP path such as `Policy/Config/DeviceLock`, or an Android\npackage name.",
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "target",
+    "title"
+  ],
+  "title": "Mattrax definition",
+  "type": "object"
+}
