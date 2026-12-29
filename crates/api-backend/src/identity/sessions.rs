@@ -217,13 +217,14 @@ pub async fn authenticate(
     }
     let key = held.key.clone();
     let session = check_origin(env, held).await?;
-    Ok(session.sign_in.identity.into_caller(
-        Some(SessionRef {
+    Ok(Caller {
+        identity: session.sign_in.identity,
+        session: Some(SessionRef {
             key: Some(SessionKey(key)),
             claims_checked_at: session.claims_checked_at,
         }),
-        None,
-    ))
+        expires_at: None,
+    })
 }
 
 /// The provider a session's origin names.
@@ -481,7 +482,11 @@ pub async fn bearer(
                     .ok_or_else(|| unauthorized("the bearer token has no subject"))?
                     .to_owned();
                 let identity = identity_from_claims(identity_key, &subject, &claims);
-                return Ok(identity.into_caller(None, token_expiry(&claims)));
+                return Ok(Caller {
+                    identity,
+                    session: None,
+                    expires_at: token_expiry(&claims),
+                });
             }
             Err(BearerError::Unreachable(message)) => {
                 return Err(problem(
@@ -551,15 +556,14 @@ pub async fn mattrax_token(env: &Env<'_>, token: &str, jkt: &str) -> Result<Call
     let issued = time("iat")?;
     let expires = time("exp")?;
     let now = env.now();
-    Ok(
-        identity_from_claims(&mattrax.identity, subject, &claims).into_caller(
-            Some(SessionRef {
-                key: None,
-                claims_checked_at: issued.min(now),
-            }),
-            Some(expires),
-        ),
-    )
+    Ok(Caller {
+        identity: identity_from_claims(&mattrax.identity, subject, &claims),
+        session: Some(SessionRef {
+            key: None,
+            claims_checked_at: issued.min(now),
+        }),
+        expires_at: Some(expires),
+    })
 }
 
 /// The `exp` a verified token names, which ends its credential.

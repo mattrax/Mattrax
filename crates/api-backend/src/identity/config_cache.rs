@@ -4,6 +4,7 @@
 //! immutable, so an entry never goes stale; the caller still reads the deployment's
 //! `config_sha` from the depot, which picks the key.
 
+use mttx_depot::ObjectKind;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use mttx_domain::{DeploymentId, Issue, SecretRef, Sha256, TenantId, Timestamp};
 use tokio::sync::Mutex;
 
 use crate::crypto::SecretCrypto;
-use crate::deploy::keys::config_key;
+use crate::deploy::keys::object_key;
 use crate::identity::access::CompiledAccess;
 use crate::lru::Lru;
 use mttx_depot::Depot;
@@ -116,7 +117,7 @@ impl ConfigCache {
             return Ok(Some(entry));
         }
         let bytes = storage
-            .get(&config_key(tenant, &key.1))
+            .get(&object_key(tenant, ObjectKind::Config, &key.1))
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| {

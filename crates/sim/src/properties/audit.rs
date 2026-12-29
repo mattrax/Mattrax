@@ -4,6 +4,7 @@
 //! refusal the model expects was recorded. Purge keeps no event past its tenant's retention.
 //! A tailing client sees every event committed while it was connected, once.
 
+use mttx_depot::ObjectKind;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -314,7 +315,11 @@ impl World {
             .await
             .map_err(read_failure)?
             .ok_or_else(|| fail(format!("deployment {id} of tenant {} is missing", model.id)))?;
-        let key = mttx_api_backend::deploy::keys::config_key(&model.id, &artefacts.config);
+        let key = mttx_api_backend::deploy::keys::object_key(
+            &model.id,
+            ObjectKind::Config,
+            &artefacts.config,
+        );
         let bytes = self
             .shared
             .storage

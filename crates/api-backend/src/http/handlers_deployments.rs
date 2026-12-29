@@ -19,7 +19,7 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::deploy::deployment_lint::{management_host_of, render_yaml};
-use crate::deploy::keys::{config_key, object_key};
+use crate::deploy::keys::object_key;
 use crate::http::auth::{TenantLayer, caller_of};
 use crate::http::deployment_prepare::{
     Bundles, Compilation, Stage, check, compile, invalid_secrets, persist, store_bundles,
@@ -426,7 +426,7 @@ async fn stored_config(
 ) -> Result<ResolvedConfig, Errors<()>> {
     let bytes = state
         .storage
-        .get(&config_key(tenant, sha256))
+        .get(&object_key(tenant, ObjectKind::Config, sha256))
         .await
         .or_internal()?
         .ok_or_else(draft_incomplete::<()>)?;

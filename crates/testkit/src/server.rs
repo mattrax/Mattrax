@@ -1,3 +1,4 @@
+use mttx_depot::ObjectKind;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -535,7 +536,7 @@ impl TestServer {
         self.state
             .storage
             .put(
-                &mttx_api_backend::deploy::keys::config_key(tenant, &sha),
+                &mttx_api_backend::deploy::keys::object_key(tenant, ObjectKind::Config, &sha),
                 &bytes,
             )
             .await

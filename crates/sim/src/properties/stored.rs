@@ -5,6 +5,7 @@ use crate::actions::Actor;
 use crate::world::{Auth, Failure, World};
 use http::Method;
 use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
+use mttx_depot::ObjectKind;
 use mttx_depot::{Depot, Device, DeviceActionRecord, DeviceListFilter, Page, Platform};
 use mttx_domain::{CommandKind, DeploymentId, DeviceActionKind, TenantId};
 
@@ -122,7 +123,11 @@ impl World {
                             tenant.id.as_str()
                         ))
                     })?;
-                let key = mttx_api_backend::deploy::keys::config_key(&tenant.id, &artefacts.config);
+                let key = mttx_api_backend::deploy::keys::object_key(
+                    &tenant.id,
+                    ObjectKind::Config,
+                    &artefacts.config,
+                );
                 let bytes = self
                     .shared
                     .storage

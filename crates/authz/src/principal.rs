@@ -44,18 +44,6 @@ pub struct Caller {
     pub expires_at: Option<Timestamp>,
 }
 
-impl CallerIdentity {
-    /// The caller a provider's verified identity makes, through `session`, ending at
-    /// `expires_at`: a bearer or Mattrax SSO token's `exp`, when it has one.
-    pub fn into_caller(self, session: Option<SessionRef>, expires_at: Option<Timestamp>) -> Caller {
-        Caller {
-            identity: self,
-            session,
-            expires_at,
-        }
-    }
-}
-
 /// A signed-in caller making one request: who it is, how it presented its
 /// credential, the sign-in it came through, and where the request came from.
 ///

@@ -6,6 +6,7 @@
 //! cache once every file its configuration references is in its own storage, which is checked
 //! before the configuration is compiled.
 
+use mttx_depot::ObjectKind;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use mttx_policy::Catalog;
 use mttx_storage::Storage;
 use tokio::sync::Mutex;
 
-use crate::deploy::keys::file_key;
+use crate::deploy::keys::object_key;
 use crate::lru::Lru;
 
 const CAPACITY: usize = 4;
@@ -84,7 +85,7 @@ async fn load_catalog(
         let pointer = format!("/definitions/{index}/bundle");
         let file = &definition.bundle.file;
         let bytes = storage
-            .get(&file_key(tenant, &file.sha256))
+            .get(&object_key(tenant, ObjectKind::File, &file.sha256))
             .await
             .map_err(|error| {
                 vec![Issue::error(

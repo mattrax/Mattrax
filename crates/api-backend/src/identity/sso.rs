@@ -5,6 +5,7 @@
 //! `state` and the SAML RelayState. It's bound to the browser by a cookie whose
 //! hash it carries, and taken by its first callback so it can't be replayed.
 
+use mttx_authz::Caller;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -911,6 +912,10 @@ pub async fn refresh_claims(
 /// Whether an identity holds any permission in a tenant's access rules.
 pub fn accepts_identity(access: &CompiledAccess, identity: &Identity) -> bool {
     !access
-        .permissions(&identity.clone().into_caller(None, None))
+        .permissions(&Caller {
+            identity: identity.clone(),
+            session: None,
+            expires_at: None,
+        })
         .is_empty()
 }

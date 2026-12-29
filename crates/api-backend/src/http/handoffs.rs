@@ -10,6 +10,7 @@ use mttx_api::{
     DeviceAuthorization, DeviceOwnership, HandoffContext, HandoffOutcome, HandoffSubject,
     HandoffTenant, PostOAuthTokenError, TokenResponse,
 };
+use mttx_authz::Caller;
 use mttx_depot::{EnrolledUser, Expect};
 use mttx_domain::audit::{AuditActor, Credential, Outcome, RequestOrigin};
 use mttx_domain::{EnrollmentSessionId, Identifier, Permission, TenantId, Timestamp};
@@ -398,7 +399,11 @@ fn authorize_device_user(
     identity: &Identity,
     requested: Option<DeviceOwnership>,
 ) -> Result<Option<DeviceOwnership>, Refusal> {
-    let granted = access.permissions(&identity.clone().into_caller(None, None));
+    let granted = access.permissions(&Caller {
+        identity: identity.clone(),
+        session: None,
+        expires_at: None,
+    });
     let may_manage = granted
         .iter()
         .any(|permission| *permission == Permission::DevicesManage);

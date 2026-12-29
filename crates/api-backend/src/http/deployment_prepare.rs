@@ -4,6 +4,7 @@
 //! A configuration is checked first, which needs no file contents. It is compiled only once
 //! every file it references is stored, since definitions and policies read their bytes.
 
+use mttx_depot::ObjectKind;
 use std::collections::BTreeMap;
 
 use mttx_api::{Issue, Problem};
@@ -21,7 +22,7 @@ use crate::deploy::apple_deploy::{
 use crate::deploy::apple_pki::ApplePki;
 use crate::deploy::caps::Deploy;
 use crate::deploy::deployment_lint::{management_host_of, split_validation};
-use crate::deploy::keys::config_key;
+use crate::deploy::keys::object_key;
 use crate::deploy::windows_deploy::{
     PreparedWindows, prepare_windows_compilation, store_windows_compilation,
 };
@@ -230,7 +231,10 @@ pub(crate) async fn store_config(
     checked: &Checked,
 ) -> Result<(), Errors<()>> {
     env.storage
-        .put(&config_key(tenant, &checked.sha), &checked.bytes)
+        .put(
+            &object_key(tenant, ObjectKind::Config, &checked.sha),
+            &checked.bytes,
+        )
         .await
         .map_err(|error| internal(format!("store configuration: {error}")))
 }

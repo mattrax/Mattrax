@@ -11,7 +11,6 @@
 use std::sync::Arc;
 
 use mttx_api_backend::deploy::keys::object_key;
-use mttx_api_backend::deploy::keys::{config_key, file_key};
 use mttx_api_backend::jobs::purge;
 use mttx_depot::{DraftExpiry, ObjectKind};
 use mttx_domain::{DeploymentId, FileInfo, Sha256, UploadTarget};
@@ -191,19 +190,24 @@ async fn expiring_a_draft_frees_only_the_objects_nothing_else_uses() {
     let storage = &server.state.storage;
     let gone = |key: String| async move { storage.head(&key).await.unwrap().is_none() };
     assert!(
-        gone(config_key(&tenant.id, &config_a)).await,
+        gone(object_key(&tenant.id, ObjectKind::Config, &config_a)).await,
         "draft A's configuration is freed"
     );
     assert!(
-        gone(file_key(&tenant.id, &only_a.sha256)).await,
+        gone(object_key(&tenant.id, ObjectKind::File, &only_a.sha256)).await,
         "draft A's file is freed"
     );
     assert!(
-        !gone(file_key(&tenant.id, &shared.sha256)).await,
+        !gone(object_key(&tenant.id, ObjectKind::File, &shared.sha256)).await,
         "the shared file is kept"
     );
     assert!(
-        !gone(config_key(&tenant.id, &committed_config)).await,
+        !gone(object_key(
+            &tenant.id,
+            ObjectKind::Config,
+            &committed_config
+        ))
+        .await,
         "the committed configuration is kept"
     );
 
@@ -223,7 +227,7 @@ async fn expiring_a_draft_frees_only_the_objects_nothing_else_uses() {
     );
 
     let shared_bytes = storage
-        .get(&file_key(&tenant.id, &shared.sha256))
+        .get(&object_key(&tenant.id, ObjectKind::File, &shared.sha256))
         .await
         .unwrap();
     assert_eq!(shared_bytes.as_deref(), Some(&b"shared file"[..]));
@@ -269,7 +273,7 @@ async fn a_draft_created_while_its_file_is_being_freed_must_upload_it_again() {
         server
             .state
             .storage
-            .head(&file_key(&tenant.id, &file.sha256))
+            .head(&object_key(&tenant.id, ObjectKind::File, &file.sha256))
             .await
             .unwrap()
             .is_none()
@@ -348,14 +352,14 @@ async fn pending_deletions_left_by_a_crashed_pass_are_finished_by_the_next_pass(
     assert_eq!(pending().await, 2);
     assert!(
         storage
-            .head(&file_key(&tenant.id, &file.sha256))
+            .head(&object_key(&tenant.id, ObjectKind::File, &file.sha256))
             .await
             .unwrap()
             .is_some()
     );
     assert!(
         storage
-            .head(&config_key(&tenant.id, &config))
+            .head(&object_key(&tenant.id, ObjectKind::Config, &config))
             .await
             .unwrap()
             .is_some()
@@ -365,14 +369,14 @@ async fn pending_deletions_left_by_a_crashed_pass_are_finished_by_the_next_pass(
     purge::expire_drafts(&server.state, server.state.now()).await;
     assert!(
         storage
-            .head(&file_key(&tenant.id, &file.sha256))
+            .head(&object_key(&tenant.id, ObjectKind::File, &file.sha256))
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         storage
-            .head(&config_key(&tenant.id, &config))
+            .head(&object_key(&tenant.id, ObjectKind::Config, &config))
             .await
             .unwrap()
             .is_none()

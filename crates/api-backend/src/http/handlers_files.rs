@@ -1,6 +1,7 @@
 //! File upload planning, the blob routes for local-filesystem storage, and the helpers deployments use
 //! to upload and download files.
 
+use mttx_depot::ObjectKind;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +17,7 @@ use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
 use ruse::{Errors, Handled, Responses, StatusCode};
 
 use crate::deploy::blob_token::{self, Token, UPLOAD_LIFETIME_DAYS};
-use crate::deploy::keys::file_key;
+use crate::deploy::keys::object_key;
 use crate::http::auth::PublicLayer;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{internal, problem, problem_with, tenant_not_found};
@@ -99,7 +100,7 @@ async fn stored_sizes(
         .map(|sha256| async move {
             state
                 .storage
-                .head(&file_key(tenant, &sha256))
+                .head(&object_key(tenant, ObjectKind::File, &sha256))
                 .await
                 .map_err(|error| format!("check stored file: {error}"))
         })
@@ -142,7 +143,7 @@ pub(crate) async fn finalize_uploads(
     let outcomes: Vec<(FileInfo, Result<bool, mttx_storage::Error>)> =
         futures_util::stream::iter(missing)
             .map(|file| async move {
-                let key = file_key(tenant, &file.sha256);
+                let key = object_key(tenant, ObjectKind::File, &file.sha256);
                 let expect = Expected {
                     size: file.size,
                     sha256: file.sha256.as_hex().to_owned(),
@@ -341,7 +342,7 @@ async fn upload_target(
         return single_target(state, tenant, sha256, size, now).await;
     };
 
-    let key = file_key(tenant, &sha256);
+    let key = object_key(tenant, ObjectKind::File, &sha256);
     state
         .storage
         .multipart_abort_pending(&key)
@@ -450,7 +451,7 @@ async fn single_target(
     let presigned = state
         .storage
         .presign(Presign::Put {
-            key: file_key(tenant, &sha256),
+            key: object_key(tenant, ObjectKind::File, &sha256),
             size,
             sha256: sha256.as_hex().to_owned(),
             expires_in: MAX_UPLOAD_URL_TTL,
@@ -495,7 +496,7 @@ pub(crate) async fn download_url(
     let presigned = state
         .storage
         .presign(Presign::Get {
-            key: file_key(tenant, sha256),
+            key: object_key(tenant, ObjectKind::File, sha256),
             expires_in: DOWNLOAD_URL_TTL,
         })
         .await
@@ -554,7 +555,11 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Internal> {
                     };
                     state
                         .storage
-                        .put_verified(&file_key(&tenant, &sha256), body.boxed(), expect)
+                        .put_verified(
+                            &object_key(&tenant, ObjectKind::File, &sha256),
+                            body.boxed(),
+                            expect,
+                        )
                         .await
                         .map_err(storage_failure("store uploaded file"))?;
                 }
@@ -571,7 +576,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Internal> {
                         return Err(blob_signature(blob_token::TokenError::Invalid));
                     }
                     let upload = MultipartUpload {
-                        key: file_key(&tenant, &sha256),
+                        key: object_key(&tenant, ObjectKind::File, &sha256),
                         upload_id,
                         expected: Expected {
                             size,
@@ -620,7 +625,7 @@ fn download_blob(state: Arc<ApiState>) -> Handled<Internal> {
             else {
                 return Err(blob_signature(blob_token::TokenError::Invalid));
             };
-            let key = file_key(&tenant, &sha256);
+            let key = object_key(&tenant, ObjectKind::File, &sha256);
             let Some(bytes) = state.storage.get(&key).await.or_internal()? else {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
