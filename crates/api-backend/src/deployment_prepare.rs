@@ -8,10 +8,9 @@ use std::collections::BTreeMap;
 
 use mttx_api::{Issue, Problem};
 use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
-use mttx_definitions::Source;
 use mttx_depot::SecretRejection;
 use mttx_domain::{FileInfo, SecretRef, Sha256, TenantId};
-use mttx_policy::{Catalog, Invalid, Lint};
+use mttx_policy::{Invalid, Lint};
 use mttx_source::Diagnostic;
 use ruse::{Errors, StatusCode};
 
@@ -22,7 +21,7 @@ use crate::apple_deploy::{PreparedApple, prepare_apple_compilation, store_apple_
 use crate::auth::{internal, invalid_config, problem_with};
 use crate::handlers_deployments::{management_host_of, split_validation};
 use crate::http_util::OrInternal as _;
-use crate::state::{ApiState, config_key, file_key};
+use crate::state::{ApiState, config_key};
 use crate::windows_deploy::{
     PreparedWindows, prepare_windows_compilation, store_windows_compilation,
 };
@@ -158,7 +157,9 @@ pub(crate) async fn compile(
         }
     }
 
-    let catalog = load_catalog(state, tenant, config)
+    let catalog = state
+        .catalogs
+        .catalog(state, tenant, config)
         .await
         .map_err(invalid_config)?;
     let now = state.now().unix_timestamp();
@@ -215,42 +216,6 @@ pub(crate) async fn prepare(
     let checked = check(state, tenant, config, stage)?;
     let compilation = compile(state, tenant, &checked, stage).await?;
     Ok((checked, compilation))
-}
-
-/// Loads the definition sources a configuration uses, in the order it lists them. A bundle
-/// that is missing or doesn't load refuses the configuration.
-async fn load_catalog(
-    state: &ApiState,
-    tenant: &TenantId,
-    config: &ResolvedConfig,
-) -> Result<Catalog, Vec<Issue>> {
-    let mut sources: Vec<Source> = Vec::with_capacity(config.definitions.len());
-    for (index, definition) in config.definitions.iter().enumerate() {
-        let pointer = format!("/definitions/{index}/bundle");
-        let file = &definition.bundle.file;
-        let bytes = state
-            .storage
-            .get(&file_key(tenant, &file.sha256))
-            .await
-            .map_err(|error| {
-                vec![Issue::error(
-                    "internal-error",
-                    pointer.clone(),
-                    format!("read definitions {}: {error}", file.sha256),
-                )]
-            })?
-            .ok_or_else(|| {
-                vec![Issue::error(
-                    "missing-file",
-                    pointer.clone(),
-                    format!("definitions bundle {} is missing from storage", file.sha256),
-                )]
-            })?;
-        let source = mttx_definitions::load_bundle(&bytes)
-            .map_err(|message| vec![Issue::error("definition-bundle-invalid", pointer, message)])?;
-        sources.push(source);
-    }
-    Ok(Catalog::new(sources))
 }
 
 /// The validity errors a policy's parse diagnostics become, at `pointer`.
