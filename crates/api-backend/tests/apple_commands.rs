@@ -30,7 +30,7 @@ async fn server() -> (TestServer, FakeHttp) {
 async fn queue_action(
     server: &TestServer,
     apple: &AppleTenant,
-    device: &AppleDevice<'_>,
+    device: &AppleDevice,
     body: serde_json::Value,
 ) -> DeviceAction {
     server
@@ -45,7 +45,7 @@ async fn queue_action(
 async fn get_action(
     server: &TestServer,
     apple: &AppleTenant,
-    device: &AppleDevice<'_>,
+    device: &AppleDevice,
     action_id: &str,
 ) -> DeviceAction {
     server
@@ -62,7 +62,7 @@ async fn get_action(
 async fn list_actions(
     server: &TestServer,
     apple: &AppleTenant,
-    device: &AppleDevice<'_>,
+    device: &AppleDevice,
     query: &str,
 ) -> DeviceActionList {
     server
@@ -76,11 +76,7 @@ async fn list_actions(
         .json()
 }
 
-async fn detail(
-    server: &TestServer,
-    apple: &AppleTenant,
-    device: &AppleDevice<'_>,
-) -> DeviceDetail {
+async fn detail(server: &TestServer, apple: &AppleTenant, device: &AppleDevice) -> DeviceDetail {
     server
         .get_as(apple.device_path(&device.id().await), apple.token())
         .send()

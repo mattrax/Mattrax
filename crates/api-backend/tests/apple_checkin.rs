@@ -50,7 +50,7 @@ fn macos_wifi_policy() -> PolicyEntry {
     })
 }
 
-async fn ddm(device: &AppleDevice<'_>, endpoint: &str) -> serde_json::Value {
+async fn ddm(device: &AppleDevice, endpoint: &str) -> serde_json::Value {
     device
         .checkin("DeclarativeManagement", vec![("Endpoint", pstr(endpoint))])
         .await
@@ -58,7 +58,7 @@ async fn ddm(device: &AppleDevice<'_>, endpoint: &str) -> serde_json::Value {
         .json_value()
 }
 
-async fn report_os_version(device: &AppleDevice<'_>, version: &str) {
+async fn report_os_version(device: &AppleDevice, version: &str) {
     let report = serde_json::json!({
         "StatusItems": { "device": { "operating-system": { "version": version } } }
     });
@@ -156,7 +156,7 @@ async fn a_certificate_the_server_did_not_issue_is_rejected() {
         now + 3600,
     )
     .unwrap();
-    let imposter = AppleDevice::with_identity(&server, apple.id(), "UDID-1", self_signed, key);
+    let imposter = server.apple_device_with_identity(apple.id(), "UDID-1", self_signed, key);
 
     imposter
         .authenticate("iPhone")

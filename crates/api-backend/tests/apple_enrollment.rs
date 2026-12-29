@@ -9,9 +9,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_testkit::{
-    AppleDevice, AppleDeviceIdentity, ScepClient, StatusCode, TestResponseExt, TestServer,
-};
+use mttx_testkit::{AppleDeviceIdentity, ScepClient, StatusCode, TestResponseExt, TestServer};
 
 #[tokio::test]
 async fn the_profile_download_needs_a_signed_in_person() {
@@ -90,7 +88,7 @@ async fn scep_issues_a_certificate_the_device_can_check_in_with() {
     let certificate = reply.certificate.expect("issued certificate");
     certificate.verify_signed_by(&ca).unwrap();
     assert!(certificate.matches_private_key(&client.key));
-    let device = AppleDevice::with_identity(&server, apple.id(), "UDID-1", certificate, client.key);
+    let device = server.apple_device_with_identity(apple.id(), "UDID-1", certificate, client.key);
     device
         .authenticate("iPhone")
         .await

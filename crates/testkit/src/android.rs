@@ -28,6 +28,7 @@ use crate::server::{TestServer, TestTenant};
 use crate::util::PUBLIC_URL;
 use mttx_api_backend::handoffs::HANDOFF_COOKIE;
 use mttx_api_backend::sso::BINDING_COOKIE;
+use mttx_api_backend::state::ApiState;
 use ruse::test::TestResponse;
 
 /// The value of query parameter `key` in a response's `Location`.
@@ -250,8 +251,8 @@ impl AndroidDevice {
 
 /// A request to the Android management routes.
 #[must_use = "call .send().await to run the request"]
-pub struct MdmRequest<'a> {
-    server: &'a TestServer,
+pub struct MdmRequest {
+    state: Arc<ApiState>,
     method: Method,
     path: String,
     device: Option<AndroidDevice>,
@@ -259,7 +260,7 @@ pub struct MdmRequest<'a> {
     body: Bytes,
 }
 
-impl MdmRequest<'_> {
+impl MdmRequest {
     /// Authenticate the request with the device's application-layer envelope.
     pub fn from_peer(mut self, peer: IpAddr) -> Self {
         self.peer = Some(peer);
@@ -294,7 +295,7 @@ impl MdmRequest<'_> {
         let mut response_key = None;
         let mut context_hash = None;
         if let Some(device) = &self.device {
-            let issued_at = self.server.state.now();
+            let issued_at = self.state.now();
             let sequence = device.next_sequence();
             let mut prepared = envelope::prepare_device_request(
                 &mut test_rng(),
@@ -326,7 +327,7 @@ impl MdmRequest<'_> {
             }
         }
         let response = mttx_api_backend::management::handle_request(
-            &self.server.state,
+            &self.state,
             &self.method,
             &uri,
             &headers,
@@ -419,9 +420,9 @@ impl MdmResponse {
 }
 
 impl TestServer {
-    pub fn mdm(&self, method: Method, path: impl Into<String>) -> MdmRequest<'_> {
+    pub fn mdm(&self, method: Method, path: impl Into<String>) -> MdmRequest {
         MdmRequest {
-            server: self,
+            state: Arc::clone(&self.state),
             method,
             path: path.into(),
             device: None,
@@ -430,11 +431,11 @@ impl TestServer {
         }
     }
 
-    pub fn mdm_get(&self, path: impl Into<String>) -> MdmRequest<'_> {
+    pub fn mdm_get(&self, path: impl Into<String>) -> MdmRequest {
         self.mdm(Method::GET, path)
     }
 
-    pub fn mdm_post(&self, path: impl Into<String>) -> MdmRequest<'_> {
+    pub fn mdm_post(&self, path: impl Into<String>) -> MdmRequest {
         self.mdm(Method::POST, path)
     }
 

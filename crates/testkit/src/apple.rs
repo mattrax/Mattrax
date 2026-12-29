@@ -3,15 +3,16 @@
 //! that signs its check-ins with an identity certificate.
 
 use crate::util::test_rng;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use base64::Engine as _;
 use http::StatusCode;
+use mttx_api_backend::state::ApiState;
 use mttx_authz::ApnsWrite;
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{ApnsCertificate, ApnsImportSource, Device, DeviceListFilter, DevicePlatform};
 use mttx_domain::TenantId;
-use ruse::test::TestResponse;
+use ruse::test::{TestRequest, TestResponse};
 
 use crate::keys::Credential;
 use crate::keys::fake_apple_device_ca;
@@ -238,13 +239,33 @@ impl TestServer {
         client.read_reply(&response.body)
     }
 
+    /// A device reporting `udid` and serial number `SER-{udid}`, signing
+    /// with an existing identity.
+    pub fn apple_device_with_identity(
+        &self,
+        tenant: &TenantId,
+        udid: &str,
+        certificate: apple_certs::Certificate,
+        key: apple_certs::PrivateKey,
+    ) -> AppleDevice {
+        AppleDevice {
+            state: Arc::clone(&self.state),
+            router: Arc::clone(&self.router),
+            tenant: tenant.clone(),
+            udid: udid.to_owned(),
+            serial: format!("SER-{udid}"),
+            certificate,
+            key,
+        }
+    }
+
     /// A device enrolled through the link `token` as far as its identity
     /// certificate. It has not checked in yet.
     pub async fn apple_device_through(
         &self,
         apple: &AppleTenant,
         identity: &AppleDeviceIdentity,
-    ) -> AppleDevice<'_> {
+    ) -> AppleDevice {
         let tenant = apple.id();
         let profile = self.apple_enrollment_profile_for(apple, identity).await;
         let client = ScepClient::new();
@@ -252,7 +273,8 @@ impl TestServer {
             .apple_scep_request(tenant, &profile, &client, &profile.scep_challenge)
             .await;
         AppleDevice {
-            server: self,
+            state: Arc::clone(&self.state),
+            router: Arc::clone(&self.router),
             tenant: tenant.clone(),
             udid: identity.udid.clone(),
             serial: identity.serial.clone(),
@@ -263,7 +285,7 @@ impl TestServer {
 
     /// A device enrolled through `apple`'s tenant as far as its identity
     /// certificate. It has not checked in yet.
-    pub async fn apple_device(&self, apple: &AppleTenant, udid: &str) -> AppleDevice<'_> {
+    pub async fn apple_device(&self, apple: &AppleTenant, udid: &str) -> AppleDevice {
         self.apple_device_through(apple, &AppleDeviceIdentity::new(udid))
             .await
     }
@@ -278,7 +300,7 @@ impl TestServer {
         udid: &str,
         product_name: &str,
         supervised: bool,
-    ) -> AppleDevice<'_> {
+    ) -> AppleDevice {
         let device = self.apple_device(apple, udid).await;
         device
             .authenticate(product_name)
@@ -686,8 +708,9 @@ impl AppleCommand {
 
 /// A simulated Apple device with an identity certificate. Every request is
 /// signed with `Mdm-Signature` unless sent with [`AppleDevice::send_with`].
-pub struct AppleDevice<'s> {
-    server: &'s TestServer,
+pub struct AppleDevice {
+    state: Arc<ApiState>,
+    router: Arc<ruse::Router>,
     pub tenant: TenantId,
     pub udid: String,
     /// The serial number reported in Authenticate.
@@ -696,30 +719,12 @@ pub struct AppleDevice<'s> {
     pub key: apple_certs::PrivateKey,
 }
 
-impl<'s> AppleDevice<'s> {
-    /// A device reporting `udid` and serial number `SER-{udid}`, signing
-    /// with an existing identity.
-    pub fn with_identity(
-        server: &'s TestServer,
-        tenant: &TenantId,
-        udid: &str,
-        certificate: apple_certs::Certificate,
-        key: apple_certs::PrivateKey,
-    ) -> Self {
-        Self {
-            server,
-            tenant: tenant.clone(),
-            udid: udid.to_owned(),
-            serial: format!("SER-{udid}"),
-            certificate,
-            key,
-        }
-    }
-
+impl AppleDevice {
     /// This device's identity, claiming to be `udid` and `serial`.
-    pub fn impersonating(&self, udid: &str, serial: &str) -> AppleDevice<'s> {
+    pub fn impersonating(&self, udid: &str, serial: &str) -> AppleDevice {
         AppleDevice {
-            server: self.server,
+            state: Arc::clone(&self.state),
+            router: Arc::clone(&self.router),
             tenant: self.tenant.clone(),
             udid: udid.to_owned(),
             serial: serial.to_owned(),
@@ -741,9 +746,7 @@ impl<'s> AppleDevice<'s> {
         body: Vec<u8>,
         signature: Option<&str>,
     ) -> TestResponse {
-        let mut request = self
-            .server
-            .post(MDM_PATH)
+        let mut request = TestRequest::new(&*self.router, http::Method::POST, MDM_PATH.to_owned())
             .header("content-type", content_type)
             .body(body);
         if let Some(signature) = signature {
@@ -852,8 +855,9 @@ impl<'s> AppleDevice<'s> {
     }
 
     pub async fn record(&self) -> Device {
-        self.server
-            .depot()
+        self.state
+            .depot
+            .as_ref()
             .device_list_all(
                 &self.tenant,
                 DeviceListFilter {

@@ -240,7 +240,7 @@ impl TestServerBuilder {
             ))))
         });
         validate_app_access(Arc::clone(&state)).expect("the app declares its access control");
-        let router = app_router(Arc::clone(&state));
+        let router = Arc::new(app_router(Arc::clone(&state)));
         let listening = listener.map(|listener| {
             let serve = ruse_hyper::serve(listener, app_router(Arc::clone(&state)));
             Listening {
@@ -277,7 +277,7 @@ impl Drop for Background {
 /// file storage.
 pub struct TestServer {
     pub state: Arc<ApiState>,
-    pub router: ruse::Router,
+    pub router: Arc<ruse::Router>,
     /// The storage gate, if the server was built with [`TestServerBuilder::refuse_puts_to`].
     pub refusing_puts: Option<Arc<MemoryStorage>>,
     public_url: String,
@@ -353,7 +353,7 @@ impl TestServer {
 
     /// An unauthenticated request.
     pub fn request(&self, method: Method, path: impl Into<String>) -> TestRequest<'_> {
-        TestRequest::new(&self.router, method, path.into())
+        TestRequest::new(&*self.router, method, path.into())
     }
 
     pub fn get(&self, path: impl Into<String>) -> TestRequest<'_> {
