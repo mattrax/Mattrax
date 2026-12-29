@@ -53,11 +53,12 @@ pub use apple::{
     CHECKIN_CONTENT_TYPE, EnrollmentProfile, MDM_PATH, ProfileService, RESULT_CONTENT_TYPE,
     ScepClient, ScepReply, mdm_signature, plist_xml, pstr,
 };
-pub use auth::{Browser, Credential};
+pub use auth::Browser;
 pub use cloud::{CloudSocket, FakeCloud};
 pub use creator::{GRANT_TYPE, TestSetupSecret, sign_es256};
 pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
+pub use keys::Credential;
 pub use keys::fake_apple_device_ca;
 pub use oidc::{
     CLIENT_SECRET, GithubActions, GithubJob, IssuerKeys, OidcIssuer, discovery, sign_test_token,

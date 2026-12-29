@@ -19,7 +19,7 @@ use mttx_storage::{MemoryStorage, Storage};
 use ruse::test::TestRequest;
 use sha2::Digest as _;
 
-use crate::auth::Credential;
+use crate::keys::Credential;
 use crate::oidc::OidcIssuer;
 use crate::polls::PollGate;
 use crate::util::{PUBLIC_URL, minimal_config};

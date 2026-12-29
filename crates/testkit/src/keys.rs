@@ -4,6 +4,10 @@
 
 use std::sync::OnceLock;
 
+use mttx_domain::Timestamp;
+use ruse::test::TestRequest;
+
+use crate::dpop::DpopKey;
 use crate::util::{now, test_rng};
 
 /// A CA standing in for Apple's iPhone Device CA. Every [`TestServer`] trusts
@@ -24,4 +28,28 @@ pub fn fake_apple_device_ca() -> &'static (apple_certs::Certificate, apple_certs
         .expect("fake Apple CA certificate");
         (cert, key)
     })
+}
+
+/// A session secret and the DPoP key it is bound to. Every request needs a
+/// proof for its exact method and URL.
+#[derive(Clone, Debug)]
+pub struct Credential {
+    pub secret: String,
+    pub key: DpopKey,
+}
+
+impl Credential {
+    /// Sign `request` as this session for `method` on `url`, with a proof issued at `now`.
+    pub fn apply<'a>(
+        &self,
+        request: TestRequest<'a>,
+        method: &str,
+        url: &str,
+        now: Timestamp,
+    ) -> TestRequest<'a> {
+        let proof = self.key.proof(method, url, Some(&self.secret), now);
+        request
+            .header("authorization", format!("DPoP {}", self.secret))
+            .header("dpop", &proof)
+    }
 }

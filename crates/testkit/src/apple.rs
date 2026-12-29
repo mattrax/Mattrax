@@ -13,7 +13,7 @@ use mttx_depot::{ApnsCertificate, ApnsImportSource, Device, DeviceListFilter, De
 use mttx_domain::TenantId;
 use ruse::test::TestResponse;
 
-use crate::auth::Credential;
+use crate::keys::Credential;
 use crate::keys::fake_apple_device_ca;
 use crate::server::{TestServer, TestTenant, tenant_grant};
 use crate::util::PUBLIC_URL;

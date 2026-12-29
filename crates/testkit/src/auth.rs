@@ -1,32 +1,7 @@
-use mttx_domain::{Email, Timestamp};
+use mttx_domain::Email;
 use ruse::test::TestRequest;
 
-use crate::dpop::DpopKey;
 use crate::server::TestServer;
-
-/// A session secret and the DPoP key it is bound to. Every request needs a
-/// proof for its exact method and URL.
-#[derive(Clone, Debug)]
-pub struct Credential {
-    pub secret: String,
-    pub key: DpopKey,
-}
-
-impl Credential {
-    /// Sign `request` as this session for `method` on `url`, with a proof issued at `now`.
-    pub fn apply<'a>(
-        &self,
-        request: TestRequest<'a>,
-        method: &str,
-        url: &str,
-        now: Timestamp,
-    ) -> TestRequest<'a> {
-        let proof = self.key.proof(method, url, Some(&self.secret), now);
-        request
-            .header("authorization", format!("DPoP {}", self.secret))
-            .header("dpop", &proof)
-    }
-}
 
 /// A browser holding a session cookie.
 pub struct Browser<'a> {
