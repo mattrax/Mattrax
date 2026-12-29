@@ -5,23 +5,10 @@ use mttx_config_schema::ProviderIdentity;
 
 use crate::client::{Client, normalise_server};
 use crate::context::Context;
+pub use crate::credentials::Stored;
 use crate::credentials::{Credentials, StoredAccount, StoredCredential};
 use crate::error::Error;
 use crate::services::Services;
-
-/// What saving a sign-in did to the session it replaced.
-#[derive(Debug)]
-pub struct Stored {
-    /// The normalised server URL the sign-in is stored under.
-    pub server: String,
-    /// The identity of the provider the sign-in came through.
-    pub identity: ProviderIdentity,
-    /// Whether an earlier session on the server through the same provider was replaced.
-    pub replaced: bool,
-    /// Why the earlier session could not be ended on the server. Its key and
-    /// record are removed regardless.
-    pub previous_sign_out_error: Option<Error>,
-}
 
 /// Store a new sign-in on a server. The earlier session on that server through
 /// the same provider is signed out first, and its key is deleted with its

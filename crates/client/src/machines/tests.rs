@@ -1,4 +1,4 @@
-use crate::auth::Stored;
+use crate::credentials::Stored;
 use crate::credentials::{StoredAccount, StoredCredential, StoredKey};
 use crate::init::{AdministratorBy, GenesisProvider};
 use crate::machines::CreationCredential;

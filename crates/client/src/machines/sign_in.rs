@@ -9,7 +9,7 @@ use mttx_machine::{
 };
 use time::Duration;
 
-use crate::auth::Stored;
+use crate::credentials::Stored;
 use crate::credentials::{StoredAccount, StoredCredential, StoredKey};
 use crate::dpop::DpopKey;
 

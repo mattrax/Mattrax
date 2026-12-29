@@ -12,6 +12,7 @@ use mttx_config_schema::ProviderIdentity;
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
+use crate::error::Error;
 use crate::dpop::{DpopKey, HardwareProtection, KeyProtection};
 use crate::files::Mode;
 
@@ -129,6 +130,20 @@ impl fmt::Debug for StoredAccount {
             .field("email", &self.email)
             .finish_non_exhaustive()
     }
+}
+
+/// What saving a sign-in did to the session it replaced.
+#[derive(Debug)]
+pub struct Stored {
+    /// The normalised server URL the sign-in is stored under.
+    pub server: String,
+    /// The identity of the provider the sign-in came through.
+    pub identity: ProviderIdentity,
+    /// Whether an earlier session on the server through the same provider was replaced.
+    pub replaced: bool,
+    /// Why the earlier session could not be ended on the server. Its key and
+    /// record are removed regardless.
+    pub previous_sign_out_error: Option<Error>,
 }
 
 /// The credentials file.
