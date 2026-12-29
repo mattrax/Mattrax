@@ -7,7 +7,7 @@ use mttx_domain::DeviceState;
 use super::*;
 use super::{device::*, profiles::*};
 use crate::reply::Failure;
-use crate::state::env::Env;
+use crate::state::Env;
 
 impl AppleWorld {
     /// One check-in: the device sends `Idle` and answers each command it gets,
@@ -21,7 +21,7 @@ impl AppleWorld {
         index: usize,
         answer: Answer,
     ) -> Result<(), Failure> {
-        let device = env.tenant(tenant).devices[index].clone();
+        let device = env.tenants.at(tenant).devices[index].clone();
         let idle = plist_xml(vec![
             ("Status", text("Idle")),
             ("UDID", text(&device.platform.apple().udid)),
@@ -40,7 +40,7 @@ impl AppleWorld {
                         ),
                     ));
                 }
-                env.cover("apple-checked-out-refused");
+                env.observe.cover("apple-checked-out-refused");
                 return Ok(());
             }
             if reply.status == 200 && !reply.body.is_empty() {
@@ -59,10 +59,10 @@ impl AppleWorld {
                     ));
                 }
             }
-            env.cover("apple-zombie-check-in");
+            env.observe.cover("apple-zombie-check-in");
             return Ok(());
         }
-        if expired(&device, env.now_unix()) {
+        if expired(&device, env.shared.now_unix()) {
             let reply = self
                 .apple_mdm(env, replica, &device, RESULT_CONTENT_TYPE, idle)
                 .await?;
@@ -75,14 +75,14 @@ impl AppleWorld {
                     ),
                 ));
             }
-            env.cover("apple-certificate-expired");
+            env.observe.cover("apple-certificate-expired");
             return Ok(());
         }
         let mut message = idle;
         let mut answered_first = false;
         let mut first_reply = true;
         for _ in 0..SESSION_LIMIT {
-            let device = env.tenant(tenant).devices[index].clone();
+            let device = env.tenants.at(tenant).devices[index].clone();
             let reply = self
                 .apple_mdm(env, replica, &device, RESULT_CONTENT_TYPE, message)
                 .await?;
@@ -98,8 +98,8 @@ impl AppleWorld {
             }
             if first_reply {
                 first_reply = false;
-                complete_syncs(&mut env.tenant_mut(tenant).devices[index]);
-                env.cover("apple-check-in");
+                complete_syncs(&mut env.tenants.at_mut(tenant).devices[index]);
+                env.observe.cover("apple-check-in");
             }
             if reply.body.is_empty() {
                 return Ok(());
@@ -107,7 +107,7 @@ impl AppleWorld {
             let command = parse_command(&reply.body)?;
             let synthetic = command.request_type == "DeclarativeManagement";
             if !synthetic && !answered_first && answer == Answer::Lost {
-                env.cover("apple-reply-lost");
+                env.observe.cover("apple-reply-lost");
                 return Ok(());
             }
             let status = if synthetic || answered_first {
@@ -166,7 +166,7 @@ impl AppleWorld {
                 ));
             }
             message = plist_xml(fields);
-            let stored = &mut env.tenant_mut(tenant).devices[index];
+            let stored = &mut env.tenants.at_mut(tenant).devices[index];
             match status {
                 Answer::Acknowledged => {
                     let executed = stored
@@ -190,18 +190,18 @@ impl AppleWorld {
                             Some(device.platform.apple().hardware_supervised);
                     }
                     if !synthetic {
-                        env.cover("apple-command-acknowledged");
+                        env.observe.cover("apple-command-acknowledged");
                     }
                 }
                 Answer::Error => {
-                    env.cover("apple-command-error");
+                    env.observe.cover("apple-command-error");
                 }
                 Answer::NotNow => {
-                    env.cover("apple-not-now");
+                    env.observe.cover("apple-not-now");
                 }
                 Answer::Lost => {}
             }
-            let stored = &mut env.tenant_mut(tenant).devices[index];
+            let stored = &mut env.tenants.at_mut(tenant).devices[index];
             if let Some(action) = &action
                 && status != Answer::NotNow
             {
@@ -232,7 +232,7 @@ impl AppleWorld {
                     .apple_mdm(env, replica, &device, RESULT_CONTENT_TYPE, message)
                     .await?;
                 expect_raw(&reply, "apple-check-in")?;
-                env.cover("apple-unenrolled");
+                env.observe.cover("apple-unenrolled");
                 return Ok(());
             }
         }

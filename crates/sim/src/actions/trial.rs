@@ -7,7 +7,7 @@
 use crate::domains::apple::AppleWorld;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
-use crate::state::env::Env;
+use crate::state::Env;
 
 use crate::access::Creator;
 use crate::access::{Actor, Grant, Role};
@@ -45,8 +45,8 @@ pub(crate) fn generate(
     apple: &AppleWorld,
 ) -> Action {
     let actor = prng.pick(&Actor::ALL);
-    let replica = prng.below(env.replica_count());
-    let tenants = env.tenant_count();
+    let replica = prng.below(env.replicas.count());
+    let tenants = env.tenants.count();
     let create = |prng: &mut Prng| {
         let tenant = if tenants == 0 || (tenants < 3 && prng.chance(60)) {
             tenants
@@ -81,8 +81,8 @@ pub(crate) fn generate(
     if prng.chance(14) {
         let services = env.shared.config.services != crate::access::ServicesMode::Off;
         let account = services && prng.chance(40);
-        return if (account && !env.cli_account(actor))
-            || (!account && !env.cli_session_usable(actor) && prng.chance(70))
+        return if (account && !env.clis.account(actor))
+            || (!account && !env.clis.session_usable(&*env, actor) && prng.chance(70))
         {
             Action::CliSignIn {
                 actor,
@@ -107,7 +107,12 @@ pub(crate) fn generate(
         };
     }
     let enrolled: Vec<usize> = (0..tenants)
-        .filter(|&tenant| env.tenant(tenant).platform_count(DevicePlatform::Android) > 0)
+        .filter(|&tenant| {
+            env.tenants
+                .at(tenant)
+                .platform_count(DevicePlatform::Android)
+                > 0
+        })
         .collect();
     if !enrolled.is_empty() && prng.chance(10) {
         return Action::CheckIn {
@@ -120,7 +125,7 @@ pub(crate) fn generate(
     if tenants > 0 && prng.chance(12) {
         let enrollable: Vec<usize> = (0..tenants)
             .filter(|&tenant| {
-                let model = env.tenant(tenant);
+                let model = env.tenants.at(tenant);
                 model.live() && model.active().is_some_and(|deployment| deployment.android)
             })
             .collect();
@@ -130,7 +135,7 @@ pub(crate) fn generate(
             prng.below(tenants)
         };
         let actor = if prng.chance(50) {
-            env.tenant(tenant).creator
+            env.tenants.at(tenant).creator
         } else {
             actor
         };
@@ -150,11 +155,11 @@ pub(crate) fn generate(
         };
     }
     if prng.chance(5) {
-        let first = prng.below(env.replica_count());
+        let first = prng.below(env.replicas.count());
         return Action::RefreshRace {
             actor,
             index: prng.below(4),
-            replicas: (first, (first + 1) % env.replica_count()),
+            replicas: (first, (first + 1) % env.replicas.count()),
             wait: prng.pick(&[0, 0, 400]),
         };
     }
@@ -182,7 +187,7 @@ pub(crate) fn generate(
         16..=27 => create(prng),
         28..=49 => {
             let tenant = prng.below(tenants);
-            let creator = env.tenant(tenant).creator;
+            let creator = env.tenants.at(tenant).creator;
             let mut grants = Vec::new();
             for other in [Actor::Bob, Actor::Mallory] {
                 if other != creator && prng.chance(40) {
@@ -204,7 +209,7 @@ pub(crate) fn generate(
         50..=73 => {
             let waiting: Vec<usize> = (0..tenants)
                 .filter(|&tenant| {
-                    let model = env.tenant(tenant);
+                    let model = env.tenants.at(tenant);
                     model.live()
                         && model
                             .deployments
@@ -217,7 +222,7 @@ pub(crate) fn generate(
             } else {
                 prng.below(tenants)
             };
-            let model = env.tenant(tenant);
+            let model = env.tenants.at(tenant);
             let versions: Vec<u32> = model
                 .deployments
                 .iter()
@@ -244,14 +249,15 @@ pub(crate) fn generate(
         }
         74..=79 => {
             let racing: Vec<usize> = (0..tenants)
-                .filter(|&tenant| env.tenant(tenant).deployments.len() >= 2)
+                .filter(|&tenant| env.tenants.at(tenant).deployments.len() >= 2)
                 .collect();
             if racing.is_empty() {
                 return create(prng);
             }
             let tenant = prng.pick(&racing);
             let versions: Vec<u32> = env
-                .tenant(tenant)
+                .tenants
+                .at(tenant)
                 .deployments
                 .iter()
                 .map(|deployment| deployment.version)
@@ -262,8 +268,8 @@ pub(crate) fn generate(
                 second = versions
                     [(versions.iter().position(|&v| v == first).unwrap_or(0) + 1) % versions.len()];
             }
-            let other_replica = (replica + 1 + prng.below(env.replica_count().max(2) - 1))
-                % env.replica_count().max(1);
+            let other_replica = (replica + 1 + prng.below(env.replicas.count().max(2) - 1))
+                % env.replicas.count().max(1);
             Action::ConcurrentApprove {
                 tenant,
                 first,

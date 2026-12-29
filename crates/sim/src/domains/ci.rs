@@ -39,8 +39,8 @@ use crate::infra::fake_services::ServicesFake;
 use crate::reply::{Failure, Reply};
 use crate::run::trace::Action;
 use crate::seams::source::Prng;
-use crate::state::env::Env;
-use crate::tenant::model::{DeploymentModel, TenantModel};
+use crate::state::Env;
+use crate::tenant::model::DeploymentModel;
 
 /// How long a minted token lives.
 const TOKEN_LIFETIME: i64 = 300;
@@ -238,8 +238,8 @@ pub(crate) const REQUIRED: &[&str] = &[
 ];
 
 /// The CI grants of a tenant's active configuration.
-fn active_grants(tenants: &[TenantModel], tenant: usize) -> Vec<CiGrant> {
-    let model = &tenants[tenant];
+fn active_grants(env: &Env, tenant: usize) -> Vec<CiGrant> {
+    let model = env.tenants.at(tenant);
     model
         .active
         .and_then(|version| model.deployment(version))
@@ -247,27 +247,25 @@ fn active_grants(tenants: &[TenantModel], tenant: usize) -> Vec<CiGrant> {
         .unwrap_or_default()
 }
 
-impl Env {
-    pub(crate) fn ci_grants(&self, tenant: usize) -> Vec<CiGrant> {
-        active_grants(&self.tenant_models, tenant)
-    }
+pub(crate) fn ci_grants(env: &Env, tenant: usize) -> Vec<CiGrant> {
+    active_grants(env, tenant)
 }
 
 /// Picks one of this module's actions, or `None` when none applies now.
 pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
-    let tenants = env.tenant_count();
+    let tenants = env.tenants.count();
     if tenants == 0 {
         return None;
     }
     let granted: Vec<usize> = (0..tenants)
-        .filter(|&tenant| !env.ci_grants(tenant).is_empty())
+        .filter(|&tenant| !ci_grants(env, tenant).is_empty())
         .collect();
     let tenant = if !granted.is_empty() && prng.chance(75) {
         prng.pick(&granted)
     } else {
         prng.below(tenants)
     };
-    let grants = env.ci_grants(tenant);
+    let grants = ci_grants(env, tenant);
     let issuers = CONFIGURABLE;
     let mut token = if !grants.is_empty() && prng.chance(75) {
         let grant = &grants[prng.below(grants.len())];
@@ -303,7 +301,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
         44..=51 => token.issuer = CiIssuer::Unknown,
         _ => {}
     }
-    let model = env.tenant(tenant);
+    let model = env.tenants.at(tenant);
     let route = match prng.below(100) {
         0..=44 => CiRoute::Read,
         45..=69 => CiRoute::Write,
@@ -326,7 +324,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
     };
     Some(Action::Ci(CiAction::Call {
         tenant,
-        replica: prng.below(env.replica_count()),
+        replica: prng.below(env.replicas.count()),
         route,
         token,
     }))
@@ -407,7 +405,7 @@ fn refusal_label(grants: &[CiGrant], token: &CiToken) -> &'static str {
 impl CiWorld {
     /// Signs a token as its issuer would, then breaks it as the token asks.
     fn mint(&self, env: &Env, token: &CiToken) -> String {
-        let now = env.now_unix();
+        let now = env.shared.now_unix();
         let exp = if token.expired {
             now - 30
         } else {
@@ -481,14 +479,14 @@ impl CiWorld {
         token: &str,
         body: Option<Value>,
     ) -> Result<Reply, Failure> {
-        let replica = env.replica_slot(replica);
+        let replica = env.replicas.slot(replica);
         let label = format!("{method} {path} on replica {replica} (CI bearer)");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&*env.replica(replica).router, method, path).bearer(token);
+            TestRequest::new(&*env.replicas.at(replica).router, method, path).bearer(token);
         if let Some(body) = body {
             request = request.json(body);
         }
-        env.finish(cloud, path, &label, request).await
+        env.requests().finish(cloud, path, &label, request).await
     }
 
     pub(crate) async fn act_ci(
@@ -504,11 +502,14 @@ impl CiWorld {
             route,
             token,
         } = action;
-        let Some(tenant) = env.tenant_slot(*tenant) else {
+        let Some(tenant) = ((*tenant) < env.tenants.count()).then_some(*tenant) else {
             return Ok(());
         };
-        let deleted = env.tenant_deleted(tenant).await?;
-        let model = env.tenant(tenant).clone();
+        let deleted = env
+            .shared
+            .tenant_deleted(&env.tenants.at(tenant).id)
+            .await?;
+        let model = env.tenants.at(tenant).clone();
         let active = model
             .active
             .and_then(|version| model.deployment(version))
@@ -518,7 +519,7 @@ impl CiWorld {
             .map(|deployment| deployment.extras.ci.clone())
             .unwrap_or_default();
         let minted = self.mint(env, token);
-        env.remember_secret(minted.clone());
+        env.secrets.remember(minted.clone());
         let id = &model.id;
         let approve_id = match route {
             CiRoute::Approve { version, .. } => {
@@ -611,25 +612,25 @@ impl CiWorld {
             if reply.status != 404 {
                 return fail("the tenant is deleted".to_owned());
             }
-            env.cover("ci-deleted-tenant");
+            env.observe.cover("ci-deleted-tenant");
             return Ok(());
         }
         let Some(permissions) = token_permissions(&grants, token) else {
             if reply.status != 401 {
                 return fail("no token provider accepts this token".to_owned());
             }
-            env.cover(refusal_label(&grants, token));
+            env.observe.cover(refusal_label(&grants, token));
             return Ok(());
         };
         if permissions.is_empty() {
             if reply.status != 403 || reply.code() != Some("not-allowed") {
                 return fail("no entry matches this token".to_owned());
             }
-            env.cover("ci-denied");
+            env.observe.cover("ci-denied");
             if let CiSubject::Person(actor) = token.subject
                 && env.role_of(actor, tenant).is_some()
             {
-                env.cover("ci-person-subject-refused");
+                env.observe.cover("ci-person-subject-refused");
             }
             return Ok(());
         }
@@ -642,7 +643,7 @@ impl CiWorld {
             if reply.status != 403 || reply.code() != Some("insufficient-permission") {
                 return fail(format!("the token holds {permissions:?}, not {needed:?}"));
             }
-            env.cover("ci-denied");
+            env.observe.cover("ci-denied");
             return Ok(());
         }
         match route {
@@ -658,7 +659,7 @@ impl CiWorld {
                         model.deployments.len()
                     ));
                 }
-                env.cover("ci-allowed");
+                env.observe.cover("ci-allowed");
             }
             CiRoute::Write => {
                 let Some(active) = active else {
@@ -672,7 +673,7 @@ impl CiWorld {
                 let (true, Some(id)) = ((200..300).contains(&reply.status), id) else {
                     return fail("the token may write".to_owned());
                 };
-                env.tenant_mut(tenant).record_deployment(
+                env.tenants.at_mut(tenant).record_deployment(
                     id,
                     &DeploymentModel {
                         extras: Extras {
@@ -682,15 +683,15 @@ impl CiWorld {
                         ..active
                     },
                 );
-                env.cover("ci-allowed");
-                env.cover("ci-deployed");
+                env.observe.cover("ci-allowed");
+                env.observe.cover("ci-deployed");
             }
             CiRoute::Approve { version, force } => {
                 let Some(target) = model.deployment(*version) else {
                     if reply.status != 404 || reply.code() != Some("deployment-not-found") {
                         return fail("the version doesn't exist".to_owned());
                     }
-                    env.cover("ci-allowed");
+                    env.observe.cover("ci-allowed");
                     return Ok(());
                 };
                 let keeps = token_permissions(&target.extras.ci, token)
@@ -699,13 +700,13 @@ impl CiWorld {
                     if reply.status != 409 || reply.code() != Some("approver-locked-out") {
                         return fail("the token would lose deployments:approve".to_owned());
                     }
-                    env.cover("ci-approver-locked-out");
+                    env.observe.cover("ci-approver-locked-out");
                     return Ok(());
                 }
                 let explained = match reply.code() {
                     _ if (200..300).contains(&reply.status) => {
-                        env.tenant_mut(tenant).active = Some(*version);
-                        env.cover("ci-approved");
+                        env.tenants.at_mut(tenant).active = Some(*version);
+                        env.observe.cover("ci-approved");
                         true
                     }
                     Some("already-active") => model.active == Some(*version),
@@ -716,7 +717,7 @@ impl CiWorld {
                 if !explained {
                     return fail("the token may approve".to_owned());
                 }
-                env.cover("ci-allowed");
+                env.observe.cover("ci-allowed");
             }
         }
         Ok(())

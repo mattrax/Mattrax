@@ -9,7 +9,7 @@ use crate::access::Actor;
 use crate::access::Extras;
 use crate::run::trace::Action;
 use crate::seams::source::Prng;
-use crate::state::env::Env;
+use crate::state::Env;
 
 /// Turns Apple enrollment on in some generated configurations, and keeps it on
 /// in most once it is. Validation refuses it without an APNs certificate, so
@@ -24,7 +24,7 @@ pub(crate) fn generate_extras(
     if !apple.certified.contains(&tenant) {
         return;
     }
-    let model = &env.tenant(tenant);
+    let model = &env.tenants.at(tenant);
     let on = model
         .active
         .and_then(|version| model.deployment(version))
@@ -34,15 +34,15 @@ pub(crate) fn generate_extras(
 
 /// Picks one of this module's actions, or `None` when none applies now.
 pub(crate) fn generate(prng: &mut Prng, env: &Env, apple: &AppleWorld) -> Option<Action> {
-    let live: Vec<usize> = (0..env.tenant_count())
-        .filter(|&tenant| env.tenant(tenant).live())
+    let live: Vec<usize> = (0..env.tenants.count())
+        .filter(|&tenant| env.tenants.at(tenant).live())
         .collect();
     if live.is_empty() {
         return None;
     }
     let tenant = prng.pick(&live);
-    let replica = prng.below(env.replica_count());
-    let model = &env.tenant(tenant);
+    let replica = prng.below(env.replicas.count());
+    let model = &env.tenants.at(tenant);
     let creator = model.creator;
     let apple_on = model
         .active
@@ -63,7 +63,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env, apple: &AppleWorld) -> Option
     } else if !apple_on && prng.chance(70) {
         AppleAction::EnableApple { replica, tenant }
     } else {
-        let devices = env.tenant(tenant).platform_count(DevicePlatform::Apple);
+        let devices = env.tenants.at(tenant).platform_count(DevicePlatform::Apple);
         let device = prng.below(devices.max(1));
         match prng.below(100) {
             _ if devices == 0 => enroll(prng, actor, replica, tenant, None),

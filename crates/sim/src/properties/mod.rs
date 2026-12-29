@@ -9,7 +9,7 @@ use crate::domains::ci::CiWorld;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
 use crate::reply::Failure;
-use crate::state::env::Env;
+use crate::state::Env;
 
 pub(crate) mod access;
 
@@ -40,7 +40,9 @@ pub(crate) async fn check_all(
             format!("the server called hosts the world doesn't have: {unknown:?}"),
         ));
     }
-    env.load_refresh_claims().await?;
+    env.refresh
+        .load(&env.replicas.at(0).state, env.shared.clock.now())
+        .await?;
     sessions::check_sessions(env, services).await?;
     ci::check_ci(env, services, ci).await?;
     saml::check_saml(env, services, saml).await?;
@@ -49,7 +51,7 @@ pub(crate) async fn check_all(
     drafts::check_drafts(env, services).await?;
     creators::check_creators(env).await?;
     services.check_services(env).await?;
-    let replica = env.steps() % env.replica_count();
+    let replica = env.schedule.steps() % env.replicas.count();
     devices::check_devices(env, services, apple, replica).await?;
     audit.check_audit(env).await?;
     access::check_access(env, services).await?;

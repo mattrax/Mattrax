@@ -2,8 +2,8 @@
 
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Auth, Failure};
-use crate::state::env::Env;
-use crate::state::env::MAX_SESSION_AGE;
+use crate::state::Env;
+use crate::state::MAX_SESSION_AGE;
 use http::Method;
 
 /// Sessions the server shouldn't accept as they stand: each is probed once,
@@ -14,24 +14,26 @@ pub(crate) async fn check_sessions(
     env: &mut Env,
     services: &mut ServicesWorld,
 ) -> Result<(), Failure> {
-    let replica = env.steps() % env.replica_count();
+    let replica = env.schedule.steps() % env.replicas.count();
     let mut probes = Vec::new();
-    for (actor, sessions) in env.sessions() {
+    for (actor, sessions) in env.sessions.iter() {
         for (position, session) in sessions.iter().enumerate() {
             if !env.usable(*actor, session.view()) {
-                probes.push((*actor, position, env.age(session.view())));
+                probes.push((*actor, position, session.view().age(env)));
             }
         }
     }
     let mut ending = Vec::new();
     for (actor, position, age) in probes {
         let Some(session) = env
-            .sessions_of(actor)
+            .sessions
+            .of(actor)
             .and_then(|sessions| sessions.get(position))
         else {
             continue;
         };
         let reply = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 replica,
@@ -52,9 +54,9 @@ pub(crate) async fn check_sessions(
                     ),
                 ));
             }
-            env.cover("session-too-old");
+            env.observe.cover("session-too-old");
             ending.push((actor, position));
-        } else if env.refreshing(session.view()) {
+        } else if session.view().refreshing(env) {
             if reply.status != 503 || code != Some("session-refreshing") {
                 return Err(Failure::new(
                     "sessions-follow-idp",
@@ -64,8 +66,8 @@ pub(crate) async fn check_sessions(
                     ),
                 ));
             }
-            env.cover("session-refreshing");
-        } else if env.idp_down_for(replica) {
+            env.observe.cover("session-refreshing");
+        } else if env.shared.idp_down_for(&env.replicas, replica) {
             if reply.status != 503 || code != Some("idp-unavailable") {
                 return Err(Failure::new(
                     "idp-outage",
@@ -75,7 +77,7 @@ pub(crate) async fn check_sessions(
                     ),
                 ));
             }
-            env.cover("idp-unavailable");
+            env.observe.cover("idp-unavailable");
         } else if env.shared.idp.is_active(actor.email().as_str()) {
             if reply.status != 200 {
                 return Err(Failure::new(
@@ -96,25 +98,26 @@ pub(crate) async fn check_sessions(
                     ),
                 ));
             }
-            env.cover("idp-refused");
+            env.observe.cover("idp-refused");
             ending.push((actor, position));
         }
     }
     let (refreshes, refusals) = env.shared.idp.counts();
     if refreshes > 0 {
-        env.cover("session-refreshed");
+        env.observe.cover("session-refreshed");
     }
     if refusals > 0 {
-        env.cover("refresh-refused");
+        env.observe.cover("refresh-refused");
     }
     for (actor, position) in ending.into_iter().rev() {
-        if let Some(sessions) = env.sessions_mut(actor) {
+        if let Some(sessions) = env.sessions.of_mut(actor) {
             let session = sessions.remove(position);
-            env.end_session(actor, session.credential);
+            env.revoked.end(actor, session.credential);
         }
     }
-    for (actor, credential) in env.ended_sessions() {
+    for (actor, credential) in env.revoked.ended() {
         let reply = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 replica,
@@ -139,9 +142,10 @@ pub(crate) async fn check_sessions(
 
 /// A signed-out session fails on every replica.
 pub(crate) async fn check_signed_out(env: &Env, services: &ServicesWorld) -> Result<(), Failure> {
-    for (actor, credential) in env.signed_out_sessions() {
-        for replica in 0..env.replica_count() {
+    for (actor, credential) in env.revoked.signed_out() {
+        for replica in 0..env.replicas.count() {
             let reply = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,

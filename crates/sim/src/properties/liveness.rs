@@ -5,7 +5,7 @@ use crate::domains::apple::AppleWorld;
 use crate::domains::apple::{due, reachable};
 use crate::domains::audit::AuditLedger;
 use crate::domains::services::ServicesWorld;
-use crate::state::env::Env;
+use crate::state::Env;
 use mttx_authz::{Server, Sweep, System};
 use mttx_domain::audit::SystemTask;
 
@@ -23,7 +23,7 @@ pub(crate) async fn converged(
     apple: &mut AppleWorld,
     audit: &mut AuditLedger,
 ) -> Result<(), Failure> {
-    let now = env.now_unix();
+    let now = env.shared.now_unix();
     let at = env.shared.clock.now();
     let sweep = mttx_authz::testing::mint::<Sweep, Server, System>(
         System {
@@ -47,7 +47,7 @@ pub(crate) async fn converged(
             ),
         ));
     }
-    for tenant in env.tenants_where(|tenant| tenant.live()) {
+    for tenant in env.tenants.iter().filter(|tenant| tenant.live()) {
         for device in tenant
             .devices
             .iter()
@@ -84,7 +84,9 @@ pub(crate) async fn converged(
         }
     }
     if let Some(tenant) = env
-        .tenants_where(|tenant| {
+        .tenants
+        .iter()
+        .filter(|tenant| {
             !tenant.purged
                 && tenant
                     .deleted_at
@@ -102,6 +104,6 @@ pub(crate) async fn converged(
     }
     services.converged_services(env).await?;
     audit.converged_audit(env).await?;
-    env.cover("healed");
+    env.observe.cover("healed");
     Ok(())
 }

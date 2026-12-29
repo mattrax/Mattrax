@@ -6,7 +6,7 @@ use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
 use crate::reply::Failure;
 use crate::run::config::SESSION_COOKIE;
-use crate::state::env::Env;
+use crate::state::Env;
 use http::Method;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -23,10 +23,14 @@ pub(crate) async fn check_saml(
     if !saml.has_sessions() {
         return Ok(());
     }
-    let replica = env.steps() % env.replica_count();
+    let replica = env.schedule.steps() % env.replicas.count();
     let mut deleted = Vec::new();
-    for tenant in 0..env.tenant_count() {
-        deleted.push(env.tenant_deleted(tenant).await?);
+    for tenant in 0..env.tenants.count() {
+        deleted.push(
+            env.shared
+                .tenant_deleted(&env.tenants.at(tenant).id)
+                .await?,
+        );
     }
     let sessions = saml.sessions();
     let mut ended = Vec::new();
@@ -34,10 +38,11 @@ pub(crate) async fn check_saml(
         let cookie = [("cookie", format!("{SESSION_COOKIE}={}", session.secret))];
         let mut listed_expected = BTreeSet::new();
         let mut alive = false;
-        for tenant in 0..env.tenant_count() {
+        for tenant in 0..env.tenants.count() {
             let expected = saml.saml_expected(env, session, tenant, &deleted);
-            let id = env.tenant(tenant).id.clone();
+            let id = env.tenants.at(tenant).id.clone();
             let reply = env
+                .requests()
                 .browser(
                     &services.fake_handle(),
                     replica,
@@ -55,7 +60,7 @@ pub(crate) async fn check_saml(
                         session.actor,
                         session.origin,
                         session.key,
-                        env.now_unix() - session.signed_in_at,
+                        env.shared.now_unix() - session.signed_in_at,
                         reply.status,
                         reply.body
                     ),
@@ -68,19 +73,20 @@ pub(crate) async fn check_saml(
                         listed_expected.insert(id.to_string());
                     }
                     if expected == Expected::Allowed {
-                        env.cover("saml-session-allowed");
+                        env.observe.cover("saml-session-allowed");
                     }
                     if tenant != session.origin {
-                        env.cover("saml-session-other-tenant");
+                        env.observe.cover("saml-session-other-tenant");
                     }
                 }
                 Expected::Expired => {
-                    env.cover("saml-session-expired");
+                    env.observe.cover("saml-session-expired");
                 }
                 Expected::NotFound => {}
             }
         }
         let list = env
+            .requests()
             .browser(
                 &services.fake_handle(),
                 replica,
@@ -109,8 +115,8 @@ pub(crate) async fn check_saml(
                     ),
                 ));
             }
-            env.cover("saml-tenant-list");
-        } else if env.now_unix() - session.signed_in_at > SamlAge::Day.seconds() {
+            env.observe.cover("saml-tenant-list");
+        } else if env.shared.now_unix() - session.signed_in_at > SamlAge::Day.seconds() {
             ended.push(position);
         }
     }

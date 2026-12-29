@@ -13,7 +13,7 @@ use crate::access::{Actor, Role};
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Auth, Failure, expect};
-use crate::state::env::Env;
+use crate::state::Env;
 use crate::tenant::model::ActionModel;
 
 impl AppleWorld {
@@ -61,7 +61,11 @@ impl AppleWorld {
                 let Some(index) = self.apple_device(env, tenant, device) else {
                     return Ok(());
                 };
-                if env.tenant(tenant).devices[index].server.as_ref().is_none() {
+                if env.tenants.at(tenant).devices[index]
+                    .server
+                    .as_ref()
+                    .is_none()
+                {
                     return Ok(());
                 }
                 self.apple_session(env, replica, tenant, index, answer)
@@ -118,16 +122,17 @@ impl AppleWorld {
         let Some(index) = self.apple_device(env, tenant, device) else {
             return Ok(());
         };
-        let model = env.tenant(tenant).devices[index].clone();
+        let model = env.tenants.at(tenant).devices[index].clone();
         let Some(device_id) = model.server.as_ref().map(|server| server.id.clone()) else {
             return Ok(());
         };
-        let Some(credential) = env.first_credential(actor).cloned() else {
+        let Some(credential) = env.credentials(actor).into_iter().next().cloned() else {
             return Ok(());
         };
         let allowed = env.role_of(actor, tenant) == Some(Role::Administrator);
-        let id = env.tenant(tenant).id.clone();
+        let id = env.tenants.at(tenant).id.clone();
         let reply = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 replica,
@@ -163,7 +168,7 @@ impl AppleWorld {
                     ),
                 ));
             }
-            env.cover("apple-action-refused");
+            env.observe.cover("apple-action-refused");
             return Ok(());
         }
         if !(200..300).contains(&reply.status) {
@@ -187,7 +192,7 @@ impl AppleWorld {
             .ok_or_else(|| {
                 Failure::new("apple-actions", format!("no action ID in {}", reply.body))
             })?;
-        let stored = &mut env.tenant_mut(tenant).devices[index];
+        let stored = &mut env.tenants.at_mut(tenant).devices[index];
         stored.actions.push(ActionModel {
             id: action_id,
             kind,
@@ -196,7 +201,7 @@ impl AppleWorld {
         if kind == DeviceActionKind::Unenroll {
             stored.set_state(DeviceState::Unenrolling);
         }
-        env.cover("apple-action-queued");
+        env.observe.cover("apple-action-queued");
         Ok(())
     }
 
@@ -218,7 +223,7 @@ impl AppleWorld {
         let Some(index) = self.apple_device(env, tenant, device) else {
             return Ok(());
         };
-        let model = env.tenant(tenant).devices[index].clone();
+        let model = env.tenants.at(tenant).devices[index].clone();
         let (Some(device_id), Some(action)) = (
             model.server.as_ref().map(|server| server.id.clone()),
             model
@@ -229,17 +234,18 @@ impl AppleWorld {
         ) else {
             return Ok(());
         };
-        let Some(credential) = env.first_credential(actor).cloned() else {
+        let Some(credential) = env.credentials(actor).into_iter().next().cloned() else {
             return Ok(());
         };
         let allowed = env.role_of(actor, tenant) == Some(Role::Administrator);
-        let id = env.tenant(tenant).id.clone();
+        let id = env.tenants.at(tenant).id.clone();
         let path = format!(
             "/api/v1/tenants/{id}/devices/{device_id}/actions/{}",
             action.id
         );
         let before = if allowed {
             let read = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
@@ -255,6 +261,7 @@ impl AppleWorld {
             None
         };
         let reply = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 replica,
@@ -283,7 +290,7 @@ impl AppleWorld {
                     ),
                 ));
             }
-            env.cover("apple-cancel-refused");
+            env.observe.cover("apple-cancel-refused");
             return Ok(());
         }
         if !(200..300).contains(&reply.status) {
@@ -297,7 +304,7 @@ impl AppleWorld {
                 ),
             ));
         }
-        let stored = &mut env.tenant_mut(tenant).devices[index];
+        let stored = &mut env.tenants.at_mut(tenant).devices[index];
         if let Some(model) = stored
             .actions
             .iter_mut()
@@ -309,9 +316,9 @@ impl AppleWorld {
             let resume = before_unenroll(&stored);
             stored.set_state(resume);
         }
-        env.cover("apple-action-cancelled");
+        env.observe.cover("apple-action-cancelled");
         if delivered {
-            env.cover("apple-delivered-cancelled");
+            env.observe.cover("apple-delivered-cancelled");
         }
         Ok(())
     }
@@ -331,7 +338,7 @@ impl AppleWorld {
         let Some(index) = self.apple_device(env, tenant, device) else {
             return Ok(());
         };
-        let device = env.tenant(tenant).devices[index].clone();
+        let device = env.tenants.at(tenant).devices[index].clone();
         if device.server.as_ref().is_none() {
             return Ok(());
         }
@@ -354,15 +361,15 @@ impl AppleWorld {
                     ),
                 ));
             }
-            env.cover("apple-checked-out-refused");
+            env.observe.cover("apple-checked-out-refused");
             return Ok(());
         }
         expect_raw(&reply, "apple-check-in")?;
-        let stored = &mut env.tenant_mut(tenant).devices[index];
+        let stored = &mut env.tenants.at_mut(tenant).devices[index];
         complete_syncs(stored);
         stored.set_state(DeviceState::Unenrolled);
         stored.platform.apple_mut().checked_out = true;
-        env.cover("apple-checked-out");
+        env.observe.cover("apple-checked-out");
         Ok(())
     }
 
@@ -371,7 +378,8 @@ impl AppleWorld {
     /// it receives, as a real device does when it's woken or on its own timer.
     pub(crate) async fn apple_tick(&mut self, env: &mut Env) -> Result<(), Failure> {
         let mut due = Vec::new();
-        for (tenant, model) in (0..env.tenant_count()).map(|index| (index, env.tenant(index))) {
+        for (tenant, model) in (0..env.tenants.count()).map(|index| (index, env.tenants.at(index)))
+        {
             if !model.live() {
                 continue;
             }
@@ -391,7 +399,7 @@ impl AppleWorld {
             }
         }
         for (turn, (tenant, index)) in due.into_iter().enumerate() {
-            let replica = (env.steps() + turn) % env.replica_count();
+            let replica = (env.schedule.steps() + turn) % env.replicas.count();
             self.apple_session(env, replica, tenant, index, Answer::Acknowledged)
                 .await?;
         }

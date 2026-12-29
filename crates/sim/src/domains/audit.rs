@@ -29,7 +29,7 @@ use crate::access::Actor;
 use crate::access::Role;
 use crate::reply::Failure;
 use crate::run::trace::CiAction;
-use crate::state::env::Env;
+use crate::state::Env;
 use crate::tenant::model::TenantModel;
 use mttx_config_schema::DEFAULT_AUDIT_RETENTION_DAYS;
 use mttx_depot::ObjectKind;
@@ -267,7 +267,8 @@ impl AuditLedger {
     /// last check. A refusal is a 403 with a permission code on a tenant route.
     pub(crate) fn take_refusals(&mut self, env: &Env) -> BTreeSet<TenantId> {
         let refusals: Vec<(TenantId, String)> = env
-            .take_refusals()
+            .observe
+            .take_refusals(&env.shared.routers)
             .into_iter()
             .filter_map(|(path, status, code)| {
                 let refused = status == 403
@@ -345,24 +346,28 @@ impl Mark {
 impl AuditLedger {
     /// The Mattrax SSO identity of the server, which signs in its Mattrax accounts.
     pub(crate) fn server_mattrax_identity(&self, env: &Env) -> String {
-        env.replicas()
+        env.replicas
+            .iter()
             .find_map(|replica| replica.state.mattrax_identity())
             .unwrap_or_default()
     }
 
     /// The key of a person who signed in through the people's provider.
     pub(crate) fn person(&self, env: &Env, actor: Actor) -> String {
-        person_key(&env.people_identity(), actor.email().as_str())
+        person_key(
+            &env.replicas.people_identity(env.shared.config.provider),
+            actor.email().as_str(),
+        )
     }
 
     /// Each tenant's model as it is before a step.
     pub(crate) fn audit_marks(&self, env: &Env) -> Vec<Mark> {
-        *self.before_step.borrow_mut() = (0..env.tenant_count())
-            .map(|index| administrators(env.tenant(index)))
+        *self.before_step.borrow_mut() = (0..env.tenants.count())
+            .map(|index| administrators(env.tenants.at(index)))
             .collect();
         self.approvals_recorded.set(false);
-        (0..env.tenant_count())
-            .map(|index| Mark::of(env.tenant(index)))
+        (0..env.tenants.count())
+            .map(|index| Mark::of(env.tenants.at(index)))
             .collect()
     }
 
@@ -399,7 +404,7 @@ impl AuditLedger {
                 &token.subject.value(),
             )),
             Action::ConcurrentApprove { tenant, .. } => {
-                env.tenant_get(*tenant).map_or(Doer::Unknown, |model| {
+                env.tenants.get(*tenant).map_or(Doer::Unknown, |model| {
                     Doer::Person(self.person(env, model.creator))
                 })
             }
@@ -414,7 +419,7 @@ impl AuditLedger {
                 Doer::Person(self.person(env, *actor))
             }
             Action::Apple(AppleAction::EnableApple { tenant, .. }) => {
-                env.tenant_get(*tenant).map_or(Doer::Unknown, |model| {
+                env.tenants.get(*tenant).map_or(Doer::Unknown, |model| {
                     Doer::Person(self.person(env, model.creator))
                 })
             }
@@ -438,7 +443,7 @@ impl AuditLedger {
         approver: &Doer,
     ) {
         let now = env.shared.clock.now();
-        let model = &env.tenant(tenant);
+        let model = &env.tenants.at(tenant);
         let mut found: Vec<(AuditKind, Names, String)> = Vec::new();
         if before.active != model.active
             && !self.approvals_recorded.get()
@@ -561,7 +566,7 @@ impl AuditLedger {
     /// Records the approval a racing request committed, by the tenant's creator, which is who the
     /// race sends.
     pub(crate) fn expect_approval(&mut self, env: &mut Env, tenant: usize, version: u32) {
-        let model = &env.tenant(tenant);
+        let model = &env.tenants.at(tenant);
         let Some(deployment) = model
             .deployment(version)
             .and_then(|deployment| deployment.id.clone())
@@ -605,7 +610,7 @@ impl AuditLedger {
         }
         let now = env.shared.clock.now();
         let mut tails = locked(&self.tails);
-        for model in env.tenants_where(|model| !model.purged) {
+        for model in env.tenants.iter().filter(|model| !model.purged) {
             tails.entry(model.id.clone()).or_insert_with(|| Tail {
                 connected_at: now,
                 follow: Follow::start(now, Start::Now),
@@ -697,8 +702,8 @@ impl AuditLedger {
             self.check_retention(env, purged_at).await?;
         }
         let mut logs: BTreeMap<TenantId, Vec<AuditEvent>> = BTreeMap::new();
-        for index in 0..env.tenant_count() {
-            let model = &env.tenant(index);
+        for index in 0..env.tenants.count() {
+            let model = &env.tenants.at(index);
             let id = model.id.clone();
             if model.purged {
                 self.forget(&id);
@@ -722,7 +727,7 @@ impl AuditLedger {
         let one: Vec<(TenantId, TenantId)> = if pairs.is_empty() {
             Vec::new()
         } else {
-            vec![pairs[env.steps() % pairs.len()].clone()]
+            vec![pairs[env.schedule.steps() % pairs.len()].clone()]
         };
         self.check_isolation(env, &logs, &one).await?;
         self.refresh_tails(env)
@@ -732,7 +737,7 @@ impl AuditLedger {
     /// the same kind, names and actor. An event the model didn't expect is as much a failure.
     pub(crate) async fn purge_ran(&mut self, env: &mut Env) -> Result<(), Failure> {
         self.purged_at = Some(env.shared.clock.now());
-        env.cover("job-purge");
+        env.observe.cover("job-purge");
         resync_purged(env, true).await
     }
 
@@ -777,9 +782,9 @@ impl AuditLedger {
             .filter(|event| event.data.kind() == AuditKind::AuthAccessDenied)
             .collect();
         if !denials.is_empty() {
-            env.cover("audit-denied");
+            env.observe.cover("audit-denied");
         }
-        let now = administrators(env.tenant(index));
+        let now = administrators(env.tenants.at(index));
         self.judge_forward(env, index, id, &denials, &now)?;
         let mut actual: Vec<String> = denials
             .iter()
@@ -813,7 +818,7 @@ impl AuditLedger {
         let refused = self.take_refusals(env);
         let before = self.before_step.borrow().clone();
         for id in refused {
-            let Some(index) = env.tenant_index_where(|tenant| tenant.id == id) else {
+            let Some(index) = env.tenants.iter().position(|tenant| tenant.id == id) else {
                 continue;
             };
             let events = self.audit_events(env, &id).await?;
@@ -925,7 +930,7 @@ impl AuditLedger {
 
     /// The retention of a tenant's active configuration, which the default when it sets none.
     async fn retention_days(&self, env: &Env, index: usize) -> Result<u32, Failure> {
-        let model = &env.tenant(index);
+        let model = &env.tenants.at(index);
         let Some(id) = model.active.and_then(|version| {
             model
                 .deployment(version)
@@ -965,8 +970,8 @@ impl AuditLedger {
         env: &mut Env,
         purged_at: Timestamp,
     ) -> Result<(), Failure> {
-        for index in 0..env.tenant_count() {
-            let model = &env.tenant(index);
+        for index in 0..env.tenants.count() {
+            let model = &env.tenants.at(index);
             if model.purged {
                 continue;
             }
@@ -989,7 +994,7 @@ impl AuditLedger {
             self.denials
                 .retain(|expected| expected.tenant != id || expected.at >= cutoff);
             if self.committed.len() + self.denials.len() < before {
-                env.cover("audit-purged");
+                env.observe.cover("audit-purged");
             }
         }
         Ok(())
@@ -1005,7 +1010,7 @@ impl AuditLedger {
             .map_err(|error| Failure::new("audit-read", error))?;
         let tails: BTreeMap<TenantId, _> = locked(&self.tails).clone().into_iter().collect();
         let mut logs: BTreeMap<TenantId, Vec<AuditEvent>> = BTreeMap::new();
-        for tenant in env.tenants_where(|tenant| !tenant.purged) {
+        for tenant in env.tenants.iter().filter(|tenant| !tenant.purged) {
             let events = self.audit_events(env, &tenant.id).await?;
             logs.insert(tenant.id.clone(), events);
         }
@@ -1015,7 +1020,7 @@ impl AuditLedger {
             .values()
             .any(|connection| !connection.delivered.is_empty())
         {
-            env.cover("audit-tail-delivered");
+            env.observe.cover("audit-tail-delivered");
         }
         for (id, connection) in tails {
             let events = self.audit_events(env, &id).await?;
@@ -1084,15 +1089,15 @@ fn isolation_pairs<'a>(ids: impl Iterator<Item = &'a TenantId>) -> Vec<(TenantId
 /// Marks the tenants a purge removed. A tenant may only go once its restore
 /// window has passed; with `complete`, every such tenant must have gone.
 pub(crate) async fn resync_purged(env: &mut Env, complete: bool) -> Result<(), Failure> {
-    let now = env.now_unix();
-    for tenant in 0..env.tenant_count() {
-        let Some(deleted_at) = env.tenant(tenant).deleted_at else {
+    let now = env.shared.now_unix();
+    for tenant in 0..env.tenants.count() {
+        let Some(deleted_at) = env.tenants.at(tenant).deleted_at else {
             continue;
         };
-        if env.tenant(tenant).purged {
+        if env.tenants.at(tenant).purged {
             continue;
         }
-        let id = env.tenant(tenant).id.clone();
+        let id = env.tenants.at(tenant).id.clone();
         let present = env
             .shared
             .depot
@@ -1109,9 +1114,9 @@ pub(crate) async fn resync_purged(env: &mut Env, complete: bool) -> Result<(), F
                     format!("tenant {id} was purged {age}s after it was deleted"),
                 ));
             }
-            env.tenant_mut(tenant).purged = true;
-            env.tenant_mut(tenant).domain = false;
-            env.cover("tenant-purged");
+            env.tenants.at_mut(tenant).purged = true;
+            env.tenants.at_mut(tenant).domain = false;
+            env.observe.cover("tenant-purged");
         } else if complete && age > crate::run::config::RESTORE_WINDOW + 1 {
             return Err(Failure::new(
                 "purge-window",

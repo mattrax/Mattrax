@@ -15,7 +15,7 @@ use crate::domains::services::ServicesWorld;
 use crate::run::trace::DraftAction;
 use crate::run::trace::{Action, EnrollTwist, Job};
 use crate::seams::source::Prng;
-use crate::state::env::Env;
+use crate::state::Env;
 use crate::tenant::model::DeploymentModel;
 
 /// What a trial steers toward.
@@ -48,7 +48,7 @@ const GOALS: [(Goal, u64); 6] = [
 
 fn goal(env: &Env) -> Goal {
     let total: u64 = GOALS.iter().map(|(_, weight)| weight).sum();
-    let mut draw = Prng::mix(env.seed() ^ 0x6041_0000) % total;
+    let mut draw = Prng::mix(env.shared.seed ^ 0x6041_0000) % total;
     for (goal, weight) in GOALS {
         if draw < weight {
             return goal;
@@ -76,7 +76,7 @@ fn draft_expiry(env: &Env, replica: usize) -> Vec<Action> {
     let Some(tenant) = owned(env, Actor::Alice) else {
         return vec![create(env, Actor::Alice, replica)];
     };
-    let model = env.tenant(tenant);
+    let model = env.tenants.at(tenant);
     let Some(draft) = model.drafts.first() else {
         return vec![Action::Draft(DraftAction::Create {
             actor: Actor::Alice,
@@ -125,7 +125,7 @@ pub(crate) fn directed(
 
 /// Actions that move the goal forward, the most useful first.
 fn toward(prng: &mut Prng, env: &Env) -> Vec<Action> {
-    let replica = prng.below(env.replica_count());
+    let replica = prng.below(env.replicas.count());
     for actor in Actor::ALL {
         if env.credentials(actor).is_empty() {
             return vec![Action::SignIn { actor }];
@@ -135,7 +135,7 @@ fn toward(prng: &mut Prng, env: &Env) -> Vec<Action> {
         Goal::RefreshRace => Action::RefreshRace {
             actor: Actor::Alice,
             index: 0,
-            replicas: (replica, (replica + 1) % env.replica_count()),
+            replicas: (replica, (replica + 1) % env.replicas.count()),
             wait: 400,
         },
         Goal::Lockout => lockout(prng, env, replica),
@@ -149,7 +149,7 @@ fn toward(prng: &mut Prng, env: &Env) -> Vec<Action> {
             let wanted = |deployment: &DeploymentModel| {
                 deployment.android && (!max || deployment.max_devices == Some(1))
             };
-            let model = env.tenant(tenant);
+            let model = env.tenants.at(tenant);
             if model.active().is_some_and(wanted) {
                 return vec![Action::EnrollAndroid {
                     actor: Actor::Alice,
@@ -188,7 +188,8 @@ fn toward(prng: &mut Prng, env: &Env) -> Vec<Action> {
 
 /// A live tenant `creator` made, the newest first.
 fn owned(env: &Env, creator: Actor) -> Option<usize> {
-    env.tenant_indices_where(|tenant| tenant.live() && tenant.creator == creator)
+    env.tenants
+        .indices_where(|tenant| tenant.live() && tenant.creator == creator)
         .last()
         .copied()
 }
@@ -198,7 +199,7 @@ pub(crate) fn create(env: &Env, actor: Actor, replica: usize) -> Action {
     Action::CreateTenant {
         actor,
         replica,
-        tenant: env.tenant_count(),
+        tenant: env.tenants.count(),
         creator: if crate::access::trusts_secret(env.shared.config.services) {
             Creator::Secret
         } else {
@@ -240,7 +241,7 @@ fn lockout(prng: &mut Prng, env: &Env, replica: usize) -> Action {
     let Some(tenant) = owned(env, Actor::Alice) else {
         return create(env, Actor::Alice, replica);
     };
-    let model = env.tenant(tenant);
+    let model = env.tenants.at(tenant);
     let bob_admin = |deployment: &DeploymentModel| {
         deployment.access.get(&Actor::Bob) == Some(&Role::Administrator)
     };
@@ -284,7 +285,7 @@ fn lockout(prng: &mut Prng, env: &Env, replica: usize) -> Action {
 /// two tenants are made and configured side by side.
 fn domain(env: &Env, replica: usize) -> Vec<Action> {
     let claimable = |tenant: usize| {
-        let model = env.tenant(tenant);
+        let model = env.tenants.at(tenant);
         model
             .deployments
             .iter()

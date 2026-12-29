@@ -4,7 +4,7 @@
 use crate::access::Actor;
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Auth, Failure};
-use crate::state::env::{Env, deployment_ids};
+use crate::state::{Env, deployment_ids};
 use http::Method;
 use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
 use mttx_depot::ObjectKind;
@@ -58,12 +58,13 @@ pub(crate) async fn check_gone(
     replica: usize,
     tenant: usize,
 ) -> Result<(), Failure> {
-    let model = &env.tenant(tenant);
+    let model = &env.tenants.at(tenant);
     for actor in Actor::ALL {
-        let Some(credential) = env.first_credential(actor) else {
+        let Some(credential) = env.credentials(actor).into_iter().next() else {
             continue;
         };
         let reply = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 replica,
@@ -87,7 +88,7 @@ pub(crate) async fn check_gone(
 }
 
 pub(crate) async fn check_core(env: &mut Env) -> Result<(), Failure> {
-    let observed = env.take_observed();
+    let observed = env.observe.take_observed();
     if let Some(illegal) = observed.iter().find(|transition| !transition.legal) {
         return Err(Failure::new(
             "legal-transitions",
@@ -98,7 +99,7 @@ pub(crate) async fn check_core(env: &mut Env) -> Result<(), Failure> {
         ));
     }
     if !observed.is_empty() {
-        env.cover("transitions-observed");
+        env.observe.cover("transitions-observed");
     }
     let devices = stored_devices(env).await?;
     check_acknowledged_actions(&devices)?;

@@ -2,13 +2,13 @@
 //! a draft is never visible through the API.
 
 use crate::domains::services::ServicesWorld;
-use crate::state::env::Env;
+use crate::state::Env;
 use http::Method;
 use mttx_domain::DeploymentId;
 use serde_json::{Value, json};
 
 use crate::reply::{Auth, Failure, expect};
-use crate::state::env::deployment_ids;
+use crate::state::deployment_ids;
 
 /// Every object a committed deployment references is in storage, after every
 /// step. Expiry and purges run between steps, so a purge that frees a file
@@ -59,19 +59,20 @@ pub(crate) async fn check_drafts(
     env: &mut Env,
     services: &mut ServicesWorld,
 ) -> Result<(), Failure> {
-    let replica = env.steps() % env.replica_count();
-    for tenant in 0..env.tenant_count() {
-        let model = env.tenant(tenant).clone();
+    let replica = env.schedule.steps() % env.replicas.count();
+    for tenant in 0..env.tenants.count() {
+        let model = env.tenants.at(tenant).clone();
         if !model.live() || model.drafts.is_empty() {
             continue;
         }
-        let Some(credential) = env.first_credential(model.creator).cloned() else {
+        let Some(credential) = env.credentials(model.creator).into_iter().next().cloned() else {
             continue;
         };
         let committed = deployment_ids(&env.shared.depot, &model.id)
             .await
             .map_err(|error| Failure::new("draft-hidden", error.to_string()))?;
         let listed = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 replica,
@@ -104,9 +105,9 @@ pub(crate) async fn check_drafts(
                 ));
             }
             check_hidden(env, services, replica, &model.id, &draft.id, &credential).await?;
-            env.cover("draft-hidden");
+            env.observe.cover("draft-hidden");
             if check_purged(env, &model.id, &draft.id).await? {
-                env.cover("draft-purged");
+                env.observe.cover("draft-purged");
             }
         }
     }
@@ -132,6 +133,7 @@ pub(crate) async fn check_hidden(
         ),
     ] {
         let reply = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 replica,

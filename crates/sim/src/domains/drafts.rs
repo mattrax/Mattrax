@@ -10,7 +10,7 @@ use crate::domains::services::ServicesWorld;
 use crate::run::trace::DraftAction;
 use crate::run::trace::Intent;
 use crate::run::trace::Prepared;
-use crate::state::env::Env;
+use crate::state::Env;
 use std::sync::Arc;
 
 use http::Method;
@@ -94,17 +94,17 @@ fn bytes_of(sha256: &Value) -> Option<&'static [u8]> {
 
 /// Picks a draft step: a new draft, or the commit of an abandoned one.
 pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
-    let tenants = env.tenant_count();
+    let tenants = env.tenants.count();
     if tenants == 0 {
         return None;
     }
-    let replica = prng.below(env.replica_count());
+    let replica = prng.below(env.replicas.count());
     let with_drafts: Vec<usize> = (0..tenants)
-        .filter(|&tenant| !env.tenant(tenant).drafts.is_empty())
+        .filter(|&tenant| !env.tenants.at(tenant).drafts.is_empty())
         .collect();
     if !with_drafts.is_empty() && prng.chance(35) {
         let tenant = prng.pick(&with_drafts);
-        let model = env.tenant(tenant);
+        let model = env.tenants.at(tenant);
         let actor = model.creator;
         let draft = prng.below(model.drafts.len());
         return Some(Action::Draft(if prng.chance(30) {
@@ -113,7 +113,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
                 replica,
                 tenant,
                 draft,
-                purge: prng.below(env.replica_count()),
+                purge: prng.below(env.replicas.count()),
             }
         } else {
             DraftAction::Resume {
@@ -125,7 +125,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
         }));
     }
     let tenant = prng.below(tenants);
-    let model = env.tenant(tenant);
+    let model = env.tenants.at(tenant);
     let actor = if prng.chance(80) {
         model.creator
     } else {
@@ -179,7 +179,7 @@ pub(crate) async fn act_draft(
 
 /// Whether the server's lifetime for the draft has passed.
 pub(crate) fn draft_expired(env: &Env, draft: &DraftModel) -> bool {
-    env.now_unix() >= draft.created + DRAFT_LIFETIME
+    env.shared.now_unix() >= draft.created + DRAFT_LIFETIME
 }
 
 #[expect(
@@ -197,13 +197,13 @@ pub(crate) async fn create_draft(
     upload: bool,
     commit: bool,
 ) -> Result<(), Failure> {
-    let Some(tenant) = env.tenant_slot(tenant) else {
+    let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
         return Ok(());
     };
-    let Some(credential) = env.first_credential(actor).cloned() else {
+    let Some(credential) = env.credentials(actor).into_iter().next().cloned() else {
         return Ok(());
     };
-    let model = env.tenant(tenant).clone();
+    let model = env.tenants.at(tenant).clone();
     let Some(active) = model.active().cloned() else {
         return Ok(());
     };
@@ -224,6 +224,7 @@ pub(crate) async fn create_draft(
     }
     let path = format!("/api/v1/tenants/{}/deployments", model.id);
     let created = env
+        .requests()
         .call(
             &services.fake_handle(),
             replica,
@@ -239,13 +240,13 @@ pub(crate) async fn create_draft(
     }
     if env.role_of(actor, tenant) != Some(Role::Administrator) {
         expect_denied(&created, "effective-access")?;
-        env.cover("denied-write");
+        env.observe.cover("denied-write");
         return Ok(());
     }
     expect(&created, "draft-create", |status| status == 201)?;
     let draft = DraftModel {
         id: id_of(&created)?,
-        created: env.now_unix(),
+        created: env.shared.now_unix(),
         deployment: DeploymentModel {
             version: 0,
             id: None,
@@ -259,8 +260,8 @@ pub(crate) async fn create_draft(
         upload_targets(env, services, replica, &created.body).await?;
     }
     if !commit {
-        env.cover("draft-abandoned");
-        env.tenant_mut(tenant).drafts.push(draft);
+        env.observe.cover("draft-abandoned");
+        env.tenants.at_mut(tenant).drafts.push(draft);
         return Ok(());
     }
     let outcome = commit_draft(env, services, replica, &model.id, &credential, &draft.id).await?;
@@ -276,22 +277,23 @@ pub(crate) async fn resume_draft(
     tenant: usize,
     draft: usize,
 ) -> Result<(), Failure> {
-    let Some(tenant) = env.tenant_slot(tenant) else {
+    let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
         return Ok(());
     };
-    let Some(model) = env.tenant(tenant).drafts.get(draft).cloned() else {
+    let Some(model) = env.tenants.at(tenant).drafts.get(draft).cloned() else {
         return Ok(());
     };
-    let Some(credential) = env.first_credential(actor).cloned() else {
+    let Some(credential) = env.credentials(actor).into_iter().next().cloned() else {
         return Ok(());
     };
-    let tenant_id = env.tenant(tenant).id.clone();
-    if !env.tenant(tenant).live() {
+    let tenant_id = env.tenants.at(tenant).id.clone();
+    if !env.tenants.at(tenant).live() {
         let path = format!(
             "/api/v1/tenants/{tenant_id}/deployments/{}/commit",
             model.id
         );
         let reply = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 replica,
@@ -307,7 +309,7 @@ pub(crate) async fn resume_draft(
     let expired = draft_expired(env, &model);
     let outcome = commit_draft(env, services, replica, &tenant_id, &credential, &model.id).await?;
     if settle(env, tenant, &model, expired, outcome)? {
-        env.tenant_mut(tenant).drafts.remove(draft);
+        env.tenants.at_mut(tenant).drafts.remove(draft);
     }
     Ok(())
 }
@@ -323,22 +325,26 @@ pub(crate) async fn resume_racing_purge(
     draft: usize,
     purge: usize,
 ) -> Result<(), Failure> {
-    let Some(tenant) = env.tenant_slot(tenant) else {
+    let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
         return Ok(());
     };
-    let Some(model) = env.tenant(tenant).drafts.get(draft).cloned() else {
+    let Some(model) = env.tenants.at(tenant).drafts.get(draft).cloned() else {
         return Ok(());
     };
-    let Some(credential) = env.first_credential(actor).cloned() else {
+    let Some(credential) = env.credentials(actor).into_iter().next().cloned() else {
         return Ok(());
     };
-    if !env.tenant(tenant).live() {
+    if !env.tenants.at(tenant).live() {
         return resume_draft(env, services, actor, replica, tenant, draft).await;
     }
-    let tenant_id = env.tenant(tenant).id.clone();
+    let tenant_id = env.tenants.at(tenant).id.clone();
     let expired = draft_expired(env, &model);
-    let purge_state = Arc::clone(&env.replica(env.replica_slot(purge)).state);
-    let purge_background = env.replica(env.replica_slot(purge)).authority.background();
+    let purge_state = Arc::clone(&env.replicas.at(env.replicas.slot(purge)).state);
+    let purge_background = env
+        .replicas
+        .at(env.replicas.slot(purge))
+        .authority
+        .background();
     let results: Vec<Option<Outcome>> = {
         let commit = Box::pin(async {
             commit_draft(env, services, replica, &tenant_id, &credential, &model.id)
@@ -349,23 +355,24 @@ pub(crate) async fn resume_racing_purge(
             mttx_api_backend::jobs::purge::run_once(&purge_state, &purge_background).await;
             Ok(None)
         }) as Task<'_, Result<Option<Outcome>, Failure>>;
-        env.run_tasks(vec![
-            ("commit draft".to_owned(), commit),
-            ("purge".to_owned(), sweep),
-        ])
-        .await?
-        .into_iter()
-        .collect::<Result<_, Failure>>()?
+        env.schedule
+            .run_tasks(vec![
+                ("commit draft".to_owned(), commit),
+                ("purge".to_owned(), sweep),
+            ])
+            .await?
+            .into_iter()
+            .collect::<Result<_, Failure>>()?
     };
     let outcome = results
         .into_iter()
         .flatten()
         .next()
         .ok_or_else(|| Failure::new("setup", "the racing commit never answered"))?;
-    env.cover("purge-racing-commit");
+    env.observe.cover("purge-racing-commit");
     crate::domains::audit::resync_purged(env, false).await?;
     if settle(env, tenant, &model, expired, outcome)? {
-        env.tenant_mut(tenant).drafts.remove(draft);
+        env.tenants.at_mut(tenant).drafts.remove(draft);
     }
     Ok(())
 }
@@ -383,7 +390,7 @@ pub(crate) fn settle(
     let label = outcome.label();
     match (expired, outcome) {
         (true, Outcome::NotFound) => {
-            env.cover("commit-after-expiry");
+            env.observe.cover("commit-after-expiry");
             Ok(true)
         }
         (false, Outcome::Committed { reply, rounds }) => {
@@ -394,10 +401,11 @@ pub(crate) fn settle(
                 ));
             }
             if rounds > 1 {
-                env.cover("missing-files-converged");
+                env.observe.cover("missing-files-converged");
             }
-            env.cover("draft-committed");
-            env.tenant_mut(tenant)
+            env.observe.cover("draft-committed");
+            env.tenants
+                .at_mut(tenant)
                 .record_deployment(draft.id.clone(), &draft.deployment);
             Ok(true)
         }
@@ -407,7 +415,7 @@ pub(crate) fn settle(
             format!(
                 "draft {} of tenant {} is {} but its commit was {label}",
                 draft.id,
-                env.tenant(tenant).id,
+                env.tenants.at(tenant).id,
                 if expired { "expired" } else { "live" },
             ),
         )),
@@ -428,6 +436,7 @@ pub(crate) async fn commit_draft(
     let mut round = 1;
     loop {
         let reply = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 replica,
@@ -446,6 +455,7 @@ pub(crate) async fn commit_draft(
         match reply.code() {
             Some("missing-files") if round < COMMIT_ROUNDS => {
                 let refreshed = env
+                    .requests()
                     .call(
                         &services.fake_handle(),
                         replica,
@@ -508,13 +518,14 @@ pub(crate) async fn upload_targets(
                 format!("upload URL {url} isn't on the public host"),
             )
         })?;
-        let replica = env.replica_slot(replica);
+        let replica = env.replicas.slot(replica);
         let label = format!("PUT {path} on replica {replica}");
         let request: TestRequest<'_> =
-            TestRequest::new(&*env.replica(replica).router, Method::PUT, path).body(bytes.to_vec());
+            TestRequest::new(&*env.replicas.at(replica).router, Method::PUT, path)
+                .body(bytes.to_vec());
         let response = request.send().await;
         let text = response.text();
-        let reply = env.judge(
+        let reply = env.requests().judge(
             &services.fake_handle(),
             &label,
             response.status.as_u16(),
@@ -538,7 +549,7 @@ pub(crate) fn judge_deploy(
     let tenant = request.tenant_index();
     if env.role_of(request.actor, tenant) != Some(Role::Administrator) {
         expect_denied(reply, "effective-access")?;
-        env.cover("denied-write");
+        env.observe.cover("denied-write");
         return Ok(());
     }
     expect(reply, "deploy", |status| (200..300).contains(&status))?;
@@ -548,7 +559,8 @@ pub(crate) fn judge_deploy(
             "a deployment request carries its deployment",
         ));
     };
-    env.tenant_mut(tenant)
+    env.tenants
+        .at_mut(tenant)
         .record_deployment(id_of(reply)?, deployment);
     Ok(())
 }
@@ -565,23 +577,24 @@ pub(crate) fn judge_approve(
     let allowed = env.role_of(actor, tenant) == Some(Role::Administrator);
     if !allowed {
         expect_denied(reply, "effective-access")?;
-        env.cover("denied-approve");
+        env.observe.cover("denied-approve");
         return Ok(());
     }
-    if env.tenant(tenant).deployment(version).is_none() {
+    if env.tenants.at(tenant).deployment(version).is_none() {
         expect(reply, "approve", |status| status == 404)?;
         return Ok(());
     }
     let code = reply.code();
     let keeps_access = env
-        .tenant(tenant)
+        .tenants
+        .at(tenant)
         .deployment(version)
         .and_then(|deployment| deployment.access.get(&actor))
         == Some(&Role::Administrator);
     if !keeps_access {
         // The approver would lose `deployments:approve`, and `force` can't override that.
         if reply.status == 409 && code == Some("approver-locked-out") {
-            env.cover("lockout-refused");
+            env.observe.cover("lockout-refused");
             return Ok(());
         }
         return Err(Failure::new(
@@ -593,11 +606,13 @@ pub(crate) fn judge_approve(
         ));
     }
     let claims_domain = env
-        .tenant(tenant)
+        .tenants
+        .at(tenant)
         .deployment(version)
         .is_some_and(|deployment| deployment.extras.domain);
     let domain_held_elsewhere = env
-        .tenant_indices_where(|other| other.domain && !other.purged)
+        .tenants
+        .indices_where(|other| other.domain && !other.purged)
         .into_iter()
         .any(|index| index != tenant);
     if (200..300).contains(&reply.status) {
@@ -606,13 +621,13 @@ pub(crate) fn judge_approve(
                 "domains",
                 format!(
                     "v{version} of {} claimed a domain another tenant holds",
-                    env.tenant(tenant).id
+                    env.tenants.at(tenant).id
                 ),
             ));
         }
-        env.tenant_mut(tenant).active = Some(version);
-        env.tenant_mut(tenant).domain = claims_domain;
-        env.cover("deployment-activated");
+        env.tenants.at_mut(tenant).active = Some(version);
+        env.tenants.at_mut(tenant).domain = claims_domain;
+        env.observe.cover("deployment-activated");
     } else if reply.status == 409 && code == Some("domain-taken") {
         if !(claims_domain && domain_held_elsewhere) {
             return Err(Failure::new(
@@ -622,14 +637,14 @@ pub(crate) fn judge_approve(
                 ),
             ));
         }
-        env.cover("domain-taken");
+        env.observe.cover("domain-taken");
     } else if reply.status == 409
-        && env.tenant(tenant).active == Some(version)
+        && env.tenants.at(tenant).active == Some(version)
         && code == Some("already-active")
     {
-        env.cover("already-active");
+        env.observe.cover("already-active");
     } else if reply.status == 409 && !force && code == Some("unacknowledged-warnings") {
-        env.cover("warnings-need-force");
+        env.observe.cover("warnings-need-force");
     } else {
         return Err(Failure::new(
             "approve",

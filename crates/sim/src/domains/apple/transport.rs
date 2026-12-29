@@ -10,7 +10,7 @@ use super::profiles::*;
 use super::*;
 use crate::access::PUBLIC_URL;
 use crate::reply::Failure;
-use crate::state::env::Env;
+use crate::state::Env;
 use crate::tenant::model::DeviceModel;
 
 impl AppleWorld {
@@ -35,10 +35,10 @@ impl AppleWorld {
         headers: Vec<(&'static str, String)>,
         body: Option<Vec<u8>>,
     ) -> Result<Raw, Failure> {
-        let replica = env.replica_slot(replica);
+        let replica = env.replicas.slot(replica);
         let label = format!("{method} {path} on replica {replica}");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&*env.replica(replica).router, method, path);
+            TestRequest::new(&*env.replicas.at(replica).router, method, path);
         for (name, value) in headers {
             request = request.header(name, value);
         }
@@ -54,7 +54,7 @@ impl AppleWorld {
                 format!("{label} returned {status}: {lossy}"),
             ));
         }
-        for secret in env.secrets() {
+        for secret in env.secrets.iter() {
             if lossy.contains(secret.as_str()) {
                 return Err(Failure::new(
                     "no-secret-echo",
@@ -77,10 +77,13 @@ impl AppleWorld {
         credential: &Credential,
     ) -> Result<Raw, Failure> {
         let url = format!("{PUBLIC_URL}{path}");
-        let proof =
-            credential
-                .key
-                .proof_at("GET", &url, Some(&credential.secret), env.iat(), &env.jti());
+        let proof = credential.key.proof_at(
+            "GET",
+            &url,
+            Some(&credential.secret),
+            env.shared.now_unix(),
+            &env.shared.jti(),
+        );
         self.apple_send(
             env,
             replica,

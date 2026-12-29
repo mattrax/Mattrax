@@ -9,7 +9,7 @@ use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Failure, Reply};
 use crate::run::trace::{Action, Intent, Prepared};
-use crate::state::env::Env;
+use crate::state::Env;
 use crate::tenant::model::DeploymentModel;
 use crate::tenant::model::TenantModel;
 
@@ -65,10 +65,10 @@ pub(crate) fn request_for(
         } => (*actor, *replica, *tenant),
         _ => return Ok(None),
     };
-    let Some(credential) = env.first_credential(actor).cloned() else {
+    let Some(credential) = env.credentials(actor).into_iter().next().cloned() else {
         return Ok(None);
     };
-    let replica = env.replica_slot(replica);
+    let replica = env.replicas.slot(replica);
     let mut prepared = Prepared {
         action: action.clone(),
         replica,
@@ -77,11 +77,11 @@ pub(crate) fn request_for(
         credential,
         body: None,
         actor,
-        tenant: env.tenant_slot(tenant),
+        tenant: ((tenant) < env.tenants.count()).then_some(tenant),
         intent: None,
     };
     if let Action::CreateTenant { creator, .. } = action {
-        let id = env.creation_id(tenant);
+        let id = env.replicas.creation_id(&env.tenants, tenant);
         let Some((body, created_by)) =
             services.creation(env, saml, actor, replica, *creator, &id)?
         else {
@@ -96,10 +96,10 @@ pub(crate) fn request_for(
         });
         return Ok(Some(prepared));
     }
-    let Some(tenant) = env.tenant_slot(tenant) else {
+    let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
         return Ok(None);
     };
-    let id = env.tenant(tenant).id.clone();
+    let id = env.tenants.at(tenant).id.clone();
     let base = format!("/api/v1/tenants/{id}");
     match action {
         Action::Deploy {
@@ -108,9 +108,9 @@ pub(crate) fn request_for(
             extras,
             ..
         } => {
-            let access = deploy_access(env.tenant(tenant).creator, grants);
+            let access = deploy_access(env.tenants.at(tenant).creator, grants);
             if extras.domain {
-                env.publish_dns(id.as_str());
+                env.shared.dns.publish(id.as_str());
             }
             prepared.path = format!("{base}/deployments");
             prepared.body = Some(json!({
@@ -130,7 +130,7 @@ pub(crate) fn request_for(
             });
         }
         Action::Approve { version, force, .. } => {
-            let id = approval_target(env.tenant(tenant), *version);
+            let id = approval_target(env.tenants.at(tenant), *version);
             prepared.path = format!("{base}/deployments/{id}/approve");
             prepared.body = Some(json!({ "force": force }));
         }
@@ -141,15 +141,16 @@ pub(crate) fn request_for(
         Action::RestoreTenant { .. } => prepared.path = format!("{base}/restore"),
         Action::QueueDeviceAction { device, kind, .. } => {
             let Some(index) = env
-                .tenant(tenant)
+                .tenants
+                .at(tenant)
                 .device_index(DevicePlatform::Android, *device)
             else {
                 return Ok(None);
             };
-            if !env.tenant(tenant).live() {
+            if !env.tenants.at(tenant).live() {
                 return Ok(None);
             }
-            let model = &env.tenant(tenant).devices[index];
+            let model = &env.tenants.at(tenant).devices[index];
             let server = model
                 .server
                 .as_ref()
@@ -165,15 +166,16 @@ pub(crate) fn request_for(
         }
         Action::CancelDeviceAction { device, .. } => {
             let Some(index) = env
-                .tenant(tenant)
+                .tenants
+                .at(tenant)
                 .device_index(DevicePlatform::Android, *device)
             else {
                 return Ok(None);
             };
-            if !env.tenant(tenant).live() {
+            if !env.tenants.at(tenant).live() {
                 return Ok(None);
             }
-            let model = &env.tenant(tenant).devices[index];
+            let model = &env.tenants.at(tenant).devices[index];
             let Some(pending) = model.actions.iter().find(|action| action.pending()) else {
                 return Ok(None);
             };

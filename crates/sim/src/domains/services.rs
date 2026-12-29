@@ -41,7 +41,7 @@ use crate::run::config::{Provider, SERVICES_HOST, SERVICES_URL};
 use crate::run::trace::Action;
 use crate::run::trace::Prepared;
 use crate::seams::source::Prng;
-use crate::state::env::Env;
+use crate::state::Env;
 
 /// This module's part of a world.
 pub(crate) struct ServicesWorld {
@@ -62,7 +62,7 @@ impl ServicesWorld {
     }
 
     pub(crate) async fn send(&self, env: &Env, request: &Prepared) -> Result<Reply, Failure> {
-        env.send(&self.fake, request).await
+        env.requests().send(&self.fake, request).await
     }
 
     pub(crate) fn new(ctx: &Ctx<'_>) -> Self {
@@ -99,8 +99,8 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env, services: &ServicesWorld) -> 
         return None;
     }
     let actor = prng.pick(&Actor::ALL);
-    let replica = prng.below(env.replica_count());
-    let tenant = prng.below(env.tenant_count().max(1));
+    let replica = prng.below(env.replicas.count());
+    let tenant = prng.below(env.tenants.count().max(1));
     Some(Action::Services(match prng.below(100) {
         0..=9 => ServicesAction::Outage {
             down: prng.chance(30),
@@ -157,12 +157,12 @@ impl ServicesWorld {
             ServicesAction::Outage { down } => {
                 self.fake.set_down(*down);
                 if *down {
-                    env.cover("services-outage");
+                    env.observe.cover("services-outage");
                 }
                 Ok(())
             }
             ServicesAction::Disconnect { replica, block } => {
-                let replica = env.replica_slot(*replica);
+                let replica = env.replicas.slot(*replica);
                 let mut cloud = self.fake.cloud();
                 let dropped = cloud.drop_replica(replica);
                 let blocked = *block && cloud.partition(replica);
@@ -170,15 +170,15 @@ impl ServicesWorld {
                 if !dropped && !blocked {
                     return Ok(());
                 }
-                env.cover("replica-disconnected");
+                env.observe.cover("replica-disconnected");
                 Ok(())
             }
             ServicesAction::Reconnect { replica } => {
-                let replica = env.replica_slot(*replica);
+                let replica = env.replicas.slot(*replica);
                 if !self.fake.cloud().reconnect(replica) {
                     return Ok(());
                 }
-                env.cover("replica-unblocked");
+                env.observe.cover("replica-unblocked");
                 Ok(())
             }
             ServicesAction::Dashboard { actor } => self.dashboard_action(env, *actor).await,
@@ -195,7 +195,7 @@ impl ServicesWorld {
                 if !self.fake.cloud().rehost(*hosted) {
                     return Ok(());
                 }
-                env.cover("hosted-changed");
+                env.observe.cover("hosted-changed");
                 Ok(())
             }
         }
@@ -219,7 +219,7 @@ impl ServicesWorld {
         let Some(replica) = sent else {
             return Ok(None);
         };
-        env.settle_connections(&self.fake).await;
+        env.requests().settle_connections(&self.fake).await;
         let outcome = match tokio::time::timeout(crate::infra::cloud::REQUEST_TIMEOUT, answer).await
         {
             Ok(Ok(outcome)) => outcome,
@@ -229,7 +229,7 @@ impl ServicesWorld {
                 CloudOutcome::error("timeout", "The server did not answer in time.")
             }
         };
-        env.settle_connections(&self.fake).await;
+        env.requests().settle_connections(&self.fake).await;
         let after = self.access_fingerprint(env).await?;
         if before != after {
             return Err(Failure::new(
@@ -283,7 +283,9 @@ impl ServicesWorld {
         if env.shared.config.provider != Provider::Mattrax {
             return BTreeMap::new();
         }
-        env.tenants_where(|tenant| tenant.live())
+        env.tenants
+            .iter()
+            .filter(|tenant| tenant.live())
             .filter_map(|tenant| {
                 tenant
                     .active()
@@ -326,7 +328,7 @@ impl ServicesWorld {
         };
         match requested {
             Err(GrantRefused::Down) => {
-                env.cover("services-outage");
+                env.observe.cover("services-outage");
                 Ok(None)
             }
             Err(GrantRefused::Unknown) => Ok(None),
@@ -436,7 +438,7 @@ impl ServicesWorld {
             return Ok(());
         };
         if self.fake.is_down() {
-            env.cover("services-outage");
+            env.observe.cover("services-outage");
             return Ok(());
         }
         if !self.fake.account_active(actor.email().as_str()) {
@@ -447,11 +449,11 @@ impl ServicesWorld {
         for entry in entries {
             match entry.answer {
                 None => {
-                    env.cover("dashboard-offline");
+                    env.observe.cover("dashboard-offline");
                 }
                 Some(tenants) if entry.key == key => {
                     self.judge_access(env, actor, &tenants)?;
-                    env.cover("dashboard-answered");
+                    env.observe.cover("dashboard-answered");
                 }
                 Some(_) => {}
             }
@@ -463,22 +465,22 @@ impl ServicesWorld {
     /// a completed checkout or the portal. Billing needs the server's live
     /// answer that the account holds `billing:manage` on the tenant.
     async fn billing(&mut self, env: &mut Env, actor: Actor, tenant: usize) -> Result<(), Failure> {
-        let Some(index) = env.tenant_slot(tenant) else {
+        let Some(index) = ((tenant) < env.tenants.count()).then_some(tenant) else {
             return Ok(());
         };
         let Some(key) = self.fake.server_key() else {
             return Ok(());
         };
         if self.fake.is_down() {
-            env.cover("services-outage");
+            env.observe.cover("services-outage");
             return Ok(());
         }
         if !self.fake.account_active(actor.email().as_str()) {
             return Ok(());
         }
-        let id = env.tenant(index).id.clone();
+        let id = env.tenants.at(index).id.clone();
         if !self.fake.cloud().hosted(&key) {
-            env.cover("billing-not-hosted");
+            env.observe.cover("billing-not-hosted");
             return Ok(());
         }
         let subscribed = self.fake.cloud().subscribed(&key, id.as_str());
@@ -487,7 +489,7 @@ impl ServicesWorld {
         });
         let allowed = match self.cloud_request(env, request).await? {
             None => {
-                env.cover("billing-not-connected");
+                env.observe.cover("billing-not-connected");
                 return Ok(());
             }
             Some((replica, CloudOutcome::Ok(body))) => {
@@ -516,7 +518,7 @@ impl ServicesWorld {
                         ),
                     ));
                 }
-                env.cover("access-answered");
+                env.observe.cover("access-answered");
                 allowed
             }
             Some((_, CloudOutcome::Error(error))) => {
@@ -531,22 +533,22 @@ impl ServicesWorld {
                         ),
                     ));
                 }
-                env.cover("billing-unreachable");
+                env.observe.cover("billing-unreachable");
                 return Ok(());
             }
         };
         if !allowed {
-            env.cover("billing-refused");
+            env.observe.cover("billing-refused");
             return Ok(());
         }
         if subscribed {
-            env.cover("billing-portal");
+            env.observe.cover("billing-portal");
         } else {
             let now = env.shared.clock.now().unix_timestamp();
             self.fake
                 .cloud()
                 .subscribe(&key, id.as_str(), "active", now);
-            env.cover("subscribed");
+            env.observe.cover("subscribed");
         }
         Ok(())
     }
@@ -589,19 +591,19 @@ impl ServicesWorld {
         });
         send_request(&mut socket, "1", hello).await?;
         self.squatter = Some(socket);
-        env.cover("origin-squatted");
+        env.observe.cover("origin-squatted");
         Ok(())
     }
 
     /// Stripe ends a subscription.
     fn lapse(&mut self, env: &mut Env, tenant: usize) -> Result<(), Failure> {
-        let Some(index) = env.tenant_slot(tenant) else {
+        let Some(index) = ((tenant) < env.tenants.count()).then_some(tenant) else {
             return Ok(());
         };
         let Some(key) = self.fake.server_key() else {
             return Ok(());
         };
-        let id = env.tenant(index).id.clone();
+        let id = env.tenants.at(index).id.clone();
         let now = env.shared.clock.now().unix_timestamp();
         {
             let mut cloud = self.fake.cloud();
@@ -610,7 +612,7 @@ impl ServicesWorld {
             }
             cloud.subscribe(&key, id.as_str(), "canceled", now);
         }
-        env.cover("subscription-lapsed");
+        env.observe.cover("subscription-lapsed");
         Ok(())
     }
 
@@ -621,17 +623,17 @@ impl ServicesWorld {
         let Some(key) = self.fake.server_key() else {
             return Ok(());
         };
-        let replica = env.replica_slot(replica);
-        let state = Arc::clone(&env.replica(replica).state);
+        let replica = env.replicas.slot(replica);
+        let state = Arc::clone(&env.replicas.at(replica).state);
         if !state.cloud.services.status().connected {
-            env.cover("usage-not-connected");
+            env.observe.cover("usage-not-connected");
             return Ok(());
         }
-        for tenant in (0..env.tenant_count()).filter(|tenant| env.tenant(*tenant).live()) {
-            let id = env.tenant(tenant).id.clone();
+        for tenant in (0..env.tenants.count()).filter(|tenant| env.tenants.at(*tenant).live()) {
+            let id = env.tenants.at(tenant).id.clone();
             let reported = mttx_api_backend::jobs::services::report_usage(
                 &state,
-                &env.replica(replica).authority.background(),
+                &env.replicas.at(replica).authority.background(),
                 &id,
             )
             .await;
@@ -656,14 +658,15 @@ impl ServicesWorld {
                 ));
             }
         }
-        env.cover("usage-reported");
+        env.observe.cover("usage-reported");
         Ok(())
     }
 
     /// The tenant's devices that count toward its device limit.
     pub(crate) fn counted(&self, env: &Env, tenant: usize) -> u32 {
         let count = env
-            .tenant(tenant)
+            .tenants
+            .at(tenant)
             .devices
             .iter()
             .filter(|device| device.counted())
@@ -680,19 +683,19 @@ impl ServicesWorld {
         replica: usize,
         tenant: usize,
     ) -> Result<(), Failure> {
-        let Some(index) = env.tenant_slot(tenant) else {
+        let Some(index) = ((tenant) < env.tenants.count()).then_some(tenant) else {
             return Ok(());
         };
-        if env.tenant(index).purged {
+        if env.tenants.at(index).purged {
             return Ok(());
         }
-        let Some(credential) = env.first_credential(actor).cloned() else {
+        let Some(credential) = env.credentials(actor).into_iter().next().cloned() else {
             return Ok(());
         };
-        let replica = env.replica_slot(replica);
-        let id = env.tenant(index).id.clone();
+        let replica = env.replicas.slot(replica);
+        let id = env.tenants.at(index).id.clone();
         let allowed = env.role_of(actor, index) == Some(Role::Administrator);
-        let state = Arc::clone(&env.replica(replica).state);
+        let state = Arc::clone(&env.replicas.at(replica).state);
         let services_on = state.services_enabled();
         let connected = state.cloud.services.status().connected;
         let left = self
@@ -701,15 +704,16 @@ impl ServicesWorld {
             .map_or(0, |key| self.fake.cloud().apns_left(&key));
         let reply = env
             .with_outage(!services_on || !connected || left == 0, async |env| {
-                env.call(
-                    &self.fake,
-                    replica,
-                    Method::POST,
-                    &format!("/api/v1/tenants/{id}/apple/apns/requests"),
-                    Auth::Bearer(&credential),
-                    Some(json!({ "apple_id": "it@example.test" })),
-                )
-                .await
+                env.requests()
+                    .call(
+                        &self.fake,
+                        replica,
+                        Method::POST,
+                        &format!("/api/v1/tenants/{id}/apple/apns/requests"),
+                        Auth::Bearer(&credential),
+                        Some(json!({ "apple_id": "it@example.test" })),
+                    )
+                    .await
             })
             .await;
         let reply = reply?;
@@ -729,15 +733,15 @@ impl ServicesWorld {
         };
         if !allowed {
             crate::reply::expect_denied(&reply, "effective-access")?;
-            env.cover("denied-write");
+            env.observe.cover("denied-write");
         } else if !services_on {
             refused("services-signing-unavailable")?;
         } else if !connected {
             refused("services-unavailable")?;
-            env.cover("apns-not-connected");
+            env.observe.cover("apns-not-connected");
         } else if left == 0 {
             refused("services-unavailable")?;
-            env.cover("apns-rate-limited");
+            env.observe.cover("apns-rate-limited");
         } else {
             crate::reply::expect(&reply, "apns-signing", |status| {
                 (200..300).contains(&status)
@@ -748,7 +752,7 @@ impl ServicesWorld {
                     format!("the signing request returned no plist: {}", reply.body),
                 ));
             }
-            env.cover("apns-signed");
+            env.observe.cover("apns-signed");
         }
         Ok(())
     }
@@ -770,7 +774,8 @@ impl ServicesWorld {
     }
 
     pub(crate) fn services_on(&self, env: &Env, replica: usize) -> bool {
-        env.replica(env.replica_slot(replica))
+        env.replicas
+            .at(env.replicas.slot(replica))
             .state
             .services_enabled()
     }
@@ -828,13 +833,13 @@ impl ServicesWorld {
         self.check_allowance(env).await?;
         self.check_purge_ends_billing(env)?;
         let connected = self.fake.cloud().connected_replicas();
-        let replicas: BTreeSet<usize> = (0..env.replica_count())
-            .filter(|replica| env.replica(*replica).state.services_enabled())
+        let replicas: BTreeSet<usize> = (0..env.replicas.count())
+            .filter(|replica| env.replicas.at(*replica).state.services_enabled())
             .collect();
         if !replicas.is_empty() && connected.is_superset(&replicas) {
-            env.cover("services-connected");
+            env.observe.cover("services-connected");
         } else if !connected.is_empty() {
-            env.cover("services-partly-connected");
+            env.observe.cover("services-partly-connected");
         }
         Ok(())
     }
@@ -879,8 +884,12 @@ impl ServicesWorld {
         let now = env.shared.clock.now().unix_timestamp();
         let previous = self.allowance.take();
         let mut checked = BTreeMap::new();
-        let live: Vec<crate::tenant::model::TenantModel> =
-            env.tenants_where(|tenant| tenant.live()).cloned().collect();
+        let live: Vec<crate::tenant::model::TenantModel> = env
+            .tenants
+            .iter()
+            .filter(|tenant| tenant.live())
+            .cloned()
+            .collect();
         for model in live {
             let id = model.id.clone();
             let counted = env
@@ -899,7 +908,7 @@ impl ServicesWorld {
             drop(cloud);
             checked.insert(model.id.to_string(), (counted, answered));
             if answered && !subscribed && counted >= FREE_DEVICES {
-                env.cover("free-devices-used");
+                env.observe.cover("free-devices-used");
             }
             let Some((since, before)) = previous
                 .as_ref()
@@ -956,7 +965,7 @@ impl ServicesWorld {
             ));
         }
         let connected = self.fake.cloud().connected_replicas();
-        for (index, replica) in env.replicas().enumerate() {
+        for (index, replica) in env.replicas.iter().enumerate() {
             if !replica.state.services_enabled() {
                 continue;
             }
@@ -967,7 +976,8 @@ impl ServicesWorld {
             }
         }
         let enabled = env
-            .replicas()
+            .replicas
+            .iter()
             .any(|replica| replica.state.services_enabled());
         for actor in Actor::ALL.into_iter().filter(|_| enabled) {
             let request = CloudRequest::Access(AccessRequest {
@@ -990,7 +1000,7 @@ impl ServicesWorld {
         self.usage(env, 0)
             .await
             .map_err(|failure| fail(failure.to_string()))?;
-        env.cover("services-converged");
+        env.observe.cover("services-converged");
         Ok(())
     }
 
@@ -1006,11 +1016,11 @@ impl ServicesWorld {
         tenant: usize,
         replica: usize,
     ) -> Result<bool, Failure> {
-        let id = env.tenant(tenant).id.clone();
-        let stored = mttx_api_backend::jobs::services::allowance(&env.replica(0).state, &id)
+        let id = env.tenants.at(tenant).id.clone();
+        let stored = mttx_api_backend::jobs::services::allowance(&env.replicas.at(0).state, &id)
             .await
             .map_err(|error| Failure::new("setup", error))?;
-        let state = &env.replica(env.replica_slot(replica)).state;
+        let state = &env.replicas.at(env.replicas.slot(replica)).state;
         let status = state.cloud.services.status();
         let reachable = state.services_enabled() && status.connected;
         let now = env.shared.clock.now().unix_timestamp();
@@ -1022,7 +1032,7 @@ impl ServicesWorld {
             Some(Allowance::Unlimited) | None if !status.hosted => None,
             _ => match self.fake.server_key().filter(|_| reachable) {
                 Some(key) => {
-                    env.cover("allowance-refreshed-live");
+                    env.observe.cover("allowance-refreshed-live");
                     match self.fake.cloud().allowance(&key, id.as_str(), now) {
                         Allowance::Unlimited => None,
                         Allowance::Hosted(fresh) => fresh.allowed_devices,
@@ -1033,7 +1043,7 @@ impl ServicesWorld {
                         hosted.allowed_devices
                     }
                     Some(Allowance::Hosted(hosted)) => {
-                        env.cover("allowance-expired-offline");
+                        env.observe.cover("allowance-expired-offline");
                         Some(hosted.free_devices)
                     }
                     Some(Allowance::Unlimited) | None => Some(0),

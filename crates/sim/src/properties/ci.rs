@@ -5,7 +5,7 @@ use crate::access::{CiIssuer, CiSubject, Permission};
 use crate::domains::ci::CiWorld;
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Auth, Failure, expect_denied};
-use crate::state::env::Env;
+use crate::state::Env;
 use http::Method;
 
 /// Properties after every step: the unknown issuer is never fetched, and a
@@ -23,9 +23,9 @@ pub(crate) async fn check_ci(
             format!("the server fetched an issuer no tenant names {fetched} times"),
         ));
     }
-    let replica = env.steps() % env.replica_count();
-    for tenant in 0..env.tenant_count() {
-        for grant in env.ci_grants(tenant) {
+    let replica = env.schedule.steps() % env.replicas.count();
+    for tenant in 0..env.tenants.count() {
+        for grant in crate::domains::ci::ci_grants(env, tenant) {
             let CiSubject::Person(actor) = grant.subject else {
                 continue;
             };
@@ -37,24 +37,30 @@ pub(crate) async fn check_ci(
             {
                 continue;
             }
-            let Some(credential) = env.first_credential(actor) else {
+            let Some(credential) = env.credentials(actor).into_iter().next() else {
                 continue;
             };
             let reply = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
                     Method::GET,
-                    &format!("/api/v1/tenants/{}/deployments", env.tenant(tenant).id),
+                    &format!("/api/v1/tenants/{}/deployments", env.tenants.at(tenant).id),
                     Auth::Bearer(credential),
                     None,
                 )
                 .await?;
-            if reply.status == 404 && env.tenant_deleted(tenant).await? {
+            if reply.status == 404
+                && env
+                    .shared
+                    .tenant_deleted(&env.tenants.at(tenant).id)
+                    .await?
+            {
                 continue;
             }
             expect_denied(&reply, "no-cross-kind-identity")?;
-            env.cover("ci-session-not-token");
+            env.observe.cover("ci-session-not-token");
         }
     }
     Ok(())

@@ -4,7 +4,7 @@
 use crate::access::{Actor, Role};
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Auth, Failure, expect, expect_denied};
-use crate::state::env::Env;
+use crate::state::Env;
 use http::Method;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,12 +16,13 @@ pub(crate) async fn check_access(
     env: &mut Env,
     services: &mut ServicesWorld,
 ) -> Result<(), Failure> {
-    for replica in 0..env.replica_count() {
+    for replica in 0..env.replicas.count() {
         for actor in Actor::ALL {
-            let Some(credential) = env.first_credential(actor) else {
+            let Some(credential) = env.credentials(actor).into_iter().next() else {
                 continue;
             };
             let reply = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
@@ -53,23 +54,24 @@ pub(crate) async fn check_access(
             }
         }
     }
-    let denied_replica = env.steps() % env.replica_count();
-    for tenant in 0..env.tenant_count() {
-        let model = &env.tenant(tenant);
+    let denied_replica = env.schedule.steps() % env.replicas.count();
+    for tenant in 0..env.tenants.count() {
+        let model = &env.tenants.at(tenant);
         if !model.live() {
             crate::properties::stored::check_gone(env, services, denied_replica, tenant).await?;
             continue;
         }
-        for replica in 0..env.replica_count() {
+        for replica in 0..env.replicas.count() {
             for actor in Actor::ALL {
                 let is_admin = env.role_of(actor, tenant) == Some(Role::Administrator);
                 if !is_admin && replica != denied_replica {
                     continue;
                 }
-                let Some(credential) = env.first_credential(actor) else {
+                let Some(credential) = env.credentials(actor).into_iter().next() else {
                     continue;
                 };
                 let reply = env
+                    .requests()
                     .call(
                         &services.fake_handle(),
                         replica,
@@ -101,8 +103,9 @@ pub(crate) async fn check_access(
                 }
             }
             let creator = model.creator;
-            if let Some(credential) = env.first_credential(creator) {
+            if let Some(credential) = env.credentials(creator).into_iter().next() {
                 let reply = env
+                    .requests()
                     .call(
                         &services.fake_handle(),
                         replica,
@@ -131,19 +134,20 @@ pub(crate) async fn check_access(
             }
         }
     }
-    for tenant in env.tenants_where(|tenant| tenant.live()) {
+    for tenant in env.tenants.iter().filter(|tenant| tenant.live()) {
         let (Some(id), Some(credential), Some(access)) = (
             tenant.active.and_then(|version| {
                 tenant
                     .deployment(version)
                     .and_then(|deployment| deployment.id.clone())
             }),
-            env.first_credential(tenant.creator),
+            env.credentials(tenant.creator).into_iter().next(),
             tenant.active().map(|deployment| &deployment.access),
         ) else {
             continue;
         };
         let reply = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 denied_replica,
@@ -161,7 +165,7 @@ pub(crate) async fn check_access(
             .into_iter()
             .flatten()
             .filter(|entry| {
-                entry.get("provider").and_then(Value::as_str) == Some(env.people_provider())
+                entry.get("provider").and_then(Value::as_str) == Some(env.shared.people_provider())
             })
             .filter_map(|entry| {
                 let email = ["email", "subject"]

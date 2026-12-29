@@ -5,7 +5,7 @@ use crate::domains::audit::AuditLedger;
 use crate::domains::saml::sso_start_body;
 use crate::domains::services::ServicesWorld;
 use crate::reply::confirmed;
-use crate::state::env::Env;
+use crate::state::Env;
 use crate::tenant::model::{AndroidDevice, DeviceModel, Platform, ServerDevice};
 use android_dm_protocol::{DeviceDescriptor, EncryptedResponse, EnrollmentCompleteResponse};
 use mttx_api_backend::http::sign_in::handoffs::HANDOFF_COOKIE;
@@ -33,7 +33,7 @@ use crate::run::config::{EVIL_ORIGIN, SESSION_COOKIE};
 use crate::run::trace::Prepared;
 use crate::run::trace::{Action, CsrfTarget, EnrollTwist, Job};
 use crate::seams::source::Prng;
-use crate::state::env::Replica;
+use crate::state::Replica;
 use crate::tenant::model::ActionModel;
 
 /// The resolver's host.
@@ -63,21 +63,26 @@ pub(crate) const REQUIRED: &[&str] = &[
 /// Picks a lifecycle, device action, job, restart or cross-site action.
 pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
     let actor = prng.pick(&Actor::ALL);
-    let replica = prng.below(env.replica_count());
-    let tenants = env.tenant_count();
+    let replica = prng.below(env.replicas.count());
+    let tenants = env.tenants.count();
     if tenants == 0 {
         return None;
     }
     let tenant = prng.below(tenants);
     let admin = |prng: &mut Prng| {
         if prng.chance(75) {
-            env.tenant(tenant).creator
+            env.tenants.at(tenant).creator
         } else {
             actor
         }
     };
     let with_devices: Vec<usize> = (0..tenants)
-        .filter(|&index| env.tenant(index).platform_count(DevicePlatform::Android) > 0)
+        .filter(|&index| {
+            env.tenants
+                .at(index)
+                .platform_count(DevicePlatform::Android)
+                > 0
+        })
         .collect();
     Some(match prng.below(100) {
         0..=7 => Action::DeleteTenant {
@@ -99,7 +104,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
             let tenant = prng.pick(&with_devices);
             Action::QueueDeviceAction {
                 actor: if prng.chance(80) {
-                    env.tenant(tenant).creator
+                    env.tenants.at(tenant).creator
                 } else {
                     actor
                 },
@@ -118,7 +123,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
         52..=59 if !with_devices.is_empty() => {
             let tenant = prng.pick(&with_devices);
             Action::CancelDeviceAction {
-                actor: env.tenant(tenant).creator,
+                actor: env.tenants.at(tenant).creator,
                 replica,
                 tenant,
                 device: prng.below(4),
@@ -165,9 +170,10 @@ pub(crate) fn completed(id: &android_dm_protocol::CommandId) -> CommandAck {
 /// Whether the tenant's active configuration makes `actor` an
 /// administrator, deleted or not.
 pub(crate) fn admin_including_deleted(env: &Env, actor: Actor, tenant: usize) -> bool {
-    !env.tenant(tenant).purged
+    !env.tenants.at(tenant).purged
         && env
-            .tenant(tenant)
+            .tenants
+            .at(tenant)
             .active()
             .map(|deployment| &deployment.access)
             .and_then(|access| access.get(&actor))
@@ -175,7 +181,7 @@ pub(crate) fn admin_including_deleted(env: &Env, actor: Actor, tenant: usize) ->
 }
 
 pub(crate) fn tenant_path(env: &Env, tenant: usize) -> String {
-    format!("/api/v1/tenants/{}", env.tenant(tenant).id)
+    format!("/api/v1/tenants/{}", env.tenants.at(tenant).id)
 }
 
 /// Judges a tenant deletion: an administrator's deletes the tenant, anyone
@@ -188,16 +194,16 @@ pub(crate) fn judge_delete(
     let tenant = request.tenant_index();
     if env.role_of(request.actor, tenant) != Some(Role::Administrator) {
         expect_denied(reply, "effective-access")?;
-        if env.tenant(tenant).deleted_at.is_some() {
-            env.cover("delete-deleted-refused");
+        if env.tenants.at(tenant).deleted_at.is_some() {
+            env.observe.cover("delete-deleted-refused");
         }
         return Ok(());
     }
     expect(reply, "tenant-delete", |status| {
         (200..300).contains(&status)
     })?;
-    env.tenant_mut(tenant).deleted_at = Some(env.now_unix());
-    env.cover("tenant-deleted");
+    env.tenants.at_mut(tenant).deleted_at = Some(env.shared.now_unix());
+    env.observe.cover("tenant-deleted");
     Ok(())
 }
 
@@ -212,12 +218,12 @@ pub(crate) fn judge_restore(
         expect_denied(reply, "effective-access")?;
         return Ok(());
     }
-    let Some(deleted_at) = env.tenant(tenant).deleted_at else {
+    let Some(deleted_at) = env.tenants.at(tenant).deleted_at else {
         expect_code(reply, 409, "not-deleted", "tenant-restore")?;
-        env.cover("restore-live-refused");
+        env.observe.cover("restore-live-refused");
         return Ok(());
     };
-    let age = env.now_unix() - deleted_at;
+    let age = env.shared.now_unix() - deleted_at;
     if ok(reply) {
         if age > crate::run::config::RESTORE_WINDOW + 1 {
             return Err(Failure::new(
@@ -225,8 +231,8 @@ pub(crate) fn judge_restore(
                 format!("a tenant deleted {age}s ago was restored"),
             ));
         }
-        env.tenant_mut(tenant).deleted_at = None;
-        env.cover("tenant-restored");
+        env.tenants.at_mut(tenant).deleted_at = None;
+        env.observe.cover("tenant-restored");
     } else if reply.status == 410 && reply.code() == Some("tenant-expired") {
         if age < crate::run::config::RESTORE_WINDOW - 1 {
             return Err(Failure::new(
@@ -237,7 +243,7 @@ pub(crate) fn judge_restore(
                 ),
             ));
         }
-        env.cover("restore-expired");
+        env.observe.cover("restore-expired");
     } else {
         return Err(Failure::new(
             "tenant-restore",
@@ -271,7 +277,9 @@ pub(crate) async fn discover(
 /// The tenant that holds the domain: live, with an active configuration
 /// that claims it.
 pub(crate) fn domain_holder(env: &Env) -> Option<usize> {
-    env.tenant_index_where(|tenant| tenant.live() && tenant.domain)
+    env.tenants
+        .iter()
+        .position(|tenant| tenant.live() && tenant.domain)
 }
 
 pub(crate) async fn enroll_by_domain(
@@ -284,7 +292,7 @@ pub(crate) async fn enroll_by_domain(
     let Some(holder) = domain_holder(env) else {
         let found = discover(env, services, replica, &format!("domain={DOMAIN}")).await?;
         expect_code(&found, 404, "enrollment-not-found", "domains")?;
-        env.cover("domain-unclaimed-refused");
+        env.observe.cover("domain-unclaimed-refused");
         return Ok(());
     };
     let found = discover(env, services, replica, &format!("domain={DOMAIN}")).await?;
@@ -294,11 +302,12 @@ pub(crate) async fn enroll_by_domain(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let android = env
-        .tenant(holder)
+        .tenants
+        .at(holder)
         .active()
         .is_some_and(|deployment| deployment.android);
     let answered = if android {
-        found.status == 200 && found_id.as_deref() == Some(env.tenant(holder).id.as_str())
+        found.status == 200 && found_id.as_deref() == Some(env.tenants.at(holder).id.as_str())
     } else {
         found.status == 409 && found.code() == Some("android-enrollment-disabled")
     };
@@ -309,7 +318,7 @@ pub(crate) async fn enroll_by_domain(
                 "discovery for {DOMAIN} answered {} {}, but {} holds it",
                 found.status,
                 found.body,
-                env.tenant(holder).id
+                env.tenants.at(holder).id
             ),
         ));
     }
@@ -325,12 +334,13 @@ pub(crate) async fn enroll_by_domain(
         true,
     )
     .await?;
-    env.cover("enroll-by-domain");
+    env.observe.cover("enroll-by-domain");
     Ok(())
 }
 
 pub(crate) fn device_index(env: &Env, tenant: usize, device: usize) -> Option<usize> {
-    env.tenant(tenant)
+    env.tenants
+        .at(tenant)
         .device_index(DevicePlatform::Android, device)
 }
 
@@ -349,7 +359,7 @@ pub(crate) async fn judge_queue(
     let allowed = env.role_of(request.actor, tenant) == Some(Role::Administrator);
     let index =
         device_index(env, tenant, device).expect("a queued action names an existing device");
-    let model = env.tenant(tenant).devices[index].clone();
+    let model = env.tenants.at(tenant).devices[index].clone();
     let device_id = model
         .server
         .as_ref()
@@ -364,8 +374,8 @@ pub(crate) async fn judge_queue(
         expect(reply, "device-remove", |status| {
             (200..300).contains(&status)
         })?;
-        env.tenant_mut(tenant).devices.remove(index);
-        env.cover("device-removed");
+        env.tenants.at_mut(tenant).devices.remove(index);
+        env.observe.cover("device-removed");
         return Ok(());
     }
     if !allowed {
@@ -389,14 +399,14 @@ pub(crate) async fn judge_queue(
             .and_then(Value::as_str)
             .ok_or_else(|| Failure::new("device-action", format!("no id in {}", reply.body)))?
             .to_owned();
-        env.tenant_mut(tenant).devices[index]
+        env.tenants.at_mut(tenant).devices[index]
             .actions
             .push(ActionModel {
                 id,
                 kind,
                 state: CommandState::Queued,
             });
-        env.cover("action-queued");
+        env.observe.cover("action-queued");
     } else if reply.status == 409 && reply.code() == Some("action-pending") {
         if !pending {
             return Err(Failure::new(
@@ -407,9 +417,9 @@ pub(crate) async fn judge_queue(
                 ),
             ));
         }
-        env.cover("action-pending");
+        env.observe.cover("action-pending");
     } else if reply.status == 409 && reply.code() == Some("action-unsupported") {
-        env.cover("action-unsupported");
+        env.observe.cover("action-unsupported");
     } else {
         return Err(Failure::new(
             "device-action",
@@ -419,6 +429,7 @@ pub(crate) async fn judge_queue(
     if kind == DeviceActionKind::Unenroll && ok(reply) {
         let device_path = format!("{}/devices/{device_id}", tenant_path(env, tenant));
         let removed = env
+            .requests()
             .call(
                 &services.fake_handle(),
                 request.replica,
@@ -429,7 +440,7 @@ pub(crate) async fn judge_queue(
             )
             .await?;
         expect_code(&removed, 409, "device-still-managed", "device-remove")?;
-        env.cover("remove-managed-refused");
+        env.observe.cover("remove-managed-refused");
     }
     Ok(())
 }
@@ -444,7 +455,7 @@ pub(crate) fn judge_cancel(
     let tenant = request.tenant_index();
     let index =
         device_index(env, tenant, device).expect("a cancelled action names an existing device");
-    let model = &env.tenant(tenant).devices[index];
+    let model = &env.tenants.at(tenant).devices[index];
     let position = model
         .actions
         .iter()
@@ -458,8 +469,9 @@ pub(crate) fn judge_cancel(
     match state {
         CommandState::Queued => {
             expect(reply, "action-cancel", |status| status == 200)?;
-            env.tenant_mut(tenant).devices[index].actions[position].state = CommandState::Cancelled;
-            env.cover("action-cancelled");
+            env.tenants.at_mut(tenant).devices[index].actions[position].state =
+                CommandState::Cancelled;
+            env.observe.cover("action-cancelled");
         }
         _ => {
             if reply.status != 409 {
@@ -471,7 +483,7 @@ pub(crate) fn judge_cancel(
                     ),
                 ));
             }
-            env.cover("cancel-delivered-refused");
+            env.observe.cover("cancel-delivered-refused");
         }
     }
     Ok(())
@@ -488,7 +500,7 @@ pub(crate) async fn device_request(
     path: &str,
     payload: &Value,
 ) -> Result<Reply, Failure> {
-    let model = env.tenant(tenant).devices[index].clone();
+    let model = env.tenants.at(tenant).devices[index].clone();
     let android = model.platform.android();
     let sequence = android.sequence + 1;
     let plaintext =
@@ -515,7 +527,7 @@ pub(crate) async fn device_request(
     );
     let opener = Some((&prepared.response_key, &prepared.context_hash));
     let reply = mdm_bytes(env, services, replica, path, body, opener).await?;
-    env.tenant_mut(tenant).devices[index]
+    env.tenants.at_mut(tenant).devices[index]
         .platform
         .android_mut()
         .sequence = sequence;
@@ -532,7 +544,7 @@ pub(crate) async fn device_leaves(
     index: usize,
 ) -> Result<(), Failure> {
     let acks: Vec<CommandAck> = std::mem::take(
-        &mut env.tenant_mut(tenant).devices[index]
+        &mut env.tenants.at_mut(tenant).devices[index]
             .platform
             .android_mut()
             .acks,
@@ -562,7 +574,7 @@ pub(crate) async fn device_leaves(
     )
     .await?;
     if synced.status == 200 {
-        let device = &mut env.tenant_mut(tenant).devices[index];
+        let device = &mut env.tenants.at_mut(tenant).devices[index];
         for ack in &acks {
             if let Some(action) = device
                 .actions
@@ -594,7 +606,7 @@ pub(crate) async fn device_leaves(
             ),
         ));
     }
-    let device = &mut env.tenant_mut(tenant).devices[index];
+    let device = &mut env.tenants.at_mut(tenant).devices[index];
     device
         .server
         .as_mut()
@@ -605,7 +617,7 @@ pub(crate) async fn device_leaves(
             action.state = CommandState::Completed;
         }
     }
-    env.cover("device-unenrolled");
+    env.observe.cover("device-unenrolled");
     Ok(())
 }
 
@@ -617,7 +629,7 @@ pub(crate) fn judge_command(
     index: usize,
     id: &str,
 ) -> Result<(), Failure> {
-    let device = &env.tenant(tenant).devices[index];
+    let device = &env.tenants.at(tenant).devices[index];
     let device_id = &device
         .server
         .as_ref()
@@ -642,9 +654,9 @@ pub(crate) async fn run_job(
     replica: usize,
     job: Job,
 ) -> Result<(), Failure> {
-    let index = env.replica_slot(replica);
-    let state = Arc::clone(&env.replica(index).state);
-    let background = env.replica(index).authority.background();
+    let index = env.replicas.slot(replica);
+    let state = Arc::clone(&env.replicas.at(index).state);
+    let background = env.replicas.at(index).authority.background();
     match job {
         Job::Purge => {
             mttx_api_backend::jobs::purge::run_once(&state, &background).await;
@@ -652,11 +664,11 @@ pub(crate) async fn run_job(
         }
         Job::Sweep => {
             mttx_api_backend::jobs::sweep::run_once(&state, &background).await;
-            env.cover("job-sweep");
+            env.observe.cover("job-sweep");
         }
         Job::Worker => {
             mttx_api_backend::jobs::worker::run_once(&state, &background).await;
-            env.cover("job-worker");
+            env.observe.cover("job-worker");
         }
     }
     Ok(())
@@ -670,13 +682,13 @@ pub(crate) async fn restart_with_env(
     if env.shared.config.services == ServicesMode::Off {
         return Ok(());
     }
-    let index = env.replica_slot(replica);
-    let (state, authority) = crate::state::env::replica_state(&env.shared, index, services).await?;
+    let index = env.replicas.slot(replica);
+    let (state, authority) = env.shared.replica_state(index, services).await?;
     let services = state.services_enabled();
-    env.replace_replica(index, Replica::new(state, authority, services));
-    env.routers()
-        .set(index, Arc::clone(&env.replica(index).router));
-    env.cover("restart-env");
+    env.replicas
+        .replace(index, Replica::new(state, authority, services));
+    Arc::clone(&env.shared.routers).set(index, Arc::clone(&env.replicas.at(index).router));
+    env.observe.cover("restart-env");
     Ok(())
 }
 
@@ -688,7 +700,7 @@ pub(crate) async fn csrf(
     tenant: usize,
     target: CsrfTarget,
 ) -> Result<(), Failure> {
-    let Some(credential) = env.first_credential(actor).cloned() else {
+    let Some(credential) = env.credentials(actor).into_iter().next().cloned() else {
         return Ok(());
     };
     let refused = |reply: &Reply, what: &str| {
@@ -706,11 +718,12 @@ pub(crate) async fn csrf(
     };
     match target {
         CsrfTarget::Approve => {
-            let Some(tenant) = env.tenant_slot(tenant) else {
+            let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
                 return Ok(());
             };
             let Some(id) = env
-                .tenant(tenant)
+                .tenants
+                .at(tenant)
                 .deployments
                 .last()
                 .and_then(|d| d.id.clone())
@@ -718,6 +731,7 @@ pub(crate) async fn csrf(
                 return Ok(());
             };
             let reply = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
@@ -728,16 +742,17 @@ pub(crate) async fn csrf(
                 )
                 .await?;
             refused(&reply, "approval")?;
-            env.cover("csrf-approve-refused");
+            env.observe.cover("csrf-approve-refused");
         }
         CsrfTarget::DeleteTenant => {
-            let Some(tenant) = env.tenant_slot(tenant) else {
+            let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
                 return Ok(());
             };
-            if env.tenant(tenant).purged {
+            if env.tenants.at(tenant).purged {
                 return Ok(());
             }
             let reply = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
@@ -748,10 +763,11 @@ pub(crate) async fn csrf(
                 )
                 .await?;
             refused(&reply, "tenant delete")?;
-            env.cover("csrf-delete-refused");
+            env.observe.cover("csrf-delete-refused");
         }
         CsrfTarget::SignOut => {
             let reply = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
@@ -763,6 +779,7 @@ pub(crate) async fn csrf(
                 .await?;
             refused(&reply, "sign-out")?;
             let still = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
@@ -778,7 +795,7 @@ pub(crate) async fn csrf(
                     "a cross-site sign-out ended the victim's session",
                 ));
             }
-            env.cover("csrf-signout-refused");
+            env.observe.cover("csrf-signout-refused");
         }
         CsrfTarget::LoginAsAttacker => {
             return login_csrf(env, services, actor, replica).await;
@@ -792,15 +809,16 @@ pub(crate) async fn sso_start(
     services: &ServicesWorld,
     replica: usize,
 ) -> Result<Reply, Failure> {
-    env.browser(
-        &services.fake_handle(),
-        replica,
-        Method::POST,
-        "/internal/auth/sso/start",
-        &[("origin", PUBLIC_URL.to_owned())],
-        Some(sso_start_body(env, None, None)),
-    )
-    .await
+    env.requests()
+        .browser(
+            &services.fake_handle(),
+            replica,
+            Method::POST,
+            "/internal/auth/sso/start",
+            &[("origin", PUBLIC_URL.to_owned())],
+            Some(sso_start_body(env, None, None)),
+        )
+        .await
 }
 
 /// The attacker starts a sign-in, finishes it at the IdP as themself and
@@ -820,7 +838,7 @@ pub(crate) async fn login_csrf(
     let theirs = sso_start(env, services, replica).await?;
     let ours = sso_start(env, services, replica).await?;
     if theirs.status != 303 || ours.status != 303 {
-        if env.idp_down_for(replica) {
+        if env.shared.idp_down_for(&env.replicas, replica) {
             return Ok(());
         }
         return Err(Failure::new(
@@ -854,6 +872,7 @@ pub(crate) async fn login_csrf(
         return Ok(());
     };
     let callback = env
+        .requests()
         .browser(
             &services.fake_handle(),
             replica,
@@ -872,7 +891,7 @@ pub(crate) async fn login_csrf(
             ),
         ));
     }
-    env.cover("csrf-login-refused");
+    env.observe.cover("csrf-login-refused");
     Ok(())
 }
 
@@ -887,7 +906,7 @@ pub(crate) async fn mdm_send(
     body: Bytes,
     opener: Option<(&[u8; 32], &[u8; 32])>,
 ) -> Result<Reply, Failure> {
-    let replica = env.replica_slot(replica);
+    let replica = env.replicas.slot(replica);
     let label = format!("{method} {path} on replica {replica} (management)");
     let uri: http::Uri = format!("https://mdm.test{path}")
         .parse()
@@ -898,13 +917,13 @@ pub(crate) async fn mdm_send(
         http::HeaderValue::from_static("application/json"),
     );
     let response = mttx_api_backend::http::management::handle_request(
-        &env.replica(replica).state,
+        &env.replicas.at(replica).state,
         &method,
         &uri,
         &headers,
         None,
         body,
-        env.replica(replica).authority.clone(),
+        env.replicas.at(replica).authority.clone(),
     )
     .await;
     let status = response.status().as_u16();
@@ -922,7 +941,8 @@ pub(crate) async fn mdm_send(
             .map_err(|error| Failure::new("envelope", format!("{label}: {error:?}")))?;
         text = String::from_utf8_lossy(&opened).into_owned();
     }
-    env.judge(&services.fake_handle(), &label, status, headers, &text)
+    env.requests()
+        .judge(&services.fake_handle(), &label, status, headers, &text)
 }
 
 /// An Android device enrolls by the tenant's token: it starts, `actor`
@@ -943,10 +963,10 @@ pub(crate) async fn enroll_android(
     twist: EnrollTwist,
     by_email: bool,
 ) -> Result<(), Failure> {
-    let Some(tenant) = env.tenant_slot(tenant) else {
+    let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
         return Ok(());
     };
-    let model = &env.tenant(tenant);
+    let model = &env.tenants.at(tenant);
     if model.purged {
         return Ok(());
     }
@@ -1003,7 +1023,7 @@ pub(crate) async fn enroll_android(
                 ),
             ));
         }
-        env.cover("enroll-deleted-refused");
+        env.observe.cover("enroll-deleted-refused");
         return Ok(());
     }
     if by_email
@@ -1021,7 +1041,7 @@ pub(crate) async fn enroll_android(
     }
     if !active.as_ref().is_some_and(|deployment| deployment.android) {
         expect_code(&started, 409, "android-enrollment-disabled", "enrollment")?;
-        env.cover("enrollment-disabled");
+        env.observe.cover("enrollment-disabled");
         return Ok(());
     }
     expect(&started, "enrollment", |status| status == 200)?;
@@ -1045,7 +1065,7 @@ pub(crate) async fn enroll_android(
     if twist == EnrollTwist::CompleteEarly {
         let early = complete(env, services, replica, &id, &session, &start.key).await?;
         expect_code(&early, 409, "handoff-pending", "single-use")?;
-        env.cover("complete-before-handoff");
+        env.observe.cover("complete-before-handoff");
     }
     let role = active
         .as_ref()
@@ -1070,7 +1090,7 @@ pub(crate) async fn enroll_android(
     )
     .await?
     else {
-        env.cover("enroll-sign-in-refused");
+        env.observe.cover("enroll-sign-in-refused");
         return Ok(());
     };
     if !allowed {
@@ -1093,7 +1113,7 @@ pub(crate) async fn enroll_android(
                 ),
             ));
         }
-        env.cover("enroll-not-granted");
+        env.observe.cover("enroll-not-granted");
         return Ok(());
     }
     if !confirmed(&decided) {
@@ -1109,7 +1129,7 @@ pub(crate) async fn enroll_android(
         .as_ref()
         .and_then(|deployment| deployment.max_devices)
         .is_some_and(|max| enrolled >= max as usize);
-    let other = (replica + 1) % env.replica_count();
+    let other = (replica + 1) % env.replicas.count();
     let blocked = services.refused_by_allowance(env, tenant, replica).await?;
     let mixed = !full
         && matches!(
@@ -1121,6 +1141,7 @@ pub(crate) async fn enroll_android(
     let replies = match twist {
         EnrollTwist::ConcurrentComplete => {
             let replies = env
+                .schedule
                 .run_tasks(vec![
                     (
                         format!("complete on replica {replica}"),
@@ -1133,18 +1154,18 @@ pub(crate) async fn enroll_android(
                     ),
                 ])
                 .await?;
-            env.cover("concurrent-completion");
+            env.observe.cover("concurrent-completion");
             replies.into_iter().collect::<Result<Vec<_>, _>>()?
         }
         EnrollTwist::CompleteTwice => {
             let one = complete(env, services, replica, &id, &session, &start.key).await?;
             let two = complete(env, services, other, &id, &session, &start.key).await?;
-            env.cover("completion-retried");
+            env.observe.cover("completion-retried");
             vec![one, two]
         }
         EnrollTwist::AgentCrashAfterPersist => {
             let lost = complete(env, services, replica, &id, &session, &start.key).await?;
-            env.cover("agent-crash-after-persist");
+            env.observe.cover("agent-crash-after-persist");
             let fresh = DeviceKey::generate_from(&*env.shared.entropy);
             let again = complete(env, services, other, &id, &session, &fresh).await?;
             if (200..300).contains(&again.status) {
@@ -1167,14 +1188,14 @@ pub(crate) async fn enroll_android(
         for reply in &replies {
             expect_code(reply, 409, "device-limit-reached", "max-devices")?;
         }
-        env.cover("max-devices-reached");
+        env.observe.cover("max-devices-reached");
         return Ok(());
     }
     if limited {
         for reply in &replies {
             expect_code(reply, 409, "device-limit-reached", "free-devices")?;
         }
-        env.cover("enrollment-limit-reached");
+        env.observe.cover("enrollment-limit-reached");
         return Ok(());
     }
     let replies: Vec<_> = if mixed {
@@ -1190,7 +1211,7 @@ pub(crate) async fn enroll_android(
                 ));
             }
         }
-        env.cover("allowance-differs-by-replica");
+        env.observe.cover("allowance-differs-by-replica");
         replies
             .into_iter()
             .filter(|reply| reply.status == 200)
@@ -1227,7 +1248,7 @@ pub(crate) async fn enroll_android(
                 format!("completion returned {}: {error}", replies[0].body),
             )
         })?;
-    env.tenant_mut(tenant).devices.push(DeviceModel {
+    env.tenants.at_mut(tenant).devices.push(DeviceModel {
         server: Some(ServerDevice {
             id: device,
             state: DeviceState::Enrolled,
@@ -1244,7 +1265,7 @@ pub(crate) async fn enroll_android(
         }),
         actions: Vec::new(),
     });
-    env.cover(if shared {
+    env.observe.cover(if shared {
         "enrolled-shared"
     } else {
         "enrolled-self"
@@ -1276,21 +1297,22 @@ pub(crate) async fn check_in(
     device: usize,
     replay: bool,
 ) -> Result<(), Failure> {
-    let Some(tenant) = env.tenant_slot(tenant) else {
+    let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
         return Ok(());
     };
     let Some(index) = env
-        .tenant(tenant)
+        .tenants
+        .at(tenant)
         .device_index(DevicePlatform::Android, device)
     else {
         return Ok(());
     };
-    let model = env.tenant(tenant).devices[index].clone();
+    let model = env.tenants.at(tenant).devices[index].clone();
     if model.unenrolled() || model.platform.android().abandoned {
         return Ok(());
     }
     let android = model.platform.android();
-    let live = env.tenant(tenant).live();
+    let live = env.tenants.at(tenant).live();
     let sequence = android.sequence + 1;
     let path = format!("{MDM_PREFIX}/sync");
     let request = SyncRequest {
@@ -1335,15 +1357,15 @@ pub(crate) async fn check_in(
                 "deleted-is-gone",
                 format!(
                     "a device of deleted tenant {} synced",
-                    env.tenant(tenant).id
+                    env.tenants.at(tenant).id
                 ),
             ));
         }
-        env.tenant_mut(tenant).devices[index]
+        env.tenants.at_mut(tenant).devices[index]
             .platform
             .android_mut()
             .sequence = sequence;
-        env.cover("deleted-device-refused");
+        env.observe.cover("deleted-device-refused");
         return Ok(());
     }
     if reply.status != 200 {
@@ -1363,7 +1385,7 @@ pub(crate) async fn check_in(
                 format!("a replayed sync envelope was accepted: {}", again.body),
             ));
         }
-        env.cover("replay-refused");
+        env.observe.cover("replay-refused");
     }
     let response: android_dm_protocol::SyncResponse = serde_json::from_value(reply.body.clone())
         .map_err(|error| {
@@ -1375,7 +1397,7 @@ pub(crate) async fn check_in(
     for command in &response.commands {
         judge_command(env, tenant, index, command.id().as_str())?;
     }
-    let stored = &mut env.tenant_mut(tenant).devices[index];
+    let stored = &mut env.tenants.at_mut(tenant).devices[index];
     stored.platform.android_mut().sequence = sequence;
     stored
         .server
@@ -1429,11 +1451,11 @@ pub(crate) async fn check_in(
         }
     }
     if redelivered {
-        env.cover("command-redelivered");
+        env.observe.cover("command-redelivered");
     }
-    env.cover("check-in");
+    env.observe.cover("check-in");
     if !response.commands.is_empty() {
-        env.cover("command-delivered");
+        env.observe.cover("command-delivered");
     }
     if unenroll {
         device_leaves(env, services, replica, tenant, index).await?;
@@ -1483,6 +1505,7 @@ pub(crate) async fn browser_confirm(
 ) -> Result<Option<Reply>, Failure> {
     let origin = ("origin", PUBLIC_URL.to_owned());
     let start = env
+        .requests()
         .browser(
             &services.fake_handle(),
             replica,
@@ -1493,7 +1516,7 @@ pub(crate) async fn browser_confirm(
         )
         .await?;
     if start.status != 303 {
-        if env.idp_down_for(replica) {
+        if env.shared.idp_down_for(&env.replicas, replica) {
             return Ok(None);
         }
         return Err(Failure::new(
@@ -1525,6 +1548,7 @@ pub(crate) async fn browser_confirm(
         return Ok(None);
     };
     let callback = env
+        .requests()
         .browser(
             &services.fake_handle(),
             replica,
@@ -1560,6 +1584,7 @@ pub(crate) async fn browser_confirm(
     };
     if wrong_code_first {
         let wrong = env
+            .requests()
             .browser(
                 &services.fake_handle(),
                 replica,
@@ -1577,6 +1602,7 @@ pub(crate) async fn browser_confirm(
         }
     }
     let decided = env
+        .requests()
         .browser(
             &services.fake_handle(),
             replica,
@@ -1594,6 +1620,7 @@ pub(crate) async fn browser_confirm(
     }
     if confirmed(&decided) {
         let again = env
+            .requests()
             .browser(
                 &services.fake_handle(),
                 replica,

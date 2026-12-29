@@ -5,7 +5,7 @@
 use crate::domains::apple::AppleWorld;
 use crate::domains::apple::reachable;
 use crate::domains::services::ServicesWorld;
-use crate::state::env::Env;
+use crate::state::Env;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::access::Role;
@@ -29,11 +29,11 @@ pub(crate) async fn check_devices(
     replica: usize,
 ) -> Result<(), Failure> {
     if apple.apns.total() > 0 {
-        env.cover("apple-pushed");
+        env.observe.cover("apple-pushed");
     }
     let mut wake_failed = Vec::new();
-    for tenant in 0..env.tenant_count() {
-        let model = &env.tenant(tenant);
+    for tenant in 0..env.tenants.count() {
+        let model = &env.tenants.at(tenant);
         if !model.live() {
             continue;
         }
@@ -49,12 +49,13 @@ pub(crate) async fn check_devices(
         else {
             continue;
         };
-        let Some(credential) = env.first_credential(admin) else {
+        let Some(credential) = env.credentials(admin).into_iter().next() else {
             continue;
         };
         let mut listed = BTreeMap::new();
         for platform in ["android", "apple"] {
             let reply = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
@@ -115,11 +116,13 @@ pub(crate) async fn check_devices(
                 }
                 continue;
             };
-            if device.platform.kind() == DevicePlatform::Apple && reachable(device, env.now_unix())
+            if device.platform.kind() == DevicePlatform::Apple
+                && reachable(device, env.shared.now_unix())
             {
                 apple.declarations_agree(env, replica, device).await?;
             }
             let detail = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
@@ -162,6 +165,7 @@ pub(crate) async fn check_devices(
                 ));
             }
             let actions = env
+                .requests()
                 .call(
                     &services.fake_handle(),
                     replica,
@@ -276,6 +280,7 @@ pub(crate) async fn check_devices(
             }
             if removable == Some(false) {
                 let refused = env
+                    .requests()
                     .call(
                         &services.fake_handle(),
                         replica,
@@ -297,14 +302,14 @@ pub(crate) async fn check_devices(
         }
     }
     for (tenant, index, action_id) in wake_failed {
-        if let Some(action) = env.tenant_mut(tenant).devices[index]
+        if let Some(action) = env.tenants.at_mut(tenant).devices[index]
             .actions
             .iter_mut()
             .find(|action| action.id == action_id)
         {
             action.state = CommandState::Failed;
         }
-        env.cover("apple-sync-wake-failed");
+        env.observe.cover("apple-sync-wake-failed");
     }
     Ok(())
 }

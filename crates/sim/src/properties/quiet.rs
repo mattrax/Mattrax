@@ -7,7 +7,7 @@
 use crate::domains::audit::AuditLedger;
 use crate::domains::services::ServicesWorld;
 use crate::reply::Failure;
-use crate::state::env::Env;
+use crate::state::Env;
 
 /// Drains background work and checks that nothing else is still running.
 pub(crate) async fn quiet(
@@ -15,9 +15,12 @@ pub(crate) async fn quiet(
     services: &ServicesWorld,
     audit: &AuditLedger,
 ) -> Result<(), Failure> {
-    env.settle_connections(&services.fake_handle()).await;
+    env.requests()
+        .settle_connections(&services.fake_handle())
+        .await;
     let connections = env
-        .replicas()
+        .replicas
+        .iter()
         .filter(|replica| !replica.connection.is_finished())
         .count();
     let alive = tokio::runtime::Handle::current()

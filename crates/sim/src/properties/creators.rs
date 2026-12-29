@@ -1,7 +1,7 @@
 //! Tenant creation: a tenant exists only if a creator the server trusts
 //! created it, and the server records that creator.
 
-use crate::state::env::Env;
+use crate::state::Env;
 use mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER;
 
 use crate::access::operator_subject;
@@ -20,16 +20,21 @@ pub(crate) async fn check_creators(env: &Env) -> Result<(), Failure> {
         .map_err(|error| Failure::new("setup", error.to_string()))?;
     let secret = operator_subject();
     let account = env
-        .replicas()
+        .replicas
+        .iter()
         .find_map(|replica| replica.state.mattrax_identity())
         .unwrap_or_default();
     for stored in tenants {
         let id = stored.id.as_str();
-        let expected = if env.is_home(id) {
+        let expected = if env.sign_in.is_home(id) {
             CreatedBy::Secret
         } else {
-            match env.tenant_index_where(|tenant| tenant.id.as_str() == id && !tenant.purged) {
-                Some(index) => env.tenant(index).created_by,
+            match env
+                .tenants
+                .iter()
+                .position(|tenant| tenant.id.as_str() == id && !tenant.purged)
+            {
+                Some(index) => env.tenants.at(index).created_by,
                 None => {
                     return Err(Failure::new(
                         "tenant-creators",

@@ -12,10 +12,8 @@ use crate::domains::services::ServicesWorld;
 use crate::properties;
 use crate::run::config::EVIL_ORIGIN;
 use crate::seams::source::Prng;
-use crate::state::env::Env;
-use crate::state::env::{
-    CliModel, CliSession, MAX_SESSION_AGE, Replica, Session, SessionRef, Shared,
-};
+use crate::state::Env;
+use crate::state::{CliModel, CliSession, MAX_SESSION_AGE, Replica, Session, SessionRef, Shared};
 use crate::tenant::model::Genesis;
 use crate::tenant::model::TenantModel;
 
@@ -183,6 +181,7 @@ impl World {
         let apple = AppleWorld::new(&ctx);
         let ci = CiWorld::new(&ctx);
         let saml = SamlWorld::new(&ctx);
+        let routers = Arc::new(Routers::default());
         let shared = Shared {
             settings,
             storage: Arc::new(mttx_storage::MemoryStorage::default()),
@@ -194,19 +193,20 @@ impl World {
             net,
             config,
             prepare: crate::domains::apple::trust_device_ca,
+            seed,
+            routers: Arc::clone(&routers),
+            dns,
         };
         let services_on = config.services != ServicesMode::Off;
         let mut built = Vec::new();
-        let routers = Arc::new(Routers::default());
         for index in 0..replicas.max(1) {
-            let (state, authority) =
-                crate::state::env::replica_state(&shared, index, services_on).await?;
+            let (state, authority) = shared.replica_state(index, services_on).await?;
             let replica = Replica::new(state, authority, services_on);
             routers.set(index, Arc::clone(&replica.router));
             built.push(replica);
         }
         let mut world = Self {
-            env: Env::new(shared, built, routers, seed, gate, observed, dns),
+            env: Env::new(shared, built, gate, observed),
             _observer: observer,
             audit: AuditLedger::default(),
             in_flight: None,
@@ -217,10 +217,11 @@ impl World {
         };
         world
             .env
+            .requests()
             .settle_connections(&world.services.fake_handle())
             .await;
         if config.provider == Provider::Tenant {
-            world.env.create_home(&world.services.fake_handle()).await?;
+            create_home(&mut world.env, &world.services.fake_handle()).await?;
         }
         for actor in Actor::ALL {
             sign_in(&mut world.env, actor).await?;
@@ -250,28 +251,28 @@ impl World {
 
     /// The requirements this world has reached so far, such as `cross-site-refused`.
     pub(crate) fn arm_crash(&self, after: Option<u32>) {
-        self.env.arm_crash(after);
+        self.env.schedule.arm_crash(after);
     }
 
     pub(crate) fn disarm_crash(&self) -> crate::seams::faults::GateReport {
-        self.env.disarm_crash()
+        self.env.schedule.disarm_crash()
     }
 
     pub(crate) fn set_picker(&self, picker: Box<dyn mttx_machine::sim::Picker>) {
-        self.env.set_picker(picker);
+        self.env.schedule.set_picker(picker);
     }
 
     pub(crate) fn take_schedule_log(&self) -> Vec<(String, usize)> {
-        self.env.take_schedule_log()
+        self.env.schedule.take_schedule_log()
     }
 
     pub fn coverage(&self) -> BTreeSet<&'static str> {
-        self.env.covered_labels()
+        self.env.observe.covered_labels()
     }
 
     /// Whether any replica has seen every `coverage` label the trial needs.
     pub fn replicas(&self) -> usize {
-        self.env.replica_count()
+        self.env.replicas.count()
     }
 
     /// Applies one action, then drains the server's background work. A step
@@ -297,46 +298,48 @@ impl World {
     }
 }
 
-impl Env {
-    /// Creates the home tenant with the operator's setup secret: its genesis names the
-    /// `sso` provider and makes someone who isn't an actor its administrator.
-    pub(crate) async fn create_home(&mut self, fake: &Arc<ServicesFake>) -> Result<(), Failure> {
-        let id = self.replica(0).state.new_id::<TenantId>();
-        let mut config = json!({ "tenant": {
-        "id": id,
-        "name": "Home",
-        "access": [{ "provider": crate::run::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
-    } });
-        config["tenant"]["providers"] = json!([sso_provider()]);
-        let reply = self.browser(fake,
-            0,
-            Method::POST,
-            "/api/v1/tenants",
-            &[],
-            Some(
-                json!({ "tenant_id": id, "name": "Home", "setup_secret": OPERATOR_SECRET, "config": config }),
-            ),
-        )
-        .await?;
-        expect(&reply, "setup", |status| status == 201)?;
-        self.sign_in_tenant = Some(id);
-        Ok(())
-    }
+/// Creates the home tenant with the operator's setup secret: its genesis names the
+/// `sso` provider and makes someone who isn't an actor its administrator.
+pub(crate) async fn create_home(env: &mut Env, fake: &Arc<ServicesFake>) -> Result<(), Failure> {
+    let id = env.replicas.at(0).state.new_id::<TenantId>();
+    let mut config = json!({ "tenant": {
+    "id": id,
+    "name": "Home",
+    "access": [{ "provider": crate::run::config::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
+} });
+    config["tenant"]["providers"] = json!([sso_provider()]);
+    let reply = env.requests().browser(fake,
+        0,
+        Method::POST,
+        "/api/v1/tenants",
+        &[],
+        Some(
+            json!({ "tenant_id": id, "name": "Home", "setup_secret": OPERATOR_SECRET, "config": config }),
+        ),
+    )
+    .await?;
+    expect(&reply, "setup", |status| status == 201)?;
+    env.sign_in.set(id);
+    Ok(())
 }
 
 /// Signs `actor` in at the IdP and creates a DPoP-bound session holding the
 /// IdP's refresh token, as the CLI's device flow does.
 pub(crate) async fn sign_in(env: &mut Env, actor: Actor) -> Result<(), Failure> {
     let Some(refresh) = env.shared.idp.sign_in(actor.email().as_str()) else {
-        env.cover("idp-refused-sign-in");
+        env.observe.cover("idp-refused-sign-in");
         return Ok(());
     };
     let key = DpopKey::generate_from(&*env.shared.entropy);
     let email = actor.email();
-    let state = Arc::clone(&env.replica(0).state);
+    let state = Arc::clone(&env.replicas.at(0).state);
     let claims = json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
-    let identity = sign_in::identity_from_claims(&env.people_identity(), email.as_str(), &claims);
-    let origin = match env.home_tenant() {
+    let identity = sign_in::identity_from_claims(
+        &env.replicas.people_identity(env.shared.config.provider),
+        email.as_str(),
+        &claims,
+    );
+    let origin = match env.sign_in.home_tenant() {
         Some(home) => Origin::Tenant(home, crate::run::config::PROVIDER_ID.to_owned()),
         None => Origin::Mattrax,
     };
@@ -356,9 +359,9 @@ pub(crate) async fn sign_in(env: &mut Env, actor: Actor) -> Result<(), Failure> 
     )
     .await
     .map_err(|error| Failure::new("sign-in", format!("{error:?}")))?;
-    env.remember_secret(secret.clone());
-    env.remember_secret(refresh.clone());
-    env.push_session(
+    env.secrets.remember(secret.clone());
+    env.secrets.remember(refresh.clone());
+    env.sessions.push(
         actor,
         Session {
             credential: Credential { secret, key },
@@ -379,6 +382,7 @@ pub(crate) fn cli_context(
     replica: usize,
 ) -> Context {
     let files = env
+        .clis
         .cli(actor)
         .map(|cli| Arc::clone(&cli.files))
         .unwrap_or_else(|| Arc::new(MemFiles::new(Arc::clone(&env.shared.clock))));
@@ -387,8 +391,8 @@ pub(crate) fn cli_context(
         clock: Arc::clone(&env.shared.clock),
         entropy: Arc::clone(&env.shared.entropy),
         egress: Arc::new(ReplicaEgress {
-            routers: env.routers(),
-            replica: env.replica_slot(replica),
+            routers: Arc::clone(&env.shared.routers),
+            replica: env.replicas.slot(replica),
             host: PUBLIC_HOST,
             services: services_on.then(|| {
                 (
@@ -408,7 +412,7 @@ pub(crate) fn cli_context(
 /// The actor's CLI, made with an empty credentials file if it has none.
 pub(crate) fn cli(env: &mut Env, actor: Actor) -> &mut CliModel {
     let clock = Arc::clone(&env.shared.clock);
-    env.cli_or_insert(actor, || CliModel {
+    env.clis.cli_or_insert(actor, || CliModel {
         files: Arc::new(MemFiles::new(clock)),
         session: None,
         account: false,
@@ -418,11 +422,12 @@ pub(crate) fn cli(env: &mut Env, actor: Actor) -> &mut CliModel {
 /// Whether the actor's CLI holds a device-flow session another request is
 /// refreshing, which answers `503` until it's done.
 pub(crate) fn cli_refreshing(env: &Env, actor: Actor) -> bool {
-    env.cli_session(actor).is_some_and(|session| {
-        env.refreshing(SessionRef {
+    env.clis.session(actor).is_some_and(|session| {
+        SessionRef {
             refresh: &session.refresh,
             secret: &session.secret,
-        })
+        }
+        .refreshing(env)
     })
 }
 
@@ -431,20 +436,22 @@ pub(crate) fn cli_refreshing(env: &Env, actor: Actor) -> bool {
 /// refreshing the CLI's session also makes the step fail with `503`.
 pub(crate) fn cli_disturbed(env: &mut Env, services: &mut ServicesWorld, actor: Actor) -> bool {
     if cli_refreshing(env, actor) {
-        env.cover("cli-session-refreshing");
+        env.observe.cover("cli-session-refreshing");
         return true;
     }
-    env.idp_down_anywhere()
+    env.shared.idp_down_anywhere(&env.replicas)
         || services.fake_handle().is_down()
         || !env.shared.idp.is_active(actor.email().as_str())
 }
 
 /// Fails the step if the CLI saw a server error that no outage explains.
 pub(crate) fn cli_errors(env: &Env) -> Result<(), Failure> {
-    let errors = env.take_errors();
+    let errors = env.shared.routers.take_errors();
     let unexplained: Vec<&String> = errors
         .iter()
-        .filter(|error| !(env.idp_down_anywhere() && error.contains("idp-unavailable")))
+        .filter(|error| {
+            !(env.shared.idp_down_anywhere(&env.replicas) && error.contains("idp-unavailable"))
+        })
         .collect();
     if unexplained.is_empty() {
         Ok(())
@@ -470,7 +477,7 @@ pub(crate) async fn cli_sign_in(
     if account {
         return cli_account_sign_in(env, services, actor, wrong_code).await;
     }
-    if env.cli_session_usable(actor) {
+    if env.clis.session_usable(&*env, actor) {
         return Ok(());
     }
     let tenant_id = match env.shared.config.provider {
@@ -540,7 +547,7 @@ pub(crate) async fn cli_sign_in(
     };
     cli_errors(env)?;
     let Some(reply) = decision? else {
-        env.cover("cli-sign-in-refused");
+        env.observe.cover("cli-sign-in-refused");
         return Ok(());
     };
     let signed = signed.ok_or_else(|| {
@@ -557,7 +564,7 @@ pub(crate) async fn cli_sign_in(
             ));
         }
         judge_replacement(&before, &stored_sessions(&context)?, None)?;
-        env.cover("wrong-code");
+        env.observe.cover("wrong-code");
         return Ok(());
     }
     if !confirmed(&reply) {
@@ -577,7 +584,7 @@ pub(crate) async fn cli_sign_in(
         .map(|(identity, _)| identity.clone())
         .unwrap_or_default();
     if credential.email.as_deref() != Some(actor.email().as_str())
-        || identity != env.people_identity()
+        || identity != env.replicas.people_identity(env.shared.config.provider)
     {
         return Err(Failure::new(
             "cli-identity",
@@ -593,14 +600,14 @@ pub(crate) async fn cli_sign_in(
         .idp
         .latest_grant(actor.email().as_str())
         .ok_or_else(|| Failure::new("cli-sign-in", "the IdP granted nothing"))?;
-    env.remember_secret(credential.token.clone());
-    env.remember_secret(refresh.clone());
+    env.secrets.remember(credential.token.clone());
+    env.secrets.remember(refresh.clone());
     cli(env, actor).session = Some(CliSession {
         refresh,
         secret: credential.token,
         tenant: tenant_id,
     });
-    env.cover("cli-sign-in");
+    env.observe.cover("cli-sign-in");
     Ok(())
 }
 
@@ -614,7 +621,7 @@ pub(crate) async fn cli_account_sign_in(
     wrong_code: bool,
 ) -> Result<(), Failure> {
     if env.shared.config.services == ServicesMode::Off
-        || env.cli_account(actor)
+        || env.clis.account(actor)
         || services.fake_handle().is_down()
         || !services
             .fake_handle()
@@ -648,7 +655,7 @@ pub(crate) async fn cli_account_sign_in(
                 "the CLI signed in to the Mattrax account after the handoff was denied",
             ));
         }
-        env.cover("cli-account-denied");
+        env.observe.cover("cli-account-denied");
         return Ok(());
     }
     let stored = signed.map_err(|error| Failure::new("cli-account", error.to_string()))?;
@@ -661,9 +668,9 @@ pub(crate) async fn cli_account_sign_in(
             ),
         ));
     }
-    env.remember_secret(stored.token.clone());
+    env.secrets.remember(stored.token.clone());
     self::cli(env, actor).account = true;
-    env.cover("cli-account-sign-in");
+    env.observe.cover("cli-account-sign-in");
     Ok(())
 }
 
@@ -676,7 +683,7 @@ pub(crate) async fn cli_list_tenants(
     actor: Actor,
     replica: usize,
 ) -> Result<(), Failure> {
-    let Some(cli) = env.cli(actor) else {
+    let Some(cli) = env.clis.cli(actor) else {
         return Ok(());
     };
     let (session, account) = (cli.session.clone(), cli.account);
@@ -684,7 +691,7 @@ pub(crate) async fn cli_list_tenants(
         return Ok(());
     }
     let mattrax = env.shared.config.provider == Provider::Mattrax;
-    let session_ok = env.cli_session_usable(actor);
+    let session_ok = env.clis.session_usable(&*env, actor);
     let sees = session_ok || (mattrax && account);
     let context = cli_context(env, services, actor, replica);
     let listed = mttx_client::tenants::list_all(&context, PUBLIC_URL, mttx_api::ListState::Active)
@@ -711,9 +718,9 @@ pub(crate) async fn cli_list_tenants(
         ));
     }
     if mattrax && account {
-        env.cover("cli-account-token");
+        env.observe.cover("cli-account-token");
     }
-    env.cover("cli-list");
+    env.observe.cover("cli-list");
     Ok(())
 }
 
@@ -729,13 +736,13 @@ pub(crate) async fn cli_show_tenant(
     replica: usize,
     tenant: usize,
 ) -> Result<(), Failure> {
-    let Some(tenant) = env.tenant_slot(tenant) else {
+    let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
         return Ok(());
     };
-    if !env.tenant(tenant).live() || cli_disturbed(env, services, actor) {
+    if !env.tenants.at(tenant).live() || cli_disturbed(env, services, actor) {
         return Ok(());
     }
-    let id = env.tenant(tenant).id.clone();
+    let id = env.tenants.at(tenant).id.clone();
     cli(env, actor);
     let context = cli_context(env, services, actor, replica);
     let offered = mttx_client::Client::new(PUBLIC_URL, context.clone())
@@ -752,8 +759,8 @@ pub(crate) async fn cli_show_tenant(
         .iter()
         .any(|provider| provider.id == mttx_config_schema::MATTRAX_PROVIDER);
     let stored: BTreeSet<String> = stored_sessions(&context)?.into_keys().collect();
-    let account = env.cli_account(actor);
-    let session_ok = env.cli_session_usable(actor);
+    let account = env.clis.account(actor);
+    let session_ok = env.clis.session_usable(&*env, actor);
     let chosen = mttx_client::select::tenant_client(&context, PUBLIC_URL, &id).await;
     cli_errors(env)?;
     let client = match chosen {
@@ -770,7 +777,7 @@ pub(crate) async fn cli_show_tenant(
                     ),
                 ));
             }
-            env.cover("cli-sign-in-needed");
+            env.observe.cover("cli-sign-in-needed");
             return Ok(());
         }
         Err(error) => {
@@ -794,7 +801,7 @@ pub(crate) async fn cli_show_tenant(
     }
     let through_account = !stored.contains(&identity);
     if through_account {
-        env.cover("cli-account-token");
+        env.observe.cover("cli-account-token");
     }
     let mut renewed = false;
     let mut answered_expired = false;
@@ -844,9 +851,9 @@ pub(crate) async fn cli_show_tenant(
                 format!("the CLI renewed through a Mattrax account it doesn't hold for {id}"),
             ));
         }
-        env.cover("cli-account-renewed");
+        env.observe.cover("cli-account-renewed");
     }
-    let people = identity == env.people_identity();
+    let people = identity == env.replicas.people_identity(env.shared.config.provider);
     let reliable = through_account || (people && (session_ok || (mattrax && account)));
     let readable =
         env.visible(actor).contains(&id) && env.role_of(actor, tenant) == Some(Role::Administrator);
@@ -859,7 +866,7 @@ pub(crate) async fn cli_show_tenant(
             ),
         ));
     }
-    env.cover("cli-tenant-credential");
+    env.observe.cover("cli-tenant-credential");
     Ok(())
 }
 
@@ -873,7 +880,7 @@ pub(crate) async fn cli_sign_out(
     account: bool,
 ) -> Result<(), Failure> {
     if account {
-        if !env.cli_account(actor) {
+        if !env.clis.account(actor) {
             return Ok(());
         }
         let context = cli_context(env, services, actor, replica);
@@ -902,10 +909,10 @@ pub(crate) async fn cli_sign_out(
             ));
         }
         cli(env, actor).account = false;
-        env.cover("cli-account-sign-out");
+        env.observe.cover("cli-account-sign-out");
         return Ok(());
     }
-    if !env.cli_session_usable(actor) {
+    if !env.clis.session_usable(&*env, actor) {
         return Ok(());
     }
     let context = cli_context(env, services, actor, replica);
@@ -918,7 +925,7 @@ pub(crate) async fn cli_sign_out(
         .await
         .map_err(|error| Failure::new("cli", error.to_string()))?;
     cli_errors(env)?;
-    let people = env.people_identity();
+    let people = env.replicas.people_identity(env.shared.config.provider);
     if let Some(error) = signed_out
         .sessions
         .into_iter()
@@ -932,7 +939,7 @@ pub(crate) async fn cli_sign_out(
     }
     cli(env, actor).session = None;
     for (identity, credential) in stored {
-        for other in 0..env.replica_count() {
+        for other in 0..env.replicas.count() {
             let client = mttx_client::Client::with_credential(
                 PUBLIC_URL,
                 cli_context(env, services, actor, other),
@@ -962,7 +969,7 @@ pub(crate) async fn cli_sign_out(
         }
     }
     cli_errors(env)?;
-    env.cover("cli-sign-out");
+    env.observe.cover("cli-sign-out");
     Ok(())
 }
 
@@ -1123,49 +1130,55 @@ pub(crate) async fn act_step(
                     (*wait).min(crate::run::config::MAX_ADVANCE),
                 ))
                 .await;
-                env.load_refresh_claims().await?;
+                env.refresh
+                    .load(&env.replicas.at(0).state, env.shared.clock.now())
+                    .await?;
             }
             refresh_race(env, services, *actor, *index, *replicas).await?
         }
         Action::Restart { replica } => {
             restart_replica(env, *replica).await?;
-            env.cover("restart");
+            env.observe.cover("restart");
         }
         Action::OpenTail => {
             audit.open_tails(env)?;
-            env.cover("tail-open");
+            env.observe.cover("tail-open");
         }
         Action::CloseTail => {
             audit.close_tails();
-            env.cover("tail-closed");
+            env.observe.cover("tail-closed");
         }
         Action::AgeDays { days } => {
             tokio::time::advance(Duration::from_secs((*days).clamp(1, MAX_AGE_DAYS) * 86_400))
                 .await;
-            env.load_refresh_claims().await?;
-            env.cover("aged-out");
+            env.refresh
+                .load(&env.replicas.at(0).state, env.shared.clock.now())
+                .await?;
+            env.observe.cover("aged-out");
         }
         Action::Advance { seconds } => {
             tokio::time::advance(Duration::from_secs(
                 (*seconds).clamp(1, crate::run::config::MAX_ADVANCE),
             ))
             .await;
-            env.load_refresh_claims().await?;
+            env.refresh
+                .load(&env.replicas.at(0).state, env.shared.clock.now())
+                .await?;
         }
     };
     env.shared.background.settle().await;
-    env.advance_step();
+    env.schedule.advance_step();
     Ok(())
 }
 
 /// Rebuilds a replica with empty caches, on the same depot.
 pub(crate) async fn restart_replica(env: &mut Env, replica: usize) -> Result<(), Failure> {
-    let index = env.replica_slot(replica);
-    let services = env.replica(index).services;
-    let (state, authority) = crate::state::env::replica_state(&env.shared, index, services).await?;
-    env.replace_replica(index, Replica::new(state, authority, services));
-    env.routers()
-        .set(index, Arc::clone(&env.replica(index).router));
+    let index = env.replicas.slot(replica);
+    let services = env.replicas.at(index).services;
+    let (state, authority) = env.shared.replica_state(index, services).await?;
+    env.replicas
+        .replace(index, Replica::new(state, authority, services));
+    Arc::clone(&env.shared.routers).set(index, Arc::clone(&env.replicas.at(index).router));
     Ok(())
 }
 
@@ -1180,11 +1193,12 @@ pub(crate) async fn refresh_race(
     replicas: (usize, usize),
 ) -> Result<(), Failure> {
     let candidates: Vec<usize> = env
-        .sessions_of(actor)
+        .sessions
+        .of(actor)
         .into_iter()
         .flatten()
         .enumerate()
-        .filter(|(_, session)| env.age(session.view()) <= MAX_SESSION_AGE)
+        .filter(|(_, session)| session.view().age(env) <= MAX_SESSION_AGE)
         .map(|(position, _)| position)
         .collect();
     if candidates.is_empty() {
@@ -1192,32 +1206,40 @@ pub(crate) async fn refresh_race(
     }
     let position = candidates[index % candidates.len()];
     let Some(session) = env
-        .sessions_of(actor)
+        .sessions
+        .of(actor)
         .and_then(|sessions| sessions.get(position))
         .cloned()
     else {
         return Ok(());
     };
     let view = session.view();
-    let age = env.age(view);
-    let refresh = env.needs_refresh(view);
-    let held = env.refreshing(view);
+    let age = view.age(env);
+    let refresh = view.needs_refresh(env);
+    let held = view.refreshing(env);
     let active = env.shared.idp.is_active(actor.email().as_str());
-    let expected_on = |replica: usize| match (refresh, held, env.idp_down_for(replica), active) {
+    let expected_on = |replica: usize| match (
+        refresh,
+        held,
+        env.shared.idp_down_for(&env.replicas, replica),
+        active,
+    ) {
         (false, ..) => 200,
         (true, true, ..) => 503,
         (true, false, true, _) => 503,
         (true, false, false, true) => 200,
         (true, false, false, false) => 401,
     };
-    let (a, b) = (env.replica_slot(replicas.0), env.replica_slot(replicas.1));
+    let (a, b) = (env.replicas.slot(replicas.0), env.replicas.slot(replicas.1));
     let expected = [expected_on(a), expected_on(b)];
-    let down = env.idp_down_for(a) || env.idp_down_for(b);
+    let down =
+        env.shared.idp_down_for(&env.replicas, a) || env.shared.idp_down_for(&env.replicas, b);
     let replies = env
+        .schedule
         .run_tasks(vec![
             (
                 format!("list tenants on replica-{a}"),
-                Box::pin(env.call(
+                Box::pin(env.requests().call(
                     &services.fake_handle(),
                     a,
                     Method::GET,
@@ -1228,7 +1250,7 @@ pub(crate) async fn refresh_race(
             ),
             (
                 format!("list tenants on replica-{b}"),
-                Box::pin(env.call(
+                Box::pin(env.requests().call(
                     &services.fake_handle(),
                     b,
                     Method::GET,
@@ -1244,7 +1266,7 @@ pub(crate) async fn refresh_race(
         let reply = reply?;
         let lost = refresh && refreshing(&reply);
         if lost {
-            env.cover("session-refreshing");
+            env.observe.cover("session-refreshing");
         }
         let wanted = reply.status == expected && (expected != 503 || held == refreshing(&reply));
         answered |= wanted;
@@ -1267,14 +1289,14 @@ pub(crate) async fn refresh_race(
         ));
     }
     if refresh && !down {
-        env.cover("refresh-race");
+        env.observe.cover("refresh-race");
     }
     if expected.contains(&401)
         && !held
-        && let Some(sessions) = env.sessions_mut(actor)
+        && let Some(sessions) = env.sessions.of_mut(actor)
     {
         let ended = sessions.remove(position);
-        env.end_session(actor, ended.credential);
+        env.revoked.end(actor, ended.credential);
     }
     Ok(())
 }
@@ -1287,7 +1309,8 @@ pub(crate) async fn sign_out(
     index: usize,
 ) -> Result<(), Failure> {
     let usable: Vec<usize> = env
-        .sessions_of(actor)
+        .sessions
+        .of(actor)
         .into_iter()
         .flatten()
         .enumerate()
@@ -1299,10 +1322,12 @@ pub(crate) async fn sign_out(
     }
     let position = usable[index % usable.len()];
     let credential = env
-        .sessions_mut(actor)
+        .sessions
+        .of_mut(actor)
         .map(|sessions| sessions.remove(position).credential)
         .ok_or_else(|| Failure::new("setup", "actor has no sessions"))?;
     let reply = env
+        .requests()
         .call(
             &services.fake_handle(),
             replica,
@@ -1313,8 +1338,8 @@ pub(crate) async fn sign_out(
         )
         .await?;
     expect(&reply, "sign-out", |status| (200..300).contains(&status))?;
-    env.sign_out(actor, credential);
-    env.cover("sign-out");
+    env.revoked.sign_out(actor, credential);
+    env.observe.cover("sign-out");
     Ok(())
 }
 
@@ -1332,13 +1357,14 @@ pub(crate) async fn create_tenant(
     tenant: usize,
     creator: Creator,
 ) -> Result<(), Failure> {
-    let existing = env.tenant_slot(tenant);
-    let id = env.creation_id(tenant);
+    let existing = ((tenant) < env.tenants.count()).then_some(tenant);
+    let id = env.replicas.creation_id(&env.tenants, tenant);
     let Some((body, created_by)) = services.creation(env, saml, actor, replica, creator, &id)?
     else {
         return Ok(());
     };
     let reply = env
+        .requests()
         .browser(
             &services.fake_handle(),
             replica,
@@ -1390,7 +1416,7 @@ pub(crate) async fn judge_creation(
                 format!("tenant {id} exists though its creation answered 503"),
             ));
         }
-        env.cover("services-outage");
+        env.observe.cover("services-outage");
         return Ok(());
     }
     let Some(created_by) = created_by else {
@@ -1402,28 +1428,28 @@ pub(crate) async fn judge_creation(
                 format!("an untrusted grant created tenant {id}"),
             ));
         }
-        env.cover("grant-refused");
+        env.observe.cover("grant-refused");
         if code == "creator-not-allowed" {
-            env.cover("grant-not-allowed");
+            env.observe.cover("grant-not-allowed");
         }
         return Ok(());
     };
     match existing {
         None => {
             expect(reply, "tenant-create", |status| status == 201)?;
-            env.push_tenant(TenantModel::from(Genesis {
+            env.tenants.push(TenantModel::from(Genesis {
                 id: id.to_owned(),
                 deployment: genesis_of(reply)?,
                 creator: actor,
                 created_by: created_by,
             }));
-            env.cover(match created_by {
+            env.observe.cover(match created_by {
                 CreatedBy::Secret => "created-with-secret",
                 CreatedBy::Account(_) => "created-with-services",
             });
             audit.expect_created(env, id, created_by);
         }
-        Some(index) if env.tenant(index).purged => {
+        Some(index) if env.tenants.at(index).purged => {
             expect(reply, "tenant-create", |status| status == 201)?;
             if let Some(key) = services.fake_handle().server_key() {
                 services
@@ -1431,7 +1457,7 @@ pub(crate) async fn judge_creation(
                     .cloud()
                     .forget_purge(&key, id.as_str());
             }
-            *env.tenant_mut(index) = TenantModel::from(Genesis {
+            *env.tenants.at_mut(index) = TenantModel::from(Genesis {
                 id: id.to_owned(),
                 deployment: genesis_of(reply)?,
                 creator: actor,
@@ -1439,17 +1465,17 @@ pub(crate) async fn judge_creation(
             });
             audit.forget(id);
             audit.expect_created(env, id, created_by);
-            env.cover("purged-id-reused");
+            env.observe.cover("purged-id-reused");
         }
-        Some(index) if env.tenant(index).created_by == created_by => {
+        Some(index) if env.tenants.at(index).created_by == created_by => {
             expect(reply, "tenant-create", |status| {
                 (200..300).contains(&status)
             })?;
-            env.cover("tenant-retry");
+            env.observe.cover("tenant-retry");
         }
         Some(_) => {
             expect_code(reply, 409, "tenant-id-taken", "tenant-id-taken")?;
-            env.cover("tenant-id-taken");
+            env.observe.cover("tenant-id-taken");
         }
     }
     Ok(())
@@ -1469,10 +1495,10 @@ pub(crate) async fn concurrent_approve(
     second: u32,
     replicas: (usize, usize),
 ) -> Result<(), Failure> {
-    let Some(tenant) = env.tenant_slot(tenant) else {
+    let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
         return Ok(());
     };
-    let model = &env.tenant(tenant);
+    let model = &env.tenants.at(tenant);
     if !model.live()
         || first == second
         || model.deployment(first).is_none()
@@ -1481,7 +1507,7 @@ pub(crate) async fn concurrent_approve(
         return Ok(());
     }
     let creator = model.creator;
-    let (a, b) = (env.replica_slot(replicas.0), env.replica_slot(replicas.1));
+    let (a, b) = (env.replicas.slot(replicas.0), env.replicas.slot(replicas.1));
     let (Some(first_request), Some(second_request)) = (
         crate::domains::dispatch::request_for(
             env,
@@ -1511,15 +1537,19 @@ pub(crate) async fn concurrent_approve(
         return Ok(());
     };
     let replies = env
+        .schedule
         .run_tasks(vec![
             (
                 format!("approve v{first} on replica {a}"),
-                Box::pin(env.send(&services.fake_handle(), &first_request))
+                Box::pin(env.requests().send(&services.fake_handle(), &first_request))
                     as crate::seams::faults::Task<'_, _>,
             ),
             (
                 format!("approve v{second} on replica {b}"),
-                Box::pin(env.send(&services.fake_handle(), &second_request)),
+                Box::pin(
+                    env.requests()
+                        .send(&services.fake_handle(), &second_request),
+                ),
             ),
         ])
         .await?;
@@ -1533,9 +1563,10 @@ pub(crate) async fn concurrent_approve(
             audit.expect_approval(env, tenant, version);
         }
     }
-    let active_before = env.tenant(tenant).active;
+    let active_before = env.tenants.at(tenant).active;
     let held_elsewhere = env
-        .tenant_indices_where(|other| other.domain && !other.purged)
+        .tenants
+        .indices_where(|other| other.domain && !other.purged)
         .into_iter()
         .any(|index| index != tenant);
     let mut possible = Vec::new();
@@ -1544,7 +1575,8 @@ pub(crate) async fn concurrent_approve(
         let already =
             reply.status == 409 && active_before == Some(version) && code == Some("already-active");
         let claims = env
-            .tenant(tenant)
+            .tenants
+            .at(tenant)
             .deployment(version)
             .is_some_and(|deployment| deployment.extras.domain);
         let taken = reply.status == 409 && code == Some("domain-taken");
@@ -1559,9 +1591,9 @@ pub(crate) async fn concurrent_approve(
         if (200..300).contains(&reply.status) || already {
             possible.push(Some(version));
         } else if taken {
-            env.cover("domain-taken");
+            env.observe.cover("domain-taken");
         } else if refreshing(reply) {
-            env.cover("session-refreshing");
+            env.observe.cover("session-refreshing");
         } else {
             return Err(Failure::new(
                 "concurrent-approve",
@@ -1575,7 +1607,7 @@ pub(crate) async fn concurrent_approve(
     if possible.is_empty() {
         possible.push(active_before);
     }
-    env.cover("concurrent-approve");
+    env.observe.cover("concurrent-approve");
     let observed = observed_active(env, services, a, tenant).await?;
     if !possible.contains(&observed) {
         return Err(Failure::new(
@@ -1586,19 +1618,19 @@ pub(crate) async fn concurrent_approve(
         ));
     }
     let claims = observed
-        .and_then(|version| env.tenant(tenant).deployment(version))
+        .and_then(|version| env.tenants.at(tenant).deployment(version))
         .is_some_and(|deployment| deployment.extras.domain);
     if claims && held_elsewhere {
         return Err(Failure::new(
             "domains",
             format!(
                 "racing approvals left {} on v{observed:?}, which claims a domain another tenant holds",
-                env.tenant(tenant).id
+                env.tenants.at(tenant).id
             ),
         ));
     }
-    env.tenant_mut(tenant).active = observed;
-    env.tenant_mut(tenant).domain = claims;
+    env.tenants.at_mut(tenant).active = observed;
+    env.tenants.at_mut(tenant).domain = claims;
     Ok(())
 }
 
@@ -1608,12 +1640,13 @@ pub(crate) async fn observed_active(
     replica: usize,
     tenant: usize,
 ) -> Result<Option<u32>, Failure> {
-    let creator = env.tenant(tenant).creator;
-    let Some(credential) = env.first_credential(creator) else {
+    let creator = env.tenants.at(tenant).creator;
+    let Some(credential) = env.credentials(creator).into_iter().next() else {
         return Err(Failure::new("setup", "creator has no sessions"));
     };
-    let id = &env.tenant(tenant).id;
+    let id = &env.tenants.at(tenant).id;
     let reply = env
+        .requests()
         .call(
             &services.fake_handle(),
             replica,
@@ -1628,7 +1661,7 @@ pub(crate) async fn observed_active(
         .body
         .pointer("/active_deployment")
         .and_then(Value::as_str)
-        .and_then(|id| env.tenant(tenant).deployment_by_id(id))
+        .and_then(|id| env.tenants.at(tenant).deployment_by_id(id))
         .map(|deployment| deployment.version))
 }
 
@@ -1640,7 +1673,7 @@ pub(crate) async fn cross_site_write(
     tenant: usize,
     index: usize,
 ) -> Result<(), Failure> {
-    let Some(tenant) = env.tenant_slot(tenant) else {
+    let Some(tenant) = ((tenant) < env.tenants.count()).then_some(tenant) else {
         return Ok(());
     };
     let usable = env.credentials(actor);
@@ -1648,9 +1681,9 @@ pub(crate) async fn cross_site_write(
         return Ok(());
     }
     let credential = usable[index % usable.len()].clone();
-    let id = env.tenant(tenant).id.clone();
-    let access = BTreeMap::from([(env.tenant(tenant).creator, Role::Administrator)]);
-    let reply = env.call(&services.fake_handle(),
+    let id = env.tenants.at(tenant).id.clone();
+    let access = BTreeMap::from([(env.tenants.at(tenant).creator, Role::Administrator)]);
+    let reply = env.requests().call(&services.fake_handle(),
             replica,
             Method::POST,
             &format!("/api/v1/tenants/{id}/deployments"),
@@ -1667,7 +1700,7 @@ pub(crate) async fn cross_site_write(
             ),
         ));
     }
-    env.cover("cross-site-refused");
+    env.observe.cover("cross-site-refused");
     Ok(())
 }
 
@@ -1677,7 +1710,10 @@ impl World {
     }
 
     pub(crate) async fn catch_up(&mut self) -> Result<(), Failure> {
-        self.env.load_refresh_claims().await
+        self.env
+            .refresh
+            .load(&self.env.replicas.at(0).state, self.env.shared.clock.now())
+            .await
     }
 
     pub(crate) async fn quiet(&self) -> Result<(), Failure> {
@@ -1699,7 +1735,7 @@ impl World {
     }
 
     pub(crate) fn heal(&mut self) -> Result<(), Failure> {
-        self.env.heal_network();
+        self.env.outage.heal(&self.env.shared.idp);
         self.services.heal_services();
         Ok(())
     }
@@ -1721,7 +1757,7 @@ impl World {
         actions: &[Action],
     ) -> Result<Vec<bool>, Failure> {
         if racing.iter().any(|(_, _, copy)| *copy > 0) {
-            self.env.cover("duplicate-delivery");
+            self.env.observe.cover("duplicate-delivery");
         }
         self.arm_crash(None);
         let raced = crate::actions::race::race(
@@ -1739,7 +1775,7 @@ impl World {
         for ((_, delivery, _), applied) in racing.iter().zip(applied) {
             let lost = applied && delivery.drop_response;
             if lost && report.commits > 0 {
-                self.env.cover("response-dropped-after-commit");
+                self.env.observe.cover("response-dropped-after-commit");
             }
             retry.push(lost);
         }
@@ -1760,33 +1796,40 @@ impl World {
         };
         let msg = msg.clone();
         if copy > 0 {
-            self.env.cover("duplicate-delivery");
+            self.env.observe.cover("duplicate-delivery");
         }
         let timeouts = delivery.calls.contains(&CallFate::TimeOut);
-        self.env.begin_delivery(delivery.calls.clone(), timeouts);
+        self.env
+            .outage
+            .begin(&self.env.shared.net, delivery.calls.clone(), timeouts);
         self.arm_crash(delivery.crash_after_commit);
         let acted = self.act(&msg).await;
         let report = self.disarm_crash();
-        let timed_out = self.env.end_delivery();
+        let timed_out = self.env.outage.end(&self.env.shared.net);
         if report.crashed {
-            self.env.cover("crash-after-commit");
+            self.env.observe.cover("crash-after-commit");
             restart_replica(&mut self.env, destination(&msg).unwrap_or(0)).await?;
-            let created = self.env.resync(self.in_flight.take()).await?;
+            let created =
+                crate::actions::race::resync(&mut self.env, self.in_flight.take()).await?;
             self.audit.expect_resynced(&mut self.env, created);
-            self.env.load_refresh_claims().await?;
+            self.env
+                .refresh
+                .load(&self.env.replicas.at(0).state, self.env.shared.clock.now())
+                .await?;
             return Ok(true);
         }
         match acted {
             Ok(_) if delivery.drop_response => {
                 if report.commits > 0 {
-                    self.env.cover("response-dropped-after-commit");
+                    self.env.observe.cover("response-dropped-after-commit");
                 }
                 Ok(true)
             }
             Ok(_) => Ok(false),
             Err(_) if timed_out => {
-                self.env.cover("call-timed-out");
-                let created = self.env.resync(self.in_flight.take()).await?;
+                self.env.observe.cover("call-timed-out");
+                let created =
+                    crate::actions::race::resync(&mut self.env, self.in_flight.take()).await?;
                 self.audit.expect_resynced(&mut self.env, created);
                 Ok(true)
             }
@@ -1874,15 +1917,20 @@ pub(crate) async fn tick(
             crate::domains::lifecycle::run_job(env, audit, 0, Job::Worker).await?;
         }
         Tick::AndroidCheckIn => {
-            for tenant in 0..env.tenant_count() {
-                for device in 0..env.tenant(tenant).platform_count(DevicePlatform::Android) {
+            for tenant in 0..env.tenants.count() {
+                for device in 0..env
+                    .tenants
+                    .at(tenant)
+                    .platform_count(DevicePlatform::Android)
+                {
                     let Some(index) = env
-                        .tenant(tenant)
+                        .tenants
+                        .at(tenant)
                         .device_index(DevicePlatform::Android, device)
                     else {
                         continue;
                     };
-                    let model = &env.tenant(tenant).devices[index];
+                    let model = &env.tenants.at(tenant).devices[index];
                     if model.unenrolled() || model.platform.android().abandoned {
                         continue;
                     }
