@@ -115,7 +115,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 ));
             }
             let grant = match creation::screen(
-                &state,
+                &state.creation_caps(),
                 grant.as_deref(),
                 setup_secret.as_deref(),
                 &tenant_id,
@@ -124,9 +124,10 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             {
                 Screened::Accepted(grant) => grant,
                 Screened::Refused(error) => return Err(grant_refusal(error)),
-                Screened::Verify(services) => {
-                    services.verify(&state).await.map_err(grant_refusal)?
-                }
+                Screened::Verify(services) => services
+                    .verify(&state.creation_caps())
+                    .await
+                    .map_err(grant_refusal)?,
             };
             let creator = grant.actor(&state.mattrax_identity().unwrap_or_default());
 

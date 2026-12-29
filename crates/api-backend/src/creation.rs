@@ -3,14 +3,17 @@
 //! creation grant signed by Mattrax Cloud Services.
 
 use mttx_authz::{CallerIdentity, Identity};
+use mttx_depot::Depot;
 use mttx_domain::audit::{Credential, RequestOrigin};
-use mttx_domain::{Actor, Email, TenantId};
+use mttx_domain::{Actor, Clock, Email, Entropy, TenantId};
+use mttx_egress::Egress;
 use openidconnect::core::{CoreJsonWebKeySet, CoreJwsSigningAlgorithm};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use crate::oidc::{self, BearerError};
-use crate::state::ApiState;
+use crate::cloud_link::Services;
+use crate::crypto::SecretCrypto;
+use crate::oidc::{self, BearerError, Issuers};
 
 /// The JWT `typ` of a creation grant. ID tokens never carry it, so neither can stand in for the other.
 pub const GRANT_TYPE: &str = "mattrax-tenant-grant+jwt";
@@ -443,19 +446,33 @@ pub struct ServicesGrant<'a> {
     now: i64,
 }
 
+/// What a creation grant is checked against: this server's creators, its Cloud Services
+/// connection, and the keys, clock and network a services grant is verified with.
+pub struct Caps<'a> {
+    pub creators: &'a TenantCreators,
+    pub services_url: Option<&'a str>,
+    pub services: &'a Services,
+    pub depot: &'a Depot,
+    pub crypto: &'a SecretCrypto,
+    pub entropy: &'a dyn Entropy,
+    pub clock: &'a dyn Clock,
+    pub issuers: &'a Issuers,
+    pub egress: &'a dyn Egress,
+}
+
 impl ServicesGrant<'_> {
     /// Verifies the grant's signature with the Cloud Services keys its `kid` names,
     /// its claims, and that this server's creators accept its Mattrax account.
-    pub async fn verify(self, state: &ApiState) -> Result<VerifiedGrant, GrantError> {
+    pub async fn verify(self, caps: &Caps<'_>) -> Result<VerifiedGrant, GrantError> {
         let check = GrantCheck {
             audience: &self.audience,
             tenant: &self.tenant,
             now: self.now,
         };
         let grant = oidc::with_keys(
-            &state.issuers,
-            &*state.egress,
-            state.now(),
+            caps.issuers,
+            caps.egress,
+            caps.clock.now(),
             mttx_egress::Policy::Trusted,
             self.services_url,
             |cached| verify_services_grant(self.token, &cached.keys, self.services_url, check),
@@ -465,10 +482,7 @@ impl ServicesGrant<'_> {
         let Creator::Account { subject, email } = grant.creator() else {
             return Err(GrantError::Malformed);
         };
-        if state
-            .tenant_creators
-            .allows_account(subject, email.as_deref())
-        {
+        if caps.creators.allows_account(subject, email.as_deref()) {
             Ok(grant)
         } else {
             Err(GrantError::NotAllowed)
@@ -479,29 +493,25 @@ impl ServicesGrant<'_> {
 /// Decides the setup secret or the creation grant a request carries, from this
 /// server's configuration, before any signature is verified.
 pub async fn screen<'a>(
-    state: &'a ApiState,
+    caps: &Caps<'a>,
     grant: Option<&'a str>,
     setup_secret: Option<&str>,
     tenant: &TenantId,
 ) -> Screened<'a> {
     match (grant, setup_secret) {
-        (None, Some(secret)) => match verify_secret(&state.tenant_creators, secret, tenant) {
+        (None, Some(secret)) => match verify_secret(caps.creators, secret, tenant) {
             Ok(grant) => Screened::Accepted(grant),
             Err(error) => Screened::Refused(error),
         },
-        (Some(token), None) => screen_services(state, token, tenant).await,
+        (Some(token), None) => screen_services(caps, token, tenant).await,
         _ => Screened::Refused(GrantError::NoCredential),
     }
 }
 
-async fn screen_services<'a>(
-    state: &'a ApiState,
-    token: &'a str,
-    tenant: &TenantId,
-) -> Screened<'a> {
-    let audience = match state
+async fn screen_services<'a>(caps: &Caps<'a>, token: &'a str, tenant: &TenantId) -> Screened<'a> {
+    let audience = match caps
         .services
-        .server_key(&state.depot, &state.crypto, &*state.entropy)
+        .server_key(caps.depot, caps.crypto, caps.entropy)
         .await
     {
         Ok(key) => key.fingerprint(),
@@ -515,8 +525,8 @@ async fn screen_services<'a>(
         return Screened::Refused(GrantError::Malformed);
     };
     match screen_claims(
-        &state.tenant_creators,
-        state.services_url(),
+        caps.creators,
+        caps.services_url,
         issuer,
         text("sub"),
         text("email"),
@@ -526,7 +536,7 @@ async fn screen_services<'a>(
             services_url,
             audience,
             tenant: tenant.clone(),
-            now: state.now().unix_timestamp(),
+            now: caps.clock.now().unix_timestamp(),
         }),
         Err(error) => Screened::Refused(error),
     }

@@ -257,6 +257,21 @@ impl ApiState {
         }
     }
 
+    /// What a creation grant is checked against, for one request.
+    pub fn creation_caps(&self) -> crate::creation::Caps<'_> {
+        crate::creation::Caps {
+            creators: &self.tenant_creators,
+            services_url: self.services_url(),
+            services: &self.services,
+            depot: &self.depot,
+            crypto: &self.crypto,
+            entropy: &*self.entropy,
+            clock: &*self.clock,
+            issuers: &self.issuers,
+            egress: &*self.egress,
+        }
+    }
+
     /// The current time from the injected clock.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
