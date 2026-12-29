@@ -3,17 +3,17 @@
 //! step's background work has drained; the request wrapper (`World::finish`)
 //! judges every response as it arrives; liveness runs once after healing.
 
-mod access;
+pub(crate) mod access;
 
-mod ci;
-mod creators;
-mod devices;
-mod drafts;
-mod liveness;
-mod quiet;
-mod saml;
-mod services;
-mod sessions;
+pub(crate) mod ci;
+pub(crate) mod creators;
+pub(crate) mod devices;
+pub(crate) mod drafts;
+pub(crate) mod liveness;
+pub(crate) mod quiet;
+pub(crate) mod saml;
+pub(crate) mod services;
+pub(crate) mod sessions;
 pub(crate) mod stored;
 
 use crate::base::failure::Failure;
@@ -31,18 +31,18 @@ impl World {
             ));
         }
         self.env.load_refresh_claims().await?;
-        self.check_sessions().await?;
-        self.check_ci().await?;
-        self.check_saml().await?;
-        self.check_core().await?;
-        self.check_committed_objects().await?;
-        self.check_drafts().await?;
-        self.check_creators().await?;
+        sessions::check_sessions(&mut self.env, &mut self.services).await?;
+        ci::check_ci(&mut self.env, &mut self.services, &mut self.ci).await?;
+        saml::check_saml(&mut self.env, &mut self.services, &mut self.saml).await?;
+        stored::check_core(&mut self.env).await?;
+        drafts::check_committed_objects(&self.env).await?;
+        drafts::check_drafts(&mut self.env, &mut self.services).await?;
+        creators::check_creators(&self.env).await?;
         self.services.check_services(&mut self.env).await?;
-        self.check_devices(self.env.steps() % self.env.replica_count())
-            .await?;
+        let replica = self.env.steps() % self.env.replica_count();
+        devices::check_devices(&mut self.env, &mut self.services, &mut self.apple, replica).await?;
         self.audit.check_audit(&mut self.env).await?;
-        self.check_access().await?;
-        self.check_signed_out().await
+        access::check_access(&mut self.env, &mut self.services).await?;
+        sessions::check_signed_out(&self.env, &self.services).await
     }
 }

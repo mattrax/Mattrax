@@ -5,6 +5,9 @@
 //! world checks that no committed deployment loses a file and that no draft is
 //! visible through the API (`properties/drafts.rs`).
 
+use crate::env::Env;
+use crate::saml::SamlWorld;
+use crate::services::ServicesWorld;
 use std::sync::Arc;
 
 use http::Method;
@@ -172,391 +175,385 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
     }))
 }
 
-impl World {
-    pub(crate) async fn act_draft(&mut self, action: &DraftAction) -> Result<(), Failure> {
-        match action {
-            DraftAction::Create {
-                actor,
-                replica,
-                tenant,
-                file,
-                upload,
-                commit,
-            } => {
-                self.create_draft(*actor, *replica, *tenant, *file, *upload, *commit)
-                    .await
-            }
-            DraftAction::Resume {
-                actor,
-                replica,
-                tenant,
-                draft,
-            } => self.resume_draft(*actor, *replica, *tenant, *draft).await,
-            DraftAction::ResumeRacingPurge {
-                actor,
-                replica,
-                tenant,
-                draft,
-                purge,
-            } => {
-                self.resume_racing_purge(*actor, *replica, *tenant, *draft, *purge)
-                    .await
-            }
+pub(crate) async fn act_draft(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    saml: &mut SamlWorld,
+    action: &DraftAction,
+) -> Result<(), Failure> {
+    match action {
+        DraftAction::Create {
+            actor,
+            replica,
+            tenant,
+            file,
+            upload,
+            commit,
+        } => {
+            create_draft(
+                env, services, saml, *actor, *replica, *tenant, *file, *upload, *commit,
+            )
+            .await
         }
+        DraftAction::Resume {
+            actor,
+            replica,
+            tenant,
+            draft,
+        } => resume_draft(env, services, *actor, *replica, *tenant, *draft).await,
+        DraftAction::ResumeRacingPurge {
+            actor,
+            replica,
+            tenant,
+            draft,
+            purge,
+        } => resume_racing_purge(env, services, *actor, *replica, *tenant, *draft, *purge).await,
     }
+}
 
-    /// Whether the server's lifetime for the draft has passed.
-    pub(crate) fn draft_expired(&self, draft: &DraftModel) -> bool {
-        self.env.now_unix() >= draft.created + DRAFT_LIFETIME
+/// Whether the server's lifetime for the draft has passed.
+pub(crate) fn draft_expired(env: &Env, draft: &DraftModel) -> bool {
+    env.now_unix() >= draft.created + DRAFT_LIFETIME
+}
+
+pub(crate) async fn create_draft(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    saml: &mut SamlWorld,
+    actor: Actor,
+    replica: usize,
+    tenant: usize,
+    file: Option<usize>,
+    upload: bool,
+    commit: bool,
+) -> Result<(), Failure> {
+    let Some(tenant) = env.tenant_slot(tenant) else {
+        return Ok(());
+    };
+    let Some(credential) = env.first_credential(actor).cloned() else {
+        return Ok(());
+    };
+    let model = env.tenant(tenant).clone();
+    let Some(active) = model.active_deployment().cloned() else {
+        return Ok(());
+    };
+    let extras = Extras {
+        apple: false,
+        ..active.extras.clone()
+    };
+    let mut config = saml.config_with(
+        env,
+        &model.id,
+        &active.access,
+        active.max_devices,
+        active.android,
+        &extras,
+    );
+    if let Some(index) = file {
+        config["tenant"]["icon"] = file_asset(index);
     }
+    let path = format!("/api/v1/tenants/{}/deployments", model.id);
+    let created = env
+        .call(
+            &services.fake,
+            replica,
+            Method::POST,
+            &path,
+            Auth::Bearer(&credential),
+            Some(json!({ "config": config, "message": "draft" })),
+        )
+        .await?;
+    if !model.live() {
+        expect_denied(&created, "effective-access")?;
+        return Ok(());
+    }
+    if env.role_of(actor, tenant) != Some(Role::Administrator) {
+        expect_denied(&created, "effective-access")?;
+        env.cover("denied-write");
+        return Ok(());
+    }
+    expect(&created, "draft-create", |status| status == 201)?;
+    let draft = DraftModel {
+        id: id_of(&created)?,
+        created: env.now_unix(),
+        deployment: DeploymentModel {
+            version: 0,
+            id: None,
+            access: active.access.clone(),
+            android: active.android,
+            max_devices: active.max_devices,
+            extras,
+        },
+    };
+    if upload {
+        upload_targets(env, services, replica, &created.body).await?;
+    }
+    if !commit {
+        env.cover("draft-abandoned");
+        env.tenant_mut(tenant).drafts.push(draft);
+        return Ok(());
+    }
+    let outcome = commit_draft(env, services, replica, &model.id, &credential, &draft.id).await?;
+    settle(env, tenant, &draft, false, outcome)?;
+    Ok(())
+}
 
-    async fn create_draft(
-        &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        file: Option<usize>,
-        upload: bool,
-        commit: bool,
-    ) -> Result<(), Failure> {
-        let Some(tenant) = self.env.tenant_slot(tenant) else {
-            return Ok(());
-        };
-        let Some(credential) = self.env.first_credential(actor).cloned() else {
-            return Ok(());
-        };
-        let model = self.env.tenant(tenant).clone();
-        let Some(active) = model.active_deployment().cloned() else {
-            return Ok(());
-        };
-        let extras = Extras {
-            apple: false,
-            ..active.extras.clone()
-        };
-        let mut config = self.saml.config_with(
-            &self.env,
-            &model.id,
-            &active.access,
-            active.max_devices,
-            active.android,
-            &extras,
+pub(crate) async fn resume_draft(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    actor: Actor,
+    replica: usize,
+    tenant: usize,
+    draft: usize,
+) -> Result<(), Failure> {
+    let Some(tenant) = env.tenant_slot(tenant) else {
+        return Ok(());
+    };
+    let Some(model) = env.tenant(tenant).drafts.get(draft).cloned() else {
+        return Ok(());
+    };
+    let Some(credential) = env.first_credential(actor).cloned() else {
+        return Ok(());
+    };
+    let tenant_id = env.tenant(tenant).id.clone();
+    if !env.tenant(tenant).live() {
+        let path = format!(
+            "/api/v1/tenants/{tenant_id}/deployments/{}/commit",
+            model.id
         );
-        if let Some(index) = file {
-            config["tenant"]["icon"] = file_asset(index);
-        }
-        let path = format!("/api/v1/tenants/{}/deployments", model.id);
-        let created = self
-            .env
+        let reply = env
             .call(
-                &self.services.fake,
+                &services.fake,
                 replica,
                 Method::POST,
                 &path,
                 Auth::Bearer(&credential),
-                Some(json!({ "config": config, "message": "draft" })),
+                None,
             )
             .await?;
-        if !model.live() {
-            expect_denied(&created, "effective-access")?;
-            return Ok(());
+        expect_denied(&reply, "effective-access")?;
+        return Ok(());
+    }
+    let expired = draft_expired(env, &model);
+    let outcome = commit_draft(env, services, replica, &tenant_id, &credential, &model.id).await?;
+    if settle(env, tenant, &model, expired, outcome)? {
+        env.tenant_mut(tenant).drafts.remove(draft);
+    }
+    Ok(())
+}
+
+/// Commits an abandoned draft while a purge runs on another replica. Both
+/// requests run in one scheduled step, so their order is recorded and replays.
+pub(crate) async fn resume_racing_purge(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    actor: Actor,
+    replica: usize,
+    tenant: usize,
+    draft: usize,
+    purge: usize,
+) -> Result<(), Failure> {
+    let Some(tenant) = env.tenant_slot(tenant) else {
+        return Ok(());
+    };
+    let Some(model) = env.tenant(tenant).drafts.get(draft).cloned() else {
+        return Ok(());
+    };
+    let Some(credential) = env.first_credential(actor).cloned() else {
+        return Ok(());
+    };
+    if !env.tenant(tenant).live() {
+        return resume_draft(env, services, actor, replica, tenant, draft).await;
+    }
+    let tenant_id = env.tenant(tenant).id.clone();
+    let expired = draft_expired(env, &model);
+    let purge_state = Arc::clone(&env.replica(env.replica_slot(purge)).state);
+    let purge_background = env.replica(env.replica_slot(purge)).authority.background();
+    let results: Vec<Option<Outcome>> = {
+        let commit = Box::pin(async {
+            commit_draft(env, services, replica, &tenant_id, &credential, &model.id)
+                .await
+                .map(Some)
+        }) as Task<'_, Result<Option<Outcome>, Failure>>;
+        let sweep = Box::pin(async move {
+            mttx_api_backend::jobs::purge::run_once(&purge_state, &purge_background).await;
+            Ok(None)
+        }) as Task<'_, Result<Option<Outcome>, Failure>>;
+        env.run_tasks(vec![
+            ("commit draft".to_owned(), commit),
+            ("purge".to_owned(), sweep),
+        ])
+        .await?
+        .into_iter()
+        .collect::<Result<_, Failure>>()?
+    };
+    let outcome = results
+        .into_iter()
+        .flatten()
+        .next()
+        .ok_or_else(|| Failure::new("setup", "the racing commit never answered"))?;
+    env.cover("purge-racing-commit");
+    crate::lifecycle::resync_purged(env, false).await?;
+    if settle(env, tenant, &model, expired, outcome)? {
+        env.tenant_mut(tenant).drafts.remove(draft);
+    }
+    Ok(())
+}
+
+/// Judges a draft's commit against the model and records the deployment if
+/// it committed. An expired draft must answer not found; a live one must
+/// commit or report missing files. Returns whether the draft is finished.
+pub(crate) fn settle(
+    env: &mut Env,
+    tenant: usize,
+    draft: &DraftModel,
+    expired: bool,
+    outcome: Outcome,
+) -> Result<bool, Failure> {
+    let label = outcome.label();
+    match (expired, outcome) {
+        (true, Outcome::NotFound) => {
+            env.cover("commit-after-expiry");
+            Ok(true)
         }
-        if self.env.role_of(actor, tenant) != Some(Role::Administrator) {
-            expect_denied(&created, "effective-access")?;
-            self.env.cover("denied-write");
-            return Ok(());
+        (false, Outcome::Committed { reply, rounds }) => {
+            if id_of(&reply)? != draft.id {
+                return Err(Failure::new(
+                    "draft-commit",
+                    format!("committing {} answered with {}", draft.id, reply.body),
+                ));
+            }
+            if rounds > 1 {
+                env.cover("missing-files-converged");
+            }
+            env.cover("draft-committed");
+            env.tenant_mut(tenant)
+                .record_deployment(draft.id.clone(), &draft.deployment);
+            Ok(true)
         }
-        expect(&created, "draft-create", |status| status == 201)?;
-        let draft = DraftModel {
-            id: id_of(&created)?,
-            created: self.env.now_unix(),
-            deployment: DeploymentModel {
-                version: 0,
-                id: None,
-                access: active.access.clone(),
-                android: active.android,
-                max_devices: active.max_devices,
-                extras,
-            },
-        };
-        if upload {
-            self.upload_targets(replica, &created.body).await?;
-        }
-        if !commit {
-            self.env.cover("draft-abandoned");
-            self.env.tenant_mut(tenant).drafts.push(draft);
-            return Ok(());
-        }
-        let outcome = self
-            .commit_draft(replica, &model.id, &credential, &draft.id)
+        (false, Outcome::Missing) => Ok(false),
+        (expired, _) => Err(Failure::new(
+            "draft-commit",
+            format!(
+                "draft {} of tenant {} is {} but its commit was {label}",
+                draft.id,
+                env.tenant(tenant).id,
+                if expired { "expired" } else { "live" },
+            ),
+        )),
+    }
+}
+
+/// Commits a draft as `mttx deployment create` does: on missing files it
+/// refreshes the uploads, uploads again and commits, up to `COMMIT_ROUNDS`.
+pub(crate) async fn commit_draft(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+    tenant: &TenantId,
+    credential: &Credential,
+    id: &DeploymentId,
+) -> Result<Outcome, Failure> {
+    let base = format!("/api/v1/tenants/{tenant}/deployments/{id}");
+    let mut round = 1;
+    loop {
+        let reply = env
+            .call(
+                &services.fake,
+                replica,
+                Method::POST,
+                &format!("{base}/commit"),
+                Auth::Bearer(credential),
+                None,
+            )
             .await?;
-        self.settle(tenant, &draft, false, outcome)?;
-        Ok(())
-    }
-
-    async fn resume_draft(
-        &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        draft: usize,
-    ) -> Result<(), Failure> {
-        let Some(tenant) = self.env.tenant_slot(tenant) else {
-            return Ok(());
-        };
-        let Some(model) = self.env.tenant(tenant).drafts.get(draft).cloned() else {
-            return Ok(());
-        };
-        let Some(credential) = self.env.first_credential(actor).cloned() else {
-            return Ok(());
-        };
-        let tenant_id = self.env.tenant(tenant).id.clone();
-        if !self.env.tenant(tenant).live() {
-            let path = format!(
-                "/api/v1/tenants/{tenant_id}/deployments/{}/commit",
-                model.id
-            );
-            let reply = self
-                .env
-                .call(
-                    &self.services.fake,
-                    replica,
-                    Method::POST,
-                    &path,
-                    Auth::Bearer(&credential),
-                    None,
-                )
-                .await?;
-            expect_denied(&reply, "effective-access")?;
-            return Ok(());
+        if (200..300).contains(&reply.status) {
+            return Ok(Outcome::Committed {
+                reply,
+                rounds: round,
+            });
         }
-        let expired = self.draft_expired(&model);
-        let outcome = self
-            .commit_draft(replica, &tenant_id, &credential, &model.id)
-            .await?;
-        if self.settle(tenant, &model, expired, outcome)? {
-            self.env.tenant_mut(tenant).drafts.remove(draft);
-        }
-        Ok(())
-    }
-
-    /// Commits an abandoned draft while a purge runs on another replica. Both
-    /// requests run in one scheduled step, so their order is recorded and replays.
-    async fn resume_racing_purge(
-        &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        draft: usize,
-        purge: usize,
-    ) -> Result<(), Failure> {
-        let Some(tenant) = self.env.tenant_slot(tenant) else {
-            return Ok(());
-        };
-        let Some(model) = self.env.tenant(tenant).drafts.get(draft).cloned() else {
-            return Ok(());
-        };
-        let Some(credential) = self.env.first_credential(actor).cloned() else {
-            return Ok(());
-        };
-        if !self.env.tenant(tenant).live() {
-            return self.resume_draft(actor, replica, tenant, draft).await;
-        }
-        let tenant_id = self.env.tenant(tenant).id.clone();
-        let expired = self.draft_expired(&model);
-        let purge_state = Arc::clone(&self.env.replica(self.env.replica_slot(purge)).state);
-        let purge_background = self
-            .env
-            .replica(self.env.replica_slot(purge))
-            .authority
-            .background();
-        let results: Vec<Option<Outcome>> = {
-            let world: &World = self;
-            let commit = Box::pin(async {
-                world
-                    .commit_draft(replica, &tenant_id, &credential, &model.id)
-                    .await
-                    .map(Some)
-            }) as Task<'_, Result<Option<Outcome>, Failure>>;
-            let sweep = Box::pin(async move {
-                mttx_api_backend::jobs::purge::run_once(&purge_state, &purge_background).await;
-                Ok(None)
-            }) as Task<'_, Result<Option<Outcome>, Failure>>;
-            world
-                .env
-                .run_tasks(vec![
-                    ("commit draft".to_owned(), commit),
-                    ("purge".to_owned(), sweep),
-                ])
-                .await?
-                .into_iter()
-                .collect::<Result<_, Failure>>()?
-        };
-        let outcome = results
-            .into_iter()
-            .flatten()
-            .next()
-            .ok_or_else(|| Failure::new("setup", "the racing commit never answered"))?;
-        self.env.cover("purge-racing-commit");
-        self.resync_purged(false).await?;
-        if self.settle(tenant, &model, expired, outcome)? {
-            self.env.tenant_mut(tenant).drafts.remove(draft);
-        }
-        Ok(())
-    }
-
-    /// Judges a draft's commit against the model and records the deployment if
-    /// it committed. An expired draft must answer not found; a live one must
-    /// commit or report missing files. Returns whether the draft is finished.
-    fn settle(
-        &mut self,
-        tenant: usize,
-        draft: &DraftModel,
-        expired: bool,
-        outcome: Outcome,
-    ) -> Result<bool, Failure> {
-        let label = outcome.label();
-        match (expired, outcome) {
-            (true, Outcome::NotFound) => {
-                self.env.cover("commit-after-expiry");
-                Ok(true)
+        match reply.code() {
+            Some("missing-files") if round < COMMIT_ROUNDS => {
+                let refreshed = env
+                    .call(
+                        &services.fake,
+                        replica,
+                        Method::POST,
+                        &format!("{base}/uploads"),
+                        Auth::Bearer(credential),
+                        None,
+                    )
+                    .await?;
+                expect(&refreshed, "draft-refresh", |status| {
+                    (200..300).contains(&status)
+                })?;
+                upload_targets(env, services, replica, &refreshed.body).await?;
+                round += 1;
             }
-            (false, Outcome::Committed { reply, rounds }) => {
-                if id_of(&reply)? != draft.id {
-                    return Err(Failure::new(
-                        "draft-commit",
-                        format!("committing {} answered with {}", draft.id, reply.body),
-                    ));
-                }
-                if rounds > 1 {
-                    self.env.cover("missing-files-converged");
-                }
-                self.env.cover("draft-committed");
-                self.env
-                    .tenant_mut(tenant)
-                    .record_deployment(draft.id.clone(), &draft.deployment);
-                Ok(true)
-            }
-            (false, Outcome::Missing) => Ok(false),
-            (expired, _) => Err(Failure::new(
-                "draft-commit",
-                format!(
-                    "draft {} of tenant {} is {} but its commit was {label}",
-                    draft.id,
-                    self.env.tenant(tenant).id,
-                    if expired { "expired" } else { "live" },
-                ),
-            )),
-        }
-    }
-
-    /// Commits a draft as `mttx deployment create` does: on missing files it
-    /// refreshes the uploads, uploads again and commits, up to `COMMIT_ROUNDS`.
-    async fn commit_draft(
-        &self,
-        replica: usize,
-        tenant: &TenantId,
-        credential: &Credential,
-        id: &DeploymentId,
-    ) -> Result<Outcome, Failure> {
-        let base = format!("/api/v1/tenants/{tenant}/deployments/{id}");
-        let mut round = 1;
-        loop {
-            let reply = self
-                .env
-                .call(
-                    &self.services.fake,
-                    replica,
-                    Method::POST,
-                    &format!("{base}/commit"),
-                    Auth::Bearer(credential),
-                    None,
-                )
-                .await?;
-            if (200..300).contains(&reply.status) {
-                return Ok(Outcome::Committed {
-                    reply,
-                    rounds: round,
-                });
-            }
-            match reply.code() {
-                Some("missing-files") if round < COMMIT_ROUNDS => {
-                    let refreshed = self
-                        .env
-                        .call(
-                            &self.services.fake,
-                            replica,
-                            Method::POST,
-                            &format!("{base}/uploads"),
-                            Auth::Bearer(credential),
-                            None,
-                        )
-                        .await?;
-                    expect(&refreshed, "draft-refresh", |status| {
-                        (200..300).contains(&status)
-                    })?;
-                    self.upload_targets(replica, &refreshed.body).await?;
-                    round += 1;
-                }
-                Some("missing-files") => return Ok(Outcome::Missing),
-                Some("deployment-not-found") => return Ok(Outcome::NotFound),
-                Some("draft-incomplete") => return Ok(Outcome::Incomplete),
-                _ => {
-                    return Err(Failure::new(
-                        "draft-commit",
-                        format!("committing {id} returned {} {}", reply.status, reply.body),
-                    ));
-                }
+            Some("missing-files") => return Ok(Outcome::Missing),
+            Some("deployment-not-found") => return Ok(Outcome::NotFound),
+            Some("draft-incomplete") => return Ok(Outcome::Incomplete),
+            _ => {
+                return Err(Failure::new(
+                    "draft-commit",
+                    format!("committing {id} returned {} {}", reply.status, reply.body),
+                ));
             }
         }
     }
+}
 
-    /// Uploads the whole files a draft's reply asks for, through the blob route
-    /// the server signs when its storage can't presign.
-    async fn upload_targets(&self, replica: usize, body: &Value) -> Result<(), Failure> {
-        let targets = body
-            .get("uploads")
-            .and_then(Value::as_array)
-            .cloned()
+/// Uploads the whole files a draft's reply asks for, through the blob route
+/// the server signs when its storage can't presign.
+pub(crate) async fn upload_targets(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+    body: &Value,
+) -> Result<(), Failure> {
+    let targets = body
+        .get("uploads")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for target in targets {
+        if target.get("kind").and_then(Value::as_str) != Some("single") {
+            return Err(Failure::new("setup", "the world uploads whole files only"));
+        }
+        let sha256 = target.get("sha256").cloned().unwrap_or(Value::Null);
+        let bytes = bytes_of(&sha256).ok_or_else(|| {
+            Failure::new(
+                "draft-upload",
+                format!("the server asked for {sha256}, which the world doesn't have"),
+            )
+        })?;
+        let url = target
+            .get("url")
+            .and_then(Value::as_str)
             .unwrap_or_default();
-        for target in targets {
-            if target.get("kind").and_then(Value::as_str) != Some("single") {
-                return Err(Failure::new("setup", "the world uploads whole files only"));
-            }
-            let sha256 = target.get("sha256").cloned().unwrap_or(Value::Null);
-            let bytes = bytes_of(&sha256).ok_or_else(|| {
-                Failure::new(
-                    "draft-upload",
-                    format!("the server asked for {sha256}, which the world doesn't have"),
-                )
-            })?;
-            let url = target
-                .get("url")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let path = url.strip_prefix(PUBLIC_URL).ok_or_else(|| {
-                Failure::new(
-                    "setup",
-                    format!("upload URL {url} isn't on the public host"),
-                )
-            })?;
-            let replica = self.env.replica_slot(replica);
-            let label = format!("PUT {path} on replica {replica}");
-            let request: TestRequest<'_> =
-                TestRequest::new(&*self.env.replica(replica).router, Method::PUT, path)
-                    .body(bytes.to_vec());
-            let response = request.send().await;
-            let text = response.text();
-            let reply = self.env.judge(
-                &self.services.fake,
-                &label,
-                response.status.as_u16(),
-                response.headers,
-                &text,
-            )?;
-            expect(&reply, "draft-upload", |status| {
-                (200..300).contains(&status)
-            })?;
-        }
-        Ok(())
+        let path = url.strip_prefix(PUBLIC_URL).ok_or_else(|| {
+            Failure::new(
+                "setup",
+                format!("upload URL {url} isn't on the public host"),
+            )
+        })?;
+        let replica = env.replica_slot(replica);
+        let label = format!("PUT {path} on replica {replica}");
+        let request: TestRequest<'_> =
+            TestRequest::new(&*env.replica(replica).router, Method::PUT, path).body(bytes.to_vec());
+        let response = request.send().await;
+        let text = response.text();
+        let reply = env.judge(
+            &services.fake,
+            &label,
+            response.status.as_u16(),
+            response.headers,
+            &text,
+        )?;
+        expect(&reply, "draft-upload", |status| {
+            (200..300).contains(&status)
+        })?;
     }
+    Ok(())
 }

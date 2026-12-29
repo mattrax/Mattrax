@@ -84,7 +84,7 @@ fn draft_expiry(world: &World, replica: usize) -> Vec<Action> {
             commit: false,
         })];
     };
-    if !world.draft_expired(draft) {
+    if !crate::drafts::draft_expired(&world.env, draft) {
         return vec![Action::Advance {
             seconds: crate::world::MAX_ADVANCE,
         }];
@@ -307,14 +307,15 @@ fn domain(world: &World, replica: usize) -> Vec<Action> {
         match tenant {
             None => steps.push(create(world, *actor, replica)),
             Some(tenant)
-                if claimable(*tenant).is_none() && world.domain_holder() != Some(*tenant) =>
+                if claimable(*tenant).is_none()
+                    && crate::lifecycle::domain_holder(&world.env) != Some(*tenant) =>
             {
                 steps.push(claim(*actor, *tenant));
             }
             Some(_) => {}
         }
     }
-    let holder = world.domain_holder();
+    let holder = crate::lifecycle::domain_holder(&world.env);
     for (actor, tenant) in tenants {
         let Some(tenant) = tenant else { continue };
         if holder.is_none() || holder.is_some_and(|holder| holder != tenant) {

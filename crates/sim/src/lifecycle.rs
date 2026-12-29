@@ -5,6 +5,9 @@
     reason = "the resolver's lock guards plain data and is never held across an await"
 )]
 
+use crate::audit::AuditLedger;
+use crate::env::Env;
+use crate::services::ServicesWorld;
 use std::sync::Arc;
 
 use android_dm_policy::{DeviceFacts, ManagementMode};
@@ -152,739 +155,6 @@ fn ok(reply: &Reply) -> bool {
     (200..300).contains(&reply.status)
 }
 
-impl World {
-    /// Whether the tenant's active configuration makes `actor` an
-    /// administrator, deleted or not.
-    fn admin_including_deleted(&self, actor: Actor, tenant: usize) -> bool {
-        !self.env.tenant(tenant).purged
-            && self
-                .env
-                .tenant(tenant)
-                .active_access()
-                .and_then(|access| access.get(&actor))
-                == Some(&Role::Administrator)
-    }
-
-    fn tenant_path(&self, tenant: usize) -> String {
-        format!("/api/v1/tenants/{}", self.env.tenant(tenant).id)
-    }
-
-    /// Judges a tenant deletion: an administrator's deletes the tenant, anyone
-    /// else's is denied.
-    pub(crate) fn judge_delete(
-        &mut self,
-        request: &Prepared,
-        reply: &Reply,
-    ) -> Result<(), Failure> {
-        let tenant = request.tenant_index();
-        if self.env.role_of(request.actor, tenant) != Some(Role::Administrator) {
-            expect_denied(reply, "effective-access")?;
-            if self.env.tenant(tenant).deleted_at.is_some() {
-                self.env.cover("delete-deleted-refused");
-            }
-            return Ok(());
-        }
-        expect(reply, "tenant-delete", |status| {
-            (200..300).contains(&status)
-        })?;
-        self.env.tenant_mut(tenant).deleted_at = Some(self.env.now_unix());
-        self.env.cover("tenant-deleted");
-        Ok(())
-    }
-
-    /// Judges a tenant restore against the window it can be restored in.
-    pub(crate) fn judge_restore(
-        &mut self,
-        request: &Prepared,
-        reply: &Reply,
-    ) -> Result<(), Failure> {
-        let tenant = request.tenant_index();
-        if !self.admin_including_deleted(request.actor, tenant) {
-            expect_denied(reply, "effective-access")?;
-            return Ok(());
-        }
-        let Some(deleted_at) = self.env.tenant(tenant).deleted_at else {
-            expect_code(reply, 409, "not-deleted", "tenant-restore")?;
-            self.env.cover("restore-live-refused");
-            return Ok(());
-        };
-        let age = self.env.now_unix() - deleted_at;
-        if ok(reply) {
-            if age > RESTORE_WINDOW + 1 {
-                return Err(Failure::new(
-                    "restore-window",
-                    format!("a tenant deleted {age}s ago was restored"),
-                ));
-            }
-            self.env.tenant_mut(tenant).deleted_at = None;
-            self.env.cover("tenant-restored");
-        } else if reply.status == 410 && reply.code() == Some("tenant-expired") {
-            if age < RESTORE_WINDOW - 1 {
-                return Err(Failure::new(
-                    "restore-window",
-                    format!(
-                        "a tenant deleted {age}s ago couldn't be restored: {}",
-                        reply.body
-                    ),
-                ));
-            }
-            self.env.cover("restore-expired");
-        } else {
-            return Err(Failure::new(
-                "tenant-restore",
-                format!(
-                    "restoring a tenant deleted {age}s ago returned {} {}",
-                    reply.status, reply.body
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    async fn discover(&self, replica: usize, query: &str) -> Result<Reply, Failure> {
-        self.mdm_send(
-            replica,
-            Method::GET,
-            &format!("{WELL_KNOWN_ENROLLMENT}?{query}"),
-            Bytes::new(),
-            None,
-        )
-        .await
-    }
-
-    /// The tenant that holds the domain: live, with an active configuration
-    /// that claims it.
-    pub(crate) fn domain_holder(&self) -> Option<usize> {
-        self.env
-            .tenant_index_where(|tenant| tenant.live() && tenant.domain)
-    }
-
-    pub(crate) async fn enroll_by_domain(
-        &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-    ) -> Result<(), Failure> {
-        let Some(holder) = self.domain_holder() else {
-            let found = self.discover(replica, &format!("domain={DOMAIN}")).await?;
-            expect_code(&found, 404, "enrollment-not-found", "domains")?;
-            self.env.cover("domain-unclaimed-refused");
-            return Ok(());
-        };
-        let found = self.discover(replica, &format!("domain={DOMAIN}")).await?;
-        let found_id = found
-            .body
-            .get("tenant_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let android = self
-            .env
-            .tenant(holder)
-            .active_deployment()
-            .is_some_and(|deployment| deployment.android);
-        let answered = if android {
-            found.status == 200 && found_id.as_deref() == Some(self.env.tenant(holder).id.as_str())
-        } else {
-            found.status == 409 && found.code() == Some("android-enrollment-disabled")
-        };
-        if !answered {
-            return Err(Failure::new(
-                "domains",
-                format!(
-                    "discovery for {DOMAIN} answered {} {}, but {} holds it",
-                    found.status,
-                    found.body,
-                    self.env.tenant(holder).id
-                ),
-            ));
-        }
-        let _ = tenant;
-        self.enroll_android(actor, replica, holder, false, EnrollTwist::None, true)
-            .await?;
-        self.env.cover("enroll-by-domain");
-        Ok(())
-    }
-
-    fn device_index(&self, tenant: usize, device: usize) -> Option<usize> {
-        self.env
-            .tenant(tenant)
-            .device_index(DevicePlatform::Android, device)
-    }
-
-    /// Judges a device action's reply. A removal request, which the request
-    /// builder makes for an unenroll of a device already unenrolled, removes the
-    /// device; any other reply is judged against the one-pending rule.
-    pub(crate) async fn judge_queue(
-        &mut self,
-        request: &Prepared,
-        reply: &Reply,
-        device: usize,
-        kind: DeviceActionKind,
-    ) -> Result<(), Failure> {
-        let tenant = request.tenant_index();
-        let allowed = self.env.role_of(request.actor, tenant) == Some(Role::Administrator);
-        let index = self
-            .device_index(tenant, device)
-            .expect("a queued action names an existing device");
-        let model = self.env.tenant(tenant).devices[index].clone();
-        let device_id = model
-            .server()
-            .expect("an enrolled device has a server row")
-            .id
-            .clone();
-        if request.method == Method::DELETE {
-            if !allowed {
-                expect_denied(reply, "effective-access")?;
-                return Ok(());
-            }
-            expect(reply, "device-remove", |status| {
-                (200..300).contains(&status)
-            })?;
-            self.env.tenant_mut(tenant).devices.remove(index);
-            self.env.cover("device-removed");
-            return Ok(());
-        }
-        if !allowed {
-            expect_denied(reply, "effective-access")?;
-            return Ok(());
-        }
-        let pending = model
-            .actions
-            .iter()
-            .any(|action| action.kind == kind && action.pending());
-        if ok(reply) {
-            if pending {
-                return Err(Failure::new(
-                    "one-pending-action",
-                    format!("a second pending {kind:?} action was queued on {device_id}"),
-                ));
-            }
-            let id = reply
-                .body
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Failure::new("device-action", format!("no id in {}", reply.body)))?
-                .to_owned();
-            self.env.tenant_mut(tenant).devices[index]
-                .actions
-                .push(ActionModel {
-                    id,
-                    kind,
-                    state: CommandState::Queued,
-                });
-            self.env.cover("action-queued");
-        } else if reply.status == 409 && reply.code() == Some("action-pending") {
-            if !pending {
-                return Err(Failure::new(
-                    "one-pending-action",
-                    format!(
-                        "queueing {kind:?} on {device_id} was refused as pending, the model has none: {}",
-                        reply.body
-                    ),
-                ));
-            }
-            self.env.cover("action-pending");
-        } else if reply.status == 409 && reply.code() == Some("action-unsupported") {
-            self.env.cover("action-unsupported");
-        } else {
-            return Err(Failure::new(
-                "device-action",
-                format!("queueing {kind:?} returned {} {}", reply.status, reply.body),
-            ));
-        }
-        if kind == DeviceActionKind::Unenroll && ok(reply) {
-            let device_path = format!("{}/devices/{device_id}", self.tenant_path(tenant));
-            let removed = self
-                .env
-                .call(
-                    &self.services.fake,
-                    request.replica,
-                    Method::DELETE,
-                    &device_path,
-                    Auth::Bearer(&request.credential),
-                    None,
-                )
-                .await?;
-            expect_code(&removed, 409, "device-still-managed", "device-remove")?;
-            self.env.cover("remove-managed-refused");
-        }
-        Ok(())
-    }
-
-    /// Judges a cancellation: a queued action is cancelled, a delivered one is refused.
-    pub(crate) fn judge_cancel(
-        &mut self,
-        request: &Prepared,
-        reply: &Reply,
-        device: usize,
-    ) -> Result<(), Failure> {
-        let tenant = request.tenant_index();
-        let index = self
-            .device_index(tenant, device)
-            .expect("a cancelled action names an existing device");
-        let model = &self.env.tenant(tenant).devices[index];
-        let position = model
-            .actions
-            .iter()
-            .position(ActionModel::pending)
-            .expect("a cancelled action has a pending action");
-        let state = model.actions[position].state;
-        if self.env.role_of(request.actor, tenant) != Some(Role::Administrator) {
-            expect_denied(reply, "effective-access")?;
-            return Ok(());
-        }
-        match state {
-            CommandState::Queued => {
-                expect(reply, "action-cancel", |status| status == 200)?;
-                self.env.tenant_mut(tenant).devices[index].actions[position].state =
-                    CommandState::Cancelled;
-                self.env.cover("action-cancelled");
-            }
-            _ => {
-                if reply.status != 409 {
-                    return Err(Failure::new(
-                        "action-cancel",
-                        format!(
-                            "cancelling a delivered action returned {} {}",
-                            reply.status, reply.body
-                        ),
-                    ));
-                }
-                self.env.cover("cancel-delivered-refused");
-            }
-        }
-        Ok(())
-    }
-
-    /// Sends a sealed management request from an enrolled device and returns
-    /// the opened reply.
-    pub(crate) async fn device_request(
-        &mut self,
-        replica: usize,
-        tenant: usize,
-        index: usize,
-        path: &str,
-        payload: &Value,
-    ) -> Result<Reply, Failure> {
-        let model = self.env.tenant(tenant).devices[index].clone();
-        let android = model.android();
-        let sequence = android.sequence + 1;
-        let plaintext = serde_json::to_vec(payload)
-            .map_err(|error| Failure::new("setup", error.to_string()))?;
-        let mut rng = EntropyRng::new(&**self.env.entropy());
-        let mut prepared = envelope::prepare_device_request(
-            &mut rng,
-            &android.enrolled.server_public_key_spki_b64,
-            &android.enrolled.tenant_id,
-            &android.enrolled.device_id,
-            &android.enrolled.server_key_id,
-            "POST",
-            path,
-            self.env.clock().now(),
-            sequence,
-            &plaintext,
-        )
-        .map_err(|error| Failure::new("envelope", format!("{error:?}")))?;
-        let signature = android.key.sign(&prepared.signature_message);
-        envelope::finish_device_request(&mut prepared, &signature);
-        let body = Bytes::from(
-            serde_json::to_vec(&prepared.request)
-                .map_err(|error| Failure::new("setup", error.to_string()))?,
-        );
-        let opener = Some((&prepared.response_key, &prepared.context_hash));
-        let reply = self.mdm_bytes(replica, path, body, opener).await?;
-        self.env.tenant_mut(tenant).devices[index]
-            .android_mut()
-            .sequence = sequence;
-        Ok(reply)
-    }
-
-    /// The device ran an unenroll command: it sends its acknowledgements, reports
-    /// that it left and stops checking in.
-    pub(crate) async fn device_leaves(
-        &mut self,
-        replica: usize,
-        tenant: usize,
-        index: usize,
-    ) -> Result<(), Failure> {
-        let acks: Vec<CommandAck> = std::mem::take(
-            &mut self.env.tenant_mut(tenant).devices[index]
-                .android_mut()
-                .acks,
-        );
-        let sync = SyncRequest {
-            manifest_token: None,
-            status_token: None,
-            statuses: None,
-            facts: DeviceFacts {
-                os_version: Some("15".to_owned()),
-                sdk_int: Some(35),
-                management_mode: Some(ManagementMode::DeviceOwner),
-                capabilities: Default::default(),
-            },
-            command_acks: acks.clone(),
-        };
-        let payload = serde_json::to_value(&sync)
-            .map_err(|error| Failure::new("setup", error.to_string()))?;
-        let synced = self
-            .device_request(
-                replica,
-                tenant,
-                index,
-                &format!("{MDM_PREFIX}/sync"),
-                &payload,
-            )
-            .await?;
-        if synced.status == 200 {
-            let device = &mut self.env.tenant_mut(tenant).devices[index];
-            for ack in &acks {
-                if let Some(action) = device
-                    .actions
-                    .iter_mut()
-                    .find(|action| action.id == ack.id.as_str())
-                {
-                    action.state = CommandState::Completed;
-                }
-            }
-        }
-        let reported = self
-            .device_request(
-                replica,
-                tenant,
-                index,
-                &format!("{MDM_PREFIX}/unenroll/report"),
-                &json!({ "reason": "unenroll command" }),
-            )
-            .await?;
-        if reported.status != 200
-            || reported.body.get("state").and_then(Value::as_str) != Some("unenrolled")
-        {
-            return Err(Failure::new(
-                "unenroll",
-                format!(
-                    "the device's unenroll report returned {} {}",
-                    reported.status, reported.body
-                ),
-            ));
-        }
-        let device = &mut self.env.tenant_mut(tenant).devices[index];
-        device
-            .server_mut()
-            .expect("an enrolled device has a server row")
-            .state = DeviceState::Unenrolled;
-        for action in &mut device.actions {
-            if action.state == CommandState::Delivered {
-                action.state = CommandState::Completed;
-            }
-        }
-        self.env.cover("device-unenrolled");
-        Ok(())
-    }
-
-    /// Checks one command a device received against what was queued: a
-    /// cancelled action is never delivered, and an acknowledged one never again.
-    pub(crate) fn judge_command(
-        &self,
-        tenant: usize,
-        index: usize,
-        id: &str,
-    ) -> Result<(), Failure> {
-        let device = &self.env.tenant(tenant).devices[index];
-        let device_id = &device
-            .server()
-            .expect("an enrolled device has a server row")
-            .id;
-        match device.actions.iter().find(|action| action.id == id) {
-            Some(action) if action.state == CommandState::Cancelled => Err(Failure::new(
-                "cancelled-never-delivered",
-                format!("device {device_id} received cancelled action {id}"),
-            )),
-            Some(action) if action.state == CommandState::Completed => Err(Failure::new(
-                "acknowledged-never-redelivered",
-                format!("device {device_id} received acknowledged action {id} again"),
-            )),
-            _ => Ok(()),
-        }
-    }
-
-    pub(crate) async fn run_job(&mut self, replica: usize, job: Job) -> Result<(), Failure> {
-        let index = self.env.replica_slot(replica);
-        let state = Arc::clone(&self.env.replica(index).state);
-        let background = self.env.replica(index).authority.background();
-        match job {
-            Job::Purge => {
-                mttx_api_backend::jobs::purge::run_once(&state, &background).await;
-                self.audit.purged_at = Some(self.env.clock().now());
-                self.env.cover("job-purge");
-                self.resync_purged(true).await?;
-            }
-            Job::Sweep => {
-                mttx_api_backend::jobs::sweep::run_once(&state, &background).await;
-                self.env.cover("job-sweep");
-            }
-            Job::Worker => {
-                mttx_api_backend::jobs::worker::run_once(&state, &background).await;
-                self.env.cover("job-worker");
-            }
-        }
-        Ok(())
-    }
-
-    /// Marks the tenants a purge removed. A tenant may only go once its restore
-    /// window has passed; with `complete`, every such tenant must have gone.
-    pub(crate) async fn resync_purged(&mut self, complete: bool) -> Result<(), Failure> {
-        let now = self.env.now_unix();
-        for tenant in 0..self.env.tenant_count() {
-            let Some(deleted_at) = self.env.tenant(tenant).deleted_at else {
-                continue;
-            };
-            if self.env.tenant(tenant).purged {
-                continue;
-            }
-            let id = self.env.tenant(tenant).id.clone();
-            let present = self
-                .env
-                .depot()
-                .tenant_record(&id)
-                .await
-                .map_err(|error| Failure::new("setup", error.to_string()))?
-                .map(|record| record.tenant)
-                .is_some();
-            let age = now - deleted_at;
-            if !present {
-                if age < RESTORE_WINDOW - 1 {
-                    return Err(Failure::new(
-                        "purge-window",
-                        format!("tenant {id} was purged {age}s after it was deleted"),
-                    ));
-                }
-                self.env.tenant_mut(tenant).purged = true;
-                self.env.tenant_mut(tenant).domain = false;
-                self.env.cover("tenant-purged");
-            } else if complete && age > RESTORE_WINDOW + 1 {
-                return Err(Failure::new(
-                    "purge-window",
-                    format!("tenant {id}, deleted {age}s ago, survived a purge"),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn restart_with_env(
-        &mut self,
-        replica: usize,
-        services: bool,
-    ) -> Result<(), Failure> {
-        if self.config().services == ServicesMode::Off {
-            return Ok(());
-        }
-        let index = self.env.replica_slot(replica);
-        let (state, authority) = self.env.state_for(index, services).await?;
-        let services = state.services_enabled();
-        self.env
-            .replace_replica(index, Replica::new(state, authority, services));
-        self.env
-            .routers()
-            .set(index, Arc::clone(&self.env.replica(index).router));
-        self.env.cover("restart-env");
-        Ok(())
-    }
-
-    pub(crate) async fn csrf(
-        &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        target: CsrfTarget,
-    ) -> Result<(), Failure> {
-        let Some(credential) = self.env.first_credential(actor).cloned() else {
-            return Ok(());
-        };
-        let refused = |reply: &Reply, what: &str| {
-            if ok(reply) || reply.status == 303 {
-                Err(Failure::new(
-                    "csrf",
-                    format!(
-                        "a cross-site {what} from {EVIL_ORIGIN} returned {} {}",
-                        reply.status, reply.body
-                    ),
-                ))
-            } else {
-                Ok(())
-            }
-        };
-        match target {
-            CsrfTarget::Approve => {
-                let Some(tenant) = self.env.tenant_slot(tenant) else {
-                    return Ok(());
-                };
-                let Some(id) = self
-                    .env
-                    .tenant(tenant)
-                    .deployments
-                    .last()
-                    .and_then(|d| d.id.clone())
-                else {
-                    return Ok(());
-                };
-                let reply = self
-                    .env
-                    .call(
-                        &self.services.fake,
-                        replica,
-                        Method::POST,
-                        &format!("{}/deployments/{id}/approve", self.tenant_path(tenant)),
-                        Auth::Cookie(&credential, EVIL_ORIGIN),
-                        Some(json!({ "force": true })),
-                    )
-                    .await?;
-                refused(&reply, "approval")?;
-                self.env.cover("csrf-approve-refused");
-            }
-            CsrfTarget::DeleteTenant => {
-                let Some(tenant) = self.env.tenant_slot(tenant) else {
-                    return Ok(());
-                };
-                if self.env.tenant(tenant).purged {
-                    return Ok(());
-                }
-                let reply = self
-                    .env
-                    .call(
-                        &self.services.fake,
-                        replica,
-                        Method::DELETE,
-                        &self.tenant_path(tenant),
-                        Auth::Cookie(&credential, EVIL_ORIGIN),
-                        None,
-                    )
-                    .await?;
-                refused(&reply, "tenant delete")?;
-                self.env.cover("csrf-delete-refused");
-            }
-            CsrfTarget::SignOut => {
-                let reply = self
-                    .env
-                    .call(
-                        &self.services.fake,
-                        replica,
-                        Method::DELETE,
-                        "/api/v1/auth/session",
-                        Auth::Cookie(&credential, EVIL_ORIGIN),
-                        None,
-                    )
-                    .await?;
-                refused(&reply, "sign-out")?;
-                let still = self
-                    .env
-                    .call(
-                        &self.services.fake,
-                        replica,
-                        Method::GET,
-                        "/api/v1/tenants",
-                        Auth::Bearer(&credential),
-                        None,
-                    )
-                    .await?;
-                if still.status == 401 {
-                    return Err(Failure::new(
-                        "csrf",
-                        "a cross-site sign-out ended the victim's session",
-                    ));
-                }
-                self.env.cover("csrf-signout-refused");
-            }
-            CsrfTarget::LoginAsAttacker => {
-                return self.login_csrf(actor, replica).await;
-            }
-        }
-        Ok(())
-    }
-
-    async fn sso_start(&self, replica: usize) -> Result<Reply, Failure> {
-        self.env
-            .browser(
-                &self.services.fake,
-                replica,
-                Method::POST,
-                "/internal/auth/sso/start",
-                &[("origin", PUBLIC_URL.to_owned())],
-                Some(self.sso_start_body(None, None)),
-            )
-            .await
-    }
-
-    /// The attacker starts a sign-in, finishes it at the IdP as themself and
-    /// lands the victim's browser on the callback. The victim's browser holds
-    /// its own binding, not the attacker's, so no session may come of it.
-    async fn login_csrf(&mut self, victim: Actor, replica: usize) -> Result<(), Failure> {
-        let attacker = if victim == Actor::Mallory {
-            Actor::Bob
-        } else {
-            Actor::Mallory
-        };
-        let theirs = self.sso_start(replica).await?;
-        let ours = self.sso_start(replica).await?;
-        if theirs.status != 303 || ours.status != 303 {
-            if self.env.idp_down_for(replica) {
-                return Ok(());
-            }
-            return Err(Failure::new(
-                "sign-in",
-                format!(
-                    "starting a sign-in returned {} {}",
-                    theirs.status, theirs.body
-                ),
-            ));
-        }
-        let Some(location) = theirs
-            .header("location")
-            .and_then(|location| url::Url::parse(location).ok())
-        else {
-            return Err(Failure::new("sign-in", "the sign-in start has no redirect"));
-        };
-        let query = |key: &str| {
-            location
-                .query_pairs()
-                .find_map(|(name, value)| (name == key).then(|| value.into_owned()))
-        };
-        let (Some(nonce), Some(state), Some(binding)) =
-            (query("nonce"), query("state"), ours.cookie(BINDING_COOKIE))
-        else {
-            return Err(Failure::new(
-                "sign-in",
-                "the sign-in start lacks a nonce, state or binding",
-            ));
-        };
-        let Some(code) = self.env.idp().authorize(attacker.email().as_str(), &nonce) else {
-            return Ok(());
-        };
-        let callback = self
-            .env
-            .browser(
-                &self.services.fake,
-                replica,
-                Method::GET,
-                &format!("/auth/sso/callback?code={code}&state={state}"),
-                &[("cookie", format!("{BINDING_COOKIE}={binding}"))],
-                None,
-            )
-            .await?;
-        if callback.cookie(SESSION_COOKIE).is_some() {
-            return Err(Failure::new(
-                "login-csrf",
-                format!(
-                    "the victim's browser was signed in as {attacker:?} through a callback it didn't start: {}",
-                    callback.status
-                ),
-            ));
-        }
-        self.env.cover("csrf-login-refused");
-        Ok(())
-    }
-}
-
 /// Acknowledges a command as completed.
 pub(crate) fn completed(id: &android_dm_protocol::CommandId) -> CommandAck {
     CommandAck {
@@ -892,4 +162,749 @@ pub(crate) fn completed(id: &android_dm_protocol::CommandId) -> CommandAck {
         outcome: CommandOutcome::Completed,
         detail: None,
     }
+}
+
+/// Whether the tenant's active configuration makes `actor` an
+/// administrator, deleted or not.
+pub(crate) fn admin_including_deleted(env: &Env, actor: Actor, tenant: usize) -> bool {
+    !env.tenant(tenant).purged
+        && env
+            .tenant(tenant)
+            .active_access()
+            .and_then(|access| access.get(&actor))
+            == Some(&Role::Administrator)
+}
+
+pub(crate) fn tenant_path(env: &Env, tenant: usize) -> String {
+    format!("/api/v1/tenants/{}", env.tenant(tenant).id)
+}
+
+/// Judges a tenant deletion: an administrator's deletes the tenant, anyone
+/// else's is denied.
+pub(crate) fn judge_delete(
+    env: &mut Env,
+    request: &Prepared,
+    reply: &Reply,
+) -> Result<(), Failure> {
+    let tenant = request.tenant_index();
+    if env.role_of(request.actor, tenant) != Some(Role::Administrator) {
+        expect_denied(reply, "effective-access")?;
+        if env.tenant(tenant).deleted_at.is_some() {
+            env.cover("delete-deleted-refused");
+        }
+        return Ok(());
+    }
+    expect(reply, "tenant-delete", |status| {
+        (200..300).contains(&status)
+    })?;
+    env.tenant_mut(tenant).deleted_at = Some(env.now_unix());
+    env.cover("tenant-deleted");
+    Ok(())
+}
+
+/// Judges a tenant restore against the window it can be restored in.
+pub(crate) fn judge_restore(
+    env: &mut Env,
+    request: &Prepared,
+    reply: &Reply,
+) -> Result<(), Failure> {
+    let tenant = request.tenant_index();
+    if !admin_including_deleted(env, request.actor, tenant) {
+        expect_denied(reply, "effective-access")?;
+        return Ok(());
+    }
+    let Some(deleted_at) = env.tenant(tenant).deleted_at else {
+        expect_code(reply, 409, "not-deleted", "tenant-restore")?;
+        env.cover("restore-live-refused");
+        return Ok(());
+    };
+    let age = env.now_unix() - deleted_at;
+    if ok(reply) {
+        if age > RESTORE_WINDOW + 1 {
+            return Err(Failure::new(
+                "restore-window",
+                format!("a tenant deleted {age}s ago was restored"),
+            ));
+        }
+        env.tenant_mut(tenant).deleted_at = None;
+        env.cover("tenant-restored");
+    } else if reply.status == 410 && reply.code() == Some("tenant-expired") {
+        if age < RESTORE_WINDOW - 1 {
+            return Err(Failure::new(
+                "restore-window",
+                format!(
+                    "a tenant deleted {age}s ago couldn't be restored: {}",
+                    reply.body
+                ),
+            ));
+        }
+        env.cover("restore-expired");
+    } else {
+        return Err(Failure::new(
+            "tenant-restore",
+            format!(
+                "restoring a tenant deleted {age}s ago returned {} {}",
+                reply.status, reply.body
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn discover(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+    query: &str,
+) -> Result<Reply, Failure> {
+    crate::world::mdm_send(
+        env,
+        services,
+        replica,
+        Method::GET,
+        &format!("{WELL_KNOWN_ENROLLMENT}?{query}"),
+        Bytes::new(),
+        None,
+    )
+    .await
+}
+
+/// The tenant that holds the domain: live, with an active configuration
+/// that claims it.
+pub(crate) fn domain_holder(env: &Env) -> Option<usize> {
+    env.tenant_index_where(|tenant| tenant.live() && tenant.domain)
+}
+
+pub(crate) async fn enroll_by_domain(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    actor: Actor,
+    replica: usize,
+    tenant: usize,
+) -> Result<(), Failure> {
+    let Some(holder) = domain_holder(env) else {
+        let found = discover(env, services, replica, &format!("domain={DOMAIN}")).await?;
+        expect_code(&found, 404, "enrollment-not-found", "domains")?;
+        env.cover("domain-unclaimed-refused");
+        return Ok(());
+    };
+    let found = discover(env, services, replica, &format!("domain={DOMAIN}")).await?;
+    let found_id = found
+        .body
+        .get("tenant_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let android = env
+        .tenant(holder)
+        .active_deployment()
+        .is_some_and(|deployment| deployment.android);
+    let answered = if android {
+        found.status == 200 && found_id.as_deref() == Some(env.tenant(holder).id.as_str())
+    } else {
+        found.status == 409 && found.code() == Some("android-enrollment-disabled")
+    };
+    if !answered {
+        return Err(Failure::new(
+            "domains",
+            format!(
+                "discovery for {DOMAIN} answered {} {}, but {} holds it",
+                found.status,
+                found.body,
+                env.tenant(holder).id
+            ),
+        ));
+    }
+    let _ = tenant;
+    crate::world::enroll_android(
+        env,
+        services,
+        actor,
+        replica,
+        holder,
+        false,
+        EnrollTwist::None,
+        true,
+    )
+    .await?;
+    env.cover("enroll-by-domain");
+    Ok(())
+}
+
+pub(crate) fn device_index(env: &Env, tenant: usize, device: usize) -> Option<usize> {
+    env.tenant(tenant)
+        .device_index(DevicePlatform::Android, device)
+}
+
+/// Judges a device action's reply. A removal request, which the request
+/// builder makes for an unenroll of a device already unenrolled, removes the
+/// device; any other reply is judged against the one-pending rule.
+pub(crate) async fn judge_queue(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    request: &Prepared,
+    reply: &Reply,
+    device: usize,
+    kind: DeviceActionKind,
+) -> Result<(), Failure> {
+    let tenant = request.tenant_index();
+    let allowed = env.role_of(request.actor, tenant) == Some(Role::Administrator);
+    let index =
+        device_index(env, tenant, device).expect("a queued action names an existing device");
+    let model = env.tenant(tenant).devices[index].clone();
+    let device_id = model
+        .server()
+        .expect("an enrolled device has a server row")
+        .id
+        .clone();
+    if request.method == Method::DELETE {
+        if !allowed {
+            expect_denied(reply, "effective-access")?;
+            return Ok(());
+        }
+        expect(reply, "device-remove", |status| {
+            (200..300).contains(&status)
+        })?;
+        env.tenant_mut(tenant).devices.remove(index);
+        env.cover("device-removed");
+        return Ok(());
+    }
+    if !allowed {
+        expect_denied(reply, "effective-access")?;
+        return Ok(());
+    }
+    let pending = model
+        .actions
+        .iter()
+        .any(|action| action.kind == kind && action.pending());
+    if ok(reply) {
+        if pending {
+            return Err(Failure::new(
+                "one-pending-action",
+                format!("a second pending {kind:?} action was queued on {device_id}"),
+            ));
+        }
+        let id = reply
+            .body
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::new("device-action", format!("no id in {}", reply.body)))?
+            .to_owned();
+        env.tenant_mut(tenant).devices[index]
+            .actions
+            .push(ActionModel {
+                id,
+                kind,
+                state: CommandState::Queued,
+            });
+        env.cover("action-queued");
+    } else if reply.status == 409 && reply.code() == Some("action-pending") {
+        if !pending {
+            return Err(Failure::new(
+                "one-pending-action",
+                format!(
+                    "queueing {kind:?} on {device_id} was refused as pending, the model has none: {}",
+                    reply.body
+                ),
+            ));
+        }
+        env.cover("action-pending");
+    } else if reply.status == 409 && reply.code() == Some("action-unsupported") {
+        env.cover("action-unsupported");
+    } else {
+        return Err(Failure::new(
+            "device-action",
+            format!("queueing {kind:?} returned {} {}", reply.status, reply.body),
+        ));
+    }
+    if kind == DeviceActionKind::Unenroll && ok(reply) {
+        let device_path = format!("{}/devices/{device_id}", tenant_path(env, tenant));
+        let removed = env
+            .call(
+                &services.fake,
+                request.replica,
+                Method::DELETE,
+                &device_path,
+                Auth::Bearer(&request.credential),
+                None,
+            )
+            .await?;
+        expect_code(&removed, 409, "device-still-managed", "device-remove")?;
+        env.cover("remove-managed-refused");
+    }
+    Ok(())
+}
+
+/// Judges a cancellation: a queued action is cancelled, a delivered one is refused.
+pub(crate) fn judge_cancel(
+    env: &mut Env,
+    request: &Prepared,
+    reply: &Reply,
+    device: usize,
+) -> Result<(), Failure> {
+    let tenant = request.tenant_index();
+    let index =
+        device_index(env, tenant, device).expect("a cancelled action names an existing device");
+    let model = &env.tenant(tenant).devices[index];
+    let position = model
+        .actions
+        .iter()
+        .position(ActionModel::pending)
+        .expect("a cancelled action has a pending action");
+    let state = model.actions[position].state;
+    if env.role_of(request.actor, tenant) != Some(Role::Administrator) {
+        expect_denied(reply, "effective-access")?;
+        return Ok(());
+    }
+    match state {
+        CommandState::Queued => {
+            expect(reply, "action-cancel", |status| status == 200)?;
+            env.tenant_mut(tenant).devices[index].actions[position].state = CommandState::Cancelled;
+            env.cover("action-cancelled");
+        }
+        _ => {
+            if reply.status != 409 {
+                return Err(Failure::new(
+                    "action-cancel",
+                    format!(
+                        "cancelling a delivered action returned {} {}",
+                        reply.status, reply.body
+                    ),
+                ));
+            }
+            env.cover("cancel-delivered-refused");
+        }
+    }
+    Ok(())
+}
+
+/// Sends a sealed management request from an enrolled device and returns
+/// the opened reply.
+pub(crate) async fn device_request(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    replica: usize,
+    tenant: usize,
+    index: usize,
+    path: &str,
+    payload: &Value,
+) -> Result<Reply, Failure> {
+    let model = env.tenant(tenant).devices[index].clone();
+    let android = model.android();
+    let sequence = android.sequence + 1;
+    let plaintext =
+        serde_json::to_vec(payload).map_err(|error| Failure::new("setup", error.to_string()))?;
+    let mut rng = EntropyRng::new(&**env.entropy());
+    let mut prepared = envelope::prepare_device_request(
+        &mut rng,
+        &android.enrolled.server_public_key_spki_b64,
+        &android.enrolled.tenant_id,
+        &android.enrolled.device_id,
+        &android.enrolled.server_key_id,
+        "POST",
+        path,
+        env.clock().now(),
+        sequence,
+        &plaintext,
+    )
+    .map_err(|error| Failure::new("envelope", format!("{error:?}")))?;
+    let signature = android.key.sign(&prepared.signature_message);
+    envelope::finish_device_request(&mut prepared, &signature);
+    let body = Bytes::from(
+        serde_json::to_vec(&prepared.request)
+            .map_err(|error| Failure::new("setup", error.to_string()))?,
+    );
+    let opener = Some((&prepared.response_key, &prepared.context_hash));
+    let reply = crate::world::mdm_bytes(env, services, replica, path, body, opener).await?;
+    env.tenant_mut(tenant).devices[index].android_mut().sequence = sequence;
+    Ok(reply)
+}
+
+/// The device ran an unenroll command: it sends its acknowledgements, reports
+/// that it left and stops checking in.
+pub(crate) async fn device_leaves(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    replica: usize,
+    tenant: usize,
+    index: usize,
+) -> Result<(), Failure> {
+    let acks: Vec<CommandAck> =
+        std::mem::take(&mut env.tenant_mut(tenant).devices[index].android_mut().acks);
+    let sync = SyncRequest {
+        manifest_token: None,
+        status_token: None,
+        statuses: None,
+        facts: DeviceFacts {
+            os_version: Some("15".to_owned()),
+            sdk_int: Some(35),
+            management_mode: Some(ManagementMode::DeviceOwner),
+            capabilities: Default::default(),
+        },
+        command_acks: acks.clone(),
+    };
+    let payload =
+        serde_json::to_value(&sync).map_err(|error| Failure::new("setup", error.to_string()))?;
+    let synced = device_request(
+        env,
+        services,
+        replica,
+        tenant,
+        index,
+        &format!("{MDM_PREFIX}/sync"),
+        &payload,
+    )
+    .await?;
+    if synced.status == 200 {
+        let device = &mut env.tenant_mut(tenant).devices[index];
+        for ack in &acks {
+            if let Some(action) = device
+                .actions
+                .iter_mut()
+                .find(|action| action.id == ack.id.as_str())
+            {
+                action.state = CommandState::Completed;
+            }
+        }
+    }
+    let reported = device_request(
+        env,
+        services,
+        replica,
+        tenant,
+        index,
+        &format!("{MDM_PREFIX}/unenroll/report"),
+        &json!({ "reason": "unenroll command" }),
+    )
+    .await?;
+    if reported.status != 200
+        || reported.body.get("state").and_then(Value::as_str) != Some("unenrolled")
+    {
+        return Err(Failure::new(
+            "unenroll",
+            format!(
+                "the device's unenroll report returned {} {}",
+                reported.status, reported.body
+            ),
+        ));
+    }
+    let device = &mut env.tenant_mut(tenant).devices[index];
+    device
+        .server_mut()
+        .expect("an enrolled device has a server row")
+        .state = DeviceState::Unenrolled;
+    for action in &mut device.actions {
+        if action.state == CommandState::Delivered {
+            action.state = CommandState::Completed;
+        }
+    }
+    env.cover("device-unenrolled");
+    Ok(())
+}
+
+/// Checks one command a device received against what was queued: a
+/// cancelled action is never delivered, and an acknowledged one never again.
+pub(crate) fn judge_command(
+    env: &Env,
+    tenant: usize,
+    index: usize,
+    id: &str,
+) -> Result<(), Failure> {
+    let device = &env.tenant(tenant).devices[index];
+    let device_id = &device
+        .server()
+        .expect("an enrolled device has a server row")
+        .id;
+    match device.actions.iter().find(|action| action.id == id) {
+        Some(action) if action.state == CommandState::Cancelled => Err(Failure::new(
+            "cancelled-never-delivered",
+            format!("device {device_id} received cancelled action {id}"),
+        )),
+        Some(action) if action.state == CommandState::Completed => Err(Failure::new(
+            "acknowledged-never-redelivered",
+            format!("device {device_id} received acknowledged action {id} again"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) async fn run_job(
+    env: &mut Env,
+    audit: &mut AuditLedger,
+    replica: usize,
+    job: Job,
+) -> Result<(), Failure> {
+    let index = env.replica_slot(replica);
+    let state = Arc::clone(&env.replica(index).state);
+    let background = env.replica(index).authority.background();
+    match job {
+        Job::Purge => {
+            mttx_api_backend::jobs::purge::run_once(&state, &background).await;
+            audit.purged_at = Some(env.clock().now());
+            env.cover("job-purge");
+            resync_purged(env, true).await?;
+        }
+        Job::Sweep => {
+            mttx_api_backend::jobs::sweep::run_once(&state, &background).await;
+            env.cover("job-sweep");
+        }
+        Job::Worker => {
+            mttx_api_backend::jobs::worker::run_once(&state, &background).await;
+            env.cover("job-worker");
+        }
+    }
+    Ok(())
+}
+
+/// Marks the tenants a purge removed. A tenant may only go once its restore
+/// window has passed; with `complete`, every such tenant must have gone.
+pub(crate) async fn resync_purged(env: &mut Env, complete: bool) -> Result<(), Failure> {
+    let now = env.now_unix();
+    for tenant in 0..env.tenant_count() {
+        let Some(deleted_at) = env.tenant(tenant).deleted_at else {
+            continue;
+        };
+        if env.tenant(tenant).purged {
+            continue;
+        }
+        let id = env.tenant(tenant).id.clone();
+        let present = env
+            .depot()
+            .tenant_record(&id)
+            .await
+            .map_err(|error| Failure::new("setup", error.to_string()))?
+            .map(|record| record.tenant)
+            .is_some();
+        let age = now - deleted_at;
+        if !present {
+            if age < RESTORE_WINDOW - 1 {
+                return Err(Failure::new(
+                    "purge-window",
+                    format!("tenant {id} was purged {age}s after it was deleted"),
+                ));
+            }
+            env.tenant_mut(tenant).purged = true;
+            env.tenant_mut(tenant).domain = false;
+            env.cover("tenant-purged");
+        } else if complete && age > RESTORE_WINDOW + 1 {
+            return Err(Failure::new(
+                "purge-window",
+                format!("tenant {id}, deleted {age}s ago, survived a purge"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn restart_with_env(
+    env: &mut Env,
+    replica: usize,
+    services: bool,
+) -> Result<(), Failure> {
+    if env.config().services == ServicesMode::Off {
+        return Ok(());
+    }
+    let index = env.replica_slot(replica);
+    let (state, authority) = env.state_for(index, services).await?;
+    let services = state.services_enabled();
+    env.replace_replica(index, Replica::new(state, authority, services));
+    env.routers()
+        .set(index, Arc::clone(&env.replica(index).router));
+    env.cover("restart-env");
+    Ok(())
+}
+
+pub(crate) async fn csrf(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    actor: Actor,
+    replica: usize,
+    tenant: usize,
+    target: CsrfTarget,
+) -> Result<(), Failure> {
+    let Some(credential) = env.first_credential(actor).cloned() else {
+        return Ok(());
+    };
+    let refused = |reply: &Reply, what: &str| {
+        if ok(reply) || reply.status == 303 {
+            Err(Failure::new(
+                "csrf",
+                format!(
+                    "a cross-site {what} from {EVIL_ORIGIN} returned {} {}",
+                    reply.status, reply.body
+                ),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match target {
+        CsrfTarget::Approve => {
+            let Some(tenant) = env.tenant_slot(tenant) else {
+                return Ok(());
+            };
+            let Some(id) = env
+                .tenant(tenant)
+                .deployments
+                .last()
+                .and_then(|d| d.id.clone())
+            else {
+                return Ok(());
+            };
+            let reply = env
+                .call(
+                    &services.fake,
+                    replica,
+                    Method::POST,
+                    &format!("{}/deployments/{id}/approve", tenant_path(env, tenant)),
+                    Auth::Cookie(&credential, EVIL_ORIGIN),
+                    Some(json!({ "force": true })),
+                )
+                .await?;
+            refused(&reply, "approval")?;
+            env.cover("csrf-approve-refused");
+        }
+        CsrfTarget::DeleteTenant => {
+            let Some(tenant) = env.tenant_slot(tenant) else {
+                return Ok(());
+            };
+            if env.tenant(tenant).purged {
+                return Ok(());
+            }
+            let reply = env
+                .call(
+                    &services.fake,
+                    replica,
+                    Method::DELETE,
+                    &tenant_path(env, tenant),
+                    Auth::Cookie(&credential, EVIL_ORIGIN),
+                    None,
+                )
+                .await?;
+            refused(&reply, "tenant delete")?;
+            env.cover("csrf-delete-refused");
+        }
+        CsrfTarget::SignOut => {
+            let reply = env
+                .call(
+                    &services.fake,
+                    replica,
+                    Method::DELETE,
+                    "/api/v1/auth/session",
+                    Auth::Cookie(&credential, EVIL_ORIGIN),
+                    None,
+                )
+                .await?;
+            refused(&reply, "sign-out")?;
+            let still = env
+                .call(
+                    &services.fake,
+                    replica,
+                    Method::GET,
+                    "/api/v1/tenants",
+                    Auth::Bearer(&credential),
+                    None,
+                )
+                .await?;
+            if still.status == 401 {
+                return Err(Failure::new(
+                    "csrf",
+                    "a cross-site sign-out ended the victim's session",
+                ));
+            }
+            env.cover("csrf-signout-refused");
+        }
+        CsrfTarget::LoginAsAttacker => {
+            return login_csrf(env, services, actor, replica).await;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn sso_start(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+) -> Result<Reply, Failure> {
+    env.browser(
+        &services.fake,
+        replica,
+        Method::POST,
+        "/internal/auth/sso/start",
+        &[("origin", PUBLIC_URL.to_owned())],
+        Some(crate::world::sso_start_body(env, None, None)),
+    )
+    .await
+}
+
+/// The attacker starts a sign-in, finishes it at the IdP as themself and
+/// lands the victim's browser on the callback. The victim's browser holds
+/// its own binding, not the attacker's, so no session may come of it.
+pub(crate) async fn login_csrf(
+    env: &mut Env,
+    services: &mut ServicesWorld,
+    victim: Actor,
+    replica: usize,
+) -> Result<(), Failure> {
+    let attacker = if victim == Actor::Mallory {
+        Actor::Bob
+    } else {
+        Actor::Mallory
+    };
+    let theirs = sso_start(env, services, replica).await?;
+    let ours = sso_start(env, services, replica).await?;
+    if theirs.status != 303 || ours.status != 303 {
+        if env.idp_down_for(replica) {
+            return Ok(());
+        }
+        return Err(Failure::new(
+            "sign-in",
+            format!(
+                "starting a sign-in returned {} {}",
+                theirs.status, theirs.body
+            ),
+        ));
+    }
+    let Some(location) = theirs
+        .header("location")
+        .and_then(|location| url::Url::parse(location).ok())
+    else {
+        return Err(Failure::new("sign-in", "the sign-in start has no redirect"));
+    };
+    let query = |key: &str| {
+        location
+            .query_pairs()
+            .find_map(|(name, value)| (name == key).then(|| value.into_owned()))
+    };
+    let (Some(nonce), Some(state), Some(binding)) =
+        (query("nonce"), query("state"), ours.cookie(BINDING_COOKIE))
+    else {
+        return Err(Failure::new(
+            "sign-in",
+            "the sign-in start lacks a nonce, state or binding",
+        ));
+    };
+    let Some(code) = env.idp().authorize(attacker.email().as_str(), &nonce) else {
+        return Ok(());
+    };
+    let callback = env
+        .browser(
+            &services.fake,
+            replica,
+            Method::GET,
+            &format!("/auth/sso/callback?code={code}&state={state}"),
+            &[("cookie", format!("{BINDING_COOKIE}={binding}"))],
+            None,
+        )
+        .await?;
+    if callback.cookie(SESSION_COOKIE).is_some() {
+        return Err(Failure::new(
+            "login-csrf",
+            format!(
+                "the victim's browser was signed in as {attacker:?} through a callback it didn't start: {}",
+                callback.status
+            ),
+        ));
+    }
+    env.cover("csrf-login-refused");
+    Ok(())
 }

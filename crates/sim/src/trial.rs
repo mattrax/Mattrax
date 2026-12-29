@@ -81,8 +81,8 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
     if prng.chance(14) {
         let services = world.config().services != crate::base::config::ServicesMode::Off;
         let account = services && prng.chance(40);
-        return if (account && !world.cli_account(actor))
-            || (!account && !world.cli_session_usable(actor) && prng.chance(70))
+        return if (account && !crate::world::cli_account(&world.env, actor))
+            || (!account && !crate::world::cli_session_usable(&world.env, actor) && prng.chance(70))
         {
             Action::CliSignIn {
                 actor,

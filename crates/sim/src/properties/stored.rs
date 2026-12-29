@@ -3,163 +3,13 @@
 
 use crate::base::failure::{Auth, Failure};
 use crate::base::people::Actor;
-use crate::world::World;
+use crate::env::Env;
+use crate::services::ServicesWorld;
 use http::Method;
 use mttx_config_schema::{PolicyPlatform, ResolvedConfig};
 use mttx_depot::ObjectKind;
 use mttx_depot::{Depot, Device, DeviceActionRecord, DeviceListFilter, Page, Platform};
 use mttx_domain::{CommandKind, DeploymentId, DeviceActionKind, TenantId};
-
-impl World {
-    /// A deleted or purged tenant is gone for everyone: it answers no one and
-    /// lists for no one.
-    pub(crate) async fn check_gone(&self, replica: usize, tenant: usize) -> Result<(), Failure> {
-        let model = &self.env.tenant(tenant);
-        for actor in Actor::ALL {
-            let Some(credential) = self.env.first_credential(actor) else {
-                continue;
-            };
-            let reply = self
-                .env
-                .call(
-                    &self.services.fake,
-                    replica,
-                    Method::GET,
-                    &format!("/api/v1/tenants/{}", model.id),
-                    Auth::Bearer(credential),
-                    None,
-                )
-                .await?;
-            if reply.status != 404 && reply.status != 403 {
-                return Err(Failure::new(
-                    "deleted-is-gone",
-                    format!(
-                        "deleted tenant {} answered {actor:?} with {} {}",
-                        model.id, reply.status, reply.body
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn check_core(&mut self) -> Result<(), Failure> {
-        let observed = self.env.take_observed();
-        if let Some(illegal) = observed.iter().find(|transition| !transition.legal) {
-            return Err(Failure::new(
-                "legal-transitions",
-                format!(
-                    "{} moved {:?}, which its transitions table doesn't allow",
-                    illegal.machine, illegal.row
-                ),
-            ));
-        }
-        if !observed.is_empty() {
-            self.env.cover("transitions-observed");
-        }
-        let devices = self.stored_devices().await?;
-        check_acknowledged_actions(&devices)?;
-        self.check_deployment_manifests().await
-    }
-
-    /// Every device of every tenant with its actions, read through the depot's typed
-    /// API. A stored row that doesn't read back as its record fails here.
-    async fn stored_devices(&self) -> Result<Vec<(Device, Vec<DeviceActionRecord>)>, Failure> {
-        let depot = &self.env.depot();
-        let fail =
-            |error: mttx_depot::Error| Failure::new("stored-states-parse", error.to_string());
-        let mut rows = Vec::new();
-        for tenant in depot.tenant_list(true).await.map_err(fail)? {
-            let mut cursor = None;
-            loop {
-                let page = depot
-                    .device_list_all(
-                        &tenant.id,
-                        DeviceListFilter {
-                            platform: None,
-                            mode: None,
-                            state: None,
-                            search: None,
-                            limit: 100,
-                            cursor,
-                        },
-                    )
-                    .await
-                    .map_err(fail)?;
-                for device in page.items {
-                    let actions = depot
-                        .device_command_list(&tenant.id, &device.id)
-                        .await
-                        .map_err(fail)?;
-                    rows.push((device, actions));
-                }
-                match page.next_cursor {
-                    Some(next) => cursor = Some(next),
-                    None => break,
-                }
-            }
-        }
-        Ok(rows)
-    }
-
-    /// A deployment records an Android manifest and an Apple bundle exactly when its
-    /// stored configuration has policies of that platform.
-    async fn check_deployment_manifests(&self) -> Result<(), Failure> {
-        let fail = |message: String| Failure::new("deployment-manifests", message);
-        let depot = &self.env.depot();
-        for tenant in depot
-            .tenant_list(true)
-            .await
-            .map_err(|error| fail(error.to_string()))?
-        {
-            let ids = deployment_ids(depot, &tenant.id)
-                .await
-                .map_err(|error| fail(error.to_string()))?;
-            for id in ids {
-                let artefacts = depot
-                    .deployment_artefacts(&tenant.id, &id)
-                    .await
-                    .map_err(|error| fail(error.to_string()))?
-                    .ok_or_else(|| {
-                        fail(format!(
-                            "deployment {id} of tenant {} is missing",
-                            tenant.id.as_str()
-                        ))
-                    })?;
-                let key = mttx_api_backend::deploy::keys::object_key(
-                    &tenant.id,
-                    ObjectKind::Config,
-                    &artefacts.config,
-                );
-                let bytes = self
-                    .env
-                    .storage()
-                    .get(&key)
-                    .await
-                    .map_err(|error| fail(error.to_string()))?
-                    .ok_or_else(|| {
-                        fail(format!(
-                            "the configuration of deployment {id} of tenant {} is missing",
-                            tenant.id.as_str()
-                        ))
-                    })?;
-                let config: ResolvedConfig =
-                    serde_json::from_slice(&bytes).map_err(|error| fail(error.to_string()))?;
-                let has_android = config.has_policies(PolicyPlatform::Android);
-                let has_apple = config.has_policies(PolicyPlatform::Apple);
-                let manifest = artefacts.android_manifest.is_some();
-                let bundle = artefacts.apple_bundle.is_some();
-                if has_android != manifest || has_apple != bundle {
-                    return Err(fail(format!(
-                        "deployment {id} of tenant {} has an Android manifest: {manifest} and an Apple bundle: {bundle}, but its Android policies: {has_android} and Apple policies: {has_apple}",
-                        tenant.id.as_str()
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-}
 
 pub(crate) async fn deployment_ids(
     depot: &Depot,
@@ -218,6 +68,159 @@ fn check_acknowledged_actions(
                         action.id, action.action_type, device.id
                     ),
                 ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A deleted or purged tenant is gone for everyone: it answers no one and
+/// lists for no one.
+pub(crate) async fn check_gone(
+    env: &Env,
+    services: &ServicesWorld,
+    replica: usize,
+    tenant: usize,
+) -> Result<(), Failure> {
+    let model = &env.tenant(tenant);
+    for actor in Actor::ALL {
+        let Some(credential) = env.first_credential(actor) else {
+            continue;
+        };
+        let reply = env
+            .call(
+                &services.fake,
+                replica,
+                Method::GET,
+                &format!("/api/v1/tenants/{}", model.id),
+                Auth::Bearer(credential),
+                None,
+            )
+            .await?;
+        if reply.status != 404 && reply.status != 403 {
+            return Err(Failure::new(
+                "deleted-is-gone",
+                format!(
+                    "deleted tenant {} answered {actor:?} with {} {}",
+                    model.id, reply.status, reply.body
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn check_core(env: &mut Env) -> Result<(), Failure> {
+    let observed = env.take_observed();
+    if let Some(illegal) = observed.iter().find(|transition| !transition.legal) {
+        return Err(Failure::new(
+            "legal-transitions",
+            format!(
+                "{} moved {:?}, which its transitions table doesn't allow",
+                illegal.machine, illegal.row
+            ),
+        ));
+    }
+    if !observed.is_empty() {
+        env.cover("transitions-observed");
+    }
+    let devices = stored_devices(env).await?;
+    check_acknowledged_actions(&devices)?;
+    check_deployment_manifests(env).await
+}
+
+/// Every device of every tenant with its actions, read through the depot's typed
+/// API. A stored row that doesn't read back as its record fails here.
+pub(crate) async fn stored_devices(
+    env: &Env,
+) -> Result<Vec<(Device, Vec<DeviceActionRecord>)>, Failure> {
+    let depot = &env.depot();
+    let fail = |error: mttx_depot::Error| Failure::new("stored-states-parse", error.to_string());
+    let mut rows = Vec::new();
+    for tenant in depot.tenant_list(true).await.map_err(fail)? {
+        let mut cursor = None;
+        loop {
+            let page = depot
+                .device_list_all(
+                    &tenant.id,
+                    DeviceListFilter {
+                        platform: None,
+                        mode: None,
+                        state: None,
+                        search: None,
+                        limit: 100,
+                        cursor,
+                    },
+                )
+                .await
+                .map_err(fail)?;
+            for device in page.items {
+                let actions = depot
+                    .device_command_list(&tenant.id, &device.id)
+                    .await
+                    .map_err(fail)?;
+                rows.push((device, actions));
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// A deployment records an Android manifest and an Apple bundle exactly when its
+/// stored configuration has policies of that platform.
+pub(crate) async fn check_deployment_manifests(env: &Env) -> Result<(), Failure> {
+    let fail = |message: String| Failure::new("deployment-manifests", message);
+    let depot = &env.depot();
+    for tenant in depot
+        .tenant_list(true)
+        .await
+        .map_err(|error| fail(error.to_string()))?
+    {
+        let ids = deployment_ids(depot, &tenant.id)
+            .await
+            .map_err(|error| fail(error.to_string()))?;
+        for id in ids {
+            let artefacts = depot
+                .deployment_artefacts(&tenant.id, &id)
+                .await
+                .map_err(|error| fail(error.to_string()))?
+                .ok_or_else(|| {
+                    fail(format!(
+                        "deployment {id} of tenant {} is missing",
+                        tenant.id.as_str()
+                    ))
+                })?;
+            let key = mttx_api_backend::deploy::keys::object_key(
+                &tenant.id,
+                ObjectKind::Config,
+                &artefacts.config,
+            );
+            let bytes = env
+                .storage()
+                .get(&key)
+                .await
+                .map_err(|error| fail(error.to_string()))?
+                .ok_or_else(|| {
+                    fail(format!(
+                        "the configuration of deployment {id} of tenant {} is missing",
+                        tenant.id.as_str()
+                    ))
+                })?;
+            let config: ResolvedConfig =
+                serde_json::from_slice(&bytes).map_err(|error| fail(error.to_string()))?;
+            let has_android = config.has_policies(PolicyPlatform::Android);
+            let has_apple = config.has_policies(PolicyPlatform::Apple);
+            let manifest = artefacts.android_manifest.is_some();
+            let bundle = artefacts.apple_bundle.is_some();
+            if has_android != manifest || has_apple != bundle {
+                return Err(fail(format!(
+                    "deployment {id} of tenant {} has an Android manifest: {manifest} and an Apple bundle: {bundle}, but its Android policies: {has_android} and Apple policies: {has_apple}",
+                    tenant.id.as_str()
+                )));
             }
         }
     }

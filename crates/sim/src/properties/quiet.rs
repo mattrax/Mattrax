@@ -4,32 +4,35 @@
 //! connections, such as a stream or timer nobody cancelled, fails the step as
 //! `no-quiet`.
 
+use crate::audit::AuditLedger;
 use crate::base::failure::Failure;
-use crate::world::World;
+use crate::env::Env;
+use crate::services::ServicesWorld;
 
-impl World {
-    /// Drains background work and checks that nothing else is still running.
-    pub(crate) async fn quiet(&self) -> Result<(), Failure> {
-        self.env.settle_connections(&self.services.fake).await;
-        let connections = self
-            .env
-            .replicas()
-            .filter(|replica| !replica.connection.is_finished())
-            .count();
-        let alive = tokio::runtime::Handle::current()
-            .metrics()
-            .num_alive_tasks();
-        let clients = connections + usize::from(self.audit.polling());
-        if alive == clients {
-            Ok(())
-        } else {
-            Err(Failure::new(
-                "no-quiet",
-                format!(
-                    "{} tasks are still alive after the step settled, besides {clients} clients",
-                    alive.saturating_sub(connections)
-                ),
-            ))
-        }
+/// Drains background work and checks that nothing else is still running.
+pub(crate) async fn quiet(
+    env: &Env,
+    services: &ServicesWorld,
+    audit: &AuditLedger,
+) -> Result<(), Failure> {
+    env.settle_connections(&services.fake).await;
+    let connections = env
+        .replicas()
+        .filter(|replica| !replica.connection.is_finished())
+        .count();
+    let alive = tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks();
+    let clients = connections + usize::from(audit.polling());
+    if alive == clients {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            "no-quiet",
+            format!(
+                "{} tasks are still alive after the step settled, besides {clients} clients",
+                alive.saturating_sub(connections)
+            ),
+        ))
     }
 }
