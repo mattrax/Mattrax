@@ -1,6 +1,6 @@
 //! SAML sign-in (02): single-use assertions and session lifetime.
 
-use crate::access::grants::SamlAge;
+use crate::access::SamlAge;
 use crate::domains::saml::Expected;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;

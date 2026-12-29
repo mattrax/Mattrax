@@ -6,9 +6,9 @@ use android_dm_policy::ManagementMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::access::creators::ServicesMode;
-use crate::access::grants::CLIENT_ID;
-use crate::access::people::{Actor, Role};
+use crate::access::CLIENT_ID;
+use crate::access::ServicesMode;
+use crate::access::{Actor, Role};
 
 pub(crate) const PUBLIC_HOST: &str = "mattrax.test";
 

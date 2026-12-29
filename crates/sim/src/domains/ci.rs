@@ -10,10 +10,10 @@
 //! never matches a sign-in provider's entries, and a session never matches a
 //! token provider's.
 
-use crate::access::grants::{
-    AWS_ACCOUNT, CiAudience, CiGrant, CiIssuer, CiRole, CiSubject, Permission,
+use crate::access::{
+    AWS_ACCOUNT, AWS_NAMESPACE, Actor, CI_GROUP, CiAudience, CiGrant, CiIssuer, CiRole, CiSubject,
+    Permission, REPOSITORY_ID,
 };
-use crate::access::grants::{AWS_NAMESPACE, CI_GROUP, REPOSITORY_ID};
 use crate::run::trace::CiAction;
 use crate::run::trace::{CiRoute, CiToken};
 
@@ -32,7 +32,7 @@ use p256::ecdsa::signature::Signer as _;
 use p256::elliptic_curve::Generate as _;
 use serde_json::{Value, json};
 
-use crate::access::grants::Extras;
+use crate::access::Extras;
 use crate::domains::saml::SamlWorld;
 use crate::infra::ctx::Ctx;
 use crate::infra::fake_services::ServicesFake;
@@ -268,7 +268,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
         prng.below(tenants)
     };
     let grants = env.ci_grants(tenant);
-    let issuers = CiIssuer::CONFIGURABLE;
+    let issuers = CONFIGURABLE;
     let mut token = if !grants.is_empty() && prng.chance(75) {
         let grant = &grants[prng.below(grants.len())];
         CiToken {
@@ -288,7 +288,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
         CiToken {
             issuer,
             audience: prng.pick(&[CiAudience::Default, CiAudience::Default, CiAudience::Custom]),
-            subject: prng.pick(&CiSubject::pool(issuer)),
+            subject: prng.pick(&subject_pool(issuer)),
             claim: prng.chance(60),
             expired: false,
             tampered: false,
@@ -296,7 +296,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env) -> Option<Action> {
     };
     match prng.below(100) {
         0..=11 => token.audience = prng.pick(&[CiAudience::Wrong, CiAudience::SignIn]),
-        12..=21 => token.subject = prng.pick(&CiSubject::pool(token.issuer)),
+        12..=21 => token.subject = prng.pick(&subject_pool(token.issuer)),
         22..=29 => token.expired = true,
         30..=35 => token.tampered = true,
         36..=43 => token.claim = false,
@@ -338,7 +338,7 @@ pub(crate) fn generate_extras(prng: &mut Prng, _tenant: usize, extras: &mut Extr
         return;
     }
     for _ in 0..1 + prng.below(2) {
-        let issuer = prng.pick(&CiIssuer::CONFIGURABLE);
+        let issuer = prng.pick(&CONFIGURABLE);
         extras.ci.push(CiGrant {
             issuer,
             audience: if prng.chance(75) {
@@ -346,9 +346,9 @@ pub(crate) fn generate_extras(prng: &mut Prng, _tenant: usize, extras: &mut Extr
             } else {
                 CiAudience::Custom
             },
-            subject: prng.pick(&CiSubject::pool(issuer)),
+            subject: prng.pick(&subject_pool(issuer)),
             claim: prng.chance(40),
-            role: prng.pick(&CiRole::ALL),
+            role: prng.pick(&ROLES),
         });
     }
 }
@@ -720,5 +720,28 @@ impl CiWorld {
             }
         }
         Ok(())
+    }
+}
+
+/// The issuers a configuration may name.
+const CONFIGURABLE: [CiIssuer; 3] = [CiIssuer::Github, CiIssuer::Aws, CiIssuer::Custom];
+
+/// The roles a generated CI entry may grant.
+const ROLES: [CiRole; 5] = [
+    CiRole::Administrator,
+    CiRole::SelfEnrollment,
+    CiRole::Reader,
+    CiRole::Deployer,
+    CiRole::Approver,
+];
+
+/// The subjects a token from `issuer` may carry, from a small pool so entries and tokens overlap often.
+fn subject_pool(issuer: CiIssuer) -> Vec<CiSubject> {
+    let people = Actor::ALL.map(CiSubject::Person);
+    match issuer {
+        CiIssuer::Github => vec![CiSubject::Main, CiSubject::Branch],
+        CiIssuer::Aws => vec![CiSubject::Deploy, CiSubject::Other],
+        CiIssuer::Custom => [&[CiSubject::Main][..], &people].concat(),
+        CiIssuer::Unknown => people.to_vec(),
     }
 }

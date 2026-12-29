@@ -19,8 +19,8 @@ use crate::state::env::{
 use crate::tenant::model::Genesis;
 use crate::tenant::model::TenantModel;
 
-use crate::access::creators::ServicesMode;
-use crate::access::grants::PUBLIC_URL;
+use crate::access::PUBLIC_URL;
+use crate::access::ServicesMode;
 use crate::infra::fake_services::ServicesFake;
 use crate::reply::{Auth, Failure, Reply, confirmed, expect, expect_code, refreshing};
 use crate::run::config::{
@@ -44,8 +44,8 @@ use mttx_machine::sim::{CallFate, Delivery};
 use mttx_testkit::{Credential, DpopKey};
 use serde_json::{Value, json};
 
-use crate::access::creators::{Creator, OPERATOR_SECRET};
-use crate::access::people::{Actor, Role};
+use crate::access::{Actor, Role};
+use crate::access::{Creator, OPERATOR_SECRET};
 use crate::infra::cli::{MemFiles, ReplicaEgress, Routers};
 use crate::infra::ctx::Ctx;
 use crate::infra::idp;

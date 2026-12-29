@@ -6,9 +6,9 @@
 //! the state the world is in. The plain `act` choice still runs alongside,
 //! so the goal's chain is interleaved with everything else.
 
-use crate::access::creators::Creator;
-use crate::access::grants::Extras;
-use crate::access::people::{Actor, Grant, Role};
+use crate::access::Creator;
+use crate::access::Extras;
+use crate::access::{Actor, Grant, Role};
 use crate::domains::apple::AppleWorld;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
@@ -199,7 +199,7 @@ pub(crate) fn create(env: &Env, actor: Actor, replica: usize) -> Action {
         actor,
         replica,
         tenant: env.tenant_count(),
-        creator: if crate::access::creators::trusts_secret(env.config().services) {
+        creator: if crate::access::trusts_secret(env.config().services) {
             Creator::Secret
         } else {
             Creator::Services

@@ -25,9 +25,9 @@ use mttx_depot::CommandState;
 use mttx_domain::{DeviceActionKind, DevicePlatform, DeviceState, EntropyRng};
 use serde_json::{Value, json};
 
-use crate::access::creators::ServicesMode;
-use crate::access::grants::PUBLIC_URL;
-use crate::access::people::{Actor, Role};
+use crate::access::PUBLIC_URL;
+use crate::access::ServicesMode;
+use crate::access::{Actor, Role};
 use crate::reply::{Auth, Failure, Reply, expect, expect_code, expect_denied};
 use crate::run::config::{EVIL_ORIGIN, SESSION_COOKIE};
 use crate::run::trace::Prepared;

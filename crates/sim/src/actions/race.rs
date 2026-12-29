@@ -10,7 +10,7 @@ use crate::domains::audit::AuditLedger;
 use crate::run::trace::Prepared;
 use std::collections::BTreeMap;
 
-use crate::access::people::{Actor, Role};
+use crate::access::{Actor, Role};
 use crate::domains::dispatch::request_for;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;

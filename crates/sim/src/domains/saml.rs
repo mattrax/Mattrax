@@ -20,7 +20,7 @@ use crate::run::trace::SamlTwist;
 use crate::seams::source::{Prng, SimEntropy};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::access::grants::{SamlAge, SamlEntry, SamlGrant, SamlGroup, SamlMatch};
+use crate::access::{SamlAge, SamlEntry, SamlGrant, SamlGroup, SamlMatch};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,9 +37,9 @@ use saml::{
 };
 use serde_json::{Value, json};
 
-use crate::access::grants::Extras;
-use crate::access::grants::PUBLIC_URL;
-use crate::access::people::{Actor, Role};
+use crate::access::Extras;
+use crate::access::PUBLIC_URL;
+use crate::access::{Actor, Role};
 use crate::infra::ctx::Ctx;
 use crate::infra::fake_services::ServicesFake;
 use crate::reply::{Failure, Reply};
@@ -387,7 +387,7 @@ pub(crate) fn generate(prng: &mut Prng, env: &Env, saml: &SamlWorld) -> Option<A
         79..=88 => SamlAction::RestoreUser { actor },
         89..=99 => SamlAction::ToggleGroup {
             actor,
-            group: prng.pick(&SamlGroup::ALL),
+            group: prng.pick(&GROUPS),
         },
         _ => sign_in(prng),
     }))
@@ -410,7 +410,7 @@ pub(crate) fn generate_extras(
         let matches = match prng.below(4) {
             0 => SamlMatch::Email(actor),
             1 => SamlMatch::Subject(actor),
-            2 => SamlMatch::Group(prng.pick(&SamlGroup::ALL)),
+            2 => SamlMatch::Group(prng.pick(&GROUPS)),
             _ => SamlMatch::Domain,
         };
         entries.push(SamlEntry {
@@ -420,7 +420,7 @@ pub(crate) fn generate_extras(
     }
     extras.saml = Some(SamlGrant {
         key,
-        max_age: prng.pick(&SamlAge::ALL),
+        max_age: prng.pick(&AGES),
         entries,
     });
 }
@@ -449,8 +449,8 @@ impl SamlWorld {
         if extras.domain {
             config["tenant"]["domain"] = json!("example.test");
         }
-        crate::access::grants::extend_apple(extras.apple, &mut config);
-        crate::access::grants::extend_ci(&extras.ci, &mut config);
+        crate::domains::config::extend_apple(extras.apple, &mut config);
+        crate::domains::config::extend_ci(&extras.ci, &mut config);
         extend_config(self, extras.saml.as_ref(), &mut config);
         config
     }
@@ -946,3 +946,14 @@ pub(crate) fn sso_start_body(env: &Env, tenant: Option<&str>, handoff: Option<&s
     }
     body
 }
+
+/// The ages a generated SAML provider may set.
+const AGES: [SamlAge; 4] = [
+    SamlAge::Default,
+    SamlAge::HalfHour,
+    SamlAge::Hour,
+    SamlAge::Day,
+];
+
+/// The groups a generated SAML entry may match.
+const GROUPS: [SamlGroup; 2] = [SamlGroup::Admins, SamlGroup::Staff];

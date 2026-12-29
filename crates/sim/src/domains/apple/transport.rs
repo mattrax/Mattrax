@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::profiles::*;
 use super::*;
-use crate::access::grants::PUBLIC_URL;
+use crate::access::PUBLIC_URL;
 use crate::reply::Failure;
 use crate::state::env::Env;
 use crate::tenant::model::DeviceModel;

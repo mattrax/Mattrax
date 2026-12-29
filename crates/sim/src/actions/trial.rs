@@ -9,8 +9,8 @@ use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
 use crate::state::env::Env;
 
-use crate::access::creators::Creator;
-use crate::access::people::{Actor, Grant, Role};
+use crate::access::Creator;
+use crate::access::{Actor, Grant, Role};
 use crate::run::trace::{Action, EnrollTwist};
 use crate::seams::source::Prng;
 use mttx_domain::DevicePlatform;
@@ -22,16 +22,14 @@ pub(crate) fn creator(prng: &mut Prng, env: &Env) -> Creator {
     match prng.below(100) {
         0..=13 => Creator::WrongSecret,
         14..=19 => Creator::Services,
-        _ if crate::access::creators::trusts_secret(services)
-            && crate::access::creators::trusts_services(services) =>
-        {
+        _ if crate::access::trusts_secret(services) && crate::access::trusts_services(services) => {
             if prng.chance(50) {
                 Creator::Secret
             } else {
                 Creator::Services
             }
         }
-        _ if crate::access::creators::trusts_secret(services) => Creator::Secret,
+        _ if crate::access::trusts_secret(services) => Creator::Secret,
         _ => Creator::Services,
     }
 }
@@ -81,7 +79,7 @@ pub(crate) fn generate(
         return create(prng);
     }
     if prng.chance(14) {
-        let services = env.config().services != crate::access::creators::ServicesMode::Off;
+        let services = env.config().services != crate::access::ServicesMode::Off;
         let account = services && prng.chance(40);
         return if (account && !env.cli_account(actor))
             || (!account && !env.cli_session_usable(actor) && prng.chance(70))
@@ -307,10 +305,10 @@ fn generate_extras(
     saml: &SamlWorld,
     apple: &AppleWorld,
     tenant: usize,
-) -> crate::access::grants::Extras {
-    let mut extras = crate::access::grants::Extras {
+) -> crate::access::Extras {
+    let mut extras = crate::access::Extras {
         domain: prng.chance(20),
-        ..crate::access::grants::Extras::default()
+        ..crate::access::Extras::default()
     };
     crate::domains::apple::generate_extras(prng, env, apple, tenant, &mut extras);
     crate::domains::ci::generate_extras(prng, tenant, &mut extras);

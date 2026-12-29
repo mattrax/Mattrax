@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use super::{device::*, profiles::*};
-use crate::access::people::{Actor, Role};
+use crate::access::{Actor, Role};
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Auth, Failure, expect};

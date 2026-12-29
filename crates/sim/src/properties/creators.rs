@@ -4,7 +4,7 @@
 use crate::state::env::Env;
 use mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER;
 
-use crate::access::creators::operator_subject;
+use crate::access::operator_subject;
 use crate::reply::Failure;
 use crate::tenant::model::CreatedBy;
 

@@ -1,7 +1,7 @@
 //! Stored state is a machine state, and transitions are legal (14); deleted
 //! tenants are gone.
 
-use crate::access::people::Actor;
+use crate::access::Actor;
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Auth, Failure};
 use crate::state::env::{Env, deployment_ids};

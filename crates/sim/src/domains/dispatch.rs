@@ -4,7 +4,7 @@ use http::Method;
 use mttx_domain::{DeploymentId, DeviceActionKind, DevicePlatform};
 use serde_json::json;
 
-use crate::access::grants::deploy_access;
+use crate::access::deploy_access;
 use crate::domains::saml::SamlWorld;
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Failure, Reply};

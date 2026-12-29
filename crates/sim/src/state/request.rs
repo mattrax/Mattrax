@@ -5,7 +5,7 @@ use http::Method;
 use mttx_testkit::TestRequest;
 use serde_json::Value;
 
-use crate::access::grants::PUBLIC_URL;
+use crate::access::PUBLIC_URL;
 use crate::infra::fake_services::ServicesFake;
 use crate::reply::{Auth, Failure, Reply};
 use crate::run::config::SESSION_COOKIE;

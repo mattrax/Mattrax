@@ -25,8 +25,8 @@ use mttx_domain::audit::{
 };
 use mttx_domain::{AuditEventId, DeviceState, TenantId, Timestamp};
 
-use crate::access::people::Actor;
-use crate::access::people::Role;
+use crate::access::Actor;
+use crate::access::Role;
 use crate::reply::Failure;
 use crate::run::trace::CiAction;
 use crate::state::env::Env;
@@ -532,7 +532,7 @@ impl AuditLedger {
             crate::tenant::model::CreatedBy::Secret => person_key(
                 mttx_api_backend::identity::creation::SETUP_SECRET_PROVIDER,
                 &mttx_api_backend::identity::creation::SecretHash::of(
-                    crate::access::creators::OPERATOR_SECRET,
+                    crate::access::OPERATOR_SECRET,
                 )
                 .to_hex(),
             ),

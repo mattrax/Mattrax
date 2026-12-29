@@ -16,8 +16,8 @@ use mttx_domain::{Clock, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::Credential;
 
-use crate::access::people::Actor;
-use crate::access::people::Role;
+use crate::access::Actor;
+use crate::access::Role;
 use crate::infra::cli::{MemFiles, Routers};
 use crate::infra::dns::Dns;
 use crate::infra::idp::SimIdp;
@@ -259,7 +259,7 @@ impl Env {
         match self.config().provider {
             Provider::Tenant => mttx_config_schema::oidc_identity(
                 crate::run::config::ISSUER,
-                crate::access::grants::CLIENT_ID,
+                crate::access::CLIENT_ID,
             ),
             Provider::Mattrax => self
                 .replicas()
@@ -700,7 +700,7 @@ impl Shared {
         if !services {
             settings.services_url = None;
         }
-        settings.tenant_creators = Some(crate::access::creators::creators_setting(
+        settings.tenant_creators = Some(crate::access::creators_setting(
             self.config.services,
             services,
         ));

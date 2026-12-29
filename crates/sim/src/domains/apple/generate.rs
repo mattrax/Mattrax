@@ -5,8 +5,8 @@ use mttx_depot::DevicePlatform;
 
 use super::device::*;
 use super::*;
-use crate::access::grants::Extras;
-use crate::access::people::Actor;
+use crate::access::Actor;
+use crate::access::Extras;
 use crate::run::trace::Action;
 use crate::seams::source::Prng;
 use crate::state::env::Env;

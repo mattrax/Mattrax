@@ -1,7 +1,7 @@
 //! No cross-kind identity (03): token providers and CI callers.
 
-use crate::access::grants::{CiIssuer, CiSubject, Permission};
-use crate::access::people::Role;
+use crate::access::Role;
+use crate::access::{CiIssuer, CiSubject, Permission};
 use crate::domains::ci::CiWorld;
 use crate::domains::services::ServicesWorld;
 use crate::reply::{Auth, Failure, expect_denied};

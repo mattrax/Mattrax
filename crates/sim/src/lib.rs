@@ -20,14 +20,13 @@ mod seams;
 mod state;
 mod tenant;
 
-pub use access::creators;
 pub use actions::trial;
 pub use drive::{model, tear, world};
 pub use run::trace;
 
-pub use access::creators::Creator;
-pub use access::creators::ServicesMode;
-pub use access::people::{Actor, Grant, Role};
+pub use access::Creator;
+pub use access::ServicesMode;
+pub use access::{Actor, Grant, Role};
 pub use drive::model::{
     ActionRun, ChoiceRun, Recorded, RecordedRun, explore, explore_choices, property_of, replay,
     replay_choices, replay_run, shrink, shrink_choices,

@@ -2,7 +2,7 @@ use apple_certs::Certificate;
 use bytes::Bytes;
 use serde_json::Value;
 
-use crate::access::grants::PUBLIC_URL;
+use crate::access::PUBLIC_URL;
 use crate::reply::Failure;
 
 /// A raw response from a device-facing route.

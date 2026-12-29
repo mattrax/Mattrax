@@ -8,7 +8,7 @@ use crate::domains::services::ServicesWorld;
 use crate::state::env::Env;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::access::people::Role;
+use crate::access::Role;
 use crate::reply::{Auth, Failure, expect};
 use http::Method;
 use mttx_depot::CommandState;

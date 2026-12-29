@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use mttx_domain::TenantId;
 
-use crate::access::grants::{CiAudience, CiIssuer, CiSubject, Extras, SamlGroup};
-use crate::access::people::{Actor, Grant};
+use crate::access::{Actor, Grant};
+use crate::access::{CiAudience, CiIssuer, CiSubject, Extras, SamlGroup};
 use crate::tenant::model::{CreatedBy, DeploymentModel};
 
 /// One step of a trial. Tenants are named by their creation order, and a
@@ -34,11 +34,8 @@ pub enum Action {
         actor: Actor,
         replica: usize,
         tenant: usize,
-        #[serde(
-            default,
-            skip_serializing_if = "crate::access::creators::Creator::is_secret"
-        )]
-        creator: crate::access::creators::Creator,
+        #[serde(default, skip_serializing_if = "crate::access::Creator::is_secret")]
+        creator: crate::access::Creator,
     },
     /// Store a configuration as a pending deployment. The tenant's creator stays
     /// an administrator in every configuration.

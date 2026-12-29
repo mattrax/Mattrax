@@ -1,6 +1,7 @@
 pub mod apple;
 pub mod audit;
 pub mod ci;
+pub mod config;
 pub mod dispatch;
 pub mod drafts;
 pub mod lifecycle;
