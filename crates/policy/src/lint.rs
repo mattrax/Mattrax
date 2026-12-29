@@ -836,10 +836,10 @@ mod tests {
             vec![setting("allowCamera", ValueType::Bool)],
         );
         definition.availability = Availability {
-            ios: Some(AppleSupport {
+            ios: Some(Box::new(AppleSupport {
                 introduced: Some("17".to_owned()),
                 ..AppleSupport::default()
-            }),
+            })),
             ..Availability::default()
         };
         let catalog = catalog(vec![definition]);
