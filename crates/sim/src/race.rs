@@ -366,7 +366,7 @@ impl World {
         let applied = self.race_step(actions).await?;
         self.audit
             .expect_marked(&mut self.env, &marks, &doer, &approver);
-        self.judge_step().await?;
+        self.audit.judge_step(&mut self.env).await?;
         Ok(applied)
     }
 

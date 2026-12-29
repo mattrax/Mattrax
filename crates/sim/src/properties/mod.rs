@@ -4,7 +4,6 @@
 //! judges every response as it arrives; liveness runs once after healing.
 
 mod access;
-mod audit;
 
 mod ci;
 mod creators;
@@ -42,7 +41,7 @@ impl World {
         self.services.check_services(&mut self.env).await?;
         self.check_devices(self.env.steps() % self.env.replica_count())
             .await?;
-        self.check_audit().await?;
+        self.audit.check_audit(&mut self.env).await?;
         self.check_access().await?;
         self.check_signed_out().await
     }

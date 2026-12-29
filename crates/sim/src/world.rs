@@ -1296,7 +1296,7 @@ impl World {
         self.act_step(action).await?;
         self.audit
             .expect_marked(&mut self.env, &marks, &doer, &doer);
-        self.judge_step().await?;
+        self.audit.judge_step(&mut self.env).await?;
         Ok(())
     }
 
