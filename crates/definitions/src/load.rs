@@ -79,7 +79,7 @@ pub fn load(files: Vec<SourceFile>) -> Loaded {
             diagnostics.push(Diagnostic::new(
                 "definition-duplicate-manifest",
                 format!("more than one `{MANIFEST_FILE}` in this source"),
-                Span::at_file_start(&file.path),
+                Span::at_file_start(file.path.as_path()),
             ));
         }
     }
@@ -87,7 +87,7 @@ pub fn load(files: Vec<SourceFile>) -> Loaded {
         diagnostics.push(Diagnostic::new(
             "definition-missing-manifest",
             format!("no `{MANIFEST_FILE}` in this source"),
-            Span::at_file_start(MANIFEST_FILE),
+            Span::at_file_start(Path::new(MANIFEST_FILE)),
         ));
     }
 

@@ -165,7 +165,7 @@ fn duplicate_ids_are_reported_at_the_later_file() {
     assert!(loaded.source.is_none());
     assert_eq!(codes(&loaded), ["definition-duplicate-id"]);
     let diagnostic = &loaded.diagnostics.diagnostics()[0];
-    assert_eq!(diagnostic.primary.file, PathBuf::from("definitions/b.yaml"));
+    assert_eq!(&*diagnostic.primary.file, Path::new("definitions/b.yaml"));
     assert_eq!(diagnostic.primary.start.line, 1);
 }
 

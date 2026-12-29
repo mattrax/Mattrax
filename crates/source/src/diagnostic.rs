@@ -3,6 +3,7 @@
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 use mttx_domain::{Issue, Severity};
@@ -32,7 +33,7 @@ impl Position {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
     /// The file the span belongs to, as it was reached during resolution.
-    pub file: PathBuf,
+    pub file: Arc<Path>,
     /// Start of the range.
     pub start: Position,
     /// End of the range, exclusive.
@@ -40,7 +41,7 @@ pub struct Span {
 }
 
 impl Span {
-    pub fn new(file: impl Into<PathBuf>, start: Position, end: Position) -> Self {
+    pub fn new(file: impl Into<Arc<Path>>, start: Position, end: Position) -> Self {
         Self {
             file: file.into(),
             start,
@@ -49,7 +50,7 @@ impl Span {
     }
 
     /// A zero-width span at the start of a file.
-    pub fn at_file_start(file: impl Into<PathBuf>) -> Self {
+    pub fn at_file_start(file: impl Into<Arc<Path>>) -> Self {
         let position = Position::new(0, 1, 1);
         Self {
             file: file.into(),
@@ -220,10 +221,10 @@ impl Diagnostics {
             .primary_title(diagnostic.issue.message.clone())
             .id(diagnostic.issue.code.as_ref());
 
-        let mut files: Vec<&Path> = vec![diagnostic.primary.file.as_path()];
+        let mut files: Vec<&Path> = vec![&*diagnostic.primary.file];
         for secondary in &diagnostic.secondary {
-            if !files.contains(&secondary.span.file.as_path()) {
-                files.push(secondary.span.file.as_path());
+            if !files.contains(&&*secondary.span.file) {
+                files.push(&*secondary.span.file);
             }
         }
 
@@ -240,12 +241,12 @@ impl Diagnostics {
             let mut snippet =
                 Snippet::source(source.source.as_str()).path(file.display().to_string());
 
-            if diagnostic.primary.file == *file {
+            if &*diagnostic.primary.file == *file {
                 let range = byte_range(&diagnostic.primary, source.source.len(), &source.source);
                 snippet = snippet.annotation(AnnotationKind::Primary.span(range));
             }
             for secondary in &diagnostic.secondary {
-                if secondary.span.file == *file {
+                if &*secondary.span.file == *file {
                     let range = byte_range(&secondary.span, source.source.len(), &source.source);
                     snippet = snippet.annotation(
                         AnnotationKind::Context
