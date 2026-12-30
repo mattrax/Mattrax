@@ -22,7 +22,6 @@ pub mod glyphs;
 pub mod home;
 pub mod inspector;
 pub mod library;
-pub mod logos;
 pub mod menus;
 pub mod problems;
 pub mod sidebar;
@@ -112,18 +111,18 @@ impl State {
     pub fn mod_platform(&self, kind: Kind) -> Platform {
         let (mark, name) = match kind {
             Kind::Config => (Mark::Tile("M"), "Mattrax configuration"),
-            Kind::Policy(DocumentKind::AppleYaml) => (Mark::Logo(&logos::APPLE), "Apple profile"),
+            Kind::Policy(DocumentKind::AppleYaml) => (Mark::Logo(&glyphs::APPLE), "Apple profile"),
             Kind::Policy(DocumentKind::AppleProfile) => {
-                (Mark::Logo(&logos::APPLE), "Apple configuration profile")
+                (Mark::Logo(&glyphs::APPLE), "Apple configuration profile")
             }
             Kind::Policy(DocumentKind::AppleDeclaration) => {
-                (Mark::Logo(&logos::APPLE), "Apple declaration")
+                (Mark::Logo(&glyphs::APPLE), "Apple declaration")
             }
             Kind::Policy(DocumentKind::WindowsPolicy) => {
-                (Mark::Logo(&logos::WINDOWS), "Windows policy")
+                (Mark::Logo(&glyphs::WINDOWS), "Windows policy")
             }
             Kind::Policy(DocumentKind::AndroidPolicy) => {
-                (Mark::Logo(&logos::ANDROID), "Android policy")
+                (Mark::Logo(&glyphs::ANDROID), "Android policy")
             }
         };
         Platform { mark, name }

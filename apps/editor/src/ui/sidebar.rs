@@ -19,7 +19,7 @@ use crate::document::Kind;
 use crate::state::{Popup, Route, State, Workspace};
 use crate::target::VersionMode;
 use crate::ui::ctx::Ctx;
-use crate::ui::{Mark, ROW_H, Tone, glyphs, logos};
+use crate::ui::{Mark, ROW_H, Tone, glyphs};
 
 const ACTION_H: f32 = 28.0;
 const RADIUS: f32 = 6.0;
@@ -102,7 +102,7 @@ impl State {
                     .child(s.sidebar_choice(
                         k,
                         "new:apple",
-                        Some(Mark::Logo(&logos::APPLE)),
+                        Some(Mark::Logo(&glyphs::APPLE)),
                         "Apple profile",
                         "mod+alt+1",
                         |s: &mut State, tx: &mut Tx| s.menus_run(Cmd::NewApple, tx),
@@ -110,7 +110,7 @@ impl State {
                     .child(s.sidebar_choice(
                         k,
                         "new:windows",
-                        Some(Mark::Logo(&logos::WINDOWS)),
+                        Some(Mark::Logo(&glyphs::WINDOWS)),
                         "Windows policy",
                         "mod+alt+2",
                         |s: &mut State, tx: &mut Tx| s.menus_run(Cmd::NewWindows, tx),
@@ -118,7 +118,7 @@ impl State {
                     .child(s.sidebar_choice(
                         k,
                         "new:android",
-                        Some(Mark::Logo(&logos::ANDROID)),
+                        Some(Mark::Logo(&glyphs::ANDROID)),
                         "Android policy",
                         "mod+alt+3",
                         |s: &mut State, tx: &mut Tx| s.menus_run(Cmd::NewAndroid, tx),
