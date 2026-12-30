@@ -1,0 +1,37 @@
+{
+  "$id": "https://mattrax.app/schema/apple-declaration.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "required": [
+        "Type",
+        "Payload"
+      ]
+    },
+    {
+      "required": [
+        "type",
+        "payload"
+      ]
+    }
+  ],
+  "description": "An Apple declarative device management declaration for Mattrax.",
+  "properties": {
+    "Payload": {
+      "description": "The declaration's payload, using the keys Apple documents for its type."
+    },
+    "Type": {
+      "description": "The Apple declaration type, such as com.apple.configuration.passcode.settings.",
+      "type": "string"
+    },
+    "payload": {
+      "description": "The lowercase spelling of Payload."
+    },
+    "type": {
+      "description": "The lowercase spelling of Type.",
+      "type": "string"
+    }
+  },
+  "title": "Apple declaration",
+  "type": "object"
+}

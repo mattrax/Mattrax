@@ -6,6 +6,7 @@ mod branding;
 mod device_routes;
 mod device_urls;
 mod domains;
+mod security_txt;
 mod services;
 mod system;
 mod tenant_enrollment;

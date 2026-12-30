@@ -1,0 +1,709 @@
+{
+  "$defs": {
+    "AccessEntry": {
+      "additionalProperties": false,
+      "description": "One entry in `tenant.access`: which people (or CI tokens) get which roles.",
+      "properties": {
+        "claims": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ClaimValue"
+          },
+          "description": "Claims that must all match. Strings must be equal, arrays must contain the value, and nested objects match key by key.",
+          "type": "object"
+        },
+        "email": {
+          "description": "Only people whose verified email address equals this (ignoring case).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email_domain": {
+          "description": "Only people whose verified email address is in this domain (ignoring case).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "The tenant provider's `id`, or `mattrax` for Mattrax SSO.",
+          "type": "string"
+        },
+        "role": {
+          "description": "A role to grant, by name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roles": {
+          "description": "Roles to grant, by name. Combine with `role`, or use instead of it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subject": {
+          "description": "The provider's subject: `sub` for OIDC, the NameID for SAML.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
+    },
+    "AndroidConfig": {
+      "additionalProperties": false,
+      "description": "The `tenant.android:` block.",
+      "properties": {
+        "enrollment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AndroidEnrollment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Android enrollment settings. Enrollment is off when absent."
+        }
+      },
+      "type": "object"
+    },
+    "AndroidEnrollment": {
+      "additionalProperties": false,
+      "description": "The `tenant.android.enrollment:` block.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/AndroidEnrollmentMode",
+          "default": "device_owner",
+          "description": "How enrolled Android devices are managed. Defaults to `device_owner`."
+        }
+      },
+      "type": "object"
+    },
+    "AndroidEnrollmentMode": {
+      "description": "How an Android device is managed. The same modes as `android-dm-policy`.",
+      "oneOf": [
+        {
+          "const": "device_owner",
+          "description": "Mattrax manages the whole device.",
+          "type": "string"
+        },
+        {
+          "const": "work_profile",
+          "description": "Mattrax manages a work profile on a personal device.",
+          "type": "string"
+        }
+      ]
+    },
+    "AppleConfig": {
+      "additionalProperties": false,
+      "description": "The `tenant.apple:` block.",
+      "properties": {
+        "enrollment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppleEnrollment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Apple enrollment settings. Enrollment is off when absent."
+        }
+      },
+      "type": "object"
+    },
+    "AppleEnrollment": {
+      "additionalProperties": false,
+      "description": "The `tenant.apple.enrollment:` block.",
+      "type": "object"
+    },
+    "Asset": {
+      "additionalProperties": false,
+      "description": "A binary asset referenced by the configuration.",
+      "properties": {
+        "$file": {
+          "$ref": "#/$defs/AssetFile",
+          "description": "The file metadata, stored under the reserved `$file` key."
+        }
+      },
+      "required": [
+        "$file"
+      ],
+      "type": "object"
+    },
+    "AssetFile": {
+      "additionalProperties": false,
+      "description": "Metadata for an uploaded asset.",
+      "properties": {
+        "name": {
+          "description": "Original file name, used for display.",
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "description": "Size of the asset in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sha256",
+        "size",
+        "name"
+      ],
+      "type": "object"
+    },
+    "AuditConfig": {
+      "additionalProperties": false,
+      "description": "The `audit:` block: how long the tenant's audit log keeps events.",
+      "properties": {
+        "retention": {
+          "description": "How long audit events are kept, such as `90d`. Default `90d`, from `1d` to `3650d`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ClaimValue": {
+      "anyOf": [
+        {
+          "description": "A string. Numbers can be written as strings too.",
+          "type": "string"
+        },
+        {
+          "description": "A number. Matches the claim when its decimal form is the same.",
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "description": "A boolean.",
+          "type": "boolean"
+        },
+        {
+          "description": "An array. Each entry must be present in the claim.",
+          "items": {
+            "$ref": "#/$defs/ClaimValue"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/ClaimValue"
+          },
+          "description": "A nested object. Each key must match.",
+          "type": "object"
+        }
+      ],
+      "description": "A claim value an access entry requires."
+    },
+    "DefinitionSourceSpec": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "A GitHub release asset, written `owner/repo@MAJOR.MINOR.PATCH`.",
+          "properties": {
+            "github": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "github"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A git repository at an exact tag or commit, with the definitions in `path`.",
+          "properties": {
+            "git": {
+              "type": "string"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rev": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "git",
+            "rev"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A local directory, relative to the file that lists it.",
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "One entry in a source file's `definitions:` list: a definition source to fetch or read."
+    },
+    "Extends": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Other configuration files whose contents are merged into this one before it is\nresolved. A single path or a list of paths."
+    },
+    "OidcConfig": {
+      "additionalProperties": false,
+      "description": "OpenID Connect settings. Without `client_id` the provider is a token provider.",
+      "properties": {
+        "audience": {
+          "description": "Token providers only: the `aud` bearer tokens must carry. Defaults to the server's public URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authorization_params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extra query parameters for the authorization request, such as `access_type`. They can't change `scope`, `state`, `nonce` or PKCE.",
+          "type": "object"
+        },
+        "client_id": {
+          "description": "Client ID registered with the provider. Sign-in providers only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Client secret registered with the provider. Usually a secret reference."
+        },
+        "issuer": {
+          "description": "The provider's issuer URL, used for discovery.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "issuer"
+      ],
+      "type": "object"
+    },
+    "PolicyOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "conditions": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "os": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "macos",
+                        "ios",
+                        "ipados",
+                        "tvos",
+                        "visionos"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "os_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "profile",
+                "yaml_profile",
+                "declaration",
+                "certificate"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "path": {
+          "type": "string"
+        },
+        "raw": {
+          "default": false,
+          "type": "boolean"
+        },
+        "validate": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "PolicySpec": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/PolicyOptions"
+        }
+      ]
+    },
+    "Provider": {
+      "additionalProperties": false,
+      "description": "One entry in `tenant.providers`.",
+      "properties": {
+        "id": {
+          "description": "Identifier for the provider, unique within the tenant. Access entries name it.",
+          "type": "string"
+        },
+        "max_session_age": {
+          "description": "How long a session through this provider lasts without a fresh check, such as `12h`. Defaults to `12h`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Name shown on the sign-in screen. Defaults to `id`."
+        },
+        "oidc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OidcConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "OpenID Connect settings."
+        },
+        "saml": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SamlConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SAML settings. Exactly one of `saml` and `oidc` is set."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "SamlConfig": {
+      "additionalProperties": false,
+      "description": "SAML settings. Give exactly one of the provider's metadata or its metadata URL.",
+      "properties": {
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The provider's SAML metadata XML, with exactly one `EntityDescriptor`."
+        },
+        "metadata_url": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "URL to fetch the provider's SAML metadata from."
+        }
+      },
+      "type": "object"
+    },
+    "Support": {
+      "additionalProperties": false,
+      "description": "The `tenant.support:` block.",
+      "properties": {
+        "email": {
+          "$ref": "#/$defs/Text",
+          "description": "Address users can write to."
+        },
+        "name": {
+          "$ref": "#/$defs/Text",
+          "description": "Name shown to users who need help."
+        }
+      },
+      "required": [
+        "name",
+        "email"
+      ],
+      "type": "object"
+    },
+    "TenantConfig": {
+      "additionalProperties": false,
+      "description": "The `tenant:` block.",
+      "properties": {
+        "access": {
+          "description": "Who holds which roles. The first entry that matches a caller grants its roles.",
+          "items": {
+            "$ref": "#/$defs/AccessEntry"
+          },
+          "type": "array"
+        },
+        "android": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AndroidConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "apple": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppleConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "audit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuditConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Audit log settings."
+        },
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Asset"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Image used for branding."
+        },
+        "id": {
+          "description": "The Mattrax tenant identifier. Optional while a repository is being set up.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "management_host": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Custom hostname for device management traffic, a subdomain of `domain` (or `domain` itself). Changing it strands Apple devices enrolled with the old one."
+        },
+        "max_devices": {
+          "description": "Maximum number of enrolled devices across platforms. Unlimited when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "providers": {
+          "description": "Identity providers, for people (SAML or OIDC with `client_id`) and for CI (OIDC without one).",
+          "items": {
+            "$ref": "#/$defs/Provider"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Custom roles, by name, as lists of permissions. `administrator` and `self-enrollment` are built in.",
+          "type": "object"
+        },
+        "server": {
+          "description": "The Mattrax server URL. Omitted for Mattrax Cloud.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "support": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Support"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who users are told to contact."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Text": {
+      "anyOf": [
+        {
+          "description": "A value written directly in the configuration.",
+          "type": "string"
+        },
+        {
+          "description": "A reference to a secret version stored on the server.",
+          "properties": {
+            "$secret": {
+              "type": "string"
+            },
+            "version": {
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "$secret",
+            "version"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A string field, which may be written inline or reference a secret version."
+    }
+  },
+  "$id": "https://mattrax.app/schema/mattrax.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The root configuration of a Mattrax tenant. Unknown keys are errors.",
+  "properties": {
+    "definitions": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/DefinitionSourceSpec"
+      },
+      "type": "array"
+    },
+    "extends": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Extends"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Other configuration files merged into this one. A key may be defined in only one file."
+    },
+    "policies": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PolicySpec"
+      },
+      "type": "array"
+    },
+    "tenant": {
+      "$ref": "#/$defs/TenantConfig"
+    }
+  },
+  "required": [
+    "tenant"
+  ],
+  "title": "Mattrax configuration",
+  "type": "object"
+}

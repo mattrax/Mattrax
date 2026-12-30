@@ -92,7 +92,10 @@ pub fn render_config(
     server: Option<&str>,
 ) -> Result<String, Error> {
     let mut lines = exported.lines();
-    let mut out = String::with_capacity(exported.len() + 128);
+    let mut out = String::with_capacity(exported.len() + 256);
+    out.push_str("# yaml-language-server: $schema=");
+    out.push_str(mttx_config_schema::MATTRAX_CONFIG_SCHEMA_URL);
+    out.push('\n');
     let mut found = false;
     for line in lines.by_ref() {
         out.push_str(line);

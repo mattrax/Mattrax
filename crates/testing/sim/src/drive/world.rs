@@ -748,6 +748,7 @@ pub(crate) async fn cli_show_tenant(
     let offered = mttx_client::Client::new(PUBLIC_URL, context.clone())
         .auth_providers(mttx_api::SignInProvidersQuery {
             tenant: Some(id.clone()),
+            ..Default::default()
         })
         .await
         .map_err(|error| Failure::new("cli", format!("reading sign-in options: {error}")))?;

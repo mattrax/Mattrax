@@ -26,6 +26,7 @@ pub fn app_router(state: Arc<ApiState>, authority: Authority) -> Router {
         .nest("/internal", internal_router(Arc::clone(&state)))
         .merge(root_auth_router(Arc::clone(&state)))
         .with(well_known(Arc::clone(&state), authority.clone()))
+        .with(security_txt())
         .with(tls::ask_endpoint(Arc::clone(&state)))
         .with(root())
         .annotate(OpenAPI::Transform(mttx_api::openapi::collapse_phase_twins))
@@ -68,6 +69,27 @@ fn root() -> ErasedEndpoint {
                 .no_content(),
         )
         .handle(|_request| async { Ok(Responses::new(())) })
+}
+
+/// RFC 9116 security contact, shared with the public site.
+pub const SECURITY_TXT: &str =
+    include_str!("../../../../apps/landing/public/.well-known/security.txt");
+
+/// GET /.well-known/security.txt: where to report a vulnerability.
+fn security_txt() -> ErasedEndpoint {
+    Endpoint::<Input, Response<status::Code<200>, Body>>::get(
+        "getSecurityTxt",
+        "/.well-known/security.txt",
+    )
+    .annotate(OpenAPI::Exclude(true))
+    .responses(Response::<status::Code<200>, Body>::new().content_type("text/plain"))
+    .handle(|_request| async {
+        Ok(Responses::raw(crate::http_util::build(
+            http::StatusCode::OK,
+            &[("content-type", "text/plain; charset=utf-8")],
+            Body::from(SECURITY_TXT),
+        )))
+    })
 }
 
 /// GET /.well-known/mattrax-android-enrollment: public tenant discovery.

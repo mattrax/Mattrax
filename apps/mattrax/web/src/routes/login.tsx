@@ -1,25 +1,30 @@
-import { Button } from "@mattrax/ui";
-import { createSignal, onSettled, Show } from "solid-js";
+import { Button, Input } from "@mattrax/ui";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText } from "~/components/layout";
 import { deleteSession, getAuthProviders, getSession, signInForm } from "~/lib/api/api";
-import type { SessionInfo, SignInProvider } from "~/lib/api/api";
+import type { SessionInfo, SignInProvider, SignInProvidersResponse } from "~/lib/api/api";
 import { MATTRAX_PROVIDER } from "~/lib/creation/creation";
 import { setShell } from "~/lib/ui/shell";
 
 export default function LoginPage() {
   const navigate = useNavigate();
-  const [providers, setProviders] = createSignal<SignInProvider[] | undefined>(undefined);
+  const [page, setPage] = createSignal<SignInProvidersResponse | undefined>(undefined);
   const [session, setSession] = createSignal<SessionInfo | null | undefined>(undefined);
   const [error, setError] = createSignal<unknown>(null);
+  const [email, setEmail] = createSignal("");
   const [busy, setBusy] = createSignal(false);
-  const mattrax = () => providers()?.find((provider) => provider.id === MATTRAX_PROVIDER);
+  const [lookingUp, setLookingUp] = createSignal(false);
+  const [searched, setSearched] = createSignal(false);
+  const mattrax = () =>
+    page()?.providers.find((provider) => provider.id === MATTRAX_PROVIDER);
+  const tenantId = () => page()?.tenant_id;
 
   onSettled(() => {
     document.title = "Sign in · Mattrax";
     getSession().then(setSession, () => setSession(null));
-    getAuthProviders().then((response) => setProviders(response.providers), setError);
+    getAuthProviders().then(setPage, setError);
   });
 
   const signOut = async () => {
@@ -35,8 +40,47 @@ export default function LoginPage() {
     }
   };
 
+  const lookup = async () => {
+    const address = email().trim();
+    if (!address) return;
+    setLookingUp(true);
+    setError(null);
+    try {
+      setPage(await getAuthProviders({ query: { email: address } }));
+      setSearched(true);
+    } catch (error_) {
+      setError(error_);
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
+  const providerButtons = (providers: SignInProvider[]) => (
+    <For each={providers}>
+      {(provider) => (
+        <Button
+          size="lg"
+          class="w-full"
+          onClick={() =>
+            signInForm({
+              provider: provider.id,
+              tenant: tenantId() ?? undefined,
+              return_to: tenantId() ? `/t/${tenantId()}` : "/",
+            })
+          }
+        >
+          Sign in with {provider.name}
+        </Button>
+      )}
+    </For>
+  );
+
   return (
-    <AuthCard title="Sign in to Mattrax" subtitle="Use your work account to continue.">
+    <AuthCard
+      title={tenantId() ? "Sign in" : "Sign in to Mattrax"}
+      subtitle={tenantId() ? "Choose how your organisation signs you in." : "Use your work account to continue."}
+      branding={page()?.tenant ?? null}
+    >
       <Show
         when={!session()}
         fallback={
@@ -60,9 +104,54 @@ export default function LoginPage() {
           </div>
         }
       >
-        <div class="space-y-3">
+        <div class="space-y-4">
           <ErrorText error={error()} />
-          <Show when={providers()}>
+          <form
+            class="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void lookup();
+            }}
+          >
+            <label class="grid gap-1.5 text-left text-sm">
+              <span class="text-xs font-medium text-foreground/90">Work email</span>
+              <Input
+                class="h-10"
+                type="email"
+                name="email"
+                autocomplete="email"
+                placeholder="you@organisation.com"
+                value={email()}
+                onInput={(event) => setEmail(event.currentTarget.value)}
+              />
+            </label>
+            <Button
+              size="lg"
+              type="submit"
+              class="w-full"
+              disabled={lookingUp() || email().trim() === ""}
+            >
+              {lookingUp() ? "Looking up…" : "Continue"}
+            </Button>
+          </form>
+          <Show when={tenantId()}>
+            <Show
+              when={page()?.providers.length}
+              fallback={
+                <p class="text-sm text-muted-foreground">
+                  This organisation has no sign-in options for this server.
+                </p>
+              }
+            >
+              <div class="space-y-3">{providerButtons(page()?.providers ?? [])}</div>
+            </Show>
+          </Show>
+          <Show when={!tenantId()}>
+            <Show when={searched()}>
+              <p class="text-sm text-muted-foreground">
+                We couldn't find an organisation for that email domain on this server.
+              </p>
+            </Show>
             <Show
               when={mattrax()}
               fallback={

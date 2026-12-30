@@ -15411,10 +15411,22 @@
               }
             ],
             "description": "The tenant's branding. Absent without a tenant."
+          },
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tenant whose providers these are. Absent when no tenant was named or matched."
           }
         },
         "required": [
           "providers",
+          "tenant_id",
           "tenant"
         ],
         "title": "SignInProvidersResponse",
@@ -17006,13 +17018,22 @@
   "paths": {
     "/api/v1/auth/providers": {
       "get": {
-        "description": "Lists the ways to sign in to a tenant, or without a tenant (`mattrax` when Cloud Services is on). Tenant token providers aren't listed. Each provider carries its identity key.",
+        "description": "Lists the ways to sign in to a tenant, without a tenant (`mattrax` when Cloud Services is on), or for the tenant whose verified `tenant.domain` matches the `email` address's domain. Tenant token providers aren't listed. Each provider carries its identity key.",
         "operationId": "getAuthProviders",
         "parameters": [
           {
             "description": "The tenant whose providers to list. Omit for the providers that sign in without a tenant: `mattrax` when Cloud Services is on.",
             "in": "query",
             "name": "tenant",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "An email address whose domain selects the tenant when `tenant` is absent. A verified `tenant.domain` match returns that tenant's providers and branding; without one the tenantless providers are returned. Ignored when `tenant` is set.",
+            "in": "query",
+            "name": "email",
             "required": false,
             "schema": {
               "type": "string"

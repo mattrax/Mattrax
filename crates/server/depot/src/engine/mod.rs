@@ -60,6 +60,7 @@ const MIGRATIONS_MYSQL: &[(i64, &str)] = &[
     ),
     (3, include_str!("../../migrations/mysql/0003_handoffs.sql")),
     (4, include_str!("../../migrations/mysql/0004_audit.sql")),
+    (5, include_str!("../../migrations/mysql/0005_collation.sql")),
 ];
 const MIGRATIONS_SQLITE: &[(i64, &str)] = &[
     (1, include_str!("../../migrations/sqlite/0001_init.sql")),
@@ -200,7 +201,7 @@ impl Depot {
                     "CREATE TABLE IF NOT EXISTS schema_migrations (
                     version BIGINT PRIMARY KEY,
                     applied_at VARCHAR(40) NOT NULL
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin",
                     MIGRATIONS_MYSQL,
                 ),
             };

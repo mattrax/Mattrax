@@ -1,0 +1,51 @@
+{
+  "$id": "https://mattrax.app/schema/policy-windows.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A Windows policy for Mattrax.",
+  "properties": {
+    "declared": {
+      "additionalProperties": false,
+      "description": "Send the settings as a declared configuration instead of individual commands.",
+      "properties": {
+        "scenario": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scenario"
+      ],
+      "type": "object"
+    },
+    "scope": {
+      "description": "Whether the settings apply to the device or each user. Defaults to device.",
+      "enum": [
+        "device",
+        "user"
+      ],
+      "type": "string"
+    },
+    "settings": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "description": "Settings keyed by their CSP path, without ./Device/Vendor/MSFT or ./User/Vendor/MSFT.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "settings"
+  ],
+  "title": "Windows policy",
+  "type": "object"
+}

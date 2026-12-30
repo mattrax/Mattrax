@@ -164,6 +164,55 @@ async fn a_tenant_oidc_identity_the_tenant_refuses_is_recorded_as_a_failed_sign_
     );
 }
 
+#[tokio::test]
+async fn sign_in_options_are_found_from_a_verified_email_domain() {
+    let fake = OidcIssuer::start().await;
+    let server = TestServer::builder()
+        .local_identity_providers()
+        .trusted_domains(&["acme.example"])
+        .build()
+        .await;
+    let tenant = server.tenant().await;
+    let alice = unique_email("alice");
+    let providers = json!([{
+        "id": OIDC_PROVIDER,
+        "name": "Acme OIDC",
+        "oidc": { "issuer": fake.issuer(), "client_id": CLIENT_ID },
+    }]);
+    let grants =
+        json!([{ "provider": OIDC_PROVIDER, "email": alice.as_str(), "role": "helpdesk" }]);
+    let mut configuration =
+        serde_json::to_value(config(&tenant.id, &tenant.owner, providers, grants)).unwrap();
+    configuration["tenant"]["domain"] = json!("acme.example");
+    server.deploy(&tenant, &configuration).await;
+
+    let response = server
+        .get("/api/v1/auth/providers?email=Alice%40ACME.example")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(response["tenant_id"], json!(tenant.id.as_str()));
+    assert_eq!(response["tenant"]["name"], "Acme");
+    assert_eq!(response["providers"][0]["id"], OIDC_PROVIDER);
+
+    let fallback = server
+        .get("/api/v1/auth/providers?email=alice%40globex.example")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(fallback["tenant_id"], Value::Null);
+    assert_eq!(fallback["tenant"], Value::Null);
+    assert!(
+        fallback["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|provider| provider["id"] == "mattrax")
+    );
+}
+
 async fn service_provider(server: &TestServer) -> SpDescriptor {
     let xml = server
         .get("/auth/sso/metadata")
