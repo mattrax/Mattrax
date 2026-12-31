@@ -247,9 +247,7 @@ pub fn verify_jwt(
     }
     let named = IssuerUrl::new(named.to_owned())
         .map_err(|error| BearerError::Invalid(error.to_string()))?;
-    let clock = move || {
-        chrono::DateTime::from_timestamp(now, 0).unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC)
-    };
+    let clock = move || jiff::Timestamp::from_second(now).unwrap_or(jiff::Timestamp::MAX);
     let verifier = match check.client_secret {
         Some(secret) => CoreIdTokenVerifier::new_confidential_client(
             ClientId::new(check.client_id.to_owned()),

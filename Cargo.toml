@@ -101,8 +101,6 @@ opentelemetry_sdk = { git = "https://github.com/scottgerring/opentelemetry-rust"
 jni = { git = "https://github.com/oscartbeaumont/jni-rs", rev = "719e4fae758b8befbedce3f0aa409acbe39a8446" }
 # Upstream master 2dc0391: der_derive with syn 3.
 der_derive = { git = "https://github.com/RustCrypto/formats", rev = "2dc0391f6b6bce84b3ff5c44d5460fd3ed14c425" }
-# Upstream main 6d43e67 merged the dependency bumps, but this fork also carries unmerged serde cleanup that avoids extra duplicate deps (e.g. ordered-float 2.x) and its oauth2 fork.
-openidconnect = { git = "https://github.com/explodingcamera-contrib/openidconnect-rs", rev = "c563e433d962" }
 # Upstream PR #56: jni-sys-macros with syn 3.
 jni-sys-macros = { git = "https://github.com/jni-rs/jni-sys", rev = "733f7ab59b8a298e17a40c1ab64d03c4f0fab5fd" }
 # Upstream prost-derive v0.14.6 with syn 3 (and without itertools); upstream PR #1446 is based on 0.14.4.

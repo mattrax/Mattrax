@@ -20,8 +20,8 @@ mttx-version.workspace = true
 hmac = "0.13"
 http = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
-openidconnect = { version = "4.1", default-features = false }
-chrono = { version = "0.4", default-features = false }
+openidconnect = { version = "=5.0.0-alpha.1", default-features = false }
+jiff = "1"
 android-dm-declarations = { path = "../../protocols/android-dm-declarations" }
 android-dm-policy = { path = "../../protocols/android-dm-policy", default-features = false }
 android-dm-protocol = { path = "../../protocols/android-dm-protocol" }
