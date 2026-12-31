@@ -110,8 +110,6 @@ prost-derive = { git = "https://github.com/oscartbeaumont/prost", rev = "f42641f
 # Upstream main: zeroize_derive and curve25519-dalek-derive on syn 3.
 zeroize_derive = { git = "https://github.com/RustCrypto/utils", rev = "5d39a06558fec48de10b0bf5b82bccbd5ef3357f" }
 curve25519-dalek-derive = { git = "https://github.com/dalek-cryptography/curve25519-dalek", rev = "0040d7b05578ea801be17184cf0017e4bc365f54" }
-# Upstream master aa8bd72: plist with quick-xml 0.43.
-plist = { git = "https://github.com/ebarnard/rust-plist", rev = "aa8bd72cfa502516fd3450440925fd0a9df9b904" }
 # Upstream main: errno allows windows-sys 0.101.
 errno = { git = "https://github.com/lambda-fairy/rust-errno", rev = "909aa99f02cf6edf30002563127485c6add7db31" }
 # Upstream mio v1.2.6 allowing windows-sys 0.101; upstream PR #2061 does the same but is based on 1.2.5.

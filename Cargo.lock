@@ -4305,8 +4305,9 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plist"
-version = "1.11.0"
-source = "git+https://github.com/ebarnard/rust-plist?rev=aa8bd72cfa502516fd3450440925fd0a9df9b904#aa8bd72cfa502516fd3450440925fd0a9df9b904"
+version = "1.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee9ed0a8a14bf6932f200f29e14f7cd3e63d6a446d21af7429a9058c8d52376c"
 dependencies = [
  "base64",
  "indexmap",
