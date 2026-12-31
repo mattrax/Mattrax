@@ -140,6 +140,10 @@ await_holding_invalid_type = "deny"
 let_underscore_future = "deny"
 unused_async = "warn"
 
+# Sanitize absolute paths in release binaries for privacy and reproducibility.
+[profile.release]
+trim-paths = "object"
+
 # Debug builds keep line numbers in workspace-crate backtraces while dropping
 # full debug info. Dependencies and build-time code (build scripts, proc
 # macros) don't need debug info at all, so their artifacts stay smaller and

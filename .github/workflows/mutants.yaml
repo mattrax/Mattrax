@@ -25,8 +25,6 @@ env:
   # Ubuntu 24.04 restricts unprivileged user namespaces; tear keeps Ring 1
   # without unshare().
   TEAR_NO_NAMESPACES: "1"
-  # Pin the release toolchain so checks match published binaries.
-  RUST_TOOLCHAIN: "1.100.1"
   CARGO_MUTANTS_VERSION: "27.1.0"
   # Same commit as the tear-pbt dependency in crates/core/machine/Cargo.toml.
   TEAR_REV: 130c9586b2a34d8070b599afb9b180dac6d25307
@@ -48,8 +46,7 @@ jobs:
       - name: Install Rust
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          rustup default "$RUST_TOOLCHAIN"
+          rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

@@ -21,8 +21,6 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_BUILD_JOBS: "4"
   RUST_BACKTRACE: "1"
-  # Pin the release toolchain so checks match published binaries.
-  RUST_TOOLCHAIN: "1.100.1"
   # Ubuntu 24.04 restricts unprivileged user namespaces; tear keeps Ring 1
   # without unshare().
   TEAR_NO_NAMESPACES: "1"
@@ -46,8 +44,7 @@ jobs:
       - name: Install Rust
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          rustup default "$RUST_TOOLCHAIN"
+          rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

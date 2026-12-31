@@ -28,8 +28,6 @@ env:
   # Each check job gets its own 4-core runner.
   CARGO_BUILD_JOBS: "4"
   RUST_BACKTRACE: "1"
-  # Pin the release toolchain so checks match published binaries.
-  RUST_TOOLCHAIN: "1.100.1"
   CARGO_NEXTEST_VERSION: "0.9.143"
   DESLOP_PLEASE_VERSION: "0.3.0"
 
@@ -411,8 +409,7 @@ jobs:
       - name: Install Rust
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
-          rustup default "$RUST_TOOLCHAIN"
+          rustup toolchain install
           rustup target add wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -495,8 +492,7 @@ jobs:
       - name: Install Rust
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
-          rustup default "$RUST_TOOLCHAIN"
+          rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
