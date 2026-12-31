@@ -271,7 +271,7 @@ impl Host for MattraxHost {
         app.world
             .timers()
             .earliest()
-            .and_then(|at| u64::try_from(at.unix_timestamp_nanos()).ok())
+            .and_then(|at| u64::try_from(at.as_nanosecond()).ok())
     }
 }
 

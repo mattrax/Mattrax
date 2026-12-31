@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use time::OffsetDateTime;
+use jiff::Timestamp;
 
 /// A message's identity in the network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,7 +27,7 @@ pub struct Message<N, B> {
     /// The body.
     pub body: B,
     /// Not deliverable before this time. Set by a delay.
-    pub not_before: OffsetDateTime,
+    pub not_before: Timestamp,
 }
 
 /// Messages in flight, and which nodes are cut off. Delivery order is up to the
@@ -56,7 +56,7 @@ impl<N: Clone + Ord, B: Clone> Network<N, B> {
     }
 
     /// Puts a message in flight, deliverable from `now`.
-    pub fn send(&mut self, from: N, to: N, seq: u64, body: B, now: OffsetDateTime) -> MsgId {
+    pub fn send(&mut self, from: N, to: N, seq: u64, body: B, now: Timestamp) -> MsgId {
         let id = self.fresh();
         self.messages.insert(
             id,
@@ -119,7 +119,7 @@ impl<N: Clone + Ord, B: Clone> Network<N, B> {
     /// # Errors
     ///
     /// Returns an error if the message isn't in flight.
-    pub fn hold(&mut self, id: MsgId, until: OffsetDateTime) -> Result<(), String> {
+    pub fn hold(&mut self, id: MsgId, until: Timestamp) -> Result<(), String> {
         let message = self
             .messages
             .get_mut(&id)
@@ -149,7 +149,7 @@ impl<N: Clone + Ord, B: Clone> Network<N, B> {
     }
 
     /// Messages deliverable at `now`: both ends connected and not held back.
-    pub fn ready(&self, now: OffsetDateTime) -> impl Iterator<Item = &Message<N, B>> + '_ {
+    pub fn ready(&self, now: Timestamp) -> impl Iterator<Item = &Message<N, B>> + '_ {
         self.messages.values().filter(move |message| {
             message.not_before <= now
                 && !self.partitioned.contains(&message.from)
@@ -158,7 +158,7 @@ impl<N: Clone + Ord, B: Clone> Network<N, B> {
     }
 
     /// The earliest hold-back time, for advancing the clock.
-    pub fn earliest_hold(&self) -> Option<OffsetDateTime> {
+    pub fn earliest_hold(&self) -> Option<Timestamp> {
         self.messages
             .values()
             .map(|message| message.not_before)
@@ -185,7 +185,7 @@ impl<N: Clone + Ord, B: Clone> Network<N, B> {
 #[derive(Clone, Debug)]
 pub struct Timer<T> {
     /// When it fires.
-    pub at: OffsetDateTime,
+    pub at: Timestamp,
     /// A stable label, built from content.
     pub label: String,
     /// What the model gets when it fires.
@@ -210,7 +210,7 @@ impl<T> Default for Timers<T> {
 
 impl<T> Timers<T> {
     /// Sets a timer for `at`.
-    pub fn set(&mut self, at: OffsetDateTime, label: String, payload: T) -> TimerId {
+    pub fn set(&mut self, at: Timestamp, label: String, payload: T) -> TimerId {
         self.next += 1;
         let id = TimerId(self.next);
         self.pending.insert(id, Timer { at, label, payload });
@@ -223,7 +223,7 @@ impl<T> Timers<T> {
     }
 
     /// Timers due at `now`, in the order they were set.
-    pub fn due(&self, now: OffsetDateTime) -> impl Iterator<Item = (TimerId, &Timer<T>)> + '_ {
+    pub fn due(&self, now: Timestamp) -> impl Iterator<Item = (TimerId, &Timer<T>)> + '_ {
         self.pending
             .iter()
             .filter(move |(_, timer)| timer.at <= now)
@@ -231,7 +231,7 @@ impl<T> Timers<T> {
     }
 
     /// The earliest pending timer.
-    pub fn earliest(&self) -> Option<OffsetDateTime> {
+    pub fn earliest(&self) -> Option<Timestamp> {
         self.pending.values().map(|timer| timer.at).min()
     }
 

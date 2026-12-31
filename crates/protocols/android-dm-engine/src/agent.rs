@@ -564,8 +564,7 @@ fn step_enrollment(
                     "callback does not match the enrollment session",
                 ));
             }
-            let now_millis =
-                i64::try_from(cx.now.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
+            let now_millis = i64::try_from(cx.now.as_nanosecond() / 1_000_000).unwrap_or(i64::MAX);
             if pending.expires_at.unix_millis() <= now_millis {
                 return Ok(abort(
                     Some(&pending.key),
@@ -858,6 +857,7 @@ pub(crate) fn join_mdm(origin: &str, path: &str) -> String {
 mod tests {
     use android_dm_policy::ManagementMode;
     use android_dm_protocol::{DeviceId, EnrollmentSessionId, envelope};
+    use jiff::Timestamp;
     use mttx_domain::{EntropyRng, SystemEntropy};
     use mttx_machine::check::{Limits, Spec, Stepped, explore};
     use mttx_machine::{Coverage, Cx};
@@ -865,7 +865,6 @@ mod tests {
     use p256::ecdsa::signature::Signer as _;
     use p256::ecdsa::{Signature, SigningKey};
     use p256::elliptic_curve::Generate as _;
-    use time::OffsetDateTime;
 
     use super::*;
 
@@ -879,7 +878,7 @@ mod tests {
     struct World {
         coverage: Coverage,
         state: Option<AgentState>,
-        now: OffsetDateTime,
+        now: Timestamp,
     }
 
     impl World {
@@ -887,7 +886,7 @@ mod tests {
             Self {
                 coverage: Coverage::new::<Agent>(),
                 state: Some(AgentState::Unenrolled),
-                now: OffsetDateTime::UNIX_EPOCH,
+                now: Timestamp::UNIX_EPOCH,
             }
         }
 
@@ -1338,14 +1337,14 @@ mod tests {
             ..World::new()
         };
         await_handoff(&mut world, &fixture);
-        world.now = OffsetDateTime::UNIX_EPOCH + time::Duration::hours(2);
+        world.now = Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_hours(2);
         let effects = world
             .step(Event::Callback(EnrollCallback {
                 id: EnrollmentSessionId::from_label("ens_1"),
             }))
             .expect("expired callback");
         assert_eq!(abort_error(&effects), Some("enrollment_expired"));
-        world.now = OffsetDateTime::UNIX_EPOCH;
+        world.now = Timestamp::UNIX_EPOCH;
 
         world = World {
             coverage: world.coverage,
@@ -1472,21 +1471,21 @@ mod tests {
             format!("{state:?}")
         }
 
-        fn clocks(&self, state: Option<&AgentState>) -> Vec<OffsetDateTime> {
+        fn clocks(&self, state: Option<&AgentState>) -> Vec<Timestamp> {
             match state {
                 Some(AgentState::Enrolling(EnrollFlow::AwaitingHandoff(pending))) => {
-                    let expires = OffsetDateTime::UNIX_EPOCH
-                        + time::Duration::milliseconds(pending.expires_at.unix_millis());
+                    let expires = Timestamp::UNIX_EPOCH
+                        + jiff::SignedDuration::from_millis(pending.expires_at.unix_millis());
                     let just_before = expires
-                        .checked_sub(time::Duration::milliseconds(1))
+                        .checked_sub(jiff::SignedDuration::from_millis(1))
                         .unwrap_or(expires);
-                    vec![OffsetDateTime::UNIX_EPOCH, just_before, expires]
+                    vec![Timestamp::UNIX_EPOCH, just_before, expires]
                 }
-                _ => vec![OffsetDateTime::UNIX_EPOCH],
+                _ => vec![Timestamp::UNIX_EPOCH],
             }
         }
 
-        fn events(&self, _state: Option<&AgentState>, _now: OffsetDateTime) -> Vec<Event> {
+        fn events(&self, _state: Option<&AgentState>, _now: Timestamp) -> Vec<Event> {
             let fixture = &self.fixture;
             vec![
                 enroll(url_request(fixture, None)),

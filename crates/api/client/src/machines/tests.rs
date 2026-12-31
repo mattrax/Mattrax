@@ -8,6 +8,7 @@ use crate::machines::{
     SignIn, SignInEffect, SignInError, SignInEvent, SignInState,
 };
 use crate::setup_secret::SetupSecret;
+use jiff::{SignedDuration, Timestamp as JiffTimestamp};
 use mttx_api::{
     EndpointError, Health, HealthStatus, ServicesHealth, ServicesState, TenantCreation, Version,
 };
@@ -16,7 +17,6 @@ use mttx_machine::check::{Limits, Spec, Stepped, explore};
 use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, WaitState, run};
 use std::marker::PhantomData;
 use std::path::PathBuf;
-use time::{Duration, OffsetDateTime};
 
 struct Fixed;
 impl Entropy for Fixed {
@@ -30,7 +30,7 @@ impl Entropy for Fixed {
 fn cx_at(seconds: i64) -> Cx<'static> {
     static FIXED: Fixed = Fixed;
     Cx {
-        now: OffsetDateTime::UNIX_EPOCH + Duration::seconds(seconds),
+        now: JiffTimestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds),
         entropy: &FIXED,
     }
 }
@@ -182,7 +182,7 @@ fn polled_until_granted<F: Sample>(
         coverage,
     );
     assert!(
-        matches!(effects.as_slice(), [SignInEffect::Sleep(slept)] if *slept == Duration::seconds(6))
+        matches!(effects.as_slice(), [SignInEffect::Sleep(slept)] if *slept == SignedDuration::from_secs(6))
     );
     assert!(run::<SignIn<F>>(state.as_ref(), SignInEvent::Due, &cx_at(2)).is_err());
     let (state, _) = step::<SignIn<F>>(state.as_ref(), SignInEvent::Due, &cx_at(7), coverage);
@@ -724,12 +724,12 @@ fn unknown_codes_decode_as_unrecognised() {
 
 struct SignInSpec<F>(PhantomData<F>);
 
-fn shifted(at: OffsetDateTime, seconds: i64) -> OffsetDateTime {
-    at.checked_add(Duration::seconds(seconds))
+fn shifted(at: JiffTimestamp, seconds: i64) -> JiffTimestamp {
+    at.checked_add(SignedDuration::from_secs(seconds))
         .expect("clocks stay in range")
 }
 
-fn deadline_of<F: Flow>(state: &SignInState<F>) -> Option<OffsetDateTime> {
+fn deadline_of<F: Flow>(state: &SignInState<F>) -> Option<JiffTimestamp> {
     match state {
         SignInState::AwaitingHandoff {
             wait: WaitState::Polling { deadline, .. } | WaitState::Sleeping { deadline, .. },
@@ -758,8 +758,8 @@ impl<F: Sample> Spec for SignInSpec<F> {
         }
     }
 
-    fn clocks(&self, state: Option<&SignInState<F>>) -> Vec<OffsetDateTime> {
-        let start = OffsetDateTime::UNIX_EPOCH;
+    fn clocks(&self, state: Option<&SignInState<F>>) -> Vec<JiffTimestamp> {
+        let start = JiffTimestamp::UNIX_EPOCH;
         match state {
             Some(SignInState::AwaitingHandoff {
                 wait: WaitState::Polling { deadline, .. },
@@ -776,7 +776,7 @@ impl<F: Sample> Spec for SignInSpec<F> {
         }
     }
 
-    fn events(&self, _state: Option<&SignInState<F>>, _now: OffsetDateTime) -> Vec<SignInEvent<F>> {
+    fn events(&self, _state: Option<&SignInState<F>>, _now: JiffTimestamp) -> Vec<SignInEvent<F>> {
         let mut events = vec![
             SignInEvent::Begin(F::start()),
             SignInEvent::KeyCreated(Ok(F::key())),
@@ -941,7 +941,7 @@ impl Spec for InitSpec {
         state.map_or_else(|| "None".to_owned(), |state| format!("{state:?}"))
     }
 
-    fn events(&self, state: Option<&InitState>, _now: OffsetDateTime) -> Vec<InitEvent> {
+    fn events(&self, state: Option<&InitState>, _now: JiffTimestamp) -> Vec<InitEvent> {
         let mut events = Vec::new();
         for name in [None, Some("Acme")] {
             for secret in [None, Some("s3cret")] {

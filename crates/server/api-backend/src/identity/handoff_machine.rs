@@ -209,7 +209,7 @@ impl Machine for Handoff {
     type Error = Error;
 
     fn step(state: Option<&HandoffState>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
-        let now = Timestamp::from_offset_date_time(cx.now);
+        let now = Timestamp::from_jiff(cx.now);
         let next = match (state, event) {
             (None, Event::Start { subject }) => {
                 let expires_at = now.add_seconds(subject.ttl_seconds());
@@ -323,10 +323,10 @@ impl Machine for Handoff {
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
     use mttx_api::access::Identity;
     use mttx_domain::TenantId;
     use mttx_machine::check::{Limits, Spec, Stepped, explore};
-    use time::OffsetDateTime;
 
     use super::*;
     use crate::identity::sign_in::Origin;
@@ -369,7 +369,7 @@ mod tests {
             format!("{state:?}")
         }
 
-        fn events(&self, state: Option<&HandoffState>, _now: OffsetDateTime) -> Vec<Event> {
+        fn events(&self, state: Option<&HandoffState>, _now: Timestamp) -> Vec<Event> {
             let mut codes = vec!["WRONG".to_owned()];
             codes.extend(state.map(|state| state.base().user_code.clone()));
             let mut events = vec![

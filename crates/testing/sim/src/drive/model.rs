@@ -15,12 +15,12 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt;
 
+use jiff::{SignedDuration, Timestamp};
 use mttx_machine::sim::{
     self, CallFate, Choice, Config, Delivery, Driver, Env, FailureKind, FirstReady, Offer, Part,
     Picker, Replay, Scripted, Trace, Work,
 };
 use serde::Deserialize;
-use time::{Duration, OffsetDateTime};
 
 use crate::drive::world::Tick;
 use crate::drive::world::World;
@@ -105,7 +105,7 @@ impl SimModel {
     }
 
     /// The virtual time the world's clock shows.
-    pub fn now(&self) -> OffsetDateTime {
+    pub fn now(&self) -> Timestamp {
         self.inner.borrow().world.now()
     }
 
@@ -210,7 +210,7 @@ impl sim::Model for SimModel {
         serde_json::to_string(msg).unwrap_or_default()
     }
 
-    fn inputs(&self, _now: OffsetDateTime) -> Vec<Input> {
+    fn inputs(&self, _now: Timestamp) -> Vec<Input> {
         vec![Input::Act]
     }
 
@@ -311,7 +311,7 @@ impl sim::Model for SimModel {
         self.step(env, async |world: &mut World| world.heal());
     }
 
-    fn check(&self, _now: OffsetDateTime) -> Result<(), String> {
+    fn check(&self, _now: Timestamp) -> Result<(), String> {
         let mut inner = self.inner.borrow_mut();
         if let Some(failure) = &inner.failure {
             return Err(reason(failure));
@@ -325,7 +325,7 @@ impl sim::Model for SimModel {
         })
     }
 
-    fn converged(&self, _now: OffsetDateTime) -> Result<(), String> {
+    fn converged(&self, _now: Timestamp) -> Result<(), String> {
         let mut inner = self.inner.borrow_mut();
         let world = &mut inner.world;
         self.rt
@@ -572,7 +572,7 @@ fn config(seed: u64, steps: u64) -> Config {
     Config {
         seed,
         step_limit: steps,
-        horizon: Duration::hours(HEAL_HORIZON_HOURS),
+        horizon: SignedDuration::from_hours(HEAL_HORIZON_HOURS),
     }
 }
 

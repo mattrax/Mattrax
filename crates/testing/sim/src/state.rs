@@ -716,7 +716,7 @@ impl Shared {
     }
 
     pub(crate) fn now_unix(&self) -> i64 {
-        self.clock.now().to_offset_date_time().unix_timestamp()
+        self.clock.now().unix_timestamp()
     }
 
     pub(crate) fn jti(&self) -> String {

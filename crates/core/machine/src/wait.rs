@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use time::{Duration, OffsetDateTime};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::table::{Row, Table};
 use crate::{Cx, Kind, Machine, Next};
@@ -19,18 +19,18 @@ pub enum WaitState {
     /// A poll has been requested and its answer is awaited.
     Polling {
         /// The gap between polls.
-        interval: Duration,
+        interval: SignedDuration,
         /// After this, a pending answer is a timeout.
-        deadline: OffsetDateTime,
+        deadline: Timestamp,
     },
     /// Sleeping until `next_at`.
     Sleeping {
         /// The gap between polls.
-        interval: Duration,
+        interval: SignedDuration,
         /// After this, a pending answer is a timeout.
-        deadline: OffsetDateTime,
+        deadline: Timestamp,
         /// When the next poll is due.
-        next_at: OffsetDateTime,
+        next_at: Timestamp,
     },
     /// The answer arrived.
     Done,
@@ -44,9 +44,9 @@ pub enum WaitEvent<T> {
     /// Begins polling.
     Start {
         /// The gap between polls. Must be positive.
-        interval: Duration,
+        interval: SignedDuration,
         /// The time after which a pending answer is a timeout.
-        deadline: OffsetDateTime,
+        deadline: Timestamp,
     },
     /// A sleep finished.
     Due,
@@ -71,7 +71,7 @@ pub enum WaitEffect<T> {
     /// Poll now.
     Poll,
     /// Sleep, then send [`WaitEvent::Due`].
-    Sleep(Duration),
+    Sleep(SignedDuration),
     /// The outcome.
     Done(T),
     /// Why the wait ended without an outcome.
@@ -109,8 +109,8 @@ impl<T> Wait<T> {
     /// poll first, so only its state is returned. The error says why it could
     /// not start.
     pub fn start(
-        interval: Duration,
-        deadline: OffsetDateTime,
+        interval: SignedDuration,
+        deadline: Timestamp,
         cx: &Cx<'_>,
     ) -> Result<WaitState, &'static str> {
         let next =
@@ -188,8 +188,8 @@ impl<T> Machine for Wait<T> {
                     Answer::Refused => Ok(failed(WaitFailure::Refused)),
                     Answer::Pending if now >= *deadline => Ok(failed(WaitFailure::TimedOut)),
                     Answer::Pending => match now.checked_add(*interval) {
-                        None => Ok(failed(WaitFailure::TimedOut)),
-                        Some(next_at) => Ok(Next::new(
+                        Err(_) => Ok(failed(WaitFailure::TimedOut)),
+                        Ok(next_at) => Ok(Next::new(
                             Some(WaitState::Sleeping {
                                 interval: *interval,
                                 deadline: *deadline,

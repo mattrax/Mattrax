@@ -28,10 +28,10 @@ use crate::run::trace::{Job, crashable, destination};
 use mttx_domain::DevicePlatform;
 use serde::{Deserialize, Serialize};
 
+use jiff::Timestamp as JiffTimestamp;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
-use time::OffsetDateTime;
 
 use http::{Method, StatusCode};
 use mttx_api_backend::settings::Settings;
@@ -1706,8 +1706,8 @@ pub(crate) async fn cross_site_write(
 }
 
 impl World {
-    pub(crate) fn now(&self) -> OffsetDateTime {
-        self.env.shared.clock.now().to_offset_date_time()
+    pub(crate) fn now(&self) -> JiffTimestamp {
+        self.env.shared.clock.now().to_jiff()
     }
 
     pub(crate) async fn catch_up(&mut self) -> Result<(), Failure> {
@@ -1880,11 +1880,11 @@ impl Tick {
         Tick::AppleCheckIn,
     ];
 
-    pub(crate) fn every(self) -> time::Duration {
+    pub(crate) fn every(self) -> jiff::SignedDuration {
         match self {
-            Tick::Purge | Tick::AndroidCheckIn => time::Duration::hours(1),
-            Tick::Sweep | Tick::AppleCheckIn => time::Duration::minutes(15),
-            Tick::Worker => time::Duration::minutes(30),
+            Tick::Purge | Tick::AndroidCheckIn => jiff::SignedDuration::from_hours(1),
+            Tick::Sweep | Tick::AppleCheckIn => jiff::SignedDuration::from_mins(15),
+            Tick::Worker => jiff::SignedDuration::from_mins(30),
         }
     }
 

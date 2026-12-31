@@ -46,6 +46,6 @@ saml = { version = "0.1.0-alpha.6", default-features = false, features = ["ecdsa
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tear-host = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
-time = "0.3"
+jiff = { version = "1", default-features = false, features = ["std"] }
 url = "2"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "test-util"] }

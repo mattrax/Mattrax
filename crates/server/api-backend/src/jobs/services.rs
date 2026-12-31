@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+use jiff::{SignedDuration, Timestamp as JiffTimestamp};
+
 use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
 use mttx_authz::{AllowanceRefresh, Background, Tenant};
@@ -29,7 +31,7 @@ const PING_INTERVAL: Duration = Duration::from_secs(30);
 const PONG_TIMEOUT_SECONDS: i64 = 45;
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
-const STABLE_FOR: time::Duration = time::Duration::minutes(1);
+const STABLE_FOR: SignedDuration = SignedDuration::from_mins(1);
 const HELLO_ID: &str = "hello";
 
 /// The server key's ID, when Cloud Services is on.
@@ -338,10 +340,7 @@ pub enum Connection {
     /// Open, waiting for Cloud Services to answer `hello`.
     Greeting { attempt: u32 },
     /// Cloud Services answered `hello` at `since`, after `attempt` connections in a row closed early.
-    Serving {
-        since: time::OffsetDateTime,
-        attempt: u32,
-    },
+    Serving { since: JiffTimestamp, attempt: u32 },
     /// Closed, waiting to reconnect.
     Waiting { attempt: u32 },
 }
@@ -455,7 +454,7 @@ fn advance(
 ) -> Option<ConnectionEffect> {
     let entropy = DomainEntropy(&*state.time.entropy);
     let cx = Cx {
-        now: state.now().to_offset_date_time(),
+        now: state.now().to_jiff(),
         entropy: &entropy,
     };
     let (_, next) = mttx_machine::run::<Reconnect>(connection.as_ref(), event, &cx)
@@ -712,7 +711,7 @@ mod tests {
 
     fn cx(entropy: &Fill) -> Cx<'_> {
         Cx {
-            now: time::OffsetDateTime::UNIX_EPOCH,
+            now: JiffTimestamp::UNIX_EPOCH,
             entropy,
         }
     }
@@ -851,24 +850,22 @@ mod tests {
             vec![0, 255]
         }
 
-        fn clocks(&self, state: Option<&Connection>) -> Vec<time::OffsetDateTime> {
+        fn clocks(&self, state: Option<&Connection>) -> Vec<JiffTimestamp> {
             match state {
                 Some(Connection::Serving { since, .. }) => [
-                    since.checked_add(STABLE_FOR - time::Duration::seconds(1)),
-                    since.checked_add(STABLE_FOR),
+                    since
+                        .checked_add(STABLE_FOR - SignedDuration::from_secs(1))
+                        .ok(),
+                    since.checked_add(STABLE_FOR).ok(),
                 ]
                 .into_iter()
                 .flatten()
                 .collect(),
-                _ => vec![time::OffsetDateTime::UNIX_EPOCH],
+                _ => vec![JiffTimestamp::UNIX_EPOCH],
             }
         }
 
-        fn events(
-            &self,
-            state: Option<&Connection>,
-            _now: time::OffsetDateTime,
-        ) -> Vec<ConnectionEvent> {
+        fn events(&self, state: Option<&Connection>, _now: JiffTimestamp) -> Vec<ConnectionEvent> {
             let mut events = vec![
                 ConnectionEvent::Start,
                 ConnectionEvent::Connected,
@@ -929,13 +926,13 @@ mod tests {
                     } else {
                         Err(format!(
                             "a close {}s after greeting did not reset the backoff: attempt {got}",
-                            elapsed.whole_seconds()
+                            elapsed.as_secs()
                         ))
                     }
                 }
                 Some(elapsed) if got != attempt.saturating_add(1) => Err(format!(
                     "a close {}s after greeting reset the backoff",
-                    elapsed.whole_seconds()
+                    elapsed.as_secs()
                 )),
                 None if got != attempt.saturating_add(1) => Err(format!(
                     "a close from {:?} went to attempt {got}",

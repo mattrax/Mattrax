@@ -173,6 +173,7 @@ dependencies = [
  "async-trait",
  "base64",
  "futures-executor",
+ "jiff 1.1.1",
  "mttx-domain",
  "mttx-machine",
  "p256",
@@ -182,7 +183,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "time",
  "tokio",
  "tokio-rustls",
  "url",
@@ -3079,7 +3079,6 @@ dependencies = [
  "specta",
  "spki",
  "tear-pbt",
- "time",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -3124,6 +3123,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "http",
+ "jiff 1.1.1",
  "keygu",
  "mttx-api",
  "mttx-api-backend",
@@ -3141,7 +3141,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tear-pbt",
- "time",
  "tokio",
  "ulid",
  "url",
@@ -3200,6 +3199,7 @@ dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
  "android-dm-protocol",
+ "jiff 1.1.1",
  "mttx-authz",
  "mttx-domain",
  "mttx-machine",
@@ -3207,7 +3207,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tear-pbt",
- "time",
  "tokio",
 ]
 
@@ -3215,6 +3214,7 @@ dependencies = [
 name = "mttx-domain"
 version = "0.0.0"
 dependencies = [
+ "jiff 1.1.1",
  "mttx-machine",
  "mttx-sql",
  "rand",
@@ -3223,7 +3223,6 @@ dependencies = [
  "sha2",
  "specta",
  "tear-pbt",
- "time",
  "ulid",
 ]
 
@@ -3247,11 +3246,11 @@ dependencies = [
 name = "mttx-machine"
 version = "0.0.0"
 dependencies = [
+ "jiff 1.1.1",
  "mttx-machine-derive",
  "serde",
  "serde_json",
  "tear-pbt",
- "time",
 ]
 
 [[package]]
@@ -3312,6 +3311,7 @@ dependencies = [
  "futures-util",
  "hex",
  "http",
+ "jiff 1.1.1",
  "mttx-api",
  "mttx-api-backend",
  "mttx-authz",
@@ -3334,7 +3334,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tear-host",
- "time",
  "tokio",
  "url",
 ]

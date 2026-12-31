@@ -172,7 +172,7 @@ pub(crate) async fn sign_in_to<F: Flow, R: Remote<F>>(
     let mut event = SignInEvent::Begin(start);
     loop {
         let cx = Cx {
-            now: context.clock.now().to_offset_date_time(),
+            now: context.clock.now().to_jiff(),
             entropy: context,
         };
         let (_, next) = run_machine::<SignIn<F>>(state.as_ref(), event, &cx)

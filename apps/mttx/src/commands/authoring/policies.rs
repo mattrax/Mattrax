@@ -271,6 +271,6 @@ fn signature_line(status: &SignatureStatus) -> String {
 fn expiry(not_after: i64) -> String {
     Timestamp::from_unix_timestamp(not_after).map_or_else(
         |_| not_after.to_string(),
-        |timestamp| timestamp.to_offset_date_time().date().to_string(),
+        |timestamp| timestamp.to_string().chars().take(10).collect(),
     )
 }

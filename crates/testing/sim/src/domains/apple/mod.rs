@@ -62,7 +62,7 @@ pub(crate) const REPUSH_SECONDS: i64 = 16 * 60;
 pub(super) const SESSION_LIMIT: usize = 12;
 
 pub(super) fn unix(at: Timestamp) -> i64 {
-    at.to_offset_date_time().unix_timestamp()
+    at.unix_timestamp()
 }
 
 /// What every simulated device's maker built in, and the APNs key every

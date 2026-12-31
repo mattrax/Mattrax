@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use time::{Duration, OffsetDateTime};
+use jiff::{SignedDuration, Timestamp};
 
 use super::{
     Action, CallFate, Choice, Config, Delivery, Driver, Env, Exhaust, FailureKind, Model, Offer,
@@ -46,7 +46,7 @@ impl Toy {
         env.send(CLIENT, SERVER, Msg::Request(n));
         let seq = env.sequence(&CLIENT);
         env.after(
-            Duration::seconds(10),
+            SignedDuration::from_secs(10),
             label("retry", &CLIENT, seq, &n.to_string()),
             Timer::Retry(n),
         );
@@ -70,7 +70,7 @@ impl Model for Toy {
         }
     }
 
-    fn inputs(&self, _now: OffsetDateTime) -> Vec<Input> {
+    fn inputs(&self, _now: Timestamp) -> Vec<Input> {
         if self.sent < MESSAGES {
             vec![Input::Send(self.sent + 1)]
         } else {
@@ -114,7 +114,7 @@ impl Model for Toy {
             env.send(CLIENT, SERVER, Msg::Request(n));
             let seq = env.sequence(&CLIENT);
             env.after(
-                Duration::seconds(10),
+                SignedDuration::from_secs(10),
                 label("retry", &CLIENT, seq, &n.to_string()),
                 Timer::Retry(n),
             );
@@ -131,7 +131,7 @@ impl Model for Toy {
         self.restarts += 1;
     }
 
-    fn check(&self, _now: OffsetDateTime) -> Result<(), String> {
+    fn check(&self, _now: Timestamp) -> Result<(), String> {
         if self.acked.is_subset(&self.received) {
             Ok(())
         } else {
@@ -142,7 +142,7 @@ impl Model for Toy {
         }
     }
 
-    fn converged(&self, _now: OffsetDateTime) -> Result<(), String> {
+    fn converged(&self, _now: Timestamp) -> Result<(), String> {
         if self.pending.is_empty() {
             Ok(())
         } else {
@@ -154,8 +154,8 @@ impl Model for Toy {
     }
 }
 
-fn start() -> OffsetDateTime {
-    OffsetDateTime::UNIX_EPOCH
+fn start() -> Timestamp {
+    Timestamp::UNIX_EPOCH
 }
 
 fn config(seed: u64) -> Config {
@@ -166,7 +166,7 @@ fn config_with_limit(seed: u64, step_limit: u64) -> Config {
     Config {
         seed,
         step_limit,
-        horizon: Duration::hours(97),
+        horizon: SignedDuration::from_hours(97),
     }
 }
 
@@ -336,7 +336,7 @@ fn a_safety_violation_fails_with_its_trace() {
         fn message_label(&self, _: &()) -> String {
             String::new()
         }
-        fn inputs(&self, _: OffsetDateTime) -> Vec<()> {
+        fn inputs(&self, _: Timestamp) -> Vec<()> {
             vec![()]
         }
         fn input_label(_: &()) -> String {
@@ -354,10 +354,10 @@ fn a_safety_violation_fails_with_its_trace() {
         fn fire(&mut self, _: &mut Env<'_, Self>, _: ()) {}
         fn apply_input(&mut self, _: &mut Env<'_, Self>, _: (), _: Option<&str>) {}
         fn restart(&mut self, _: &mut Env<'_, Self>, _: &&'static str) {}
-        fn check(&self, _: OffsetDateTime) -> Result<(), String> {
+        fn check(&self, _: Timestamp) -> Result<(), String> {
             Err("always broken".to_owned())
         }
-        fn converged(&self, _: OffsetDateTime) -> Result<(), String> {
+        fn converged(&self, _: Timestamp) -> Result<(), String> {
             Ok(())
         }
     }
@@ -676,7 +676,7 @@ impl Model for Racy {
         format!("request {msg}")
     }
 
-    fn inputs(&self, _now: OffsetDateTime) -> Vec<u32> {
+    fn inputs(&self, _now: Timestamp) -> Vec<u32> {
         [1, 2]
             .into_iter()
             .filter(|n| !self.sent.contains(n))
@@ -709,7 +709,7 @@ impl Model for Racy {
 
     fn restart(&mut self, _env: &mut Env<'_, Self>, _node: &&'static str) {}
 
-    fn check(&self, _now: OffsetDateTime) -> Result<(), String> {
+    fn check(&self, _now: Timestamp) -> Result<(), String> {
         if self.received == [2] && self.sent.contains(&1) {
             Err("2 arrived before 1".to_owned())
         } else {
@@ -717,7 +717,7 @@ impl Model for Racy {
         }
     }
 
-    fn converged(&self, _now: OffsetDateTime) -> Result<(), String> {
+    fn converged(&self, _now: Timestamp) -> Result<(), String> {
         Ok(())
     }
 }

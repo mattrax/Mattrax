@@ -182,7 +182,7 @@ fn failed<T>(message: impl Into<String>) -> Result<T, InitError> {
 }
 
 fn generate_id(cx: &Cx<'_>) -> TenantId {
-    let millis = u64::try_from(cx.now.unix_timestamp_nanos() / 1_000_000).unwrap_or(0);
+    let millis = u64::try_from(cx.now.as_nanosecond() / 1_000_000).unwrap_or(0);
     let mut random = [0u8; 16];
     cx.entropy.fill_bytes(&mut random[6..]);
     TenantId::from_ulid(ulid::Ulid::from_parts(millis, u128::from_be_bytes(random)))

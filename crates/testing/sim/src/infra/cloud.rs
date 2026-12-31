@@ -445,12 +445,7 @@ impl Cloud {
     }
 
     pub(crate) fn apns_left(&self, key: &str) -> u32 {
-        let day = self
-            .clock
-            .now()
-            .to_offset_date_time()
-            .unix_timestamp()
-            .div_euclid(86_400);
+        let day = self.clock.now().unix_timestamp().div_euclid(86_400);
         APNS_SIGNS_PER_DAY
             .saturating_sub(self.apns.get(&(key.to_owned(), day)).copied().unwrap_or(0))
     }
@@ -569,7 +564,7 @@ impl Cloud {
 
     /// Landing's `handleServerRequest` for the socket at `index`.
     fn handle(&mut self, index: usize, key: &str, request: ServerRequest) -> Outcome {
-        let now = self.clock.now().to_offset_date_time().unix_timestamp();
+        let now = self.clock.now().unix_timestamp();
         match request {
             ServerRequest::Hello(Hello { origin, .. }) => {
                 self.sockets[index].origin = Some(origin);

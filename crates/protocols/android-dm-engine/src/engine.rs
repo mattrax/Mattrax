@@ -33,13 +33,13 @@ use android_dm_protocol::{
     SyncResponse, UnenrollNotice, UnenrollResponse, WELL_KNOWN_ENROLLMENT, parse_enroll_callback,
     parse_enroll_uri,
 };
+use jiff::Timestamp as JiffTimestamp;
 use mttx_domain::{
     Clock, Email, Entropy, EntropyRng, Sha256, SystemClock, SystemEntropy, TenantId, Timestamp,
 };
 use mttx_machine::Cx;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
 
 use crate::agent::{
     Agent, AgentState, DiscoveryQuery, DiscoveryTarget, Effect, EnrollFlow, EnrollRequest,
@@ -549,10 +549,9 @@ impl Inner {
         Ok(())
     }
 
-    fn machine_now(&self) -> OffsetDateTime {
+    fn machine_now(&self) -> JiffTimestamp {
         let millis = self.clock.now().unix_millis();
-        OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
-            .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+        JiffTimestamp::from_millisecond(millis).unwrap_or(JiffTimestamp::UNIX_EPOCH)
     }
 
     /// Runs one effect. Failures become events, so the machine decides what

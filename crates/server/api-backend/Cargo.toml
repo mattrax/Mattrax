@@ -21,7 +21,7 @@ hmac = "0.13"
 http = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 openidconnect = { version = "=5.0.0-alpha.1", default-features = false }
-jiff = "1"
+jiff = { version = "1", default-features = false, features = ["std"] }
 android-dm-declarations = { path = "../../protocols/android-dm-declarations" }
 android-dm-policy = { path = "../../protocols/android-dm-policy", default-features = false }
 android-dm-protocol = { path = "../../protocols/android-dm-protocol" }
@@ -50,7 +50,6 @@ ruse-openapi.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util", "signal"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

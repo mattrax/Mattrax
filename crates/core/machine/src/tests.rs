@@ -1,4 +1,4 @@
-use time::{Duration, OffsetDateTime};
+use jiff::{SignedDuration, Timestamp};
 
 use std::marker::PhantomData;
 
@@ -20,7 +20,7 @@ impl Entropy for Fixed {
 fn cx_at(seconds: i64) -> Cx<'static> {
     static FIXED: Fixed = Fixed;
     Cx {
-        now: OffsetDateTime::UNIX_EPOCH + Duration::seconds(seconds),
+        now: Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds),
         entropy: &FIXED,
     }
 }
@@ -305,8 +305,8 @@ fn embedded_child_effects_and_errors_are_lifted() {
     let started = run::<Parent>(
         None,
         ParentEvent::Child(WaitEvent::Start {
-            interval: Duration::seconds(5),
-            deadline: OffsetDateTime::UNIX_EPOCH + Duration::seconds(60),
+            interval: SignedDuration::from_secs(5),
+            deadline: Timestamp::UNIX_EPOCH + SignedDuration::from_secs(60),
         }),
         &cx_at(0),
     )
@@ -328,10 +328,10 @@ fn embedded_child_effects_and_errors_are_lifted() {
 #[test]
 fn wait_polls_sleeps_and_completes() {
     let mut coverage = Coverage::new::<Wait<u8>>();
-    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let deadline = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(100);
     let events = vec![
         WaitEvent::Start {
-            interval: Duration::seconds(10),
+            interval: SignedDuration::from_secs(10),
             deadline,
         },
         WaitEvent::Answer(Answer::Pending),
@@ -353,7 +353,7 @@ fn wait_polls_sleeps_and_completes() {
         effects,
         vec![
             WaitEffect::Poll,
-            WaitEffect::Sleep(Duration::seconds(10)),
+            WaitEffect::Sleep(SignedDuration::from_secs(10)),
             WaitEffect::Poll,
             WaitEffect::Done(42),
         ]
@@ -370,11 +370,11 @@ fn wait_polls_sleeps_and_completes() {
 
 #[test]
 fn wait_times_out_at_the_deadline() {
-    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(15);
+    let deadline = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(15);
     let start = run::<Wait<u8>>(
         None,
         WaitEvent::Start {
-            interval: Duration::seconds(10),
+            interval: SignedDuration::from_secs(10),
             deadline,
         },
         &cx_at(0),
@@ -406,17 +406,17 @@ fn wait_refuses_zero_intervals_and_early_wakeups() {
     let zero = run::<Wait<u8>>(
         None,
         WaitEvent::Start {
-            interval: Duration::ZERO,
-            deadline: OffsetDateTime::UNIX_EPOCH,
+            interval: SignedDuration::ZERO,
+            deadline: Timestamp::UNIX_EPOCH,
         },
         &cx_at(0),
     );
     assert_eq!(zero.err(), Some(WaitError::ZeroInterval));
 
     let sleeping = WaitState::Sleeping {
-        interval: Duration::seconds(10),
-        deadline: OffsetDateTime::UNIX_EPOCH + Duration::seconds(100),
-        next_at: OffsetDateTime::UNIX_EPOCH + Duration::seconds(10),
+        interval: SignedDuration::from_secs(10),
+        deadline: Timestamp::UNIX_EPOCH + SignedDuration::from_secs(100),
+        next_at: Timestamp::UNIX_EPOCH + SignedDuration::from_secs(10),
     };
     let early = run::<Wait<u8>>(Some(&sleeping), WaitEvent::Due, &cx_at(5));
     assert_eq!(early.err(), Some(WaitError::TooEarly));
@@ -424,13 +424,13 @@ fn wait_refuses_zero_intervals_and_early_wakeups() {
 
 #[tear_pbt::test]
 fn wait_is_absorbing_and_keeps_its_deadline(ops: Vec<u8>) {
-    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(50);
+    let deadline = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(50);
     let mut coverage = Coverage::new::<Wait<u8>>();
     let mut state: Option<WaitState> = None;
     let mut seconds = 0;
     let mut finished = false;
     let mut events = vec![WaitEvent::Start {
-        interval: Duration::seconds(5),
+        interval: SignedDuration::from_secs(5),
         deadline,
     }];
     events.extend(ops.iter().map(|op| match op % 4 {
@@ -469,8 +469,8 @@ fn wait_is_absorbing_and_keeps_its_deadline(ops: Vec<u8>) {
 
 #[test]
 fn sleep_matches_the_polling_interval() {
-    let interval = Duration::seconds(7);
-    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1000);
+    let interval = SignedDuration::from_secs(7);
+    let deadline = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(1000);
     let start =
         run::<Wait<u8>>(None, WaitEvent::Start { interval, deadline }, &cx_at(0)).expect("start");
     let state = start.to().cloned();
@@ -491,8 +491,8 @@ fn every_built_transition_reaches_the_installed_observer_with_its_legality() {
     let started = run::<Parent>(
         None,
         ParentEvent::Child(WaitEvent::Start {
-            interval: Duration::seconds(5),
-            deadline: OffsetDateTime::UNIX_EPOCH + Duration::seconds(60),
+            interval: SignedDuration::from_secs(5),
+            deadline: Timestamp::UNIX_EPOCH + SignedDuration::from_secs(60),
         }),
         &cx_at(0),
     )
@@ -596,7 +596,7 @@ where
         format!("{state:?}")
     }
 
-    fn events(&self, _state: Option<&Hop>, _now: OffsetDateTime) -> Vec<Hopping> {
+    fn events(&self, _state: Option<&Hop>, _now: Timestamp) -> Vec<Hopping> {
         vec![Hopping::Go]
     }
 
@@ -633,7 +633,7 @@ impl Spec for Handoffs {
         format!("{state:?}")
     }
 
-    fn events(&self, _state: Option<&Handoff>, _now: OffsetDateTime) -> Vec<HandoffEvent> {
+    fn events(&self, _state: Option<&Handoff>, _now: Timestamp) -> Vec<HandoffEvent> {
         vec![
             HandoffEvent::Start(0),
             HandoffEvent::SignIn("a".to_owned()),
@@ -700,8 +700,8 @@ fn an_effect_whose_answer_the_machine_refuses_is_reported() {
 }
 struct WaitSpec;
 
-fn before(at: OffsetDateTime) -> Option<OffsetDateTime> {
-    at.checked_sub(Duration::seconds(1))
+fn before(at: Timestamp) -> Option<Timestamp> {
+    at.checked_sub(SignedDuration::from_secs(1)).ok()
 }
 
 impl Spec for WaitSpec {
@@ -712,8 +712,8 @@ impl Spec for WaitSpec {
         format!("{state:?}")
     }
 
-    fn clocks(&self, state: Option<&WaitState>) -> Vec<OffsetDateTime> {
-        let epoch = Some(OffsetDateTime::UNIX_EPOCH);
+    fn clocks(&self, state: Option<&WaitState>) -> Vec<Timestamp> {
+        let epoch = Some(Timestamp::UNIX_EPOCH);
         match state {
             Some(WaitState::Polling { deadline, .. }) => {
                 [epoch, before(*deadline), Some(*deadline)]
@@ -727,19 +727,19 @@ impl Spec for WaitSpec {
                 .into_iter()
                 .flatten()
                 .collect(),
-            _ => vec![OffsetDateTime::UNIX_EPOCH],
+            _ => vec![Timestamp::UNIX_EPOCH],
         }
     }
 
-    fn events(&self, _state: Option<&WaitState>, _now: OffsetDateTime) -> Vec<WaitEvent<u8>> {
+    fn events(&self, _state: Option<&WaitState>, _now: Timestamp) -> Vec<WaitEvent<u8>> {
         let deadlines = [
-            OffsetDateTime::UNIX_EPOCH,
-            OffsetDateTime::UNIX_EPOCH + Duration::seconds(15),
+            Timestamp::UNIX_EPOCH,
+            Timestamp::UNIX_EPOCH + SignedDuration::from_secs(15),
         ];
         let intervals = [
-            Duration::seconds(1),
-            Duration::seconds(10),
-            Duration::seconds(i64::MAX),
+            SignedDuration::from_secs(1),
+            SignedDuration::from_secs(10),
+            SignedDuration::from_secs(i64::MAX),
         ];
         let mut events: Vec<WaitEvent<u8>> = intervals
             .into_iter()
@@ -803,7 +803,7 @@ impl Spec for WaitSpec {
     }
 }
 
-fn wait_timing(state: &WaitState) -> Option<(Duration, OffsetDateTime)> {
+fn wait_timing(state: &WaitState) -> Option<(SignedDuration, Timestamp)> {
     match state {
         WaitState::Polling { interval, deadline }
         | WaitState::Sleeping {
@@ -823,9 +823,9 @@ fn wait_is_explored_without_violation_and_covers_its_table() {
 
 #[test]
 fn pending_with_an_unrepresentable_next_poll_times_out() {
-    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(15);
+    let deadline = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(15);
     let polling = WaitState::Polling {
-        interval: Duration::seconds(i64::MAX),
+        interval: SignedDuration::from_secs(i64::MAX),
         deadline,
     };
     let pending = run::<Wait<u8>>(

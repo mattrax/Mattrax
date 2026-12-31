@@ -14,7 +14,7 @@ sim = ["dep:serde"]
 [dependencies]
 mttx-machine-derive = { path = "../machine-derive" }
 serde = { version = "1", features = ["derive"], optional = true }
-time = "0.3"
+jiff = { version = "1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 serde_json = "1"

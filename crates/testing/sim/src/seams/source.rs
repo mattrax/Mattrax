@@ -7,9 +7,9 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use jiff::Timestamp as JiffTimestamp;
 use mttx_api_backend::state::Spawner;
 use mttx_domain::{Clock, Entropy, Timestamp};
-use time::OffsetDateTime;
 
 /// 2026-01-01T00:00:00Z. Every world's clock starts here.
 const EPOCH_UNIX_SECONDS: i64 = 1_767_225_600;
@@ -37,12 +37,12 @@ impl VirtualClock {
 
 impl Clock for VirtualClock {
     fn now(&self) -> Timestamp {
-        let epoch = OffsetDateTime::from_unix_timestamp(EPOCH_UNIX_SECONDS)
+        let epoch = JiffTimestamp::from_second(EPOCH_UNIX_SECONDS)
             .expect("the simulation epoch is a valid timestamp");
         let _runtime = self.runtime.enter();
-        let elapsed = time::Duration::try_from(self.started.elapsed())
-            .expect("simulated time fits in a time::Duration");
-        Timestamp::from_offset_date_time(epoch + elapsed)
+        let elapsed = jiff::SignedDuration::try_from(self.started.elapsed())
+            .expect("simulated time fits in a jiff::SignedDuration");
+        Timestamp::from_jiff(epoch + elapsed)
     }
 }
 

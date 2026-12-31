@@ -1,18 +1,18 @@
 use std::convert::Infallible;
 use std::marker::PhantomData;
 
+use jiff::SignedDuration;
 use mttx_config_schema::ProviderIdentity;
 use mttx_domain::TenantId;
 use mttx_machine::{
     Answer, Cx, Kind, Machine, Next, Row, Table, Wait, WaitEffect, WaitEvent, WaitFailure,
     WaitState,
 };
-use time::Duration;
 
 use crate::host::credentials::{Stored, StoredAccount, StoredCredential, StoredKey};
 use crate::host::dpop::DpopKey;
 
-const SLOW_DOWN: Duration = Duration::seconds(5);
+const SLOW_DOWN: SignedDuration = SignedDuration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignInError {
@@ -161,7 +161,7 @@ pub enum SignInEffect<F: Flow> {
     RequestAuthorization { start: F::Start },
     Announce(Handoff),
     PollToken { device_code: String, key: F::Key },
-    Sleep(Duration),
+    Sleep(SignedDuration),
     Identify { pending: F::Pending },
     Save(F::Save),
     Finish(F::Saved),
@@ -192,8 +192,8 @@ impl<F: Flow> Table for SignIn<F> {
     const TRANSITIONS: &'static [Row] = F::TRANSITIONS;
 }
 
-fn seconds(value: u64) -> Duration {
-    Duration::seconds(i64::try_from(value).unwrap_or(i64::MAX))
+fn seconds(value: u64) -> SignedDuration {
+    SignedDuration::from_secs(i64::try_from(value).unwrap_or(i64::MAX))
 }
 
 /// The state and effects a transition leads to.
@@ -275,7 +275,7 @@ fn slow_down<F: Flow>(
     let Some(interval) = interval.checked_add(SLOW_DOWN) else {
         return Ok(gone(GoneReason::TimedOut));
     };
-    let Some(next_at) = cx.now.checked_add(interval) else {
+    let Some(next_at) = cx.now.checked_add(interval).ok() else {
         return Ok(gone(GoneReason::TimedOut));
     };
     if next_at >= deadline {
@@ -320,9 +320,9 @@ fn transition<F: Flow>(
             let expires_at = cx
                 .now
                 .checked_add(seconds(authorization.expires_in))
-                .ok_or(SignInError::Invalid(
-                    "the server sent an expiry that is out of range",
-                ))?;
+                .map_err(|_| {
+                    SignInError::Invalid("the server sent an expiry that is out of range")
+                })?;
             let wait =
                 Wait::<F::Grant>::start(seconds(authorization.interval.max(1)), expires_at, cx)
                     .map_err(SignInError::Invalid)?;

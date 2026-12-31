@@ -28,7 +28,7 @@ fn cx(now: Timestamp) -> MachineCx<'static> {
 
 struct MachineCx<'a> {
     entropy: DomainEntropy<'a>,
-    now: time::OffsetDateTime,
+    now: jiff::Timestamp,
 }
 
 impl<'a> MachineCx<'a> {

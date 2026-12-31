@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug, Display};
 
-use time::{Duration, OffsetDateTime};
+use jiff::{SignedDuration, Timestamp};
 
 mod exhaust;
 mod network;
@@ -105,7 +105,7 @@ impl<N: Ord + Clone> Sequencer<N> {
 /// The parts of the world a model may change while it handles something.
 pub struct Env<'a, M: Model> {
     /// The current virtual time.
-    pub now: OffsetDateTime,
+    pub now: Timestamp,
     net: &'a mut Network<M::Node, M::Msg>,
     timers: &'a mut Timers<M::Timer>,
     seq: &'a mut Sequencer<M::Node>,
@@ -121,7 +121,7 @@ impl<M: Model> Env<'_, M> {
 
     /// Moves the clock forward to `at`, for models whose own clock moved
     /// while they handled something. An earlier time is ignored.
-    pub fn advance_to(&mut self, at: OffsetDateTime) {
+    pub fn advance_to(&mut self, at: Timestamp) {
         if at > self.now {
             self.now = at;
         }
@@ -136,7 +136,7 @@ impl<M: Model> Env<'_, M> {
     /// Sets a timer for `delay` from now.
     pub fn after(
         &mut self,
-        delay: Duration,
+        delay: SignedDuration,
         label: impl Into<String>,
         payload: M::Timer,
     ) -> TimerId {
@@ -168,7 +168,7 @@ pub trait Model: Sized {
     fn message_label(&self, msg: &Self::Msg) -> String;
 
     /// The inputs that could happen now.
-    fn inputs(&self, now: OffsetDateTime) -> Vec<Self::Input>;
+    fn inputs(&self, now: Timestamp) -> Vec<Self::Input>;
 
     /// A label for an input, stable across runs.
     fn input_label(input: &Self::Input) -> String;
@@ -235,14 +235,14 @@ pub trait Model: Sized {
     /// # Errors
     ///
     /// Returns what was violated.
-    fn check(&self, now: OffsetDateTime) -> Result<(), String>;
+    fn check(&self, now: Timestamp) -> Result<(), String>;
 
     /// Liveness: checked once, after healing.
     ///
     /// # Errors
     ///
     /// Returns what hasn't converged.
-    fn converged(&self, now: OffsetDateTime) -> Result<(), String>;
+    fn converged(&self, now: Timestamp) -> Result<(), String>;
 }
 
 /// One thing the simulator can do next.
@@ -259,12 +259,12 @@ pub enum Action<N, I> {
         /// The message.
         id: MsgId,
         /// How long it's held.
-        by: Duration,
+        by: SignedDuration,
     },
     /// Fire a due timer.
     Fire(TimerId),
     /// Move the clock forward to the next event.
-    Advance(OffsetDateTime),
+    Advance(Timestamp),
     /// Restart a node.
     Restart(N),
     /// Cut a node off from the network.
@@ -361,13 +361,13 @@ pub struct Config {
     /// Steps before healing becomes the only offer.
     pub step_limit: u64,
     /// How long healing runs, from the moment it starts.
-    pub horizon: Duration,
+    pub horizon: SignedDuration,
 }
 
 /// The simulated world.
 pub struct World<M: Model> {
     /// The virtual clock.
-    pub now: OffsetDateTime,
+    pub now: Timestamp,
     /// The system under test.
     pub model: M,
     net: Network<M::Node, M::Msg>,
@@ -375,14 +375,14 @@ pub struct World<M: Model> {
     seq: Sequencer<M::Node>,
     steps: u64,
     config: Config,
-    horizon: OffsetDateTime,
+    horizon: Timestamp,
     healed: bool,
     trace: Trace,
 }
 
 impl<M: Model> World<M> {
     /// A world at `start` with the model's initial state.
-    pub fn new(model: M, start: OffsetDateTime, config: Config) -> Self {
+    pub fn new(model: M, start: Timestamp, config: Config) -> Self {
         Self {
             now: start,
             model,
@@ -429,7 +429,7 @@ impl<M: Model> World<M> {
     /// runs from the start.
     pub fn after(
         &mut self,
-        delay: Duration,
+        delay: SignedDuration,
         label: impl Into<String>,
         payload: M::Timer,
     ) -> TimerId {
@@ -636,7 +636,7 @@ pub fn offers<M: Model>(world: &World<M>) -> Vec<Offer<M::Node, M::Input>> {
             "delay",
             Action::Delay {
                 id: msg.id,
-                by: Duration::seconds(60),
+                by: SignedDuration::from_secs(60),
             },
         );
     }

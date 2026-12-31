@@ -47,7 +47,7 @@ impl mttx_machine::Entropy for HandoffEntropy<'_> {
 
 fn cx<'a>(state: &ApiState, entropy: &'a HandoffEntropy<'a>) -> Cx<'a> {
     Cx {
-        now: state.now().to_offset_date_time(),
+        now: state.now().to_jiff(),
         entropy,
     }
 }

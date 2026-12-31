@@ -26,11 +26,10 @@ pub use issue::{CODES, Issue, Severity};
 #[cfg(feature = "sql")]
 mod sql;
 
+use jiff::{SignedDuration, Timestamp as JiffTimestamp};
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specta::Type;
-use time::format_description::well_known::Rfc3339;
-use time::{Date, Duration, OffsetDateTime, Time};
 
 /// An error parsing a domain value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -448,7 +447,7 @@ impl<'de> Deserialize<'de> for Sha256 {
 
 /// A UTC timestamp, serialised as RFC 3339.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Timestamp(OffsetDateTime);
+pub struct Timestamp(JiffTimestamp);
 
 impl Type for Timestamp {
     fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
@@ -457,13 +456,13 @@ impl Type for Timestamp {
 }
 
 impl Timestamp {
-    /// Converts from `time::OffsetDateTime` without losing subsecond precision.
-    pub fn from_offset_date_time(value: OffsetDateTime) -> Self {
-        Self(value.to_offset(time::UtcOffset::UTC))
+    /// Converts from `jiff::Timestamp`.
+    pub fn from_jiff(value: JiffTimestamp) -> Self {
+        Self(value)
     }
 
-    /// The stored instant as a `time::OffsetDateTime`.
-    pub fn to_offset_date_time(self) -> OffsetDateTime {
+    /// The stored instant as a `jiff::Timestamp`.
+    pub fn to_jiff(self) -> JiffTimestamp {
         self.0
     }
 
@@ -473,40 +472,38 @@ impl Timestamp {
         reason = "SystemClock is the production wall clock"
     )]
     pub fn now() -> Self {
-        Self(OffsetDateTime::now_utc())
+        Self(JiffTimestamp::now())
     }
 
     /// Milliseconds since the Unix epoch.
     pub fn unix_millis(self) -> i64 {
-        i64::try_from(self.0.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
+        i64::try_from(self.0.as_nanosecond() / 1_000_000).unwrap_or(i64::MAX)
     }
 
     /// Midpoint of the Unix epoch (1970-01-01T00:00:00Z).
-    pub const UNIX_EPOCH: Self = Self(OffsetDateTime::UNIX_EPOCH);
+    pub const UNIX_EPOCH: Self = Self(JiffTimestamp::UNIX_EPOCH);
 
     /// Construct from seconds since the Unix epoch.
     pub fn from_unix_timestamp(seconds: i64) -> Result<Self, ParseError> {
-        OffsetDateTime::from_unix_timestamp(seconds)
+        JiffTimestamp::from_second(seconds)
             .map(Self)
             .map_err(|error| ParseError::new(format!("invalid timestamp: {error}")))
     }
 
     pub fn unix_timestamp(self) -> i64 {
-        self.0.unix_timestamp()
+        self.0.as_second()
     }
 
     /// Add a duration, returning `None` if the result is out of range.
-    pub fn checked_add(self, duration: Duration) -> Option<Self> {
-        self.0.checked_add(duration).map(Self)
+    pub fn checked_add(self, duration: SignedDuration) -> Option<Self> {
+        self.0.checked_add(duration).ok().map(Self)
     }
 
-    fn saturating_add(self, duration: Duration) -> Self {
+    fn saturating_add(self, duration: SignedDuration) -> Self {
         match self.0.checked_add(duration) {
-            Some(value) => Self(value),
-            None if duration.is_negative() => {
-                Self(OffsetDateTime::new_utc(Date::MIN, Time::MIDNIGHT))
-            }
-            None => Self(OffsetDateTime::new_utc(Date::MAX, Time::MAX)),
+            Ok(value) => Self(value),
+            Err(_) if duration.is_negative() => Self(JiffTimestamp::MIN),
+            Err(_) => Self(JiffTimestamp::MAX),
         }
     }
 
@@ -514,8 +511,8 @@ impl Timestamp {
     pub fn add_days(self, days: i64) -> Self {
         match days.checked_mul(86_400) {
             Some(seconds) => self.add_seconds(seconds),
-            None if days < 0 => self.saturating_add(Duration::seconds(i64::MIN)),
-            None => self.saturating_add(Duration::seconds(i64::MAX)),
+            None if days < 0 => self.saturating_add(SignedDuration::from_secs(i64::MIN)),
+            None => self.saturating_add(SignedDuration::from_secs(i64::MAX)),
         }
     }
 
@@ -523,20 +520,21 @@ impl Timestamp {
     pub fn add_minutes(self, minutes: i64) -> Self {
         match minutes.checked_mul(60) {
             Some(seconds) => self.add_seconds(seconds),
-            None if minutes < 0 => self.saturating_add(Duration::seconds(i64::MIN)),
-            None => self.saturating_add(Duration::seconds(i64::MAX)),
+            None if minutes < 0 => self.saturating_add(SignedDuration::from_secs(i64::MIN)),
+            None => self.saturating_add(SignedDuration::from_secs(i64::MAX)),
         }
     }
 
     /// Add seconds, saturating rather than panicking on overflow.
     pub fn add_seconds(self, seconds: i64) -> Self {
-        self.saturating_add(Duration::seconds(seconds))
+        self.saturating_add(SignedDuration::from_secs(seconds))
     }
 
     /// Parse an RFC 3339 string, converting it to UTC.
     pub fn parse(value: &str) -> Result<Self, ParseError> {
-        OffsetDateTime::parse(value, &Rfc3339)
-            .map(|parsed| Self(parsed.to_offset(time::UtcOffset::UTC)))
+        value
+            .parse::<JiffTimestamp>()
+            .map(Self)
             .map_err(|error| ParseError::new(format!("invalid timestamp '{value}': {error}")))
     }
 
@@ -571,10 +569,7 @@ impl Timestamp {
 
 impl fmt::Display for Timestamp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.format(&Rfc3339) {
-            Ok(text) => f.write_str(&text),
-            Err(_) => write!(f, "{}", self.0.unix_timestamp()),
-        }
+        write!(f, "{}", self.0)
     }
 }
 
@@ -1062,9 +1057,11 @@ mod tests {
     }
 
     fn timestamp_at(secs: i32, nanos: u32) -> Timestamp {
-        let nanos = i128::from(secs) * 1_000_000_000 + i128::from(nanos % 1_000_000_000);
-        Timestamp::from_offset_date_time(
-            OffsetDateTime::from_unix_timestamp_nanos(nanos).expect("timestamp in range"),
+        Timestamp::from_jiff(
+            JiffTimestamp::from_second(i64::from(secs))
+                .expect("timestamp in range")
+                .checked_add(SignedDuration::from_nanos(i64::from(nanos % 1_000_000_000)))
+                .expect("timestamp in range"),
         )
     }
 

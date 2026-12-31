@@ -123,7 +123,7 @@ impl SimIdp {
     }
 
     fn now(&self) -> i64 {
-        self.clock.now().to_offset_date_time().unix_timestamp()
+        self.clock.now().unix_timestamp()
     }
 
     fn random(&self, prefix: &str) -> String {

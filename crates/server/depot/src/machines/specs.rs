@@ -1,7 +1,7 @@
 use android_dm_protocol::CommandOutcome;
+use jiff::{SignedDuration, Timestamp as JiffTimestamp};
 use mttx_domain::Timestamp;
 use mttx_machine::check::{Limits, Spec, Stepped, explore};
-use time::{Duration, OffsetDateTime};
 
 use super::device::{EVENTS, Event as DeviceEvent, Lifecycle, State as DeviceState};
 use super::device_action::{DeviceAction, Event as ActionEvent, State as ActionState};
@@ -9,18 +9,18 @@ use super::tenant::{Event, RESTORE_WINDOW_DAYS, Tenant, TenantState};
 use super::{machine_now, timestamp};
 use crate::device::Resume;
 
-fn epoch() -> OffsetDateTime {
-    OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("valid timestamp")
+fn epoch() -> JiffTimestamp {
+    JiffTimestamp::from_second(1_800_000_000).expect("valid timestamp")
 }
 
-fn shift(time: OffsetDateTime, seconds: i64) -> OffsetDateTime {
-    time.checked_add(Duration::seconds(seconds))
+fn shift(time: JiffTimestamp, seconds: i64) -> JiffTimestamp {
+    time.checked_add(SignedDuration::from_secs(seconds))
         .expect("clock stays in range")
 }
 
-fn restore_by(deleted_at: &Timestamp) -> OffsetDateTime {
+fn restore_by(deleted_at: &Timestamp) -> JiffTimestamp {
     machine_now(*deleted_at)
-        .checked_add(Duration::days(RESTORE_WINDOW_DAYS))
+        .checked_add(SignedDuration::from_hours(RESTORE_WINDOW_DAYS * 24))
         .expect("restore deadline stays in range")
 }
 
@@ -38,7 +38,7 @@ impl Spec for TenantSpec {
         format!("{state:?}")
     }
 
-    fn clocks(&self, state: Option<&TenantState>) -> Vec<OffsetDateTime> {
+    fn clocks(&self, state: Option<&TenantState>) -> Vec<JiffTimestamp> {
         match state {
             Some(TenantState::Deleted { at } | TenantState::Purging { at }) => {
                 let deadline = restore_by(at);
@@ -53,7 +53,7 @@ impl Spec for TenantSpec {
         }
     }
 
-    fn events(&self, _state: Option<&TenantState>, _now: OffsetDateTime) -> Vec<Event> {
+    fn events(&self, _state: Option<&TenantState>, _now: JiffTimestamp) -> Vec<Event> {
         vec![
             Event::Delete,
             Event::Restore,
@@ -128,7 +128,7 @@ impl Spec for DeviceSpec {
         format!("{state:?}")
     }
 
-    fn events(&self, _state: Option<&DeviceState>, _now: OffsetDateTime) -> Vec<DeviceEvent> {
+    fn events(&self, _state: Option<&DeviceState>, _now: JiffTimestamp) -> Vec<DeviceEvent> {
         EVENTS.to_vec()
     }
 
@@ -193,7 +193,7 @@ impl Spec for DeviceActionSpec {
         let Some(base) = latest(state) else {
             return "queued".to_owned();
         };
-        let behind = |at: &Timestamp| (machine_now(base) - machine_now(*at)).whole_seconds();
+        let behind = |at: &Timestamp| (machine_now(base) - machine_now(*at)).as_secs();
         match state {
             ActionState::Queued => "queued".to_owned(),
             ActionState::Delivered { .. } => "delivered".to_owned(),
@@ -218,12 +218,12 @@ impl Spec for DeviceActionSpec {
         }
     }
 
-    fn clocks(&self, state: Option<&ActionState>) -> Vec<OffsetDateTime> {
+    fn clocks(&self, state: Option<&ActionState>) -> Vec<JiffTimestamp> {
         let base = state.and_then(latest).map_or_else(epoch, machine_now);
         vec![base, shift(base, 1)]
     }
 
-    fn events(&self, _state: Option<&ActionState>, now: OffsetDateTime) -> Vec<ActionEvent> {
+    fn events(&self, _state: Option<&ActionState>, now: JiffTimestamp) -> Vec<ActionEvent> {
         let at = timestamp(now);
         vec![
             ActionEvent::Create,

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::{self, Debug, Display};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use time::OffsetDateTime;
+use jiff::Timestamp;
 
 use crate::{Cx, Entropy, Kind, Machine, Next, Row, Table, kind_of};
 
@@ -42,8 +42,8 @@ where
     fn key(&self, state: Option<&StateOf<Self>>) -> Self::Key;
 
     /// The clock instants to try from a state.
-    fn clocks(&self, _state: Option<&StateOf<Self>>) -> Vec<OffsetDateTime> {
-        vec![OffsetDateTime::UNIX_EPOCH]
+    fn clocks(&self, _state: Option<&StateOf<Self>>) -> Vec<Timestamp> {
+        vec![Timestamp::UNIX_EPOCH]
     }
 
     /// The entropy fill bytes to try.
@@ -53,7 +53,7 @@ where
 
     /// The events to try from a state at a clock instant. Must be
     /// deterministic: the checker calls it again to get fresh copies.
-    fn events(&self, state: Option<&StateOf<Self>>, now: OffsetDateTime) -> Vec<EventOf<Self>>;
+    fn events(&self, state: Option<&StateOf<Self>>, now: Timestamp) -> Vec<EventOf<Self>>;
 
     /// A short name for an event, used in paths.
     fn label(&self, event: &EventOf<Self>) -> String;
@@ -97,7 +97,7 @@ pub struct Stepped<'a, M: Machine> {
     /// The event, as sent.
     pub event: &'a M::Event,
     /// The clock the step saw.
-    pub now: OffsetDateTime,
+    pub now: Timestamp,
     /// What the machine returned.
     pub outcome: Result<&'a Next<M>, &'a M::Error>,
 }
@@ -156,7 +156,7 @@ pub struct PathStep<K> {
     /// The event's label.
     pub event: String,
     /// The clock the event was sent at.
-    pub now: OffsetDateTime,
+    pub now: Timestamp,
     /// The entropy fill in effect.
     pub fill: u8,
     /// The key of the state reached, or `None` if the step was refused or

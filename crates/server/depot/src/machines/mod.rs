@@ -9,9 +9,9 @@ pub use mttx_machine::Transition as MachineTransition;
 pub use mttx_machine::run as machine_run;
 
 use crate::Error;
+use jiff::Timestamp as JiffTimestamp;
 use mttx_domain::{Entropy, Timestamp};
 use mttx_machine::{Kind, Table};
-use time::OffsetDateTime;
 
 pub struct DomainEntropy<'a>(pub &'a dyn Entropy);
 
@@ -41,12 +41,12 @@ pub fn machine_cx(now: Timestamp) -> mttx_machine::Cx<'static> {
     }
 }
 
-pub fn machine_now(now: Timestamp) -> OffsetDateTime {
-    now.to_offset_date_time()
+pub fn machine_now(now: Timestamp) -> JiffTimestamp {
+    now.to_jiff()
 }
 
-pub fn timestamp(now: OffsetDateTime) -> Timestamp {
-    Timestamp::from_offset_date_time(now)
+pub fn timestamp(now: JiffTimestamp) -> Timestamp {
+    Timestamp::from_jiff(now)
 }
 
 /// A machine whose state is stored in a record of type `R`.

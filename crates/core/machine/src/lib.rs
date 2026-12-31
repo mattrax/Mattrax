@@ -14,8 +14,8 @@
 
 extern crate self as mttx_machine;
 
+use jiff::Timestamp;
 pub use mttx_machine_derive::{Kind, StoredState};
-use time::OffsetDateTime;
 
 pub mod check;
 mod embed;
@@ -54,7 +54,7 @@ pub trait Entropy: Send + Sync {
 /// What a machine may read besides its state and event.
 pub struct Cx<'a> {
     /// The injected time for this step.
-    pub now: OffsetDateTime,
+    pub now: Timestamp,
     /// The injected randomness for this step.
     pub entropy: &'a dyn Entropy,
 }
