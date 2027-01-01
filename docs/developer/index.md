@@ -99,7 +99,7 @@ The crates fall into a few groups. Crates prefixed `mttx-` are shared by the ser
 
 You need:
 
-- Rust 1.101.0. `rustup` installs and selects it automatically from `rust-toolchain.toml`.
+- Rust nightly, pinned in `rust-toolchain.toml`. `rustup` installs and selects it automatically; nightly enables the parallel compiler frontend and trims metadata from build artifacts by default.
 - Node.js 22.12 or newer.
 - pnpm, at the version in `package.json`'s `packageManager` field.
 
