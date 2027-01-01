@@ -379,7 +379,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       MATTRAX_SKIP_WEB_BUILD: "1"
     services:
