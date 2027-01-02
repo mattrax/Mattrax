@@ -41,6 +41,9 @@ jobs:
       contents: read
     outputs:
       rust: ${{ steps.areas.outputs.rust }}
+      packages: ${{ steps.areas.outputs.packages }}
+      libpackages: ${{ steps.areas.outputs.libpackages }}
+      ui: ${{ steps.areas.outputs.ui }}
       web: ${{ steps.areas.outputs.web }}
       landing: ${{ steps.areas.outputs.landing }}
       lint: ${{ steps.areas.outputs.lint }}
@@ -61,12 +64,15 @@ jobs:
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          paths=()
           if [ "$EVENT" = "workflow_dispatch" ] || [ -z "${BASE:-}" ] || [ -z "${HEAD:-}" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; then
             rust=true
             editor=true
             web=true
             landing=true
             lint=true
+            packages=$(python3 -I .github/scripts/affected-packages.py --all)
+            libpackages=$(python3 -I .github/scripts/affected-packages.py --all --libs)
           else
             rust=false
             editor=false
@@ -74,7 +80,8 @@ jobs:
             landing=false
             lint=false
             mapfile -t editor_crates < <(python3 -I .github/scripts/editor-crates.py)
-            while IFS= read -r path; do
+            mapfile -t paths < <(git diff --name-only "$BASE...$HEAD")
+            for path in "${paths[@]}"; do
               for crate in "${editor_crates[@]}"; do
                 case "$path" in
                   "$crate"/*)
@@ -133,10 +140,31 @@ jobs:
                   lint=true
                   ;;
               esac
-            done < <(git diff --name-only "$BASE...$HEAD")
+            done
+            if [ "$rust" = true ] && [ "${#paths[@]}" -gt 0 ]; then
+              packages=$(printf '%s\n' "${paths[@]}" | python3 -I .github/scripts/affected-packages.py)
+              libpackages=$(printf '%s\n' "${paths[@]}" | python3 -I .github/scripts/affected-packages.py --libs)
+            elif [ "$rust" = true ]; then
+              packages=$(python3 -I .github/scripts/affected-packages.py --all)
+              libpackages=$(python3 -I .github/scripts/affected-packages.py --all --libs)
+            else
+              packages=""
+              libpackages=""
+            fi
           fi
+          ui=false
+          for package in $packages; do
+            case "$package" in
+              grant|mttx-authz|mttx-api-backend)
+                ui=true
+                ;;
+            esac
+          done
           {
             echo "rust=$rust"
+            echo "packages=$packages"
+            echo "libpackages=$libpackages"
+            echo "ui=$ui"
             echo "web=$web"
             echo "landing=$landing"
             echo "lint=$lint"
@@ -374,12 +402,107 @@ jobs:
           - name: Test web UI
             run: pnpm --filter @mattrax/web test
 
+  # Formatting, clippy, the feature and authority guards, and doc tests. No
+  # database, simulator host or nextest needed, so it runs beside the tests.
   check:
     name: Check
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      MATTRAX_SKIP_WEB_BUILD: "1"
+    steps:
+      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+        with:
+          docker: false
+          apt: false
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: static
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        # The workspace lint table already sets `all = warn`; promoting every
+        # clippy warning with -D would fail on unrelated existing code whenever
+        # a new compiler adds lints.
+        env:
+          PACKAGES: ${{ needs.changes.outputs.packages }}
+        run: |
+          set -euo pipefail
+          read -r -a packages <<< "$PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do
+            args+=(-p "$package")
+          done
+          cargo clippy --locked --all-targets "${args[@]}"
+
+      - name: Check release server features
+        # The release server must not enable mttx-authz's testing feature, which mints grants without a check.
+        run: |
+          set -euo pipefail
+          tree=$(cargo tree -p mattrax -e normal,build,features --target all --locked -i mttx-authz)
+          if grep -q 'mttx-authz feature "testing"' <<< "$tree"; then
+            echo 'mattrax enables mttx-authz/testing, which mints grants without a check' >&2
+            exit 1
+          fi
+
+      - name: Check where grants are minted
+        # Only the server's state and test code may create the authority.
+        run: |
+          set -euo pipefail
+          offenders=$(git grep -n 'Authority::new' -- '*.rs' \
+            | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*//' \
+            | grep -v -E '^(crates/server/api-backend/src/state\.rs|([^:]*/)?tests?\.rs|[^:]*/tests/[^:]*|[^:]*/testing\.rs):' || true)
+          if [ -n "$offenders" ]; then
+            echo "$offenders"
+            echo 'Authority::new may only be called from crates/server/api-backend/src/state.rs and test code' >&2
+            exit 1
+          fi
+
+      - name: Doc tests
+        env:
+          PACKAGES: ${{ needs.changes.outputs.libpackages }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PACKAGES" ]; then
+            exit 0
+          fi
+          read -r -a packages <<< "$PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do
+            args+=(-p "$package")
+          done
+          cargo test --doc --locked "${args[@]}"
+
+  # Unit, property, regression and bounded simulator tests for the packages
+  # affected by the change. The release simulator host and tear trials run in
+  # the nightly Sim workflow.
+  test:
+    name: Test
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
     env:
       MATTRAX_SKIP_WEB_BUILD: "1"
     services:
@@ -410,69 +533,71 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install
-          rustup target add wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Reuse the old combined Check cache so the first split run is warm.
           shared-key: check
           save-if: ${{ github.event_name != 'pull_request' }}
 
-      - parallel:
-          - name: Format
-            run: cargo fmt --all --check
-          # crates/testing/sim/tests/bounded.rs runs the bounded model search when tear is
-          # on PATH. Same commit as the tear-host dependency in crates/testing/sim/Cargo.toml.
-          - name: Install tear
-            env:
-              TEAR_REV: 130c9586b2a34d8070b599afb9b180dac6d25307
-            run: cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_REV" tear-cli
-          - name: Install cargo-nextest
-            uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
-            with:
-              tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
-
-      - name: Clippy
-        # The workspace lint table already sets `all = warn`; promoting every
-        # clippy warning with -D would fail on unrelated existing code whenever
-        # a new compiler adds lints.
-        run: cargo clippy --workspace --all-targets --locked --exclude mattrax-editor
-
-      - name: Check release server features
-        # The release server must not enable mttx-authz's testing feature, which mints grants without a check.
-        run: |
-          set -euo pipefail
-          tree=$(cargo tree -p mattrax -e normal,build,features --target all --locked -i mttx-authz)
-          if grep -q 'mttx-authz feature "testing"' <<< "$tree"; then
-            echo 'mattrax enables mttx-authz/testing, which mints grants without a check' >&2
-            exit 1
-          fi
-
-      - name: Check where grants are minted
-        # Only the server's state and test code may create the authority.
-        run: |
-          set -euo pipefail
-          offenders=$(git grep -n 'Authority::new' -- '*.rs' \
-            | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*//' \
-            | grep -v -E '^(crates/server/api-backend/src/state\.rs|([^:]*/)?tests?\.rs|[^:]*/tests/[^:]*|[^:]*/testing\.rs):' || true)
-          if [ -n "$offenders" ]; then
-            echo "$offenders"
-            echo 'Authority::new may only be called from crates/server/api-backend/src/state.rs and test code' >&2
-            exit 1
-          fi
-
-      - name: Build simulator host
-        run: cargo build --release --locked -p mttx-sim --bin mattrax-sim
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
       - name: Test
         env:
           MATTRAX_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
-          MTTX_SIM_HOST: ${{ github.workspace }}/target/release/mattrax-sim
-          # Ubuntu restricts unprivileged user namespaces; tear keeps Ring 1
-          # without unshare().
-          TEAR_NO_NAMESPACES: "1"
+          PACKAGES: ${{ needs.changes.outputs.packages }}
         run: |
-          cargo nextest run --workspace --locked -E 'not package(mattrax-editor)'
-          cargo test --workspace --locked --doc --exclude mattrax-editor
+          set -euo pipefail
+          read -r -a packages <<< "$PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do
+            args+=(-p "$package")
+          done
+          cargo nextest run --locked --no-tests=warn "${args[@]}" -E 'not test(=compile_fail)'
+
+  # The compile-fail UI tests build trybuild projects, which is slow and only
+  # matters when the packages they guard change. Run them beside the tests.
+  ui:
+    name: UI tests
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.ui == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      MATTRAX_SKIP_WEB_BUILD: "1"
+    steps:
+      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+        with:
+          docker: false
+          apt: false
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ui
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
+
+      - name: Compile-fail tests
+        run: cargo nextest run --locked -p grant -p mttx-authz -p mttx-api-backend -E 'test(=compile_fail)'
 
   # The editor is a workspace member with its own dependency set, so it is checked separately.
   editor:
