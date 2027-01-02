@@ -548,6 +548,9 @@ jobs:
       - name: Test
         env:
           MATTRAX_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
+          # The restored cache may still contain tear; keep the nightly deep run
+          # while checking the host replay once on PRs.
+          MTTX_SIM_TEAR_RUNS: "1"
           PACKAGES: ${{ needs.changes.outputs.packages }}
         run: |
           set -euo pipefail
