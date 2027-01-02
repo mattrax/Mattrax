@@ -1,8 +1,9 @@
 name: Sim
 
 # Deep nightly run of the deterministic Mattrax world. Every PR runs the
-# bounded seeds and 10 tear trials through cargo test; this job deepens the
-# search with 5000 concurrent tear trials.
+# bounded in-process seeds and recorded traces through cargo nextest; this job
+# deepens the search with 5000 concurrent tear trials and checks that a host
+# replay is deterministic across processes.
 
 on:
   schedule:
@@ -59,6 +60,13 @@ jobs:
 
       - name: Build simulator host
         run: cargo build --release --locked -p mttx-sim --bin mattrax-sim
+
+      - name: Check deterministic replay
+        run: |
+          set -euo pipefail
+          report=$(tear test --host target/release/mattrax-sim --test mattrax --runs 1 --json)
+          token=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["lastReplayToken"])' <<< "$report")
+          tear test --host target/release/mattrax-sim --test mattrax --json --replay "$token" --twice
 
       - name: Deep tear run
         run: tear test --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3

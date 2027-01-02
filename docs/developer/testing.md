@@ -173,7 +173,9 @@ Use `cargo nextest run -p <crate>` and `-E 'test(<name>)'` while iterating;
 `cargo test` runs test binaries one at a time and is much slower. Set
 `MATTRAX_SKIP_WEB_BUILD=1` on Rust test and check commands unless you are
 testing the web UI build, because debug builds of `mattrax` otherwise run
-`pnpm build`.
+`pnpm build`. CI runs the Rust checks and tests for the workspace packages
+affected by the change (the changed crates and their dependents), and every
+job has a hard timeout.
 
 | Command | When |
 | --- | --- |
@@ -182,9 +184,8 @@ testing the web UI build, because debug builds of `mattrax` otherwise run
 | `pnpm rust:doc` | Doc tests; nextest does not run them. Every PR. |
 | `pnpm rust:clippy` and `pnpm rust:fmt` | Workspace clippy and formatting. Every PR. |
 | `cd apps/editor && cargo clippy --locked -- -D warnings` | Editor clippy. Every PR that changes the editor (it is its own Cargo workspace). |
-| `cargo nextest run -p mttx-sim` | Bounded simulator trials and recorded choice traces. Every PR. `MTTX_SIM_HOST=target/release/mattrax-sim` uses a prebuilt host (`cargo build --release -p mttx-sim --bin mattrax-sim`); `MTTX_SIM_SEEDS`, `MTTX_SIM_CHOICE_SEEDS` and `MTTX_SIM_TEAR_RUNS` adjust local trial counts. |
-| `tear test crates/testing/sim --test mattrax --runs 100`, then its last trial replayed with `--twice` (both from `sim/tests/bounded.rs` when `tear` is on `PATH`) | Every PR. |
-| `tear test crates/testing/sim --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3` | Nightly (`.github/workflows/sim.yaml`). |
+| `cargo nextest run -p mttx-sim` | Bounded simulator trials and recorded choice traces. Every PR, as part of the affected packages. `MTTX_SIM_HOST=target/release/mattrax-sim` uses a prebuilt host (`cargo build --release -p mttx-sim --bin mattrax-sim`); `MTTX_SIM_SEEDS`, `MTTX_SIM_CHOICE_SEEDS` and `MTTX_SIM_TEAR_RUNS` adjust local trial counts. When `tear` is on `PATH`, it also runs tear trials and replays the last one with `--twice` (`MTTX_SIM_TEAR_RUNS=0` skips them). |
+| `tear test crates/testing/sim --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3`, and a replay with `--twice` | Nightly (`.github/workflows/sim.yaml`). |
 | `pnpm test` (landing, web UI and lint-rule suites) | Every PR. |
 | `cargo mutants` (on the modules listed above) | Nightly. |
 | Journeys (`pnpm --filter @mattrax/journeys test`) | Nightly and before release. |
