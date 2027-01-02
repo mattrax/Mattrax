@@ -1,7 +1,7 @@
 ---
 title: "Audit log"
 titleSuffix: "Mattrax Docs"
-description: "The Mattrax audit log: every change, administrator action, sign-in, sensitive read and device check-in in a tenant, with who did it and from where. How to query it, read it from the API and mttx, follow it live, and how long it's kept."
+description: "Query the Mattrax audit log from the API or mttx, follow it live, see who did what and from where, and learn how long events are kept."
 ---
 
 # Audit log

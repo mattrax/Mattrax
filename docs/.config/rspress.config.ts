@@ -188,6 +188,7 @@ export default defineConfig({
           items: [
             { text: "Overview", link: "/developer/" },
             { text: "Project guide", link: "/developer/guide" },
+            { text: "Testing", link: "/developer/testing" },
             { text: "API reference", link: "https://manage.mattrax.app/api/docs" },
           ],
         },

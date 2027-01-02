@@ -10,7 +10,7 @@ This guide takes you from nothing to a tenant you manage from a Git repository. 
 
 ## Install the CLI
 
-`mttx` is the command-line tool for Mattrax. Download the archive for your computer from the [latest GitHub release](https://github.com/mattrax/Mattrax/releases/latest). Archives are named `mttx-<version>-<target>`:
+`mttx` is the command-line tool for Mattrax. Download the archive for your computer from the [latest GitHub release](https://github.com/mattrax/Mattrax/releases). Archives are named `mttx-<version>-<target>`:
 
 | Computer | Target |
 | --- | --- |

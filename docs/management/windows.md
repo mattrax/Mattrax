@@ -1,7 +1,7 @@
 ---
 title: "Manage Windows devices"
 titleSuffix: "Mattrax Docs"
-description: "Windows device management in Mattrax is coming soon, using the built-in Windows management protocol with no extra agent. Write and validate Windows policies today."
+description: "Windows device management in Mattrax is coming soon, using the built-in Windows management protocol with no extra agent. Write Windows policies today."
 ---
 
 # Windows
@@ -33,7 +33,7 @@ settings:
 | Field | What it does |
 | --- | --- |
 | `scope` | `device` (the default) or `user`. Decides whether the settings apply to the device or to each user on it. |
-| `settings` | Required. A map of settings, keyed by their path in the [configuration service provider (CSP)](https://learn.microsoft.com/windows/client-management/mdm/configuration-service-provider-reference) reference. |
+| `settings` | Required. A map of settings, keyed by their path in the [configuration service provider (CSP)](https://learn.microsoft.com/en-us/windows/client-management/mdm/) reference. |
 | `declared` | Optional. Sends the settings as a declared configuration instead of individual commands. See [Declared configuration](#declared-configuration). |
 
 ### Setting paths
