@@ -73,7 +73,9 @@ fn public_docs_html(html: &str) -> String {
         )
 }
 
-struct PublicDocsPage;
+struct PublicDocsPage {
+    state: Arc<ApiState>,
+}
 
 impl ServerLayer for PublicDocsPage {
     fn wrap(
@@ -82,7 +84,9 @@ impl ServerLayer for PublicDocsPage {
         request: &ServerRequest,
         next: ServerFuture,
     ) -> ServerFuture {
-        if request.uri().path().trim_end_matches('/') != PUBLIC_DOCS_PATH {
+        if request.uri().path().trim_end_matches('/') != PUBLIC_DOCS_PATH
+            || !self.state.cloud.services.status().hosted
+        {
             return next;
         }
         Box::pin(async move {
@@ -147,7 +151,9 @@ fn public_docs_spec_url(development: bool) -> &'static str {
     }
 }
 
-struct SecurityHeaders;
+struct SecurityHeaders {
+    state: Arc<ApiState>,
+}
 
 impl ServerLayer for SecurityHeaders {
     fn wrap(
@@ -157,6 +163,7 @@ impl ServerLayer for SecurityHeaders {
         next: ServerFuture,
     ) -> ServerFuture {
         let path = request.uri().path().to_owned();
+        let indexable_docs = self.state.cloud.services.status().hosted;
         Box::pin(async move {
             let mut response = next.await;
             let headers = response.headers_mut();
@@ -169,7 +176,7 @@ impl ServerLayer for SecurityHeaders {
             headers
                 .entry(http::HeaderName::from_static("x-frame-options"))
                 .or_insert_with(|| http::HeaderValue::from_static("DENY"));
-            if path.trim_end_matches('/') != PUBLIC_DOCS_PATH {
+            if path.trim_end_matches('/') != PUBLIC_DOCS_PATH || !indexable_docs {
                 headers
                     .entry(http::HeaderName::from_static("x-robots-tag"))
                     .or_insert_with(|| http::HeaderValue::from_static("noindex"));
@@ -486,7 +493,9 @@ async fn serve(
     let router = app_router(Arc::clone(&state), authority.clone())
         // One span per request, with OpenTelemetry's HTTP attributes.
         .layer(ruse_tracing::Tracing::new())
-        .layer(SecurityHeaders)
+        .layer(SecurityHeaders {
+            state: Arc::clone(&state),
+        })
         .layer(Compression::new())
         .layer(TenantHosts(state.hosts().clone()));
 
@@ -520,7 +529,9 @@ async fn serve(
             )
             .title("Mattrax API Reference")
             .router()
-            .layer(PublicDocsPage),
+            .layer(PublicDocsPage {
+                state: Arc::clone(&state),
+            }),
         )
         .merge(
             ruse_openapi::scalar::Docs::new("/api/docs/internal", "/api/openapi.internal.json")
