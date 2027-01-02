@@ -203,11 +203,14 @@ fn tear_trials_hold_every_property() {
             .output()
             .expect("tear runs")
     };
-    let runs = std::env::var("MTTX_SIM_TEAR_RUNS")
+    let runs = match std::env::var("MTTX_SIM_TEAR_RUNS")
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
-        .filter(|runs| *runs > 0)
-        .unwrap_or(100);
+    {
+        Some(0) => return,
+        Some(runs) => runs,
+        None => 100,
+    };
     let runs = runs.to_string();
     let batch = tear(&["--runs", &runs]);
     let report = String::from_utf8_lossy(&batch.stdout);
