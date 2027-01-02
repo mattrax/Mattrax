@@ -2,7 +2,7 @@
 # Search title; the page heading below is what readers see.
 title: "Mattrax pricing: self-hosted, Cloud Services and Cloud"
 titleSuffix: "Mattrax Docs"
-description: "Mattrax is free to self-host, and Mattrax Cloud Services is free for self-hosted servers for now. Mattrax Cloud is free for 5 devices per tenant, then $3 per device per month. Support is available."
+description: "Mattrax is free to self-host. Cloud Services is free for self-hosted servers for now; Cloud is free for 5 devices, then $3 per device per month."
 ---
 
 # Pricing

@@ -56,6 +56,55 @@ const SPEC_PATHS: [&str; 4] = [
     "/api/openapi.internal.json",
 ];
 
+const PUBLIC_DOCS_PATH: &str = "/api/docs";
+
+const PUBLIC_DOCS_DESCRIPTION: &str = "Reference for the Mattrax HTTP API: authentication, tenants, devices, configurations, deployments and audit logs.";
+
+fn public_docs_html(html: &str) -> String {
+    let head = format!(
+        "<meta name=\"description\" content=\"{PUBLIC_DOCS_DESCRIPTION}\">\n<meta name=\"robots\" content=\"index, follow\">\n"
+    );
+    let header = "<header style=\"max-width:960px;margin:0 auto;padding:24px 24px 0;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;line-height:1.5;color:#171717\"><h1 style=\"margin:0 0 12px;font-size:32px;line-height:1.2\">Mattrax API Reference</h1><p style=\"margin:0 0 12px;max-width:760px\">The Mattrax API lets you manage tenants, devices, configuration deployments, policies, software, secrets and audit logs from scripts, CI pipelines and agents. Use it with the mttx CLI or call the endpoints directly with a bearer token or session. Operations are grouped by resource and every request returns stable error codes. This reference lists every public endpoint, its parameters, request and response bodies, and the permissions it requires.</p><p style=\"margin:0 0 24px;max-width:760px\">For guides on creating a tenant, self-hosting a server, managing Apple, Android and Windows devices, or configuring single sign-on, read the <a href=\"https://mattrax.app/docs/\">Mattrax documentation</a>.</p></header>";
+    html.replacen("</head>", &format!("{head}</head>"), 1)
+        .replacen(
+            "<div id=\"app\"></div>",
+            &format!("{header}<div id=\"app\"></div>"),
+            1,
+        )
+}
+
+struct PublicDocsPage {
+    state: Arc<ApiState>,
+}
+
+impl ServerLayer for PublicDocsPage {
+    fn wrap(
+        &self,
+        _endpoint: Option<&ErasedEndpoint>,
+        request: &ServerRequest,
+        next: ServerFuture,
+    ) -> ServerFuture {
+        if request.uri().path().trim_end_matches('/') != PUBLIC_DOCS_PATH
+            || !self.state.cloud.services.status().hosted
+        {
+            return next;
+        }
+        Box::pin(async move {
+            let response = next.await;
+            if response.status() != StatusCode::OK {
+                return response;
+            }
+            let (mut parts, body) = response.into_parts();
+            let html = match body.collect().await {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(_) => return http::Response::from_parts(parts, Body::empty()),
+            };
+            parts.headers.remove(http::header::CONTENT_LENGTH);
+            http::Response::from_parts(parts, Body::from(public_docs_html(&html)))
+        })
+    }
+}
+
 /// Answers a tenant's own hostname with its device routes only: anything else is a
 /// `404`, so the admin UI and API exist on the public host alone.
 struct TenantHosts(Hosts);
@@ -102,7 +151,9 @@ fn public_docs_spec_url(development: bool) -> &'static str {
     }
 }
 
-struct SecurityHeaders;
+struct SecurityHeaders {
+    state: Arc<ApiState>,
+}
 
 impl ServerLayer for SecurityHeaders {
     fn wrap(
@@ -112,6 +163,7 @@ impl ServerLayer for SecurityHeaders {
         next: ServerFuture,
     ) -> ServerFuture {
         let path = request.uri().path().to_owned();
+        let indexable_docs = self.state.cloud.services.status().hosted;
         Box::pin(async move {
             let mut response = next.await;
             let headers = response.headers_mut();
@@ -124,9 +176,11 @@ impl ServerLayer for SecurityHeaders {
             headers
                 .entry(http::HeaderName::from_static("x-frame-options"))
                 .or_insert_with(|| http::HeaderValue::from_static("DENY"));
-            headers
-                .entry(http::HeaderName::from_static("x-robots-tag"))
-                .or_insert_with(|| http::HeaderValue::from_static("noindex"));
+            if path.trim_end_matches('/') != PUBLIC_DOCS_PATH || !indexable_docs {
+                headers
+                    .entry(http::HeaderName::from_static("x-robots-tag"))
+                    .or_insert_with(|| http::HeaderValue::from_static("noindex"));
+            }
             headers
                 .entry(http::header::CONTENT_SECURITY_POLICY)
                 .or_insert_with(|| {
@@ -439,7 +493,9 @@ async fn serve(
     let router = app_router(Arc::clone(&state), authority.clone())
         // One span per request, with OpenTelemetry's HTTP attributes.
         .layer(ruse_tracing::Tracing::new())
-        .layer(SecurityHeaders)
+        .layer(SecurityHeaders {
+            state: Arc::clone(&state),
+        })
         .layer(Compression::new())
         .layer(TenantHosts(state.hosts().clone()));
 
@@ -472,7 +528,10 @@ async fn serve(
                 public_docs_spec_url(cfg!(debug_assertions)),
             )
             .title("Mattrax API Reference")
-            .router(),
+            .router()
+            .layer(PublicDocsPage {
+                state: Arc::clone(&state),
+            }),
         )
         .merge(
             ruse_openapi::scalar::Docs::new("/api/docs/internal", "/api/openapi.internal.json")

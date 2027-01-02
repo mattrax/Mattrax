@@ -2,7 +2,7 @@
 # Search title; the page heading below is what readers see.
 title: "Self-hosted MDM with Docker, SQLite or MySQL"
 titleSuffix: "Mattrax Docs"
-description: "Self-host Mattrax, the open-source MDM, from a single Docker image, with your own identity provider or Mattrax SSO, and optionally Mattrax Cloud Services for Apple push certificates."
+description: "Self-host the open-source Mattrax MDM from one Docker image, with your own identity provider or Mattrax SSO and optional Apple push certificates."
 ---
 
 # Self-hosting
